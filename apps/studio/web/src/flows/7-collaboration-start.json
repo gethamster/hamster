@@ -15,16 +15,36 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "What is happening with saved carts?"
-            },
-            {
-              "from": "bot",
-              "text": "Saved carts is in progress. Ben owns the related wishlist work. The accepted storage guidance uses Postgres; cart behavior still needs judgment. I can fetch the linked work and decisions for more detail."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Saved carts is in progress. Ben owns the related wishlist work. The accepted storage guidance uses Postgres; cart behavior still needs judgment. I can fetch the linked work and decisions for more detail."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is the in-memory proposal accepted too?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. It is still proposed. The PostgreSQL rule is accepted, and the legacy-file guidance is historical. The linked records and published revision distinguish those standings."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Ana has a newly connected client with project read access",
@@ -41,16 +61,44 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "What does the team know about saved carts?"
-            },
-            {
-              "from": "bot",
-              "text": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Saved carts is in progress. Ben owns the related wishlist work. The accepted storage guidance uses Postgres; cart behavior still needs judgment. I can fetch the linked work and decisions for more detail."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Cleo",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What does the team know about saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "a fresh authorized client reads and searches shared context and references without starting Discovery or Delivery",
@@ -67,16 +115,44 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Can a connection for another project read those documents?"
-            },
-            {
-              "from": "bot",
-              "text": "No. The other project’s grant was refused for all three records. Both authorized clients used only read/search calls; Discovery and delivery counts stayed unchanged."
-            }
-          ]
+          "conversation": {
+            "who": "Cleo",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What does the team know about saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can a connection for another project read those documents?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The other project’s grant was refused for all three records. Both authorized clients used only read/search calls; Discovery and delivery counts stayed unchanged."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "I found accepted PostgreSQL guidance, an unresolved in-memory proposal and historical legacy-file guidance. Here are their document references and published revision. I did not need the other client’s chat history.",
@@ -93,16 +169,24 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "What should we reuse for saved carts?"
-            },
-            {
-              "from": "bot",
-              "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should we reuse for saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "accepted guidance, an unaccepted proposal and related wishlist work exist",
@@ -119,16 +203,36 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Plan it, but do not start implementation."
-            },
-            {
-              "from": "bot",
-              "text": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should we reuse for saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan it, but do not start implementation."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Discovery cites applicable shared knowledge, distinguishes proposals and names missing context",
@@ -145,16 +249,56 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Build now using the accepted guidance. Do not wait on retention."
-            },
-            {
-              "from": "bot",
-              "text": "The recorded delivery used Postgres and wishlist-sync with a provisional merge assumption. Its source is 024db2b16f43497042c9f98480a586bf51a95cb3. The conflicting storage proposal stayed proposed and the retention question stayed unanswered."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should we reuse for saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted Postgres storage guidance and inspect the existing wishlist-sync integration. There is a conflicting proposal, but it has not replaced the accepted guidance. Retention still needs an answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan it, but do not start implementation."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build now using the accepted guidance. Do not wait on retention."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The recorded delivery used Postgres and wishlist-sync with a provisional merge assumption. Its source is 024db2b16f43497042c9f98480a586bf51a95cb3. The conflicting storage proposal stayed proposed and the retention question stayed unanswered."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "The plan cites accepted Postgres and wishlist-sync guidance, keeps the in-memory alternative proposed, and lists merge-or-replace and retention as unanswered. This planning run created zero threads and zero questions.",
@@ -171,16 +315,24 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Build saved carts. Do not wait on questions."
-            },
-            {
-              "from": "bot",
-              "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts. Do not wait on questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "the feature is authorized and a behavior question is unresolved",
@@ -197,16 +349,44 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Wait for Ben’s timing decision before building the reminder."
-            },
-            {
-              "from": "bot",
-              "text": "The timing choice remains proposed, names Ben and has no receipt. The continuation made only knowledge and context reads. No reminder implementation started."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts. Do not wait on questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: explicitly wait for Ben."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wait for Ben’s timing decision before building the reminder."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The timing choice remains proposed, names Ben and has no receipt. The continuation made only knowledge and context reads. No reminder implementation started."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Ana explicitly requires Ben’s timing judgment before implementation; Ben has not answered",
@@ -223,16 +403,72 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Build saved carts now with a reasonable assumption."
-            },
-            {
-              "from": "bot",
-              "text": "That delivery completed while retention input stayed unanswered. Proceeding came from this request’s intent, not a global rule that ignores future instructions to wait."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts. Do not wait on questions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll proceed with merge as the current assumption and keep the unanswered choices visible. If you tell me to wait for Ben instead, I’ll hold implementation for his answer."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: explicitly wait for Ben."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Wait for Ben’s timing decision before building the reminder."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The timing choice remains proposed, names Ben and has no receipt. The continuation made only knowledge and context reads. No reminder implementation started."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: deliver without waiting."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build saved carts now with a reasonable assumption."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That delivery completed while retention input stayed unanswered. Proceeding came from this request’s intent, not a global rule that ignores future instructions to wait."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Ana instead authorizes saved-carts implementation using a provisional assumption",
@@ -249,16 +485,24 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Which choices do you need from me?"
-            },
-            {
-              "from": "bot",
-              "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which choices do you need from me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "delivery can continue but the cross-device behavior needs human judgment",
@@ -275,16 +519,36 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "What needs human judgment for the receipt feature?"
-            },
-            {
-              "from": "bot",
-              "text": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which choices do you need from me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What needs human judgment for the receipt feature?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "a meaningful question remains open while routine choices are made and recorded as knowledge",
@@ -301,16 +565,56 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Show the implementation and the unanswered choice."
-            },
-            {
-              "from": "bot",
-              "text": "The plain-text receipt completed with nine passing tests while that question stayed pending. A separate CSV run exposed its nonblocking empty-export question in the direct outstanding read while coding continued."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which choices do you need from me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should saved carts merge or replace across devices? I’m continuing with merge for now. Routine implementation choices will be recorded with the work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What needs human judgment for the receipt feature?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the implementation and the unanswered choice."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The plain-text receipt completed with nine passing tests while that question stayed pending. A separate CSV run exposed its nonblocking empty-export question in the direct outstanding read while coding continued."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "The empty-state behavior needs judgment. Delivery created a nonblocking question, while choosing and recording routine integer accumulation and helper structure itself.",
@@ -327,16 +631,32 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Plan saved carts, but ask me whether to merge or replace before proceeding."
-            },
-            {
-              "from": "bot",
-              "text": "Should carts merge, replace, or let the shopper choose? I’ll wait for your answer in this conversation."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts, but ask me about merge or replace before proceeding."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should carts merge, replace, or let the shopper choose? I’ll wait here."
+                  },
+                  {
+                    "from": "person",
+                    "text": "What does replace mean?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A later save replaces the existing cart instead of combining items."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Discovery is planning saved carts and has been told to wait for a merge-or-replace answer",
@@ -353,16 +673,52 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Show me the question Chief is waiting on."
-            },
-            {
-              "from": "bot",
-              "text": "The existing private request asks whether saved carts should merge, replace, or let the shopper choose, with freeform input available. This is the same request, not a new Discovery ask."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan saved carts, but ask me about merge or replace before proceeding."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should carts merge, replace, or let the shopper choose? I’ll wait here."
+                  },
+                  {
+                    "from": "person",
+                    "text": "What does replace mean?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A later save replaces the existing cart instead of combining items."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I switched clients. Show my pending question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Here is the same merge-or-replace question from your private Discovery ask. It has not been answered."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "one durable private input request offers merge, replace, shopper choice and freeform input",
@@ -379,16 +735,40 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Use replace."
-            },
-            {
-              "from": "bot",
-              "text": "The original invocation continued and explained replacement. The request is no longer outstanding. Repeating the answer preserves one resolution; this planning exercise published no shared knowledge and started no delivery."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show my pending question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same private request asks merge, replace, or shopper choice."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Use replace."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded. The original ask continued with replacement and the request is no longer outstanding."
+                  },
+                  {
+                    "from": "person",
+                    "text": "My connection dropped. Retry that answer."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Here is the original resolution. No new ask, publication or delivery was created."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "The existing private request asks whether saved carts should merge, replace, or let the shopper choose, with freeform input available. This is the same request, not a new Discovery ask.",
@@ -405,16 +785,24 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "What baseline is this delivery using?"
-            },
-            {
-              "from": "bot",
-              "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What baseline is this delivery using?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "the CSV delivery has started from an accepted scope and recorded baseline",
@@ -431,16 +819,36 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Use the accepted twenty-character display width for CSV labels."
-            },
-            {
-              "from": "bot",
-              "text": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What baseline is this delivery using?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the accepted twenty-character display width for CSV labels."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "the completed delivery preserves baseline, changes, published source, validation and remaining judgment",
@@ -457,16 +865,56 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Show the final delivery after the later override."
-            },
-            {
-              "from": "bot",
-              "text": "The same CSV thread completed at ed0069a5e7440adc4d775a1d0783f15b06c1a276 with fifteen Python tests. It preserves the original baseline, width acceptance and later override. The independent empty-export judgment was still open."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What baseline is this delivery using?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The delivery retains its original accepted scope and knowledge baseline. Later width decisions, concerns and overrides will be reconciled against that baseline, with their history kept separately."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use the accepted twenty-character display width for CSV labels."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the final delivery after the later override."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same CSV thread completed at ed0069a5e7440adc4d775a1d0783f15b06c1a276 with fifteen Python tests. It preserves the original baseline, width acceptance and later override. The independent empty-export judgment was still open."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Delivery reconciled this decision against its original baseline and implemented the width change with fourteen real Python tests. The baseline was retained rather than rewritten.",

@@ -17,6 +17,7 @@ import { JourneyArtboard, JourneyStep, JourneyFrame } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
 import { JourneyBrand } from "./JourneyBrand";
+import { JourneyNotification } from "./JourneyNotification";
 import "./components/nav-row.css";
 import "./mcp-apps-index.css";
 import "./journey-brand.css";
@@ -89,6 +90,8 @@ function ChatText({ turn }: { turn: ChatTurn }) {
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
 function ScreenBody({ step, screen, bot = step.bot }: { step: FlowStep; screen: StepScreen; bot?: Bot }) {
+  if ("notification" in screen) return <JourneyNotification notification={screen.notification} />;
+  if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} step={{ ...step, who: screen.conversation.who }} bot={screen.conversation.bot} />;
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
     <MessageBubble key={index} author={turn.from === "person" ? step.who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
@@ -115,7 +118,7 @@ const inBot = (screen: StepScreen) => !("web" in screen) && !("wireframe" in scr
 function frames(screens: StepScreen[]) {
   return screens.reduce<StepScreen[][]>((all, screen) => {
     const last = all.at(-1);
-    if (last && inBot(screen) && inBot(last[0])) last.push(screen);
+    if (last && !("conversation" in screen) && !("conversation" in last[0]) && inBot(screen) && inBot(last[0])) last.push(screen);
     else all.push([screen]);
     return all;
   }, []);
@@ -175,15 +178,19 @@ function PlatformSwitch({ value, set }: { value: string; set: SetView }) {
 }
 
 /** One place in the journey, with the captured conversation inside its agent frame. */
-function JourneyScreens({ screens, step, bot }: { screens: StepScreen[]; step: FlowStep; bot?: Bot }) {
-  return <div className="mcp-index-screens">{frames(screens).map((group, index) => {
-    const agent = Boolean(bot) && inBot(group[0]);
-    const label = agent ? bot ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
-    return <JourneyFrame key={index} agent={agent ? bot : undefined}
-      heading={<>{agent && <BotMark bot={bot} />}{label}</>}
-      trailing={agent ? <span className="journey-frame-person">{step.who}</span> : <span className="journey-browser-dots" aria-hidden><i /><i /><i /></span>}
-      footer={agent && <div className="journey-frame-composer" aria-hidden><Plus size={18} /><span>Message {bot}</span><Mic size={16} /><span className="journey-send"><ArrowUp size={16} /></span></div>}>
-      {group.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} bot={bot} />)}
+function JourneyScreens({ screens, step, bot, clientOverride }: { screens: StepScreen[]; step: FlowStep; bot?: Bot; clientOverride?: Bot }) {
+  return <div className="mcp-index-screens" data-perspectives={screens.filter(screen => "conversation" in screen).length > 1 || undefined}>{frames(screens).map((group, index) => {
+    const conversation = "conversation" in group[0] ? group[0].conversation : undefined;
+    const contents = conversation?.screens ?? group;
+    const client = clientOverride ?? conversation?.bot ?? bot;
+    const who = conversation?.who ?? step.who;
+    const agent = Boolean(client) && inBot(group[0]);
+    const label = agent ? client ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
+    return <JourneyFrame key={`${step.title}:${who}:${index}`} agent={agent ? client : undefined}
+      heading={<>{agent && <BotMark bot={client} />}{label}</>}
+      trailing={agent ? <strong className="journey-frame-person">{who}</strong> : <span className="journey-browser-dots" aria-hidden><i /><i /><i /></span>}
+      footer={agent && <div className="journey-frame-composer" aria-hidden><Plus size={18} /><span>Message {client}</span><Mic size={16} /><span className="journey-send"><ArrowUp size={16} /></span></div>}>
+      {contents.map((screen, at) => <ScreenBody key={at} step={{ ...step, who }} screen={screen} bot={client} />)}
     </JourneyFrame>;
   })}</div>;
 }
@@ -217,7 +224,7 @@ function FlowsCanvas({ platform, artboard, set }: { platform?: Platform; artboar
         const { screens, bot } = shown(step, platform);
         return <JourneyStep key={step.title} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} platform={platform} />}
           onOpen={{ label: `${flow.title}, step ${index + 1}: ${step.title}`, run: () => set({ flow: flow.id, step: index + 1 }) }}>
-          <div className="journey-step-preview" inert><JourneyScreens screens={screens} step={step} bot={bot} /></div>
+          <div className="journey-step-preview" inert={step.evals?.length ? undefined : true}><JourneyScreens screens={screens} step={step} bot={bot} clientOverride={platform?.bot} /></div>
           <StepEvidence step={step} />
         </JourneyStep>;
       })}
@@ -259,7 +266,7 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
       </div>
     </div>
     <article className="mcp-index-step" aria-label={step.title}>
-      <JourneyScreens screens={screens} step={step} bot={bot} />
+      <JourneyScreens screens={screens} step={step} bot={bot} clientOverride={platform?.bot} />
       <div className="mcp-index-step-text">
         <h3><OriginMark step={step} platform={platform} />{step.title}</h3>
         <p>{step.then}</p>
@@ -372,14 +379,16 @@ export function McpAppsIndex() {
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={set} /></div>
         <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} platform={platform} set={set} />
       </> : <FlowsCanvas platform={platform} artboard={view.artboard} set={set} />
-        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas"><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
-          ? [{ title: `${flow.title}: ${step.title}`, href: `#dev/components?flow=${flow.id}&step=${index + 1}` }] : []))}>
+        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={set} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
+          ? [{ title: `${flow.title}: ${step.title}`, href: indexHash({ ...view, tab: "flows", flow: flow.id, step: index + 1 }) }] : []))}>
           <ol className="mcp-index-lane" aria-label={`${scenario.id} interactions`}>
-            {FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)).map((step, index) =>
-              <JourneyStep key={`${flow.id}:${step.title}`} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} />}
+            {FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)).map((step, index) => {
+              const { screens, bot } = shown(step, platform);
+              return <JourneyStep key={`${flow.id}:${step.title}`} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} platform={platform} />}
                 onOpen={{ label: `${scenario.id}: ${step.title}`, run: () => set({ tab: "flows", flow: flow.id, step: flow.steps.indexOf(step) + 1 }) }}>
-                <div className="journey-step-preview" inert><JourneyScreens screens={step.screens} step={step} bot={step.bot} /></div>
-              </JourneyStep>))}
+                <div className="journey-step-preview" inert={step.evals?.length ? undefined : true}><JourneyScreens screens={screens} step={step} bot={bot} clientOverride={platform?.bot} /></div>
+              </JourneyStep>;
+            }))}
           </ol>
         </EvalArtboard></ArtboardCanvas>
         : view.tab === "brand" ? <JourneyBrand /> : <div className="mcp-index-components">{view.sub === "web" ? <WebCanvas /> : <McpCanvas />}</div>}

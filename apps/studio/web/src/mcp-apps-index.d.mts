@@ -35,7 +35,9 @@ export type Wireframe = { page: string; by: string; source?: string; title: stri
 export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[] };
 /** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
-export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
+export type JourneyNotification = { event: "discovery.updated" | "thread.updated" | "decision.requested"; summary: string; from: string; to: string; outcome: string; references: { label: string; value: string }[] };
+export type ConversationContent = { chat: ChatTurn[] } | { notification: JourneyNotification };
+export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | ConversationContent | { conversation: { who: string; bot: Bot; screens: ConversationContent[] } } | { wireframe: Wireframe } | { missing: string };
 /** A Gherkin scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
 /** The live run the step's own screens are: the platform it was on (none in a browser), the model label the platform

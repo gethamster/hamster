@@ -149,7 +149,7 @@ try {
       await article.waitFor();
       // One frame per place the person is: a bot's chat and cards share one, a page has its own.
       const inBot = screen => !screen.web && !screen.wireframe;
-      const frames = step.screens.filter((screen, at) => !(at && inBot(screen) && inBot(step.screens[at - 1]))).length;
+      const frames = step.screens.filter((screen, at) => !(at && !screen.conversation && !step.screens[at - 1].conversation && inBot(screen) && inBot(step.screens[at - 1]))).length;
       assert.equal(await article.locator('figure').count(), frames, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
@@ -158,9 +158,9 @@ try {
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
       if (!step.run) assert.equal(origin, step.evals ? 'Illustrated conversation · linked live system evidence, not a host capture' : 'From the code, not run yet', `${each.id}: ${step.title}`);
       else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
-      for (const screen of step.screens) {
+      for (const screen of step.screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
         // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words.
-        if (screen.chat) await article.getByText(screen.chat[0].text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).waitFor();
+        if (screen.chat) await article.getByText(screen.chat[0].text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).first().waitFor();
         if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
         if (screen.wireframe) await (screen.wireframe.title
           ? article.locator('strong', { hasText: screen.wireframe.title })
@@ -259,7 +259,7 @@ try {
   assert.deepEqual(await page.locator('.journey-scenario').first().locator('dt').allTextContents(), ['Given', 'When', 'Then']);
   const resumeSteps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes('COL-34')));
   assert.equal(await page.locator('.journey-artboard .journey-scenario').count(), resumeSteps.length + 1);
-  assert.equal(await page.locator('.journey-artboard figure').count(), resumeSteps.length);
+  assert.equal(await page.locator('.journey-artboard figure').count(), resumeSteps.flatMap(step => step.screens).length);
   assert.deepEqual(await page.locator('.journey-scenario').first().locator('.journey-scenario-note h5').allTextContents(), ['Recorded evidence', 'Required evidence']);
   assert.match(page.url(), /view=evals&eval=COL-34$/);
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
@@ -277,9 +277,20 @@ try {
     assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), scenario.status);
     const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
     assert.ok(steps.length >= 3, `${scenario.id}: has a multi-step interaction`);
-    assert.equal(await artboard.locator('figure').count(), steps.length);
+    const conversations = steps.flatMap(step => step.screens);
+    assert.equal(await artboard.locator('figure').count(), conversations.length);
+    assert.ok(conversations.some(screen => screen.conversation?.screens.flatMap(content => content.chat ?? []).length >= 4), `${scenario.id}: shows a continuing conversation`);
+    const picturedPeople = conversations.filter(screen => screen.conversation).map(screen => screen.conversation.who);
+    const labels = await artboard.locator('.journey-frame-person').allTextContents();
+    assert.deepEqual(labels, picturedPeople, `${scenario.id}: every perspective names its person`);
+    for (const notification of await artboard.locator('.journey-notification').all()) {
+      await notification.getByText('Webhook details', { exact: true }).click();
+      assert.ok(await notification.locator('details').evaluate(el => el.open), `${scenario.id}: notification payload can be inspected`);
+      assert.ok((await notification.locator('code').textContent()).match(/^(discovery.updated|thread.updated|decision.requested)$/));
+      await notification.getByText('Webhook details', { exact: true }).click();
+    }
     for (const step of steps) {
-      for (const turn of step.screens.flatMap(screen => screen.chat ?? [])) {
+      for (const turn of step.screens.flatMap(screen => screen.conversation?.screens ?? [screen]).flatMap(screen => screen.chat ?? [])) {
         assert.ok((await artboard.locator('figure').allTextContents()).some(text => text.includes(turn.text.replace(/\*\*|`/g, ''))), `${scenario.id}: conversation turn is rendered`);
       }
     }
@@ -295,7 +306,21 @@ try {
       await detail.locator(':scope > summary').click();
     }
     console.log(`PASS: ${scenario.id} displays ${steps.length} interaction steps, checklist evidence and ${scenario.records.length} full verification records`);
+    for (const platform of BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id))) {
+      await page.getByRole('combobox', { name: 'Client', exact: true }).click();
+      await page.getByRole('option', { name: platform.label, exact: true }).click();
+      assert.ok(page.url().includes(`eval=${scenario.id}&platform=${platform.id}`));
+      assert.deepEqual(await artboard.locator('figure').evaluateAll(frames => frames.map(frame => frame.dataset.agent)), conversations.map(() => platform.bot));
+      await artboard.getByText(scenario.note, { exact: true }).waitFor();
+      assert.ok(await artboard.locator('.journey-evidence-records').evaluate(el => el.open), 'switching clients preserves expanded evidence');
+    }
+    console.log(`PASS: ${scenario.id} switches between Grok, Claude and ChatGPT without losing its evidence`);
   }
+
+  await page.reload();
+  const lastClient = BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id)).at(-1);
+  await page.getByRole('combobox', { name: 'Client', exact: true }).getByText(lastClient.label, { exact: true }).waitFor();
+  assert.ok(page.url().includes(`eval=COL-34&platform=${lastClient.id}`));
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();

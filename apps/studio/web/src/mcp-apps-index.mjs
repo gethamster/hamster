@@ -137,6 +137,7 @@ export function indexHash(view) {
   if (view.tab === "evals") {
     params.set("view", "evals");
     if (view.eval) params.set("eval", view.eval);
+    if (view.platform) params.set("platform", view.platform);
   }
   else if (view.tab === "brand") params.set("view", "brand");
   else if (view.tab === "components") params.set("view", view.sub);

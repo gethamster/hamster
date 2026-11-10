@@ -79,10 +79,19 @@ test("every step's screens resolve, as cast and as captured: a real card and the
       for (const [where, screens] of shows) {
         // One or two frames: a conversation in the bot, its turns and cards as they came, or a page in a browser.
         const page = screen => "web" in screen || "wireframe" in screen;
-        const frames = screens.filter((screen, index) => index === 0 || page(screen) || page(screens[index - 1])).length;
+        const frames = screens.filter((screen, index) => index === 0 || page(screen) || page(screens[index - 1]) || screen.conversation || screens[index - 1].conversation).length;
         assert.ok(screens.length >= 1 && frames <= 2, `${where}: one or two frames`);
-        for (const screen of screens) {
-          assert.equal(["card", "web", "chat", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
+        for (const screen of screens) if (screen.conversation) {
+          assert.ok(screen.conversation.who && ["Grok Bot", "Claude", "ChatGPT"].includes(screen.conversation.bot), `${where}: label the person and client`);
+          assert.ok(screen.conversation.screens.length, `${where}: a conversation has content`);
+        }
+        for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
+          assert.equal(["card", "web", "chat", "notification", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
+          if (screen.notification) {
+            assert.ok(["discovery.updated", "thread.updated", "decision.requested"].includes(screen.notification.event));
+            for (const key of ["summary", "from", "to", "outcome"]) assert.ok(screen.notification[key], `${where}: notification ${key}`);
+            assert.ok(screen.notification.references.length, `${where}: notification read/context references`);
+          }
           if (screen.card) {
             const [surfaceId, stateId] = screen.card.split("/");
             const state = SURFACES.find(item => item.id === surfaceId)?.states.find(item => item.id === stateId);
@@ -204,4 +213,21 @@ test("illustrated collaboration journeys cover every contract with valid evidenc
     linked.add(id);
   }
   assert.deepEqual([...linked].sort(), ids.sort());
+});
+
+test("collaboration handoffs show the people separately and notifications are incoming events", () => {
+  const stepsFor = number => FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(`COL-${String(number).padStart(2, '0')}`)));
+  for (const number of [8, 10, 17, 20, 21, 22, 26, 27, 28, 29, 33, 34]) {
+    const people = new Set(stepsFor(number).flatMap(step => step.screens.map(screen => screen.conversation?.who)).filter(Boolean));
+    assert.ok(people.size >= 2, `COL-${number}: requester and teammate perspectives`);
+  }
+  for (const number of [8, 10, 11, 12, 13, 14, 21, 24, 27, 28, 30, 33, 34]) {
+    const notices = stepsFor(number).flatMap(step => step.screens.flatMap(screen => screen.conversation?.screens ?? [])).filter(screen => screen.notification);
+    assert.ok(notices.length, `COL-${number}: visibly arriving notification`);
+  }
+  const fanoutClients = new Set(stepsFor(30).flatMap(step => step.screens.map(screen => screen.conversation?.bot)));
+  assert.ok(fanoutClients.has('Claude') && fanoutClients.has('ChatGPT'));
+  for (const step of stepsFor(8)) for (const screen of step.screens) {
+    if (screen.conversation?.who !== 'Ana') assert.ok(!JSON.stringify(screen).includes('Keep my internal planning notes private'), 'private owner dialogue is not copied into recipient views');
+  }
 });

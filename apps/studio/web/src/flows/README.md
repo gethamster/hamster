@@ -57,3 +57,24 @@ request identities, Source revisions, validation and historical limitations.
 The current checklist verdict is shown first; expandable verification records
 preserve older failures and partial checkpoints without treating them as current
 status. Add a heading mapping and linked journey steps when adding an eval.
+
+### Continuing conversations and handoffs
+
+A screen can also be `{ "conversation": { "who", "bot", "screens" } }`.
+Its inner screens are ordered chat blocks and incoming notifications. The person
+and client are always visible in the frame header; two conversation screens show
+the two perspectives side by side. Retain the earlier exchanges that make the
+next reply understandable. Do not copy an owner's private history into a teammate
+panel. Named paired cases remain separate verification branches.
+
+An incoming notification is `{ "notification": { "event", "summary", "from",
+"to", "outcome", "references": [{ "label", "value" }] } }`. It appears between
+chat turns at the point it arrives, rather than masquerading as an assistant's
+reply to a new user prompt. Its expandable webhook details expose the event type,
+outcome and contextual references. These are illustrations of the linked verified
+callbacks, not an active subscription or a captured host UI.
+
+Both screen types use the existing client frames and conversation bubbles. The
+client selector changes the presentation while keeping each person's identity,
+conversation and evidence intact. Notifications are inspectable on the canvas
+and in the step-through view; ordinary live card previews remain inert.

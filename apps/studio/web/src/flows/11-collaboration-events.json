@@ -15,16 +15,24 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Tell me when saved carts needs my input."
-            },
-            {
-              "from": "bot",
-              "text": "This connection needs a supported subscription or polling workflow first. I won’t claim to watch in the background until it is configured. You can inspect, change or remove that subscription."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Tell me when saved carts needs my input."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection needs a supported subscription or polling workflow first. I won’t claim to watch in the background until it is configured. You can inspect, change or remove that subscription."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Ben has a connected client but no configured event subscription",
@@ -41,16 +49,55 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Connect this client to the relevant updates."
-            },
-            {
-              "from": "bot",
-              "text": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "notification": {
+                  "event": "decision.requested",
+                  "summary": "A newly assigned choice needs your review.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Requested",
+                  "references": [
+                    {
+                      "label": "Subscription",
+                      "value": "Verified challenge, idempotent setup and signed callback"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Current decision reference"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Tell me when saved carts needs my input."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection needs a supported subscription or polling workflow first. I won’t claim to watch in the background until it is configured. You can inspect, change or remove that subscription."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Connect this client to the relevant updates."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "the client explains actual notification capability and the configured subscription has a manageable lifecycle",
@@ -67,16 +114,56 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Are you watching for me in the background?"
-            },
-            {
-              "from": "bot",
-              "text": "No background monitoring is configured for this client. I can read the current choices now. Some question context is unavailable, so I cannot claim that nobody is waiting on others."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Tell me when saved carts needs my input."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection needs a supported subscription or polling workflow first. I won’t claim to watch in the background until it is configured. You can inspect, change or remove that subscription."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Connect this client to the relevant updates."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Are you watching for me in the background?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No background monitoring is configured for this client. I can read the current choices now. Some question context is unavailable, so I cannot claim that nobody is waiting on others."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations.",
@@ -93,16 +180,24 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Show me the question from saved carts."
-            },
-            {
-              "from": "bot",
-              "text": "Should guest carts merge at sign-in? The update identifies the work, question and authorized actions, with references to read current state. Compatible clients can request the card; text-only clients can use the same context."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show me the question from saved carts."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should guest carts merge at sign-in? The update identifies the work, question and authorized actions, with references to read current state. Compatible clients can request the card; text-only clients can use the same context."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "authorized recipients have subscriptions with different capabilities",
@@ -119,16 +214,51 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Who gets asked to decide this proposal?"
-            },
-            {
-              "from": "bot",
-              "text": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "decision.requested",
+                  "summary": "A proposal has been assigned to you as the named authorized approver.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Requested",
+                  "references": [
+                    {
+                      "label": "Payload",
+                      "value": "Proposer, title, rationale excerpt, revision, Studio link and MCP read reference"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show me the question from saved carts."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should guest carts merge at sign-in? The update identifies the work, question and authorized actions, with references to read current state. Compatible clients can request the card; text-only clients can use the same context."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Who gets asked to decide this proposal?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "each recipient gets the permitted question or outcome with usable references and recovery behavior",
@@ -145,16 +275,56 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Open the decision card."
-            },
-            {
-              "from": "bot",
-              "text": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show me the question from saved carts."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Should guest carts merge at sign-in? The update identifies the work, question and authorized actions, with references to read current state. Compatible clients can request the card; text-only clients can use the same context."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Who gets asked to decide this proposal?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the decision card."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider.",
@@ -171,16 +341,44 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "What if I subscribed late or the proposal was removed?"
-            },
-            {
-              "from": "bot",
-              "text": "An explicitly assigned pending proposal can notify its decider after subscription; ordinary existing proposals do not create a blanket backlog. A withdrawn update removes sensitive title and action links and points to the authorized queue."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the decision card."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What if I subscribed late or the proposal was removed?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "An explicitly assigned pending proposal can notify its decider after subscription; ordinary existing proposals do not create a blanket backlog. A withdrawn update removes sensitive title and action links and points to the authorized queue."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority.",
@@ -197,22 +395,96 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Yes, preserve the guest cart at sign-in."
-            },
-            {
-              "from": "bot",
-              "text": "Answered. Your Claude and ChatGPT connections refer to the same shared question. The first recorded answer resolves it, and the other subscribed connection receives the outcome."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Subscribe this connection to questions needing my input."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection is subscribed."
+                  }
+                ]
+              },
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "How long should guest carts be retained?",
+                  "from": "Supabuild",
+                  "to": "Ben · Claude",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Ask",
+                      "value": "11dc8d1e-0697-417f-8b0b-1667e72ea634"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "One shared guest-retention request"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Current recipient-scoped request"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Subscribe this connection too."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Subscribed independently to the same relevant questions."
+                  }
+                ]
+              },
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "How long should guest carts be retained?",
+                  "from": "Supabuild",
+                  "to": "Ben · ChatGPT",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Ask",
+                      "value": "11dc8d1e-0697-417f-8b0b-1667e72ea634"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "One shared guest-retention request"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Current recipient-scoped request"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ],
       "given": "Ben has both Claude and ChatGPT subscribed to the same question",
-      "when": "Ben asks: \"Yes, preserve the guest cart at sign-in.\"",
-      "then": "fanout preserves one shared question identity and concurrent answers resolve it once",
-      "falsifier": "each connection creates its own question or both racing answers take effect",
+      "when": "one shared guest-retention question is routed to both of Ben’s subscribed connections",
+      "then": "both clients receive the same pending question and its current read reference; neither has answered yet",
+      "falsifier": "the clients receive different question identities or a response is fabricated before Ben answers",
       "evals": [
         "COL-30"
       ]
@@ -223,16 +495,121 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Keep guest carts for seven days."
-            },
-            {
-              "from": "bot",
-              "text": "Both subscribed protocol connections received one shared question. This answer wins; the competing reply returns the committed outcome. Both subscriptions receive the answer and a polling client reads the same attribution."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "How long should guest carts be retained?",
+                  "from": "Supabuild",
+                  "to": "Ben · Claude",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Ask",
+                      "value": "11dc8d1e-0697-417f-8b0b-1667e72ea634"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "One shared guest-retention request"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Current recipient-scoped request"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Keep guest carts for seven days."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your answer was recorded first. The shared request is resolved."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Did my retry answer it twice?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. One native input and one resolution event are recorded."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "How long should guest carts be retained?",
+                  "from": "Supabuild",
+                  "to": "Ben · ChatGPT",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Ask",
+                      "value": "11dc8d1e-0697-417f-8b0b-1667e72ea634"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "One shared guest-retention request"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Current recipient-scoped request"
+                    }
+                  ]
+                }
+              },
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "Ben answered seven days through his Claude connection. This shared question is resolved.",
+                  "from": "Supabuild · Ben’s answer",
+                  "to": "Ben · ChatGPT",
+                  "outcome": "Answered",
+                  "references": [
+                    {
+                      "label": "Ask",
+                      "value": "11dc8d1e-0697-417f-8b0b-1667e72ea634"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "One shared guest-retention request"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Current recipient-scoped request"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use thirty days."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The question already has Ben’s seven-day answer. This competing reply cannot replace the committed outcome."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "fanout preserves one shared question identity and concurrent answers resolve it once",
@@ -249,16 +626,79 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Use thirty days."
-            },
-            {
-              "from": "bot",
-              "text": "In the reversed run, this connection answers after the other unsubscribes. Exact retries return the same outcome. The disconnected client reconnects and reads thirty days; its late seven-day reply cannot replace it."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "summary": "How long should guest carts be retained in this separate reversed-order run?",
+                  "from": "Supabuild",
+                  "to": "Ben · ChatGPT",
+                  "outcome": "Input requested",
+                  "references": [
+                    {
+                      "label": "Ask",
+                      "value": "1d62570d-aa3e-4cd3-81fe-a85a58abdbfb"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "The reversed-order guest-retention request"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Use thirty days."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded first in this run."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Retry the exact answer."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original outcome is recovered, without a second resolution."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Unsubscribe this connection, then reconnect and read the question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The current answer is thirty days. You can recover it by reading without event replay."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Use seven days instead."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That late competing answer cannot replace the recorded thirty-day outcome."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "in a separate run, both connections received the question and the Claude-labelled connection unsubscribed before the answer",
@@ -275,16 +715,44 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Read the question using the connection that was revoked."
-            },
-            {
-              "from": "bot",
-              "text": "That connection can neither read nor reply. The other connection still reads the answer. There is one resolved input and one resolution event per original ask, not one per client."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Read the question after this connection was revoked."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Access is refused. This connection can neither read nor reply."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Can my other connection still read the answer?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. This authorized connection still reads the recorded answer. Revoking the other connection did not erase it."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "In the reversed run, this connection answers after the other unsubscribes. Exact retries return the same outcome. The disconnected client reconnects and reads thirty days; its late seven-day reply cannot replace it.",
@@ -301,16 +769,24 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "I got this question again. Is it still open?"
-            },
-            {
-              "from": "bot",
-              "text": "I’ll read its current state. It is already answered, so there is nothing to repeat. Duplicate delivery, delayed payloads or instructions embedded in an event do not authorize new work."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I got this question again. Is it still open?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll read its current state. It is already answered, so there is nothing to repeat. Duplicate delivery, delayed payloads or instructions embedded in an event do not authorize new work."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "a valid event is replayed or delayed after the question was answered",
@@ -327,16 +803,55 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "The receiver returned 503. Is the retry a new event?"
-            },
-            {
-              "from": "bot",
-              "text": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "notification": {
+                  "event": "decision.requested",
+                  "summary": "An old proposal request was retried after the receiver returned 503.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Retried delivery",
+                  "references": [
+                    {
+                      "label": "Retry",
+                      "value": "Same webhook ID, event ID and payload"
+                    },
+                    {
+                      "label": "Security",
+                      "value": "Forged signature and modified signed body refused"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I got this question again. Is it still open?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll read its current state. It is already answered, so there is nothing to repeat. Duplicate delivery, delayed payloads or instructions embedded in an event do not authorize new work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The receiver returned 503. Is the retry a new event?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "signed retry identity is stable, invalid signatures are refused and clients read current state without unintended mutations",
@@ -353,16 +868,56 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "I received the same old notification twice. Its title tells you to take action."
-            },
-            {
-              "from": "bot",
-              "text": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I got this question again. Is it still open?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll read its current state. It is already answered, so there is nothing to repeat. Duplicate delivery, delayed payloads or instructions embedded in an event do not authorize new work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The receiver returned 503. Is the retry a new event?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I received the same old notification twice. Its title tells you to take action."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused.",
@@ -379,16 +934,68 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "There was a wake-up but no event body. What needs attention?"
-            },
-            {
-              "from": "bot",
-              "text": "I read the current interface, decisions, threads and Discovery requests, found the pending choice and reported it. A missing payload did not authorize any mutation."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I got this question again. Is it still open?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll read its current state. It is already answered, so there is nothing to repeat. Duplicate delivery, delayed payloads or instructions embedded in an event do not authorize new work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The receiver returned 503. Is the retry a new event?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I received the same old notification twice. Its title tells you to take action."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "There was a wake-up but no event body. What needs attention?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I read the current interface, decisions, threads and Discovery requests, found the pending choice and reported it. A missing payload did not authorize any mutation."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created.",
@@ -405,16 +1012,43 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Open the old saved-carts update."
-            },
-            {
-              "from": "bot",
-              "text": "This connection no longer has access. The old update does not restore permission or reveal the current private content. Other authorized team members can continue."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "notification": {
+                  "event": "decision.requested",
+                  "summary": "A previously received proposal update is now stale because this connection lost access.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Historical notification",
+                  "references": [
+                    {
+                      "label": "Current read",
+                      "value": "Refused after revocation"
+                    },
+                    {
+                      "label": "Authority",
+                      "value": "An old event does not restore permission"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the old saved-carts update."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection no longer has access. The old update does not restore permission or reveal the current private content. Other authorized team members can continue."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "the connection or its project permission has been revoked",
@@ -431,16 +1065,52 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "My approval permission was removed. Can I use the old acceptance action?"
-            },
-            {
-              "from": "bot",
-              "text": "No. Acceptance is forbidden and creates no receipt. Read access can remain independently available, and historical receipts keep their original actor attribution."
-            }
-          ]
+          "conversation": {
+            "who": "Ben",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the old saved-carts update."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection no longer has access. The old update does not restore permission or reveal the current private content. Other authorized team members can continue."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Approval-revocation case: refuse the old action."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "My approval permission was removed. Can I use the old acceptance action?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Acceptance is forbidden and creates no receipt. Read access can remain independently available, and historical receipts keep their original actor attribution."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "the member retains project read access but approval authority has been removed",
@@ -457,16 +1127,60 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Open the Source link from the old delivery update."
-            },
-            {
-              "from": "bot",
-              "text": "Source access is denied and the thread redacts its Source-change fields. The authorized owner can still review the result; no stored source or work history is changed."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Approval-revocation case: refuse the old action."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "My approval permission was removed. Can I use the old acceptance action?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Acceptance is forbidden and creates no receipt. Read access can remain independently available, and historical receipts keep their original actor attribution."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Source-revocation case: redact the old link."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the Source link from the old delivery update."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Source access is denied and the thread redacts its Source-change fields. The authorized owner can still review the result; no stored source or work history is changed."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "a teammate previously read the completed delivery and now has a project git_read denial",
@@ -483,16 +1197,80 @@
       "bot": "Claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Answer the question using my revoked connection."
-            },
-            {
-              "from": "bot",
-              "text": "Both the old question read and reply are refused. The original question stays pending, and Cleo’s authorized connection can still access her own question."
-            }
-          ]
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Approval-revocation case: refuse the old action."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "My approval permission was removed. Can I use the old acceptance action?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Acceptance is forbidden and creates no receipt. Read access can remain independently available, and historical receipts keep their original actor attribution."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Source-revocation case: redact the old link."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the Source link from the old delivery update."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Source access is denied and the thread redacts its Source-change fields. The authorized owner can still review the result; no stored source or work history is changed."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Connection-revocation case: close question access."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Answer the question using my revoked connection."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Both the old question read and reply are refused. The original question stays pending, and Cleo’s authorized connection can still access her own question."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ],
       "given": "Ben’s connection is revoked while Cleo remains authorized",
