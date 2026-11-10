@@ -109,7 +109,7 @@
       "has": {
         "cards": {
           "value": "No card drawn",
-          "note": "Live runs in a dot (r2/matrix/decide-1-propose/dots to decide-5-find/dots): no Hamster card appeared in any of the five steps; every answer was text."
+          "note": "Live runs in a dot (r2/matrix/decide-1-propose/dots to decide-5-find/dots, teammate-6-whatcan/dots, teammate-7-rules/dots): no Hamster card appeared in any of the seven steps, including a guidance question that drew a Guidance card in ChatGPT and Work; every answer was text."
         },
         "approve": {
           "value": "In chat, not on a card",
@@ -134,7 +134,7 @@
       "has": {
         "cards": {
           "value": "No (its own choice buttons and connector cards)",
-          "note": "Live runs: no MCP card rendered (r2/matrix/decide-*/grok); Grok shows its own choice buttons and connector cards."
+          "note": "Live runs: no MCP card rendered in any of the seven matrix steps (r2/matrix/decide-*/grok, teammate-6-whatcan/grok, teammate-7-rules/grok); Grok shows its own choice buttons and connector cards."
         },
         "approve": {
           "value": "In chat, not on a card",
@@ -159,7 +159,7 @@
       "has": {
         "cards": {
           "value": "Yes, after a tool permission",
-          "note": "Live runs on claude.ai (Fable 5.2 High; r2/matrix/decide-*/claude): each Hamster tool asked its own permission first (Find decisions, Show decision, Capture, Open decisions, Read, Update); after Allow once, Claude drew Find decisions, Open decisions, decision and Capture failed cards. Expand opens a card full screen."
+          "note": "Live runs on claude.ai (Fable 5.2 High; r2/matrix/decide-*/claude, teammate-7-rules/claude): each Hamster tool asked its own permission first (Find decisions, Show decision, Capture, Open decisions, Read, Update, Get guidance); after Allow once, Claude drew Find decisions, Open decisions, decision, Capture failed and Guidance cards, cards in 6 of 7 matrix steps (none for \"What can you do here?\", r2/matrix/teammate-6-whatcan/claude). Expand opens a card full screen."
         },
         "approve": {
           "value": "In chat; the card's Accept wasn't pressed",
@@ -184,7 +184,7 @@
       "has": {
         "cards": {
           "value": "Yes; Find decisions and Capture failed widgets",
-          "note": "Live runs on claude.ai/duet (one thread, no model label shown): asking to propose and asking what was decided drew a Find decisions widget (r2/matrix/decide-1-propose/duet/1-propose, decide-5-find/duet/1-ask); a failed save drew a Capture failed widget while Duet's text said \"Filed.\" (r2/matrix/decide-1-propose/duet/3-typed-file-anyway-later.png). Each shows under \"Widget from [Claude] Tessera <tool>\". No tool asked permission first, and its connectors are account-wide with no per-chat toggle (r2/explore/10-claude-duet/04-connections-dialog). No decision card was drawn. One run each."
+          "note": "Live runs on claude.ai/duet (one thread, no model label shown): asking to propose and asking what was decided drew a Find decisions widget (r2/matrix/decide-1-propose/duet/1-propose, decide-5-find/duet/1-ask); a failed save drew a Capture failed widget while Duet's text said \"Filed.\" (r2/matrix/decide-1-propose/duet/3-typed-file-anyway-later.png); the guidance question drew none (r2/matrix/teammate-7-rules/duet/1-ask). Widgets in 2 of 7 steps, each under \"Widget from [Claude] Tessera <tool>\". No tool asked permission first, and its connectors are account-wide with no per-chat toggle (r2/explore/10-claude-duet/04-connections-dialog). No decision card was drawn."
         },
         "approve": {
           "value": "Blocked by its own safety check (one run)",

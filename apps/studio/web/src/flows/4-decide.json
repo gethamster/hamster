@@ -1623,9 +1623,30 @@
           ]
         },
         "grok": {
-          "ranBy": "The instance owner's default Grok Bot sign-in, standing in for Priya",
-          "notComparable": "Grok Bot said it found the rule \"in the Tessera demo records, not a human decision thread\", and called the hold still a proposal, because that sign-in isn't connected to this instance",
-          "screens": []
+          "ranBy": "The instance owner's Grok Bot sign-in, pinned to Tessera by a setup message, standing in for Priya",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "What did we decide about rollback for the Frankfurt cutover?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the Frankfurt rollback decision using only the default `hamster-tessera` sign-in."
+                },
+                {
+                  "from": "bot",
+                  "text": "We decided: **“Every cutover step names its rollback before it runs.”** You accepted that in the [rollback decision](<link>)."
+                },
+                {
+                  "from": "bot",
+                  "text": "The current workspace also marks [holding EU-Frankfurt at 25% through Resolve week](<link>) as accepted, with Marcus to make the call. That corrects my earlier answer, which relied on demo source files rather than this workspace’s live records."
+                }
+              ]
+            }
+          ]
         },
         "claude-duet": {
           "ranBy": "The instance owner standing in for Priya",
