@@ -135,10 +135,11 @@ fn source_steps(readiness: &Value) -> String {
 }
 
 /// Setup is finished: the project's repositories and this member's coding subscription.
-const DONE_STEP: &str =
-    "Setup is finished. Start the work the person asked for with create discovery.";
+const DONE_STEP: &str = "Setup is finished. Start the work the person asked for with create discovery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and delete that fact only after create discovery accepted it; if it failed, keep the fact and tell the person.";
 /// A thread can be created before setup, so `ready` stays true, but it cannot do the work.
-const SETUP_FIRST: &str = "Finish setup before starting delivery: a thread started now waits at its coding session until the person who started it has a coding subscription, then continues on its own. If they already asked for work, remember it in their words and start it with create discovery once setup is finished.";
+const SETUP_FIRST: &str = "Finish setup before starting delivery: a thread started now waits at its coding session until the person who started it has a coding subscription, then continues on its own. If they already asked for work, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once setup is finished. Other requests do not wait for setup: answer them, and mention setup once.";
+/// A teammate joining a project that is already set up only lacks their own subscription.
+const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is already set up and only their own coding subscription is missing: each member connects their own.";
 
 /// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
 /// them: an admin sets it up themselves, anyone else asks an admin.
@@ -150,6 +151,9 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         return;
     }
     let mut next = SETUP_FIRST.to_owned();
+    if readiness["sourceReady"] != false {
+        next = format!("{OWN_SUBSCRIPTION_ONLY} {next}");
+    }
     if readiness["sourceReady"] == false {
         next.push_str(" If the work needs a repository, ");
         next.push_str(&source_next(readiness, admin, url));
@@ -199,7 +203,8 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             how.push(source_steps(readiness));
         }
         format!(
-            "the person is an organization admin and can set this up now: {}.",
+            "tell the person what is missing ({}), then, as an organization admin, they can set it up now: {}.",
+            source_steps(readiness).trim_end_matches('.'),
             how.join(", then ").trim_end_matches('.')
         )
     } else {
@@ -230,6 +235,7 @@ mod tests {
         let next = admin["nextStep"].as_str().unwrap();
         assert!(
             next.starts_with(SETUP_FIRST)
+                && next.contains("tell the person what is missing (Connect GitHub")
                 && next.contains("update source/repositories")
                 && next.contains("Save without asking")
                 && next.contains("Never send an empty update")
@@ -239,6 +245,7 @@ mod tests {
                 && !next.contains("ask which ones"),
             "{next}"
         );
+        assert!(!next.contains(OWN_SUBSCRIPTION_ONLY), "{next}");
         let mut member = without_source;
         for_member(&mut member, false);
         assert_eq!(member["canConfigure"], false);
@@ -287,11 +294,12 @@ mod tests {
         assert_eq!(done["nextStep"], DONE_STEP);
         let mut no_subscription = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "studioUrl": "https://studio.test/#settings/projects/p/source"});
         for_member(&mut no_subscription, true);
+        // A teammate in a project already set up hears that only their own subscription is left.
+        let own = no_subscription["nextStep"].as_str().unwrap();
         assert!(
-            no_subscription["nextStep"]
-                .as_str()
-                .unwrap()
-                .starts_with(SETUP_FIRST)
+            own.starts_with(&format!("{OWN_SUBSCRIPTION_ONLY} {SETUP_FIRST}"))
+                && own.contains("Waiting for setup:"),
+            "{own}"
         );
     }
 }

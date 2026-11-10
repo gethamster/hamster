@@ -32,6 +32,8 @@ use super::*;
 
 #[path = "setup_edges_eval.rs"]
 mod edges;
+#[path = "setup_resume_eval.rs"]
+mod resume;
 use crate::system_mcp::{server::INSTRUCTIONS, setup, source};
 use std::os::unix::fs::PermissionsExt;
 
