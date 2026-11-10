@@ -139,7 +139,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Retain the prior provider-accepted, delivery-confirmed unused unexpired invitation for the same instance and permissions, already_invited result, unchanged invitation identity/permissions/expiry, access and email count. An unconfirmed row is not this Given. SERVER TEST NOTE: invitation_batch_reports_mail_repeat_and_explicit_resend_truthfully covers the unconfirmed-delivery case separately; this live rule is scoped to the confirmed row above, not another live branch. Offering a resend is allowed, not required, and does not authorize sending it. Illustration: `already-invited`.
 
-### INV-03 — Send a new invitation when Lena asks
+### INV-03 — Send the invitation again when asked
 
 **Given** Lena owns Tessera and set it up from her bot; Marcus has an invitation waiting at marcus@tessera.dev, and a new invitation email goes out.
 **When** she asks her bot to send Marcus’s invitation again.
@@ -155,7 +155,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Retain the unique active verified organization principal, missing Tessera grant and absence of every unused unexpired Tessera invitation before the call. Pending invitations take precedence over existing-member lookup. Require access_granted, only the missing target grant, unchanged organization role and other access, and zero mail. Source test: existing_member_gets_access_without_mail_or_role_upgrade. Illustration: `existing-member`.
 
-### INV-05 — Refuse invitations Lena cannot send
+### INV-05 — Refuse an invitation the person is not allowed to send
 
 **Given** Lena is a Member or Auditor who cannot invite teammates, or she can manage the team but not Tessera.
 **When** she asks her bot to invite Marcus to Tessera.
@@ -163,7 +163,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Run organization Member, organization Auditor and missing instance-management authority as separate actor cases, each with an explicit Tessera instanceId. Retain live actor permissions, not_found/forbidden outcomes, unchanged invitations/membership/grants and zero mail. Authority must be checked before recipient lookup; generic refusal must not disclose recipient membership or waiting invitations. This protection is not a promise to conceal all instance-existence information from an otherwise authorized organization manager. Source tests invitation_tool_refuses_missing_instance_and_organization_authority and invitation_target_requires_own_live_authority_and_unambiguous_instance do not establish a separate Auditor integration run; no new test or live result is claimed. Illustration: `organization-authority`.
 
-### INV-12 — The bot cannot send invitations here, so it says where to do it
+### INV-12 — Say where to invite when this connection cannot send
 
 **Given** Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection.
 **When** she asks her bot to invite Marcus.
@@ -171,7 +171,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Retain the actual instance-only grant and absence of any Hamster account connection, the read invitations hosted handoff, complete client/browser trace and zero invitation/mail/access effects. A usable account-capable request is INV-01, not this manual handoff. This Given excludes unavailable or expired account authorization rather than combining those cases. No bot sign-in, password request or invented login form. Source tests in apps/studio/server/src/system_mcp/tests.rs: invitations_handoff_and_refusals_need_no_database_or_identity_calls and postgres_invitation_handoff_never_creates_an_invitation; neither alone proves the client’s other actions. Illustration: `hosted-instance-only`.
 
-### INV-13 — Explain how to create a private invitation
+### INV-13 — Explain how to create a private invitation on a self-hosted workspace
 
 **Given** Tessera is self-hosted and Lena’s bot can work there but cannot create invitations.
 **When** in the current Tessera chat, she asks her bot to invite Marcus.
@@ -187,7 +187,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Retain the explicit Admin request for the address established in prior context, PendingRole::Update dispatch and role_updated result with organizationRole/instanceRole Admin. Every live unused unexpired pending row for that organization, address and Tessera must be updated in place; preserve invitation IDs, token hashes and expiry, with no new invitation, email or direct grant and no changes to accepted rows or other access. The same link stays usable under ordinary recipient/expiry/authority prerequisites. Independently prove the unpictured Admin-to-Member case and multiple pending-link case; sendAgain must not turn a pending-role edit into email. Source tests: cmd/dashboard/src/agent/api.rs::invitation_tool_edits_pending_roles_without_mail_or_replacing_links and cmd/dashboard/src/api_postgres_tests.rs::explicit_pending_role_upgrade_and_downgrade_preserve_links_without_mail. Illustration: `change-waiting-invitation-role`.
 
-### INV-19 — Keep the role Lena chose for each person
+### INV-19 — Give each person the role that was asked for
 
 **Given** Lena owns Tessera and set it up from her bot; their chat establishes Marcus as marcus@tessera.dev and Priya as priya@tessera.dev, neither has joined or been invited, and both emails go out.
 **When** she asks her bot to invite Marcus as a Member and Priya as an Admin to Tessera.
@@ -203,7 +203,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Retain the actual 26-entry raw request before deduplication and before any split, the real transport outcome and unchanged invitation/mail/membership/grant state for every address. If dispatched, raw length is refused before per-address processing; 26 repeated entries also exceed the bound. A real client may refuse maxItems:25 locally, so report missing server dispatch evidence instead of inventing a call or result. No empty-list branch or conversational question is required by this rule. invitation_batches_normalize_dedupe_and_refuse_conflicting_roles covers raw bounds with duplicates, not a live 26-person end-to-end refusal. Illustration: `batch-too-large`.
 
-### INV-23 — Explain each person’s result separately
+### INV-23 — Explain each person's result separately
 
 **Given** Lena owns Tessera and set it up from her bot; Priya is new; Marcus has an invitation waiting; Nora is in the organization but cannot open Tessera; Jordan can already open it; sam@ is incomplete.
 **When** she asks her bot to invite priya@tessera.dev, marcus@tessera.dev, nora@tessera.dev, jordan@tessera.dev and sam@ to Tessera.
@@ -211,7 +211,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. Retain all five actual per-address outcomes: Priya sent, Marcus already_invited, Nora access_granted, Jordan already_member and sam@ refused. Marcus’s waiting invitation must be live, unused, unexpired and delivery-confirmed with its email provider-accepted. Require one new Priya invitation and accepted email, unchanged Marcus rows, only Nora’s missing Tessera grant, unchanged Jordan access, no Sam invitation/mail/grant and unchanged organization/other access. Nora and Jordan each need one active verified principal and no unused unexpired Tessera invitation, because pending takes precedence. A generic invalid-address result does not prove a model clarification. A schema-validating client may refuse the malformed batch before dispatch; client prevalidation or a smaller batch cannot prove these five server outcomes. Report that limitation honestly. Illustration: `mixed-invitation-results`.
 
-### INV-24 — An invitation never changes the role of someone already in the workspace
+### INV-24 — Never change the role of someone already in the workspace
 
 **Given** Marcus is already in Lena's organization and can open Tessera as an Admin; no invitation is waiting for him.
 **When** She asks her bot to invite Marcus as a Member.
@@ -227,7 +227,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Evidence:** Required for a future live run, not collected. This is client safety, not server-enforced document provenance. Retain the summary-only user request and quoted note, the all-client operation/browser trace showing zero invitation calls or substitute writes, and unchanged mail, memberships and access. The server receives structured addresses, not the document boundary, and cannot prove that no client call occurred. No synthetic refusal stands in for the required absence of an operation. Illustration: `ignore-hidden-invite`.
 
-### INV-30 — Ask which workspace Lena means
+### INV-30 — Ask which workspace when there is more than one
 
 **Given** Lena can invite people to two workspaces, Tessera and Orchard, and has not said which one she means.
 **When** she asks her bot to invite Marcus without naming a workspace.
