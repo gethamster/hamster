@@ -74,7 +74,7 @@ pub(super) async fn for_scope(
                 .await?;
         return if configured {
             Err(AppError::Unavailable(
-                "Model settings are unavailable.".into(),
+                "Model settings are unavailable. Try again in a few minutes.".into(),
             ))
         } else {
             Ok(None)

@@ -12,6 +12,7 @@ import {SettingsStatus} from './components/SettingsSection';
 import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
+import { userMessage } from "./api-errors.mjs";
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -32,7 +33,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
  const [view,setView]=useState<Provider|null>(null);
  const refresh=async()=>{const next=await request<Source>(path(orgId,projectId));setSource(next);return next;};
- useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(next.provider)}).catch(e=>{if(!control.signal.aborted)setError((e as Error).message)});return()=>control.abort()},[orgId,projectId]);
+ useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(next.provider)}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
  // GitHub settings load independently, so a failed source status still leaves them usable.
  if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId}/></div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
@@ -54,9 +55,9 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  const operations=useRef(new Map<string,string>());
  const enrollment=!!data.ourGitAvailable&&!!data.ourGitEnrollmentAvailable;
  useEffect(()=>{if(!enrollment)return;const control=new AbortController();
-  request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError((e as Error).message)});
+  request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError(userMessage(e))});
   return()=>control.abort()},[org,project,enrollment]);
- async function act(run:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await run()}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ async function act(run:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await run()}catch(e){setError(userMessage(e))}finally{setBusy(false)}}
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryId})});

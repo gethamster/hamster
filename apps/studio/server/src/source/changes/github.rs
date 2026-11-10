@@ -113,8 +113,12 @@ async fn list_pull_requests(
         crate::github::app::urlencode(&repository.branch)
     );
     let rows = app.review_request(Method::GET, &path, token, None).await?;
-    serde_json::from_value(rows)
-        .map_err(|_| AppError::Unavailable("GitHub returned invalid changes.".into()))
+    serde_json::from_value(rows).map_err(|_| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })
 }
 
 pub(super) async fn thread_changes(
@@ -401,7 +405,7 @@ pub(super) async fn accepted(
 }
 
 fn project_files(files: &Value) -> AppResult<Vec<Value>> {
-    Ok(files.as_array().ok_or_else(||AppError::Unavailable("GitHub returned invalid files.".into()))?.iter().map(|file|json!({"path":file["filename"],"status":file["status"],"additions":file["additions"],"deletions":file["deletions"],"patch":file["patch"]})).collect())
+    Ok(files.as_array().ok_or_else(||AppError::Unavailable("GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App.".into()))?.iter().map(|file|json!({"path":file["filename"],"status":file["status"],"additions":file["additions"],"deletions":file["deletions"],"patch":file["patch"]})).collect())
 }
 
 async fn attach_details(
@@ -443,12 +447,18 @@ async fn attach_details(
 }
 
 fn apply_checks(change: &mut Change, checks: &Value, statuses: &Value) -> AppResult<()> {
-    let check_runs = checks["check_runs"]
-        .as_array()
-        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid check results.".into()))?;
-    let commit_statuses = statuses["statuses"]
-        .as_array()
-        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid commit statuses.".into()))?;
+    let check_runs = checks["check_runs"].as_array().ok_or_else(|| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })?;
+    let commit_statuses = statuses["statuses"].as_array().ok_or_else(|| {
+        AppError::Unavailable(
+            "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                .into(),
+        )
+    })?;
     let mut projected = check_runs
         .iter()
         .map(|check| {
@@ -735,9 +745,11 @@ async fn ensure_review(
                 None,
             )
             .await?;
-        let reviews = reviews
-            .as_array()
-            .ok_or_else(|| AppError::Unavailable("GitHub returned invalid reviews.".into()))?;
+        let reviews = reviews.as_array().ok_or_else(|| {
+            AppError::Unavailable(
+                "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App.".into(),
+            )
+        })?;
         if reviews.iter().any(|r| {
             r["commit_id"] == head
                 && r["state"] == "APPROVED"

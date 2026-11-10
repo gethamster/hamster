@@ -8,6 +8,7 @@ import { InlineDocumentField } from "./components/InlineDocumentField";
 import { MarkdownView } from "./MarkdownView";
 import { splitFrontmatter } from "./markdown.mjs";
 import { Button } from "./components/ui/button";
+import { userMessage } from "./api-errors.mjs";
 
 type NewDocument = { id: string; title: string; content: string };
 const maxBytes = 256 * 1024;
@@ -40,7 +41,7 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
       const { body } = splitFrontmatter(normalized);
       setMetadata(normalized.slice(0, normalized.length - body.length));
       setContent(body);
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
   }
 
   async function create() {
@@ -55,7 +56,7 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
       ));
       clearTitle(); clearContent(); clearMetadata();
       if (alive.current) onCreated(result.id);
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { if (alive.current) setBusy(false); }
   }
 

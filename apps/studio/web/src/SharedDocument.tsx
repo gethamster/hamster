@@ -7,6 +7,7 @@ import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button } from "./components/ui/button";
 import { LoadingPulse } from "./components/LoadingPulse";
+import { userMessage } from "./api-errors.mjs";
 
 type SharedDocumentValue = {
   title: string;
@@ -28,17 +29,17 @@ export function SharedDocument({ documentId }: { documentId: string }) {
     setDocument(null);
     setError("");
     if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(documentId)) {
-      setError("This document link is invalid.");
+      setError("This document link is broken or incomplete. Ask the owner for a new link.");
       return () => controller.abort();
     }
     void request<SharedDocumentValue>(`/api/v1/artifacts/${encodeURIComponent(documentId)}`, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return;
-        if (!value.permissions?.read) throw new Error("Document access is unavailable.");
+        if (!value.permissions?.read) throw new Error("You can’t open this document. Ask the owner to share it with you.");
         setDocument(value);
       })
       .catch(failure => {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not open this document.");
+        if (!controller.signal.aborted) setError(userMessage(failure, "Could not open this document. Refresh the page."));
       });
     return () => controller.abort();
   }, [documentId, attempt]);

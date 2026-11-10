@@ -32,9 +32,11 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
     // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
     const fallback = response.status === 502 || response.status === 504
       ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
-      : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again shortly.'
-      : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Try again.`
-      : `Request failed (${response.status})`;
+      : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again in a few minutes.'
+      : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Refresh the page.`
+      : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
+      : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
+      : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
     throw new ApiError(error.error || fallback, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   if (response.status === 204) return undefined as T;
@@ -86,7 +88,7 @@ export function resendCommand(id: string, message: UndeliveredMessage) {
 }
 export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
   const response = await studioFetch(path, { credentials: 'same-origin', signal });
-  if (!response.ok) throw new ApiError(`Agent stream unavailable (${response.status})`, response.status);
+  if (!response.ok) throw new ApiError(`Live updates are unavailable (${response.status}). Reload to reconnect.`, response.status);
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();

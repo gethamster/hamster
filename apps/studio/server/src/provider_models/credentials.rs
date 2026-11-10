@@ -10,7 +10,7 @@ pub(crate) async fn for_call(state: &AppState, row: &PgRow) -> AppResult<Zeroizi
 }
 async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String>> {
     let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
-        .map_err(|_| AppError::Unavailable("Selected model credentials are unavailable.".into()))?;
+        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
     let raw = tokio::fs::read(path).await.map_err(|_| unavailable())?;
     let config: Config = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
     let primary = Primary::connect(&config).await.map_err(|_| unavailable())?;
@@ -23,7 +23,7 @@ async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String
     .await
 }
 fn unavailable() -> AppError {
-    AppError::Unavailable("Selected model credentials are unavailable.".into())
+    AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into())
 }
 
 pub(super) async fn from_source(
@@ -72,8 +72,8 @@ pub(super) async fn from_source(
     };
     let value = tokio::time::timeout(std::time::Duration::from_secs(2), result)
         .await
-        .map_err(|_| AppError::Unavailable("Selected model credentials are unavailable.".into()))?
-        .map_err(|_| AppError::Unavailable("Selected model credentials are unavailable.".into()))?;
+        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?
+        .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
     // A revoked connection or changed choice during refresh must not leave this host.
     check().await?;
     Ok(value)

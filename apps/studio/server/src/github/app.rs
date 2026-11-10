@@ -311,7 +311,9 @@ impl GitHubApp {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
             && !branch.contains("..");
         if !valid {
-            return Err(AppError::Invalid("Invalid GitHub branch.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot use this branch name. Enter a different branch.".into(),
+            ));
         }
         let token = self.contents_token(installation, &[repository]).await?;
         let value = self
@@ -353,7 +355,9 @@ impl GitHubApp {
             || sha.len() != 40
             || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
-            return Err(AppError::Invalid("Invalid GitHub commit.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot find this GitHub commit. Refresh the change.".into(),
+            ));
         }
         let token = self.contents_token(installation, &[repository]).await?;
         let value = self

@@ -9,6 +9,7 @@ import { SettingsRow, SettingsSection, SettingsStatus } from './components/Setti
 import { LoadingPulse } from './components/LoadingPulse';
 import { effectiveModel, loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
+import { userMessage } from "./api-errors.mjs";
 
 type Choice = { connectionId: string; modelId: string };
 const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery'}];
@@ -45,7 +46,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
     void loadModelSettings(controller.signal).then(value=>{
       setSettings(value);
       setDrafts(Object.fromEntries(value.defaults.map(item=>[key(item.scope,item.role),{connectionId:item.connectionId,modelId:item.modelId}])));
-    }).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);})
+    }).catch(failure=>{if(!controller.signal.aborted)setError(userMessage(failure));})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[]);
@@ -64,7 +65,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
       ]}:current);
       setDrafts(current=>({...current,[key(scope,role)]:selected}));
     } catch(failure) {
-      setError((failure as Error).message);
+      setError(userMessage(failure));
       setDrafts(current=>({...current,[key(scope,role)]:previous}));
     } finally {applying.current=false;setBusy(undefined);}
   }
@@ -114,7 +115,7 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,b
     setLoading(true);
     void loadModelCatalog(selected.connectionId,controller.signal)
       .then(value=>setModels(value.models))
-      .catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);})
+      .catch(failure=>{if(!controller.signal.aborted)setError(userMessage(failure));})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[selected.connectionId]);

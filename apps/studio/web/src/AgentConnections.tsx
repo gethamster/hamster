@@ -18,6 +18,7 @@ import {
   type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
 } from './agent-connections';
 import { singleFlight } from './single-flight.mjs';
+import { userMessage } from "./api-errors.mjs";
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -62,7 +63,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       try {
         await refresh(controller.signal);
       } catch (failure) {
-        if (!controller.signal.aborted) setError((failure as Error).message);
+        if (!controller.signal.aborted) setError(userMessage(failure));
       }
     });
     void load();
@@ -75,7 +76,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     mutating.current = true; ++loadGeneration.current;
     setBusy(true); setError('');
     try { await operation(); }
-    catch (failure) { if (mounted.current) setError((failure as Error).message); }
+    catch (failure) { if (mounted.current) setError(userMessage(failure)); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   }
   async function refresh(signal?: AbortSignal) {
@@ -111,7 +112,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     // Open at full height with the saved webhook: no loading line and no growth after opening.
     const id = connection.id;
     prefetchWebhook(id).then(webhook => { if (mounted.current) setOpen(current => current?.id === id && current.mode === 'webhook' ? current : { id, mode, webhook }); })
-      .catch(failure => { webhooks.current.delete(id); if (mounted.current) setError((failure as Error).message); });
+      .catch(failure => { webhooks.current.delete(id); if (mounted.current) setError(userMessage(failure)); });
   }
   function prefetchWebhook(id: string) {
     let pending = webhooks.current.get(id);
@@ -137,7 +138,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       message={`Revoke ${connection.label}? It loses access to ${connection.projectName}. The token stops working and Studio stops sending events. You cannot undo this.`}
       confirmLabel="Revoke access" busy={busy} onCancel={close} onConfirm={() => void act(async () => {
         try { await revokeAgentAccess(connection.id); }
-        catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${(failure as Error).message}`); }
+        catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${userMessage(failure)}`); }
         if (mounted.current) close(); await refresh();
       })} />;
     return <section aria-label="Replace token" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>

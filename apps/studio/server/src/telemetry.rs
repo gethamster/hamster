@@ -115,7 +115,12 @@ async fn list(
         };
     let items = data["items"]
         .as_array()
-        .ok_or_else(|| AppError::Unavailable("Signals returned invalid records.".into()))?
+        .ok_or_else(|| {
+            AppError::Unavailable(
+                "Signals sent data Studio cannot read. Ask an administrator to check Signals."
+                    .into(),
+            )
+        })?
         .iter()
         .filter(|item| item["project_id"] == backend && item["tenant_id"] == tenant)
         .cloned()
@@ -129,8 +134,11 @@ fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
     let Some(origin) = configured else {
         return Ok(default.to_owned());
     };
-    let url = url::Url::parse(origin)
-        .map_err(|_| AppError::Unavailable("Invalid OTLP gRPC origin.".into()))?;
+    let url = url::Url::parse(origin).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
+        )
+    })?;
     if url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -141,7 +149,9 @@ fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
             || (url.scheme() == "http"
                 && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
     {
-        return Err(AppError::Unavailable("Invalid OTLP gRPC origin.".into()));
+        return Err(AppError::Unavailable(
+            "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
+        ));
     }
     Ok(origin.trim_end_matches('/').to_owned())
 }
@@ -266,17 +276,25 @@ async fn ingest(
     let authorization = headers
         .get(header::AUTHORIZATION)
         .ok_or(AppError::Forbidden)?;
-    let base = studio_core::env::var("STUDIO_SIGNALS_URL")
-        .map_err(|_| AppError::Unavailable("Telemetry ingestion is not configured.".into()))?;
-    let url = url::Url::parse(&base)
-        .map_err(|_| AppError::Unavailable("Telemetry ingestion is not configured.".into()))?;
+    let base = studio_core::env::var("STUDIO_SIGNALS_URL").map_err(|_| {
+        AppError::Unavailable(
+            "Telemetry is not set up for this installation. Ask an administrator to set it up."
+                .into(),
+        )
+    })?;
+    let url = url::Url::parse(&base).map_err(|_| {
+        AppError::Unavailable(
+            "Telemetry is not set up for this installation. Ask an administrator to set it up."
+                .into(),
+        )
+    })?;
     if !["http", "https"].contains(&url.scheme())
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return Err(AppError::Unavailable(
-            "Invalid telemetry service origin.".into(),
+            "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
         ));
     }
     let client = reqwest::Client::builder()
@@ -292,23 +310,21 @@ async fn ingest(
             request = request.header(key, value)
         }
     }
-    let upstream = request
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| AppError::Unavailable("Telemetry collector is unavailable.".into()))?;
+    let upstream = request.body(body).send().await.map_err(|_| {
+        AppError::Unavailable(
+            "The telemetry collector is unavailable. Try again in a few minutes.".into(),
+        )
+    })?;
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
     let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let mut upstream = upstream;
     let mut body = Vec::new();
-    while let Some(chunk) = upstream
-        .chunk()
-        .await
-        .map_err(|_| AppError::Unavailable("Telemetry response interrupted.".into()))?
-    {
+    while let Some(chunk) = upstream.chunk().await.map_err(|_| {
+        AppError::Unavailable("The telemetry response stopped early. Try again.".into())
+    })? {
         if body.len() + chunk.len() > 4 * 1024 * 1024 {
             return Err(AppError::Unavailable(
-                "Telemetry response exceeded its bound.".into(),
+                "The telemetry response is too large. Narrow the filter, then try again.".into(),
             ));
         }
         body.extend_from_slice(&chunk)

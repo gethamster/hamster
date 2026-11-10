@@ -107,7 +107,7 @@ impl Input {
             && !resolution::delivery_name_allowed(&self.name)
         {
             return Err(AppError::Invalid(
-                "This name is reserved for delivery runtime or provider settings.".into(),
+                "Studio reserves this name. Enter a different variable name.".into(),
             ));
         }
         Ok(())
@@ -197,7 +197,7 @@ async fn save(
             }
             sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers,updated_by) VALUES($1,$2,$3,'variable',$4,$5,$6) ON CONFLICT(project_id,environment,name) DO NOTHING RETURNING id,name,environment,kind,value,consumers,revision")
                 .bind(project).bind(&input.environment).bind(&input.name).bind(&input.value).bind(&consumers).bind(user.user_id).fetch_optional(&mut *tx).await?
-                .ok_or_else(|| AppError::Conflict("The variable was created concurrently; reload it.".into()))?
+                .ok_or_else(|| AppError::Conflict("Someone else just created this variable. Reload the page and try again.".into()))?
         }
     };
     Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.variable.save",

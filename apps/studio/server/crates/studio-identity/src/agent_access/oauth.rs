@@ -23,7 +23,11 @@ impl AuthorizationRequest {
     pub(super) async fn validate(&self, state: &AppState) -> AppResult<registration::Client> {
         let client = registration::find(state, &self.client_id)
             .await?
-            .ok_or_else(|| AppError::Invalid("Unknown agent OAuth client.".into()))?;
+            .ok_or_else(|| {
+                AppError::Invalid(
+                    "Studio does not recognize this agent app. Start again from the agent.".into(),
+                )
+            })?;
         if self.response_type != "code"
             || self.code_challenge_method != "S256"
             || self.code_challenge.len() != 43
@@ -39,7 +43,8 @@ impl AuthorizationRequest {
                 .is_some_and(|r| *r != state.config.agent_mcp_url())
         {
             return Err(AppError::Invalid(
-                "Invalid agent authorization request.".into(),
+                "Studio cannot accept this agent sign-in request. Start again from the agent."
+                    .into(),
             ));
         }
         Ok(client)
@@ -47,8 +52,11 @@ impl AuthorizationRequest {
     /// The client's redirect with this response, its `state`, and the RFC 9207 `iss`, so a
     /// client talking to several authorization servers can tell which one answered.
     fn redirect(&self, issuer: &str, key: &str, value: &str) -> AppResult<String> {
-        let mut url = url::Url::parse(&self.redirect_uri)
-            .map_err(|_| AppError::Invalid("Invalid redirect.".into()))?;
+        let mut url = url::Url::parse(&self.redirect_uri).map_err(|_| {
+            AppError::Invalid(
+                "Studio does not allow this redirect address. Start again from the agent.".into(),
+            )
+        })?;
         url.query_pairs_mut().append_pair(key, value);
         if let Some(state) = &self.state {
             url.query_pairs_mut().append_pair("state", state);

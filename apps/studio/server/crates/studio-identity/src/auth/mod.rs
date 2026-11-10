@@ -48,8 +48,9 @@ fn hash(value: &str) -> String {
 }
 fn random() -> AppResult<String> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Authentication is unavailable.".into()))?;
+    getrandom::fill(&mut bytes).map_err(|_| {
+        AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+    })?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 fn cookie_name(state: &AppState, kind: &str) -> String {
@@ -260,7 +261,7 @@ async fn login(
         let next = match query.next.as_deref() {
             Some(path) => Some(
                 sign_in_return(path)
-                    .ok_or_else(|| AppError::Invalid("Invalid sign-in return path.".into()))?,
+                    .ok_or_else(|| AppError::Invalid("Studio cannot return you to that page after sign-in. Start sign-in again from Studio.".into()))?,
             ),
             None => None,
         };

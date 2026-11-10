@@ -12,6 +12,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { LoadingPulse } from './components/LoadingPulse';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
+import { userMessage } from "./api-errors.mjs";
 
 const consumers: { value: VariableConsumer; label: string }[] = [
   { value: 'delivery', label: 'Delivery' }, { value: 'build', label: 'Build' },
@@ -40,7 +41,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     mounted.current = true;
     const controller = new AbortController();
     loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setEnvironmentName(data.deliveryEnvironment.name); } })
-      .catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
+      .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
 
@@ -48,7 +49,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
     try { await operation(); if (mounted.current) setNotice(message); }
-    catch (failure) { if (mounted.current) setError((failure as Error).message); }
+    catch (failure) { if (mounted.current) setError(userMessage(failure)); }
     finally { if (mounted.current) setBusy(false); }
   }
   function begin(record?: ProjectVariable, isSecret = false) {

@@ -444,7 +444,7 @@ pub(crate) async fn external(
             if prior.get::<Uuid, _>("delivery_id") != delivery
                 || prior.get::<Uuid, _>("grant_id") != grant.id
             {
-                return Err(AppError::Conflict("Retry identity changed.".into()));
+                return Err(AppError::Conflict("This retry no longer matches the original request. Reload the page and try again.".into()));
             }
         } else {
             let owner_id: Uuid =
@@ -518,7 +518,7 @@ pub(crate) async fn external(
             };
             if !changed {
                 return Err(AppError::Conflict(
-                    "Only an exhausted or authority-blocked delivery, or the latest delivery of failed work, can be retried.".into(),
+                    "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
@@ -618,7 +618,9 @@ pub(crate) async fn external(
             .await?;
         stop_in_tx(&mut tx, grant.actor_id, thread).await?;
     } else {
-        return Err(AppError::Invalid("Unknown team operation.".into()));
+        return Err(AppError::Invalid(
+            "Studio does not support this action. Reload the page and try again.".into(),
+        ));
     }
     tx.commit().await?;
     status(state, grant.actor_id, grant.org_id, thread).await
@@ -801,7 +803,7 @@ async fn wake_for_follow_up(
         .bind(thread).execute(&mut **tx).await?;
     if queued.rows_affected() != 1 {
         return Ok(Some(AppError::Conflict(
-            "Reconcile the existing session before sending follow-up work.".into(),
+            "The agent has not finished the last message. Wait a moment, then send again.".into(),
         )));
     }
     Ok(None)
@@ -832,7 +834,7 @@ async fn queue_follow_up(
     authorize(state, &owner, thread, "execute").await?;
     if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
         .bind(thread).bind(actor).bind(op).fetch_optional(&mut **tx).await? {
-        if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
+        if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("This message no longer matches the original request. Reload the page and try again.".into())); }
         return Ok(());
     }
     if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
@@ -1166,7 +1168,7 @@ pub(crate) async fn native(
             )
             .await?;
         if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
-            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("Question identity changed.".into())); }
+            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
         } else {
             if ended(&lifecycle) {
                 return Err(AppError::Conflict(
@@ -1476,8 +1478,9 @@ pub(crate) async fn delegate(
         Some(grant.project_id),
     )
     .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone())
-        .map_err(|_| AppError::Unavailable("Thread creation returned no ID.".into()))?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
+        AppError::Unavailable("Studio could not create the thread. Try again.".into())
+    })?;
     let pins = |key: &str| {
         binding[key]
             .as_array()

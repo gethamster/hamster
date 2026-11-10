@@ -186,7 +186,8 @@ pub(super) async fn delete_member_released(
                 }
                 return Err(if credential_attached(&error) {
                     AppError::Unavailable(
-                        "GitHub is still used by a thread environment. Try again.".into(),
+                        "A running thread still uses GitHub. Stop the thread, then try again."
+                            .into(),
                     )
                 } else {
                     error

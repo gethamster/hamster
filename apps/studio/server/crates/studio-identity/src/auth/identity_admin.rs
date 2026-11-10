@@ -497,7 +497,9 @@ async fn change_password(
         || i.new_password.len() > 1024
         || i.current_password.as_ref().is_some_and(|p| p.len() > 1024)
     {
-        return Err(AppError::Invalid("Password exceeds limit.".into()));
+        return Err(AppError::Invalid(
+            "The password is too long. Enter a shorter password.".into(),
+        ));
     }
     // Serialize this principal's password changes before checking whether an
     // initial credential exists. Only the current authenticated subject is used.

@@ -13,6 +13,7 @@ import { ListToolbar } from './components/ListToolbar';
 import { SearchInput } from './components/SearchInput';
 import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
+import { userMessage } from "./api-errors.mjs";
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
 function buildTitle(build: ReleaseBuild) {
@@ -108,7 +109,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setData(null); setDetails({}); setForm(null); setChecks(''); }
-        setError((failure as Error).message);
+        setError(userMessage(failure));
       }
     } finally {
       if (current === generation.current) pending.current = false;
@@ -141,7 +142,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, repository);
       if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   }
   useEffect(() => { remember(projectId, { statuses }); }, [projectId, statuses]);

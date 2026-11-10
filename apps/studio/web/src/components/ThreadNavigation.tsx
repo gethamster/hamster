@@ -8,11 +8,12 @@ import { useActionFeedback } from "./ActionFeedback";
 import "./thread-navigation.css";
 import { BackButton } from "./BackButton";
 import { overlayPositioning } from "./overlay";
+import { userMessage } from "../api-errors.mjs";
 
 type ThreadNode = { id: string; title: string; parentId: string | null };
 type Result = void | Promise<void>;
 const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : "Something went wrong. Try again.";
+  userMessage(error, "Studio couldn’t finish that. Refresh the page.");
 
 export function ThreadBackButton({
   current,

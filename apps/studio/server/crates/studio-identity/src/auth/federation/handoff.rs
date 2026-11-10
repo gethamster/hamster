@@ -66,7 +66,9 @@ pub async fn revoke(
 ) -> AppResult<axum::http::StatusCode> {
     platform(&state, &headers)?;
     if !identifier(&id) {
-        return Err(AppError::Invalid("Invalid tenant ID.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot confirm this sign-in. Start sign-in again.".into(),
+        ));
     }
     let mut tx = state.pool.begin().await?;
     sqlx::query("UPDATE federation_tenants SET active=false WHERE tenant_id=$1")
@@ -115,10 +117,13 @@ pub async fn register(
         || input.service_token.len() < 32
         || input.service_token.len() > 512
     {
-        return Err(AppError::Invalid("Invalid tenant registration.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot confirm this sign-in. Start sign-in again.".into(),
+        ));
     }
-    origin(&input.origin, state.config.federation.allow_loopback)
-        .map_err(|_| AppError::Invalid("Invalid tenant origin.".into()))?;
+    origin(&input.origin, state.config.federation.allow_loopback).map_err(|_| {
+        AppError::Invalid("Studio cannot confirm this sign-in. Start sign-in again.".into())
+    })?;
     let mut tx = state.pool.begin().await?;
     // Serialize registration of this tenant even when no row exists yet. The unique
     // insert below remains the authoritative protection against other writers.
@@ -177,7 +182,9 @@ pub async fn register(
                 .iter()
                 .any(|p| p.id == provider && p.issuer == issuer)
         {
-            return Err(AppError::Invalid("Invalid bootstrap identity.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot confirm this sign-in. Start sign-in again.".into(),
+            ));
         }
         sqlx::query("INSERT INTO federation_invitations(provider,issuer,subject,org_id,administrator) VALUES($1,$2,$3,$4,true) ON CONFLICT DO NOTHING")
             .bind(provider).bind(issuer).bind(subject).bind(input.organization_id).execute(&mut *tx).await?;
@@ -221,7 +228,9 @@ pub async fn create(
     let (id, _, _) = tenant(&state, &headers).await?;
     if input.binding_hash.len() != 64 || !input.binding_hash.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Err(AppError::Invalid("Invalid browser binding.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot confirm this sign-in. Start sign-in again.".into(),
+        ));
     }
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT tenant_id FROM federation_tenants WHERE tenant_id=$1 FOR UPDATE")

@@ -149,7 +149,7 @@ pub(super) fn our_git_token() -> AppResult<String> {
         .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(AppError::Unavailable(
-            "Invalid Our Git merge credential.".into(),
+            "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
         ));
     }
     Ok(token)
@@ -208,7 +208,9 @@ pub(crate) async fn branch_subjects(
         || remote.chars().any(char::is_control)
         || !valid_branch(branch)
     {
-        return Err(AppError::Invalid("Invalid source branch.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot use this branch name. Enter a different branch.".into(),
+        ));
     }
     let checkout = Checkout::empty(remote).await?;
     let spec = format!("+refs/heads/{branch}:refs/heads/tip");

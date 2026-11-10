@@ -127,7 +127,7 @@ async fn create_with_source(
         )
     {
         return Err(AppError::Conflict(
-            "Provider operation identity was reused.".into(),
+            "Studio already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     let new = row.get::<String, _>("state") != "active";
@@ -164,8 +164,11 @@ pub(super) async fn connect(
         Some(org) => org,
         None => context_org(&state.pool, actor).await?,
     };
-    let access = crate::sandbox_access::SandboxAccess::from_env()
-        .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+    let access = crate::sandbox_access::SandboxAccess::from_env().ok_or_else(|| {
+        AppError::Unavailable(
+            "Studio cannot reach the sandbox service. Try again in a few minutes.".into(),
+        )
+    })?;
     access
         .connect_provider(
             &name,
@@ -314,7 +317,9 @@ async fn replace_with_source(
             "revoked" | "revoking"
         )
     {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     let old_scope = before.get::<String, _>("scope");
     let scope = args.scope.as_deref().unwrap_or(&old_scope);
@@ -364,7 +369,9 @@ async fn save_replacement(
             "revoked" | "revoking"
         )
     {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     if !repository::can_manage(state, user, &row).await? {
         return Err(AppError::Forbidden);
@@ -393,7 +400,9 @@ async fn begin_drain(state: &AppState, before: &PgRow, phase: &str) -> AppResult
         .fetch_one(&mut *tx)
         .await?;
     if row.get::<i64, _>("revision") != before.get::<i64, _>("revision") {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     let current: String = row.get("state");
     let staged_reconnect = phase == "pending"
@@ -433,7 +442,9 @@ async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) 
             if row.get::<i64, _>("revision") != draining.get::<i64, _>("revision")
                 || row.get::<String, _>("state") != draining.get::<String, _>("state")
             {
-                return Err(AppError::Conflict("Reload the changed provider.".into()));
+                return Err(AppError::Conflict(
+                    "This provider changed. Reload the page and try again.".into(),
+                ));
             }
             if !repository::can_manage(state, user, &row).await? {
                 return Err(AppError::Forbidden);
@@ -441,8 +452,11 @@ async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) 
             if row.get::<Option<String>, _>("legacy_kind").as_deref() == Some("codex") {
                 return Ok(Ok(()));
             }
-            let access = crate::sandbox_access::SandboxAccess::from_env()
-                .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+            let access = crate::sandbox_access::SandboxAccess::from_env().ok_or_else(|| {
+                AppError::Unavailable(
+                    "Studio cannot reach the sandbox service. Try again in a few minutes.".into(),
+                )
+            })?;
             let org = match row.get::<Option<Uuid>, _>("org_id") {
                 Some(org) => org,
                 None => context_org(&state.pool, user.user_id).await?,
@@ -530,7 +544,9 @@ pub(super) async fn revoke(state: &AppState, user: &CurrentUser, before: PgRow) 
     if row.get::<i64, _>("revision") != draining.get::<i64, _>("revision")
         || row.get::<String, _>("state") != "revoking"
     {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     if !repository::can_manage(state, user, &row).await? {
         return Err(AppError::Forbidden);

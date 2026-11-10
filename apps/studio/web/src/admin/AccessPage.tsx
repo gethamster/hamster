@@ -12,6 +12,7 @@ import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
+import { userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
 /** The project the member is working in, when the admin data lists it as a project resource; "" otherwise. */
@@ -44,7 +45,7 @@ export function useResourceAccess(base: string, resourceId: string) {
     void request<Access>(`${base}/resources/${resourceId}/access`, { signal: controller.signal }).then(value => {
       if (version === generation.current && alive.current) setAccess(value);
     }).catch(failure => {
-      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(failure.message); setRetryable(isTransientError(failure)); }
+      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(userMessage(failure)); setRetryable(isTransientError(failure)); }
     }).finally(() => {
       if (version === generation.current && alive.current) setLoading(false);
     });
@@ -56,7 +57,7 @@ export function useResourceAccess(base: string, resourceId: string) {
       const value = await request<Access>(`${base}/resources/${resourceId}/access`);
       if (version === generation.current && alive.current) { setAccess(value); setError(''); }
     } catch (failure) {
-      if (version === generation.current && alive.current) { setError(failure instanceof Error ? failure.message : 'Access could not be loaded.'); setRetryable(isTransientError(failure)); }
+      if (version === generation.current && alive.current) { setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
     }
   }
   return { access, loading, error, retryable, reload };

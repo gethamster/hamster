@@ -8,6 +8,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
+import { userMessage } from "./api-errors.mjs";
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -61,12 +62,12 @@ export function SystemUpdates() {
         let effective: Features | null = null;
         let featureError = '';
         try { effective = await request<Features>('/api/v1/system/features'); }
-        catch (cause) { featureError = cause instanceof Error ? cause.message : 'Release features are unavailable.'; }
+        catch (cause) { featureError = userMessage(cause, 'Release features are unavailable. Refresh the page.'); }
         if (alive && started === revision.current) {
           setReport(value); setFeatures(effective); setLoadError(featureError);
           setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
         }
-      } catch (e) { if (alive) setLoadError(e instanceof Error ? e.message : 'Update status is unavailable.'); }
+      } catch (e) { if (alive) setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.')); }
       finally { if (alive) setLoading(false); }
     });
     void load();
@@ -89,7 +90,7 @@ export function SystemUpdates() {
       setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
       if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
       if (action.action === 'track') setTrackRequest(accepted.requestId);
-    } catch (e) { setError(e instanceof Error ? e.message : 'The update request could not be saved.'); }
+    } catch (e) { setError(userMessage(e, 'The update request could not be saved. Refresh the page.')); }
     finally { setSending(false); }
   }
   useEffect(() => {
@@ -107,7 +108,7 @@ export function SystemUpdates() {
   async function loadDetails() {
     setLoadingDetails(true); setError('');
     try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Release details are unavailable.'); }
+    catch (cause) { setError(userMessage(cause, 'Release details are unavailable. Refresh the page.')); }
     finally { setLoadingDetails(false); }
   }
   const status = report?.status, available = status?.available;

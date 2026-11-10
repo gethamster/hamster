@@ -78,6 +78,8 @@ size cap, apply its
 for the user and report what changed.
 [pre-pr](.agents/skills/pre-pr/SKILL.md) is also repository-local: apply it before
 opening or updating a pull request. A pull request adds at most one Studio migration.
+[user-messages](.agents/skills/user-messages/SKILL.md) is repository-local: apply it
+when writing error, status, or recovery text that a person or an agent reads.
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
 apply it when a sandbox workload needs a credential.
 [live-eval](.agents/skills/live-eval/SKILL.md) is repository-local: use it for live

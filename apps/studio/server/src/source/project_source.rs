@@ -85,11 +85,11 @@ pub(crate) async fn project_sources_in(
                 Some(id) => (
                     Provider::Github,
                     Some(u64::try_from(id).map_err(|_| {
-                        AppError::Unavailable("Invalid GitHub installation.".into())
+                        AppError::Unavailable("Studio cannot use the saved GitHub connection. Reconnect GitHub in Settings.".into())
                     })?),
                 ),
                 None if row.remote.is_some() => (Provider::OurGit, None),
-                None => return Err(AppError::Unavailable("Our Git has no remote.".into())),
+                None => return Err(AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into())),
             };
             Ok(ProjectSource {
                 binding: RepositoryBinding {
@@ -110,14 +110,17 @@ pub(crate) async fn project_sources_in(
 impl ProjectSource {
     fn github(&self) -> AppResult<(&'static crate::github::app::GitHubApp, u64, u64)> {
         let app = crate::github::app::GitHubApp::configured()?;
-        let installation = self
-            .installation
-            .ok_or_else(|| AppError::Unavailable("No GitHub installation.".into()))?;
-        let repository = self
-            .binding
-            .repository_id
-            .parse()
-            .map_err(|_| AppError::Unavailable("Invalid GitHub repository.".into()))?;
+        let installation = self.installation.ok_or_else(|| {
+            AppError::Unavailable(
+                "GitHub is not connected to this project. Connect GitHub in Settings.".into(),
+            )
+        })?;
+        let repository = self.binding.repository_id.parse().map_err(|_| {
+            AppError::Unavailable(
+                "Studio cannot use the saved GitHub connection. Reconnect GitHub in Settings."
+                    .into(),
+            )
+        })?;
         Ok((app, installation, repository))
     }
 
@@ -139,7 +142,7 @@ impl ProjectSource {
                     .binding
                     .remote
                     .as_deref()
-                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?;
+                    .ok_or_else(|| AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into()))?;
                 super::our_git::merge_tip(remote, &self.binding.base_branch).await
             }
         }
@@ -155,7 +158,7 @@ impl ProjectSource {
                 self.binding
                     .remote
                     .clone()
-                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?,
+                    .ok_or_else(|| AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into()))?,
                 format!("Bearer {}", super::git::our_git_token()?),
             ),
         };
@@ -183,7 +186,7 @@ impl ProjectSource {
                     .binding
                     .remote
                     .clone()
-                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?;
+                    .ok_or_else(|| AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into()))?;
                 let token = studio_core::env::var("STUDIO_OUR_GIT_READ_TOKEN").map_err(|_| {
                     AppError::Unavailable("Our Git read access is not configured.".into())
                 })?;

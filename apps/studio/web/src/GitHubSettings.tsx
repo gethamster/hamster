@@ -12,6 +12,7 @@ import {
   loadGitHubOrganization, selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubOrganizationData,
 } from './github';
+import { userMessage } from "./api-errors.mjs";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -23,7 +24,7 @@ function useAction() {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
     try { await operation(); if (mounted.current) setNotice(done); }
-    catch (failure) { if (mounted.current) setError((failure as Error).message); }
+    catch (failure) { if (mounted.current) setError(userMessage(failure)); }
     finally { if (mounted.current) setBusy(false); }
   }
   return { busy, error, notice, setError, setNotice, act, mounted };
@@ -39,7 +40,7 @@ export function GitHubAccount() {
     if (result?.error) setError(gitHubErrorMessage(result.error));
     const controller = new AbortController();
     loadGitHubAccount(controller.signal).then(next => { if (mounted.current) setData(next); })
-      .catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
+      .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
     return () => controller.abort();
   }, []);
   const refresh = async () => { const next = await loadGitHubAccount(); if (mounted.current) setData(next); };
@@ -86,7 +87,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: stri
     if (result?.connected) setNotice(result.organization ? 'GitHub installations connected. Return to the chat where you started setup and say connected.' : 'GitHub installations connected.');
     if (result?.error) setError(`${gitHubErrorMessage(result.error)}${result.organization ? ' Return to the chat and say what this page showed.' : ''}`);
     const controller = new AbortController();
-    refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
+    refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
     return () => controller.abort();
   }, [orgId]);
 

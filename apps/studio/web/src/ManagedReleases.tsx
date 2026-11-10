@@ -20,6 +20,7 @@ import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
+import { userMessage } from "./api-errors.mjs";
 
 export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
@@ -93,7 +94,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           loadedReview.current = "";
           setDetail(null);
         }
-        setError((failure as Error).message);
+        setError(userMessage(failure));
       }
     }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
@@ -143,7 +144,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && [401, 403].includes(failure.status)) { frozen.current = null; loadedReview.current = ""; setDetail(null); }
-      setError((failure as Error).message);
+      setError(userMessage(failure));
     });
     return () => controller.abort();
   }, [orgId, projectId, selected, detailCycle, active]);
@@ -160,7 +161,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       } else {
         refreshedAt.current = 0;
       }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };

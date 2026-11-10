@@ -139,7 +139,7 @@ async fn create(
         || row.get::<String, _>("ownership") != "customer"
     {
         return Err(AppError::Conflict(
-            "Connection operation identity was reused.".into(),
+            "Studio already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     tx.commit().await?;

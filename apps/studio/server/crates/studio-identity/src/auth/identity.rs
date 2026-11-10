@@ -15,8 +15,7 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 });
 
 /// What a person signing in is told when Zitadel could not complete it for now.
-const SIGN_IN_TRY_AGAIN: &str =
-    "The identity service could not complete sign-in. Please try again.";
+const SIGN_IN_TRY_AGAIN: &str = "Sign-in did not finish. Try again in a few minutes.";
 
 #[derive(Clone)]
 pub struct IdentityConfig {
@@ -159,7 +158,11 @@ impl ZitadelClient {
             config,
             client: HTTP
                 .as_ref()
-                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?
+                .map_err(|_| {
+                    AppError::Unavailable(
+                        "Sign-in is unavailable. Try again in a few minutes.".into(),
+                    )
+                })?
                 .clone(),
         })
     }
@@ -174,9 +177,10 @@ impl ZitadelClient {
                 OnceLock::new();
             let key = tokio::fs::read_to_string(path)
                 .await
-                .map_err(|_| AppError::Unavailable("Identity signing key unavailable.".into()))?;
-            let key: Value = serde_json::from_str(&key)
-                .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
+                .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
+            let key: Value = serde_json::from_str(&key).map_err(|_| {
+                AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into())
+            })?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
             let cache_key = format!(
@@ -199,9 +203,13 @@ impl ZitadelClient {
                 &header,
                 &json!({"iss":user,"sub":user,"aud":self.config.issuer,"iat":now,"exp":now+60}),
                 &jsonwebtoken::EncodingKey::from_rsa_pem(value_string(&key, "/key")?.as_bytes())
-                    .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?,
+                    .map_err(|_| {
+                        AppError::Unavailable(
+                            "Sign-in is unavailable. Try again in a few minutes.".into(),
+                        )
+                    })?,
             )
-            .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
             let scope = match audience {
@@ -278,10 +286,12 @@ impl ZitadelClient {
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
-            .map_err(|_| AppError::Unavailable("Identity credential unavailable.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
         let t = t.trim();
         if t.len() < 20 || t.bytes().any(|b| b.is_ascii_whitespace()) {
-            return Err(AppError::Unavailable("Identity credential invalid.".into()));
+            return Err(AppError::Unavailable(
+                "Sign-in is unavailable. Try again in a few minutes.".into(),
+            ));
         }
         Ok(t.into())
     }
@@ -469,7 +479,9 @@ impl ZitadelClient {
         kind: IdentityRequestKind,
     ) -> AppResult<Value> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
-            return Err(AppError::Invalid("Invalid identity resource.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot read this sign-in request. Start sign-in again.".into(),
+            ));
         }
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
         let mut req = self
@@ -487,20 +499,17 @@ impl ZitadelClient {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let mut r = req
-            .send()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity service is unavailable.".into()))?;
+        let mut r = req.send().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })?;
         let status = r.status();
         let mut bytes = Vec::new();
-        while let Some(chunk) = r
-            .chunk()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity response unavailable.".into()))?
-        {
+        while let Some(chunk) = r.chunk().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })? {
             if bytes.len() + chunk.len() > 524288 {
                 return Err(AppError::Unavailable(
-                    "Identity response exceeds limit.".into(),
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -550,14 +559,17 @@ impl ZitadelClient {
                         "Identity request was rejected. Check the supplied information.".into()
                     }
                 }),
-                _ => AppError::Unavailable("Identity service is unavailable.".into()),
+                _ => AppError::Unavailable(
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
+                ),
             });
         }
         if bytes.is_empty() {
             Ok(json!({}))
         } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| AppError::Unavailable("Invalid identity response.".into()))
+            serde_json::from_slice(&bytes).map_err(|_| {
+                AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+            })
         }
     }
     pub async fn verify_jwt(&self, token: &str, audience: &str) -> AppResult<Value> {
@@ -872,7 +884,9 @@ pub fn segment(s: &str) -> AppResult<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        Err(AppError::Invalid("Invalid identity identifier.".into()))
+        Err(AppError::Invalid(
+            "Studio cannot read this sign-in request. Start sign-in again.".into(),
+        ))
     } else {
         Ok(s.into())
     }
@@ -972,7 +986,9 @@ async fn password_login(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     if i.login_name.len() > 320 || i.password.len() > 1024 {
-        return Err(AppError::Invalid("Credentials exceed limits.".into()));
+        return Err(AppError::Invalid(
+            "The email or password is too long. Enter a shorter one.".into(),
+        ));
     }
     let z = ZitadelClient::for_state(&s)?;
     let v = z

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { request, consumeNdjson } from "./api";
 import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, type AgentStreamCursor, type AgentMessage } from "./agent-events";
 import { singleFlight } from "./single-flight.mjs";
+import { userMessage } from "./api-errors.mjs";
 
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
@@ -41,13 +42,13 @@ export function useAgentConversation(id?:string){
       nextIndex++;
       if(!streamCursor||streamCursor.sessionId!==sessionId||nextIndex>streamCursor.nextIndex)streamCursor={sessionId,nextIndex};
       const next=appendAgentEvent(events,event);if(next!==events){events=next;publish();}
-      if(["turn.failed","session.failed"].includes(event.type))setError(event.data?.message||"Agent execution failed.");
-     },controller.signal).catch(cause=>{if(!disposed&&cause.name!=="AbortError")setError(cause.message);}).finally(()=>{streaming=false;});
+      if(["turn.failed","session.failed"].includes(event.type))setError(event.data?.message||"The agent stopped before it finished. Send your message again.");
+     },controller.signal).catch(cause=>{if(!disposed&&cause.name!=="AbortError")setError(userMessage(cause));}).finally(()=>{streaming=false;});
     }
-   }catch(cause){if(!disposed)setError((cause as Error).message);}
+   }catch(cause){if(!disposed)setError(userMessage(cause));}
   });
   void load();const timer=window.setInterval(()=>void load(),3000);
   return()=>{disposed=true;controller.abort();window.clearInterval(timer);};
  },[id]);
- return {messages,error,hasOlder:before!=="",loadOlder:()=>loadOlder.current().catch(cause=>setError((cause as Error).message))};
+ return {messages,error,hasOlder:before!=="",loadOlder:()=>loadOlder.current().catch(cause=>setError(userMessage(cause)))};
 }

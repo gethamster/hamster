@@ -131,7 +131,9 @@ async fn authorize(state: &AppState, user: &CurrentUser, request: &Start) -> App
                 "revoked" | "revoking"
             )
         {
-            return Err(AppError::Conflict("Reload the changed provider.".into()));
+            return Err(AppError::Conflict(
+                "This provider changed. Reload the page and try again.".into(),
+            ));
         }
         if row.get::<Option<String>, _>("legacy_kind").is_none()
             && row.get::<String, _>("scope") != request.scope
@@ -170,7 +172,7 @@ pub(crate) async fn start_for_member(
         "claude" | "claude-code" => ("claude-code", "Claude"),
         "codex" => ("codex", "Codex"),
         "cursor" => ("cursor", "Cursor"),
-        _ => return Err(AppError::Invalid("Say claude, codex or cursor.".into())),
+        _ => return Err(AppError::Invalid("Choose Claude, Codex, or Cursor.".into())),
     };
     open(
         state.clone(),

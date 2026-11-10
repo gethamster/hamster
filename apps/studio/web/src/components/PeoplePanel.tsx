@@ -15,6 +15,7 @@ import "./compact-controls.css";
 import "./panel-add-action.css";
 import "./action-menu.css";
 import "./people-panel.css";
+import { userMessage } from "../api-errors.mjs";
 
 type Member = { id: string; name: string; role: string };
 type DirectoryUser = { id: string; name?: string; email?: string | null };
@@ -43,7 +44,7 @@ export function PeoplePanel({
     let disposed = false;
     request(`/api/v1/organizations/${orgId}/users`)
       .then(users => { if (!disposed) { setDirectory(Array.isArray(users) ? users : users.users || []); setError(""); } })
-      .catch(cause => { if (!disposed) setError((cause as Error).message); });
+      .catch(cause => { if (!disposed) setError(userMessage(cause)); });
     return () => { disposed = true; };
   }, [open, orgId]);
   const people = directory ? peopleToAdd(directory, members, query) : [];

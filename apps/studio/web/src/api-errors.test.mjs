@@ -11,3 +11,12 @@ test("only a dropped network or a gateway timeout counts as transient", () => {
   assert.equal(isTransientError(undefined), false);
   assert.equal(new NetworkError({ cause: "c" }).cause, "c");
 });
+
+test("userMessage keeps written messages and hides engine errors", async () => {
+  const { userMessage } = await import("./api-errors.mjs");
+  assert.equal(userMessage(new NetworkError()), "You’re offline or Studio can’t be reached. Check your connection, then try again.");
+  assert.equal(userMessage(new Error("Choose a project.")), "Choose a project.");
+  assert.equal(userMessage(new SyntaxError("Unexpected token <"), "Try later."), "Try later.");
+  assert.equal(userMessage(new TypeError("x")), "Studio couldn’t finish that. Refresh the page.");
+  assert.equal(userMessage("text", "Fallback."), "Fallback.");
+});

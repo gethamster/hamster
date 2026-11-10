@@ -43,8 +43,11 @@ pub(super) fn installation_base() -> AppResult<url::Url> {
     let configured = studio_core::env::var("STUDIO_OUR_GIT_URL").map_err(|_| {
         AppError::Unavailable("Our Git is not configured for this installation.".into())
     })?;
-    parse_installation_base(&configured)
-        .ok_or_else(|| AppError::Unavailable("Invalid Our Git installation URL.".into()))
+    parse_installation_base(&configured).ok_or_else(|| {
+        AppError::Unavailable(
+            "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
+        )
+    })
 }
 
 pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
@@ -171,7 +174,7 @@ fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Confi
     let base = installation_base()?;
     let remote = base
         .join(&format!("{}.git", input.full_name))
-        .map_err(|_| AppError::Invalid("Invalid repository name.".into()))?;
+        .map_err(|_| AppError::Invalid("Use a repository name of 1–64 letters, numbers, hyphens, or underscores, starting with a letter or number.".into()))?;
     let mut public = BTreeMap::from([("remote".into(), remote.to_string())]);
     if let Ok(addresses) = studio_core::env::var("STUDIO_OUR_GIT_ALLOWED_IPS") {
         public.insert("allowedIps".into(), addresses);
@@ -335,7 +338,7 @@ pub(super) async fn reserve(
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) SELECT id,$2,$3,$4 FROM provider_connections WHERE id=$1 AND tenant_id=$5 AND org_id=$6 AND library_id='our-git' ON CONFLICT(id) DO NOTHING")
         .bind(id).bind(project).bind(&input.full_name).bind(&input.base_branch).bind(&tenant).bind(org).execute(&mut *tx).await?;
     let row=sqlx::query("SELECT p.*,r.project_id,r.full_name,r.base_branch,r.selected AS source_selected FROM provider_connections p JOIN our_git_repositories r ON r.id=p.id WHERE p.id=$1 FOR UPDATE OF p")
-        .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::Conflict("Source operation identity was reused.".into()))?;
+        .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::Conflict("Studio already used this request for a different change. Reload the page and try again.".into()))?;
     if row.get::<String, _>("tenant_id") != tenant
         || row.get::<Option<Uuid>, _>("org_id") != Some(org)
         || row.get::<Uuid, _>("project_id") != project
@@ -347,7 +350,7 @@ pub(super) async fn reserve(
         || !matches!(row.get::<String, _>("state").as_str(), "pending" | "active")
     {
         return Err(AppError::Conflict(
-            "Source operation identity was reused or already completed.".into(),
+            "Studio already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     tx.commit().await?;

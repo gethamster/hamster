@@ -7,6 +7,7 @@ import { PillPicker } from './components/PillPicker';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
+import { userMessage } from "./api-errors.mjs";
 
 export type ConsentView = {
   client: { name: string; verified: boolean; redirectHost: string };
@@ -38,10 +39,10 @@ export function AgentConsent() {
         });
         if (response.status === 401) { setSignedOut(true); return; }
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'Unable to load this connection request.');
+        if (!response.ok) throw new Error(data.error || 'Studio couldn’t load this connection request. Reload the page.');
         setView(data);
       } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Unable to load this connection request.');
+        if (!controller.signal.aborted) setError(userMessage(failure, 'Studio couldn’t load this connection request. Reload the page.'));
       } finally { if (!controller.signal.aborted) setLoading(false); }
     })();
     return () => controller.abort();
@@ -58,10 +59,10 @@ export function AgentConsent() {
         body: JSON.stringify({ request: view.request, projectId: projectId || null, approve }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Unable to connect.');
+      if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
       window.location.assign(result.redirectUrl);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Unable to connect.'); setBusy(false);
+      setError(userMessage(failure, 'Studio couldn’t connect the agent. Try again.')); setBusy(false);
     }
   }
   // An organization admin with no project creates the one this agent connects to.
@@ -75,11 +76,11 @@ export function AgentConsent() {
         body: JSON.stringify({ name }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Unable to create the project.');
+      if (!response.ok) throw new Error(result.error || 'Studio couldn’t create the project. Try again.');
       setView({ ...view, projects: [{ id: result.id, name }] });
       return result.id as string;
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Unable to create the project.');
+      setError(userMessage(failure, 'Studio couldn’t create the project. Try again.'));
       return '';
     } finally { setBusy(false); }
   }

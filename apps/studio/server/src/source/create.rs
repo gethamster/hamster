@@ -54,7 +54,7 @@ fn credential(key: &str) -> AppResult<String> {
     })?;
     if token.is_empty() || token.len() > 65536 || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(AppError::Unavailable(
-            "Invalid Our Git installation credential.".into(),
+            "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
         ));
     }
     Ok(token)
@@ -71,7 +71,12 @@ impl Host {
     /// The Our Git base a stored remote was enrolled under: the remote without
     /// its `<owner>/<repository>.git` tail, so a path prefix such as `/git/` is kept.
     fn for_remote(remote: &str, full_name: &str) -> AppResult<Self> {
-        let invalid = || AppError::Unavailable("Invalid stored Our Git remote.".into());
+        let invalid = || {
+            AppError::Unavailable(
+                "Studio cannot use the saved Our Git address. Reconnect the source in Settings."
+                    .into(),
+            )
+        };
         let mut base = url::Url::parse(remote).map_err(|_| invalid())?;
         let path = base
             .path()
@@ -105,13 +110,15 @@ impl Host {
     ) -> AppResult<reqwest::Response> {
         let mut auth =
             reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                AppError::Unavailable("Invalid Our Git installation credential.".into())
+                AppError::Unavailable(
+                    "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
+                )
             })?;
         auth.set_sensitive(true);
         let url = self
             .base
             .join(path.trim_start_matches('/'))
-            .map_err(|_| AppError::Invalid("Invalid repository name.".into()))?;
+            .map_err(|_| AppError::Invalid("Use a repository name of 1–64 letters, numbers, hyphens, or underscores, starting with a letter or number.".into()))?;
         let mut request = self
             .http
             .request(method, url)
@@ -137,30 +144,35 @@ impl Host {
     }
     async fn body(mut response: reqwest::Response) -> AppResult<Value> {
         if response.status() != StatusCode::OK {
-            return Err(AppError::Unavailable("Our Git refused the request.".into()));
+            return Err(AppError::Unavailable(
+                "Our Git refused the request. Ask an Our Git administrator to check your access."
+                    .into(),
+            ));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| AppError::Unavailable("Our Git response was interrupted.".into()))?
+            .map_err(|_| AppError::Unavailable("Our Git stopped responding. Try again.".into()))?
         {
             if bytes.len() + chunk.len() > 65536 {
                 return Err(AppError::Unavailable(
-                    "Our Git response exceeds its limit.".into(),
+                    "Our Git sent more data than Studio can read. Ask an administrator for help."
+                        .into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::Unavailable("Invalid Our Git response.".into()))
+        serde_json::from_slice(&bytes).map_err(|_| {
+            AppError::Unavailable("Our Git sent a response Studio cannot read. Ask an administrator to check Our Git.".into())
+        })
     }
     async fn principal(&self, token: &str) -> AppResult<String> {
         let value = self.json("api/v1/me", token).await?;
         let name = value["principal"].as_str().unwrap_or("");
         if value["anonymous"] != false || value["write"] != true || !literal_principal(name) {
             return Err(AppError::Unavailable(
-                "Our Git needs an authenticated writer with a literal principal.".into(),
+                "Our Git cannot create the repository with this account. Ask an administrator to check the Our Git setup.".into(),
             ));
         }
         Ok(name.into())
@@ -439,7 +451,7 @@ pub(super) async fn create(
     let principal = host.principal(&host.token).await?;
     if principal.eq_ignore_ascii_case(&host.principal(&enrollment.token).await?) {
         return Err(AppError::Unavailable(
-            "Delivery must use a different Our Git principal from Source.".into(),
+            "Delivery and Source need different Our Git accounts. Ask an administrator to change one of them.".into(),
         ));
     }
     let path = format!("{}/api", enrollment.full_name);
@@ -495,7 +507,8 @@ pub(super) async fn create(
     let expected_ref = format!("{seed}\trefs/heads/{}", enrollment.base_branch);
     if !refs.is_empty() && refs != expected_ref {
         return Err(AppError::Conflict(
-            "This creation operation found different repository contents.".into(),
+            "A repository with this name already has other contents. Enter a different name."
+                .into(),
         ));
     }
     if protect(&host, &path, &enrollment.base_branch, &principal).await? == Protection::Absent {

@@ -490,7 +490,7 @@ pub(super) async fn complete(
     if let Some(old) = row.get::<Option<Value>, _>("completion") {
         if old != receipt {
             return Err(AppError::Conflict(
-                "Model accounting receipt changed.".into(),
+                "The model usage record changed. Send the message again.".into(),
             ));
         }
         return Ok(json!({"settled":true}));

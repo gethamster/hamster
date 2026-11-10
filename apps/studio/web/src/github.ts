@@ -47,7 +47,7 @@ export const gitHubCallbackPending = () => {
 };
 
 export const gitHubErrorMessage = (code: string | null) => ({
-  forbidden: 'Your GitHub account can’t access that installation, or you can’t manage this organization.',
+  forbidden: 'Your GitHub account can’t access that installation, or you can’t manage this organization. Check your access on GitHub, then try again.',
   expired: 'That GitHub connection attempt expired. Start again.',
   conflict: 'That GitHub connection conflicts with an existing one.',
   'not-installed': 'Your GitHub account can’t access any installation of the App yet. Install it on GitHub first, then connect.',

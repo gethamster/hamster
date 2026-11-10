@@ -3,6 +3,7 @@ import { FileText, X } from "lucide-react";
 import { uploadAttachment, type AttachmentTarget } from "../api";
 import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, limitCopy, typeLabel } from "../attachments.mjs";
 import "./composer-attachments.css";
+import { userMessage } from "../api-errors.mjs";
 
 export type ComposerAttachment = {
   key: string;
@@ -119,7 +120,7 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
         patch(key, chip, { status: "ready", id: uploaded.id, name: uploaded.name, size: uploaded.size, mediaType: uploaded.mediaType, preview });
       } catch (error) {
         sizes.delete(chip);
-        patch(key, chip, { status: "error", error: (error as Error).message || "The upload failed. Try again." });
+        patch(key, chip, { status: "error", error: userMessage(error, "The upload failed. Try again.") });
       }
     }));
   }

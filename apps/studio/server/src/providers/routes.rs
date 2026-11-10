@@ -73,7 +73,9 @@ async fn change(
         return Err(AppError::Forbidden);
     }
     if row.get::<i64, _>("revision") != args.revision {
-        return Err(AppError::Conflict("Reload the changed provider.".into()));
+        return Err(AppError::Conflict(
+            "This provider changed. Reload the page and try again.".into(),
+        ));
     }
     match args.action.as_str() {
         "select" if row.get::<String, _>("state") == "active" => {

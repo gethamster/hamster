@@ -14,6 +14,7 @@ import { PageTabs } from './components/PageTabs';
 import { SettingsRow } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
+import { userMessage } from "./api-errors.mjs";
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };
@@ -97,7 +98,7 @@ export function AccountSecurity() {
       if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true);
       const expired = e instanceof ApiError && (e.code === 'flow_expired' || e.code === 'login_expired');
       if (expired) clearEnrollment();
-      setError(expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : e instanceof Error ? e.message : 'The change could not be completed.');
+      setError(expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'The change could not be completed.'));
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   async function connectProvider(provider: {id: string; name: string}) {
@@ -116,7 +117,7 @@ export function AccountSecurity() {
   }
   async function addPasskey() {
     await act(async () => {
-      if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are unavailable in this browser.');
+      if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('Passkeys are unavailable in this browser. Use another browser, or choose a different sign-in method.');
       const value = await request('/api/v1/identity/me/passkeys', { method: 'POST', body: '{}' });
       if (!alive.current) return;
       const expiresAt = expiry(value.expiresIn);
@@ -140,7 +141,7 @@ export function AccountSecurity() {
     operating.current = true; setBusy(true); setPasswordError(''); setPasswordNotice('');
     void request('/api/v1/identity/me/password', { method: 'POST', body: JSON.stringify({ ...(passwordConfigured ? { currentPassword: current } : {}), newPassword: next }) })
       .then(() => { if (alive.current) { setCurrent(''); setNext(''); setPasswordConfigured(true); setPasswordNotice('Password saved.'); } })
-      .catch(e => { if (alive.current) { setPasswordError(e instanceof Error ? e.message : 'Your password could not be updated. Try again.'); if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true); } })
+      .catch(e => { if (alive.current) { setPasswordError(userMessage(e, 'Your password could not be updated. Try again.')); if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true); } })
       .finally(() => { operating.current = false; if (alive.current) setBusy(false); });
   }
   const policyText = policy ? passwordRequirements(policy) : policyError || 'Loading password requirements…';
@@ -202,7 +203,7 @@ export function AccountSecurity() {
         <p id={`${id}-password-policy`} className="text-sm text-muted-foreground">{policyText}</p>
         {passwordError && <p id={`${id}-password-error`} role="alert" className="text-sm text-destructive">{passwordError}</p>}
         {passwordNotice && <p role="status" className="text-sm">{passwordNotice}</p>}
-        <Button type="submit" className="justify-self-start">{busy ? 'Please wait…' : passwordConfigured ? 'Update' : 'Add'}</Button>
+        <Button type="submit" className="justify-self-start">{busy ? 'Working…' : passwordConfigured ? 'Update' : 'Add'}</Button>
       </fieldset>
     </form>}
     </PageTabs>

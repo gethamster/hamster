@@ -882,7 +882,7 @@ pub(super) async fn set_parents(
             .await?;
         let parent_kind:Option<String>=sqlx::query_scalar("SELECT t.thread_kind FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2").bind(parent).bind(org).fetch_optional(&mut **tx).await?;
         if parent_kind.as_deref() != Some(required) || *parent == id {
-            return Err(AppError::Invalid("Invalid thread hierarchy.".into()));
+            return Err(AppError::Invalid("That move is not allowed. Put initiatives under goals, and briefs under initiatives.".into()));
         }
     }
     sqlx::query("DELETE FROM workspace_thread_parents WHERE child_id=$1")
@@ -939,7 +939,7 @@ pub(crate) async fn review_in_transaction(
     .ok_or(AppError::NotFound)?;
     if version != expected_version {
         return Err(AppError::Conflict(
-            "The proposed review thread changed.".into(),
+            "The review thread changed. Reload the page and try again.".into(),
         ));
     }
     super::reviews::review(state, tx, human.user_id, org, thread, "review", payload).await?;

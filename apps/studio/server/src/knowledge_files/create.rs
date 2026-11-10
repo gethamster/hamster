@@ -111,7 +111,7 @@ pub(super) async fn create(
         }
     }
     Err(AppError::Conflict(
-        "Knowledge kept changing while publishing; retry with the same key.".into(),
+        "Knowledge changed while publishing. Reload the page and try again.".into(),
     ))
 }
 

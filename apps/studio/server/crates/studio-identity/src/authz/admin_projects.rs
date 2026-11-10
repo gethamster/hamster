@@ -50,7 +50,9 @@ fn legacy_slug(value: &str) -> AppResult<String> {
         || value.len() > 100
         || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
-        return Err(AppError::Invalid("Invalid project slug.".into()));
+        return Err(AppError::Invalid(
+            "The project slug is not allowed. Use letters, digits, and hyphens.".into(),
+        ));
     }
     Ok(value.into())
 }

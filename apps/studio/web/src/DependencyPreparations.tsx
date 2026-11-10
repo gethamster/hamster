@@ -3,6 +3,7 @@ import { post, request } from "./api";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
+import { userMessage } from "./api-errors.mjs";
 
 type Preparation = {
   repositoryId: string;
@@ -28,7 +29,7 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
         const next = await request<Listing>(base, { signal: controller.signal });
         if (!controller.signal.aborted) { setListing(next); setError(""); }
       } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Couldn’t load preparation status.");
+        if (!controller.signal.aborted) setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page."));
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
       }
@@ -40,7 +41,7 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
     setRetrying(true);
     setError("");
     try { await post(`${base}/retry`, {}); setNotice("Preparation requested."); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Couldn’t retry preparation."); }
+    catch (failure) { setError(userMessage(failure, "Couldn’t retry preparation. Refresh the page.")); }
     finally { setRetrying(false); }
   }
   return <section className="grid gap-5" aria-label="Dependencies">

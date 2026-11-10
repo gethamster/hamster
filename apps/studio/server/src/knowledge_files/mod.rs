@@ -762,7 +762,7 @@ async fn publish(
     if let Some(prior) = prior {
         if prior.get::<String, _>("request_sha256") != fingerprint {
             return Err(AppError::Conflict(
-                "Operation ID was used with different content.".into(),
+                "Studio already used this request with different content. Reload the page and try again.".into(),
             ));
         }
         let revision: Uuid = prior.get("revision");
@@ -1028,7 +1028,7 @@ pub(crate) async fn apply_system_tx(
         .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
         if prior.get::<String, _>("request_sha256") != fingerprint {
-            return Err(AppError::Conflict("Operation ID was used with different content.".into()));
+            return Err(AppError::Conflict("Studio already used this request with different content. Reload the page and try again.".into()));
         }
         return Ok((prior.get("revision"), true));
     }

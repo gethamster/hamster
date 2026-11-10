@@ -16,17 +16,25 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .ok_or(AppError::Forbidden)
 }
 fn exhausted() -> AppError {
-    AppError::Conflict("The model call or byte budget is exhausted.".into())
+    AppError::Conflict(
+        "This installation used its model budget. Ask an administrator to raise the budget.".into(),
+    )
 }
 fn config() -> AppResult<studio_core::model_access_config::Config> {
     if let Ok(policy) = studio_core::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON") {
-        let policy = serde_json::from_str(&policy)
-            .map_err(|_| AppError::Invalid("Invalid provider model policy.".into()))?;
+        let policy = serde_json::from_str(&policy).map_err(|_| {
+            AppError::Invalid(
+                "Studio cannot use these model limits. Update them in Settings > Models.".into(),
+            )
+        })?;
         // Direct OpenShell calls use admission accounting without the hosted broker transport.
         return studio_core::model_access_config::Config::new(
             tenant()?,
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
-                .map_err(|_| AppError::Unavailable("Provider admission is unavailable.".into()))?,
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").map_err(|_| {
+                AppError::Unavailable(
+                    "Model access is unavailable. Try again in a few minutes.".into(),
+                )
+            })?,
             policy,
         );
     }
@@ -44,8 +52,11 @@ pub(crate) fn hosted_config() -> AppResult<studio_core::model_access_config::Con
     {
         return Ok(config.admission);
     }
-    crate::model_access::config::from_env()?
-        .ok_or_else(|| AppError::Unavailable("Hosted provider admission is unavailable.".into()))
+    crate::model_access::config::from_env()?.ok_or_else(|| {
+        AppError::Unavailable(
+            "Hosted model access is unavailable. Try again in a few minutes.".into(),
+        )
+    })
 }
 /// Return None only for calls still owned by the installation's existing model path.
 pub(crate) async fn try_execute(
@@ -249,7 +260,7 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
                 .await?;
         if saved != Some(receipt) {
             return Err(AppError::Conflict(
-                "Model accounting receipt changed.".into(),
+                "The model usage record changed. Send the message again.".into(),
             ));
         }
     }
