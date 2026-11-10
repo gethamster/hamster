@@ -715,7 +715,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
     if !issues.is_empty() {
         return Err(invalid(
             &format!(
-                "Invalid arguments for {}: {}",
+                "These arguments don't fit {}: {}",
                 verb.name(),
                 issues.join("; ")
             ),

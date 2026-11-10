@@ -822,7 +822,7 @@ pub(super) fn invalid(tool: &str, issues: &str) -> Value {
         tools::error(
             "invalid_input",
             400,
-            &format!("Invalid arguments for {tool}: {issues}"),
+            &format!("These arguments don't fit {tool}: {issues}"),
             "Correct what the message names and call again.",
         ),
         true,
