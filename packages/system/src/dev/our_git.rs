@@ -106,6 +106,7 @@ impl OurGit {
     pub fn studio_environment(&self) -> Vec<(&'static str, String)> {
         vec![
             ("STUDIO_OUR_GIT_URL", self.url()),
+            ("SYSTEM_TEAM_MANAGED_OUR_GIT", "1".into()),
             (
                 "STUDIO_OUR_GIT_ALLOWED_IPS",
                 format!("[\"{}\"]", self.address),

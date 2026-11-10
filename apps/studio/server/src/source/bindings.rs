@@ -317,9 +317,7 @@ pub(crate) async fn thread_source(
     } else {
         None
     };
-    if let Some(id) = checkout_id
-        && !recorded(&mut tx, thread).await?.1.contains_key(id)
-    {
+    if let Some(id) = checkout_id {
         let selected = available(state, &mut tx, context, project)
             .await?
             .into_iter()

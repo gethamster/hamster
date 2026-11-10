@@ -136,6 +136,12 @@ impl Call {
 
 #[tokio::test]
 async fn our_git_updates_both_profile_aliases_without_writing_credentials() {
+    for change_endpoint in [false, true] {
+        our_git_profile_refresh(change_endpoint).await;
+    }
+}
+
+async fn our_git_profile_refresh(change_endpoint: bool) {
     let identity = system_identity::test_util::IdentityFixture::start().await;
     let id = "0123456789abcdef0123456789abcdef";
     let public = [(
@@ -154,7 +160,24 @@ async fn our_git_updates_both_profile_aliases_without_writing_credentials() {
     ];
     for (runtime, scope, value) in runtimes {
         let mut previous = resolve(scope).profile;
-        previous["credentials"][0]["envVars"] = json!([OUR_GIT_TOKEN_KEY]);
+        if change_endpoint {
+            let old_public = [(
+                "remote".into(),
+                "https://old-git.example.test/team/app.git".into(),
+            )]
+            .into();
+            previous = system_provider_library::resolve_for_scope(
+                "our-git",
+                "token",
+                id,
+                &old_public,
+                scope,
+            )
+            .unwrap()
+            .profile;
+        } else {
+            previous["credentials"][0]["envVars"] = json!([OUR_GIT_TOKEN_KEY]);
+        }
         previous["resourceVersion"] = json!("1");
         fixtures
             .profiles

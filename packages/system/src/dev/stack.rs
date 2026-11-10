@@ -214,6 +214,9 @@ fn vertex_binding() -> Value {
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
     studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
+    if let Some(path) = env::var_os("SYSTEM_TEAM_IMPORT_CODEX") {
+        studio.env("SYSTEM_TEAM_IMPORT_CODEX", path);
+    }
     let model_settings = [
         "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
         "STUDIO_MODEL_TENANT_ID",

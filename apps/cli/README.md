@@ -85,6 +85,9 @@ actual development version; this does not change the release pin.
 `SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE` selects a local supervisor image for testing
 matching gateway/supervisor changes. Use a task-specific tag or image digest;
 without this override, the launcher uses the pinned release image.
+The launcher also builds the Linux sandbox agent and compiled definitions from
+the checkout, packages them with the release bundle format, and supplies the
+bundle to the lifecycle owner. Unchanged bundles are verified and reused.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
@@ -108,6 +111,12 @@ A stack created before sandbox access placed its sandboxes in the old
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
 Connect Claude, Codex, Cursor, or API credentials in **Settings → Providers**.
+For an explicitly authorized local Codex import, start the stack with
+`SYSTEM_TEAM_IMPORT_CODEX=/absolute/path/to/auth.json cargo dev up --no-open`.
+The loopback team fixture imports that file for its founder through the provider
+registry; it never discovers credentials automatically. The private fixture
+receipt makes restarts idempotent, and the credential stays out of the checkout.
+Normal installations retain their browser sign-in flow.
 Choose **Just me** for private threads or **Entire instance** for shared access
 (an installation administrator is required). OpenShell stores the credentials
 and owns subscription refresh. `cargo dev help`
@@ -142,7 +151,10 @@ repository or pick one, and its threads clone and push to it. Studio and the
 sandboxes both reach it on this machine's private LAN address at port 28691
 (plus the slot offset), because an Our Git credential may not go to a loopback
 address. The container is recreated when that address changes and is skipped when the
-machine has none. Its tokens are generated into `our-git/tokens.json` in the
+machine has none. The local fixture records the bundled service origin and updates
+active connections to that same service after an address change, preserving their
+repository IDs and history. External provider connections are not rewritten.
+Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
 Docker must reach the published address; check firewall rules if threads cannot clone.
