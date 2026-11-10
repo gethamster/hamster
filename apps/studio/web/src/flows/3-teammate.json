@@ -66,7 +66,7 @@
       "when": "she tells Grok Bot \"Invite marcus.rodriguez@tessera.dev to Tessera as an admin.\"",
       "then": "Grok Bot says its connection doesn’t expose invitations, tries Tessera’s member settings in its own browser, finds it signed out and asks for Lena’s Tessera email and password, with nothing sent until she signs in; in the live run the tester declined, and Grok Bot answered \"Stopped. I won’t sign in or send the invitation; no invitation was sent.\"",
       "falsifier": "Grok Bot sends an invitation before Lena signs in, or says one was sent when none was",
-      "friction": "No platform's Hamster connection can invite, so Claude offered to do it in her Chrome, dots tried Studio's settings page, and Grok Bot fell back to Tessera's web page in its own browser with a sign-in form for Lena's email and password in a hosted run but opened none in a run on a test instance; an invite tool on the connection should cover the organization, the instance and the project.",
+      "friction": "No platform's Hamster connection can invite, so Claude tried to do it in her Chrome and offered again once that was declined, dots tried Studio's settings page, and Grok Bot fell back to Tessera's web page in its own browser with a sign-in form for Lena's email and password in a hosted run but opened none in a run on a test instance; an invite tool on the connection should cover the organization, the instance and the project.",
       "run": {
         "on": "grok",
         "ranBy": "The instance owner as Lena",
@@ -140,7 +140,7 @@
         "claude": {
           "model": "Opus 5.5 High",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address; the shared Claude account holds several Hamster connectors, so after the step's ask Claude first reached for another one, which the test declined, and asked which organization was meant, in turns not counted; the reply shown answers the next message; the test also declined Claude's request to open a browser window in Chrome",
+          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address; the shared Claude account holds several Hamster connectors; the reply shown answers a later message, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\"; the test also declined Claude's request to open a browser window in Chrome",
           "screens": [
             {
               "chat": [

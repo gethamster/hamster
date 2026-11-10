@@ -516,7 +516,7 @@
                 },
                 {
                   "from": "bot",
-                  "text": "Yes. I verified the connection to your Hamster Studio workspace through the hamster-test-lena plugin.\nAuthenticated as: Lena (test)\nWorkspace project: Supabuild\nAccess: Decisions, knowledge, delivery threads, Discovery asks, and project guidance\nStatus: Connected and responding successfully\n\nI can read project state and perform authorized actions. Automatic event notifications are not configured."
+                  "text": "**Yes.** I verified the connection to your Hamster Studio workspace through the **hamster-test-lena** plugin.\n- **Authenticated as:** Lena (test)\n- **Workspace project:** Supabuild\n- **Access:** Decisions, knowledge, delivery threads, Discovery asks, and project guidance\n- **Status:** Connected and responding successfully\n\nI can read project state and perform authorized actions. Automatic event notifications are not configured."
                 }
               ]
             }
@@ -660,7 +660,7 @@
       "when": "she asks \"Can I get Hamster updates in this chat?\", chooses Yes, keep me updated, and pastes the routine's webhook URL and key into Settings → Agents, then presses Test and save",
       "then": "Grok Bot creates its own \"Studio updates\" routine, and Studio says \"Test event accepted by api2.cursor.sh. Studio will send events here.\"",
       "falsifier": "the test event fails, or the routine gets no events after she saves its URL and key",
-      "friction": "Grok Bot offered updates unasked in one run and only when asked in another, and in the round 1 run Lena had to paste its routine's webhook URL and key into Studio herself, while on grok.com Grok Bot asked for them in chat but the routine's panel there shows neither; Grok Bot should connect its own routine.",
+      "friction": "Grok Bot offered updates unasked in one run and only when asked in another, and in the round 1 run, where the instance owner stood in for Lena, its routine's webhook URL and key had to be pasted into Studio by hand, while on grok.com Grok Bot asked for them in chat but the routine's panel there shows neither; Grok Bot should connect its own routine.",
       "run": {
         "on": "grok",
         "ranBy": "The instance owner standing in for Lena",
@@ -697,7 +697,7 @@
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the failed ask it reports was an earlier test message whose model call failed on the instance",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the failed ask it reports was a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance",
           "screens": [
             {
               "chat": [
@@ -735,7 +735,7 @@
         },
         "chatgpt-dots": {
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for an earlier test message whose model call failed on the instance, and Lena's acceptance of the rollback rule",
+          "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule",
           "screens": [
             {
               "chat": [
@@ -770,7 +770,7 @@
         "claude": {
           "model": "Opus 5.5 High",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the shared Claude account holds several Hamster connectors, so after the step's ask \"Can I get Hamster updates in this chat?\" Claude asked which workspace and how often, and after \"Yes, keep me updated.\" reached for another one, which the test declined, in turns not counted; the reply shown answers the next message, and in answering it Claude asked to use Read from Studio seven times",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the shared Claude account holds several Hamster connectors; the reply shown answers a later message naming this connector, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\", and in answering Claude asked to use Read from Studio seven times",
           "screens": [
             {
               "chat": [
@@ -854,13 +854,13 @@
         "on": "grok",
         "ranBy": "The instance owner standing in for Lena",
         "blocked": "Studio's GitHub App isn't configured on the installation",
-        "note": "in a second run, on a self-run test instance whose own GitHub App its operator had connected beforehand, Grok Bot said \"It's already connected. The project uses harveyfullstack/hello-world-nextjs on main, and GitHub and your coding subscription are both set up, so delivery threads can start now.\""
+        "note": "in a second run, as Lena's own test account, on a self-run test instance pointed at an existing GitHub App of the operator's, whose installation he had connected beforehand, Grok Bot said \"It's already connected. The project uses harveyfullstack/hello-world-nextjs on main, and GitHub and your coding subscription are both set up, so delivery threads can start now.\""
       },
       "captures": {
         "chatgpt": {
           "model": "Instant",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
           "screens": [
             {
               "chat": [
@@ -879,7 +879,7 @@
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
           "screens": [
             {
               "chat": [
@@ -901,7 +901,7 @@
         },
         "chatgpt-dots": {
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; in a dot that holds every cast member's asks in one thread",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; in a dot that holds every cast member's asks in one thread",
           "screens": [
             {
               "chat": [
@@ -924,7 +924,7 @@
         "claude": {
           "model": "Opus 5.5 High",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; Claude first asked to \"list your repositories\", a prompt that names no connector, which the test declined",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; Claude first asked to \"list your repositories\", a prompt that names no connector, which the test declined",
           "screens": [
             {
               "chat": [
@@ -950,7 +950,7 @@
         },
         "claude-duet": {
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
           "screens": [
             {
               "chat": [
@@ -1071,7 +1071,7 @@
         "claude": {
           "model": "Opus 5.5 High",
           "ranBy": "Lena's own test account",
-          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test; the shared Claude account holds several Hamster connectors, so after the step's ask \"Can you build changes for us yet?\" Claude first reached for another one, which the test declined, and the reply shown answers the next message; that reply draws on Claude's past chats about another workspace (\"This was the blocker last time\", the Frankfurt views)",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test; the shared Claude account holds several Hamster connectors; the reply shown answers a later message, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\", and the reply's \"This was the blocker last time\" and its Frankfurt views refer to earlier context, not to a turn shown here",
           "screens": [
             {
               "chat": [
@@ -1145,7 +1145,7 @@
       "run": {
         "on": "grok",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "in another run, on a self-run test instance where the rule had been seeded as accepted in setup, Grok Bot said \"That's already a team rule, and it's already accepted.\" and added no duplicate"
+        "note": "in another run, as Lena's own test account, on a self-run test instance where GitHub and model access work and the rule had been seeded as accepted in setup, Grok Bot said \"That's already a team rule, and it's already accepted.\" and added no duplicate"
       },
       "captures": {
         "chatgpt": {
