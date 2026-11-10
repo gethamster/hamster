@@ -4,6 +4,8 @@ WORKDIR /src/web
 COPY apps/studio/web/package.json apps/studio/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY apps/studio/web ./
+COPY apps/studio/docs/collaboration-eval-contracts.md /src/docs/
+COPY apps/studio/evals/collaboration/results.md /src/evals/collaboration/
 RUN npm run build
 
 # Studio's subscription sign-in clients (Settings → Providers), pinned in
