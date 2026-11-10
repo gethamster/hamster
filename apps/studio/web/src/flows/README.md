@@ -10,7 +10,7 @@ A flow is `{ id, title, story, done, steps }`:
 - `story` is one line: who does what, and where.
 - `done` is the scenario the whole flow must make true, named "The whole journey". The canvas shows it to the left of the flow's steps, with each step's scenario below its own screens; the step-through pins its Then as "The whole journey ends when".
 
-A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?, run?, captures? }`:
+A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?, run?, captures?, evals? }`:
 
 - `bot` is `Grok Bot`, `Claude` or `ChatGPT`. Leave it out when the person is in a browser.
 - `who` names the person taking the step; their chat turns carry it as their accessible name.
@@ -30,3 +30,15 @@ Each step says where its screen comes from: seen live (where, and by whom), run 
 A step that has been run live shows what the run observed, verbatim: the bot's words, the card or page text, and its Given, When and Then. A step not yet run live is derived from the code, and a live run replaces it once it reaches that step. `bots.json` records what each host did in the latest live run.
 
 `npm test` checks every file; `npm run test:dev-components` renders every step in Chrome.
+
+## Illustrated collaboration journeys
+
+Flows 7–12 demonstrate the collaboration contracts using the existing client frames.
+Their conversations are authored illustrations, not captured host transcripts.
+Each step names its `evals` (for example `["COL-17"]`); the page reads the current
+status and recorded evidence from the same ledger as the Evals section. Follow
+that link for the full contract, or follow a contract back to its demonstration.
+Do not add `run` or `captures` to an illustration: those fields require actual
+host observations. The platform switch continues to show only actual captures.
+A demonstrated interaction is not a claim that every branch of its linked eval
+is pictured; the contract and evidence describe the complete verification.

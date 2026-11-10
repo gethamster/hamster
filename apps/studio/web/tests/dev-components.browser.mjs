@@ -43,7 +43,7 @@ try {
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
   assert.equal(await index.locator('.nav-row').count(), FLOWS.length);
   for (const flow of FLOWS) {
-    await index.getByRole('button', { name: new RegExp(flow.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
+    await index.locator(`button[title="${flow.id}"]`).click();
     const row = page.getByRole('region', { name: flow.title, exact: true });
     await row.getByText(flow.story, { exact: true }).waitFor();
     assert.equal(await row.locator('.journey-scenario').count(), flow.steps.length + 1);
@@ -96,7 +96,7 @@ try {
   console.log('PASS: the canvas contains overflow, zooms, fits, and pans');
 
   for (const journey of FLOWS) {
-    await index.getByRole('button', { name: new RegExp(journey.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
+    await index.locator(`button[title="${journey.id}"]`).click();
     assert.equal(await page.locator('.journey-artboard').count(), 1);
     await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('80%', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
@@ -109,7 +109,7 @@ try {
   }
   await page.reload();
   await index.locator('button[aria-current="page"]').waitFor();
-  assert.match(page.url(), /artboard=ship$/);
+  assert.ok(page.url().endsWith(`artboard=${FLOWS.at(-1).id}`));
   await page.goto(`${server.resolvedUrls.local[0]}#dev/components?artboard=ship`);
   console.log('PASS: each artboard opens at 80%, Fit centers it on demand, and reload restores the selection');
 
@@ -155,7 +155,7 @@ try {
       await article.getByText(step.then, { exact: true }).first().waitFor();
       // Where the screen comes from, on every step: a live run, a blocked one, or the code.
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
-      if (!step.run) assert.equal(origin, 'From the code, not run yet', `${each.id}: ${step.title}`);
+      if (!step.run) assert.equal(origin, step.evals ? 'Illustrated conversation · linked live system evidence, not a host capture' : 'From the code, not run yet', `${each.id}: ${step.title}`);
       else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
       for (const screen of step.screens) {
         // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words.

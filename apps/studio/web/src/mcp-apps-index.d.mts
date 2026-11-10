@@ -59,6 +59,8 @@ export type FlowStep = Scenario & {
   run?: Run;
   /** The step as run live on each other platform, by platform id. */
   captures?: Record<string, Capture>;
+  /** Illustrated interaction linked to live system evals, not a captured host run. */
+  evals?: string[];
 };
 /** A flow as a Gherkin Feature: the story in one line, the scenario the whole flow must make true (`done`), then a
  * scenario per step. */

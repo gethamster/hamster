@@ -1,0 +1,117 @@
+{
+  "id": "collaboration-return",
+  "title": "Catch up, pause and resume",
+  "story": "Ana switches to Claude mid-feature, reads the state, shelves the work and later resumes only what still matters.",
+  "done": {
+    "given": "Ana joins from a fresh client halfway through an existing feature",
+    "when": "Ana asks her new client for feature context",
+    "then": "Ana understands status without starting work, shelves the feature and resumes only relevant work with fresh outreach approval",
+    "falsifier": "status reads mutate work or resumption revives obsolete input"
+  },
+  "steps": [
+    {
+      "title": "Catch up in one read",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I just switched clients. What is happening with saved carts?"
+            },
+            {
+              "from": "bot",
+              "text": "The feature delivered merge, then the decision changed to replace. The context includes both deliveries, current shared guidance, outstanding input and source references. I can fetch more detail if you need it."
+            }
+          ]
+        }
+      ],
+      "given": "Ana joins from a fresh client halfway through an existing feature",
+      "when": "Ana asks: \"I just switched clients. What is happening with saved carts?\"",
+      "then": "one structured feature-context read supplies current intent, decisions, knowledge, delivery state, attention and references without an agent turn",
+      "falsifier": "the client must reconstruct the story through an agent or missing evidence is invented",
+      "evals": [
+        "COL-31"
+      ]
+    },
+    {
+      "title": "Reading status does not change work",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Where are we?"
+            },
+            {
+              "from": "bot",
+              "text": "The latest decision says replace; the completed implementation still uses merge. The next action is the linked replacement follow-up. This status read has not started or steered any work."
+            }
+          ]
+        }
+      ],
+      "given": "the latest choice and delivered behavior differ and follow-up has not started",
+      "when": "Ana asks: \"Where are we?\"",
+      "then": "the client reports the mismatch and next action without mutation",
+      "falsifier": "asking for status silently starts or steers delivery",
+      "evals": [
+        "COL-32"
+      ]
+    },
+    {
+      "title": "Shelf the feature and withdraw requests",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Stop working on saved carts. We are shelving it."
+            },
+            {
+              "from": "bot",
+              "text": "Delivery is stopped. Pending feature questions and decisions no longer need input, and affected recipients are notified. The history and shared choices used by other work remain intact."
+            }
+          ]
+        }
+      ],
+      "given": "saved carts has active delivery and pending input requests",
+      "when": "Ana asks: \"Stop working on saved carts. We are shelving it.\"",
+      "then": "delivery stops, scoped pending input is withdrawn and late replies cannot revive it",
+      "falsifier": "delivery continues, history is deleted or a shared choice for other work is withdrawn",
+      "evals": [
+        "COL-33"
+      ]
+    },
+    {
+      "title": "Resume against current knowledge",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Let us pick saved carts back up."
+            },
+            {
+              "from": "bot",
+              "text": "I’ve reassessed the old questions against current knowledge. Settled and obsolete choices stay in the history; only the relevant choice needs input. I’ll ask before contacting teammates again and link resumed delivery to the previous work."
+            }
+          ]
+        }
+      ],
+      "given": "the feature is shelved and knowledge has changed since its questions were withdrawn",
+      "when": "Ana asks: \"Let us pick saved carts back up.\"",
+      "then": "resumption reopens only relevant input, obtains fresh outreach approval and completes linked work without accepting old withdrawn replies",
+      "falsifier": "all old questions reopen blindly or teammates are contacted under stale approval",
+      "evals": [
+        "COL-34"
+      ]
+    }
+  ]
+}

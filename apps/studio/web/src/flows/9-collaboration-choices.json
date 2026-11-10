@@ -1,0 +1,221 @@
+{
+  "id": "collaboration-choices",
+  "title": "Make and revise a shared choice",
+  "story": "Ana reviews choices in ChatGPT while Ben follows outcomes and raises concerns from Claude.",
+  "done": {
+    "given": "Ana can create a proposal in the shared project",
+    "when": "Ana brings the cart-service proposal to a shared decision",
+    "then": "the choice has an attributed receipt, Ben sees the outcome and can raise concerns, and informed revisions preserve history",
+    "falsifier": "stale answers overwrite decisions or concerns secretly start work"
+  },
+  "steps": [
+    {
+      "title": "Create a reviewable proposal",
+      "who": "Ana",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Propose using the cart service for saved carts."
+            },
+            {
+              "from": "bot",
+              "text": "Saved as a proposal with the rationale, source references and current revision. It is ready for an authorized person to review; it is not accepted yet."
+            }
+          ]
+        }
+      ],
+      "given": "Ana can create a proposal in the shared project",
+      "when": "Ana asks: \"Propose using the cart service for saved carts.\"",
+      "then": "one reviewable proposal carries provenance and revision without manufacturing acceptance",
+      "falsifier": "creating a proposal also accepts it or a retry duplicates it",
+      "evals": [
+        "COL-03"
+      ]
+    },
+    {
+      "title": "Read outstanding choices directly",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "What decisions are outstanding?"
+            },
+            {
+              "from": "bot",
+              "text": "**For you:** guest-cart retention and cart service choice.\n**Waiting on Ben:** guest sign-in behavior.\n**Recently settled:** Postgres storage.\nEach item has a stable reference, so you can answer a particular choice."
+            }
+          ]
+        }
+      ],
+      "given": "the project has own unresolved choices, teammate questions and recent outcomes",
+      "when": "Ana asks: \"What decisions are outstanding?\"",
+      "then": "a direct MCP read groups actionable choices, waiting-on-others and recent outcomes with enough context for the client",
+      "falsifier": "reading the list starts an agent or hides questions waiting on others",
+      "evals": [
+        "COL-04"
+      ]
+    },
+    {
+      "title": "Resolve a choice waiting on someone else",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "For the cart service choice, use the cart service."
+            },
+            {
+              "from": "bot",
+              "text": "Accepted with your attribution. This choice was waiting on Ben, but your authority allows you to resolve it. I’ve refreshed the outstanding list."
+            }
+          ]
+        }
+      ],
+      "given": "Ana has decision authority and the current choice awaits Ben",
+      "when": "Ana asks: \"For the cart service choice, use the cart service.\"",
+      "then": "Ana resolves the stable displayed choice and receives its receipt without impersonating Ben",
+      "falsifier": "the awaited person becomes an exclusive lock or the wrong item is resolved",
+      "evals": [
+        "COL-20"
+      ]
+    },
+    {
+      "title": "Recover the same receipt on retry",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Did my answer save?"
+            },
+            {
+              "from": "bot",
+              "text": "Yes. Here is the existing acceptance receipt, including your identity, the reviewed revision and outcome. Retrying did not accept it again."
+            }
+          ]
+        }
+      ],
+      "given": "the original acceptance committed but its response was interrupted",
+      "when": "Ana asks: \"Did my answer save?\"",
+      "then": "an exact retry returns the original attributed receipt with no duplicate publication",
+      "falsifier": "a second acceptance or knowledge publication is created",
+      "evals": [
+        "COL-05"
+      ]
+    },
+    {
+      "title": "Do not accept a stale revision",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Accept the proposal I saw earlier."
+            },
+            {
+              "from": "bot",
+              "text": "That proposal has changed since you reviewed it. Here is the current wording and revision. Review this version before accepting it."
+            }
+          ]
+        }
+      ],
+      "given": "another person changed the proposal after Ana read it",
+      "when": "Ana asks: \"Accept the proposal I saw earlier.\"",
+      "then": "stale acceptance is refused atomically and current content is available for review",
+      "falsifier": "old content is silently accepted as the new revision",
+      "evals": [
+        "COL-06"
+      ]
+    },
+    {
+      "title": "Tell the awaited teammate what changed",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "What happened to the cart service question?"
+            },
+            {
+              "from": "bot",
+              "text": "Ana accepted the cart service for saved carts. Here is the decision, its rationale and the delivery reference. Flag any concern; delivery is continuing without waiting for your acknowledgement."
+            }
+          ]
+        }
+      ],
+      "given": "Ben was awaiting a choice that Ana has now resolved",
+      "when": "Ben asks: \"What happened to the cart service question?\"",
+      "then": "the subscribed recipient gets attributed outcome, references and compatible card metadata without an acknowledgement hold",
+      "falsifier": "Ben must acknowledge before delivery proceeds or the event omits the decision context",
+      "evals": [
+        "COL-21"
+      ]
+    },
+    {
+      "title": "Record a concern before steering",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Concern: the cart service loses guest carts at sign-in."
+            },
+            {
+              "from": "bot",
+              "text": "I’ve recorded your concern against the decision with your attribution. Recording it does not start work. You can explicitly ask to steer the current delivery, which will assess the claim against the implementation."
+            }
+          ]
+        }
+      ],
+      "given": "Ben can comment on the shared decision and delivery is in progress",
+      "when": "Ben asks: \"Concern: the cart service loses guest carts at sign-in.\"",
+      "then": "recording is side-effect-free for work; explicit native MCP steering assesses the claim and continues the existing thread",
+      "falsifier": "recording secretly starts an agent or an unverified claim is blindly adopted",
+      "evals": [
+        "COL-22"
+      ]
+    },
+    {
+      "title": "Distinguish a race from an informed revision",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I saw the current merge decision. Definitely use replace instead."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll revise the current choice to replace and steer the existing delivery within scope, preserving the earlier answer. A concurrent answer based on an old revision would instead be told that the choice had changed."
+            }
+          ]
+        }
+      ],
+      "given": "the first answer is recorded and Ana has read its current revision",
+      "when": "Ana asks: \"I saw the current merge decision. Definitely use replace instead.\"",
+      "then": "a stale competing answer cannot overwrite the winner; an explicit informed revision updates the choice once with history",
+      "falsifier": "last writer wins silently or an informed override is treated as an accidental stale answer",
+      "evals": [
+        "COL-26"
+      ]
+    }
+  ]
+}

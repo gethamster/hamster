@@ -18,6 +18,13 @@ export function EvalStatus({ status, compact = false }: { status: Status; compac
   return <span className="artboard-status" data-status={status} title={label} role={compact ? "img" : undefined} aria-label={compact ? label : undefined}><Icon size={14} aria-hidden />{!compact && <span>{label}</span>}</span>;
 }
 
-export function EvalArtboard({ scenario }: { scenario: EvalScenario }) {
-  return <JourneyArtboard id={scenario.id} title={scenario.title} overall={scenario} status={<EvalStatus status={scenario.status} compact />} />;
+export function EvalArtboard({ scenario, demonstrations = [] }: { scenario: EvalScenario; demonstrations?: { title: string; href: string }[] }) {
+  return <JourneyArtboard id={scenario.id} title={scenario.title} overall={scenario} status={<EvalStatus status={scenario.status} compact />} >
+    <section className="journey-overall" aria-label="Demonstrations and evidence">
+      <h3>Explore the interaction</h3>
+      <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
+      <p>Conversations are illustrations of validated system behavior, not captures from the named hosts.</p>
+      <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>
+    </section>
+  </JourneyArtboard>;
 }

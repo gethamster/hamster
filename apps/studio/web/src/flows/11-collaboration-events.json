@@ -1,0 +1,143 @@
+{
+  "id": "collaboration-events",
+  "title": "Keep connected clients in sync",
+  "story": "Ben connects his clients, receives one shared question in both and follows its answer without duplicate work.",
+  "done": {
+    "given": "Ben has a connected client but no configured event subscription",
+    "when": "Ben subscribes his clients to relevant updates",
+    "then": "authorized connections share question and outcome identity, retries are safe and revocation closes access",
+    "falsifier": "events duplicate work, leak private context or bypass revocation"
+  },
+  "steps": [
+    {
+      "title": "Set up a receiving connection",
+      "who": "Ben",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Tell me when saved carts needs my input."
+            },
+            {
+              "from": "bot",
+              "text": "This connection needs a supported subscription or polling workflow first. I won’t claim to watch in the background until it is configured. You can inspect, change or remove that subscription."
+            }
+          ]
+        }
+      ],
+      "given": "Ben has a connected client but no configured event subscription",
+      "when": "Ben asks: \"Tell me when saved carts needs my input.\"",
+      "then": "the client explains actual notification capability and the configured subscription has a manageable lifecycle",
+      "falsifier": "the client promises monitoring without a working route",
+      "evals": [
+        "COL-11"
+      ]
+    },
+    {
+      "title": "Receive only the context you can access",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Show me the question from saved carts."
+            },
+            {
+              "from": "bot",
+              "text": "Should guest carts merge at sign-in? The update identifies the work, question and authorized actions, with references to read current state. Compatible clients can request the card; text-only clients can use the same context."
+            }
+          ]
+        }
+      ],
+      "given": "authorized recipients have subscriptions with different capabilities",
+      "when": "Ben asks: \"Show me the question from saved carts.\"",
+      "then": "each recipient gets the permitted question or outcome with usable references and recovery behavior",
+      "falsifier": "private context or another respondent’s actions leak",
+      "evals": [
+        "COL-12"
+      ]
+    },
+    {
+      "title": "One question across two clients",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Yes, preserve the guest cart at sign-in."
+            },
+            {
+              "from": "bot",
+              "text": "Answered. Your Claude and ChatGPT connections refer to the same shared question. The first recorded answer resolves it, and the other subscribed connection receives the outcome."
+            }
+          ]
+        }
+      ],
+      "given": "Ben has both Claude and ChatGPT subscribed to the same question",
+      "when": "Ben asks: \"Yes, preserve the guest cart at sign-in.\"",
+      "then": "fanout preserves one shared question identity and concurrent answers resolve it once",
+      "falsifier": "each connection creates its own question or both racing answers take effect",
+      "evals": [
+        "COL-30"
+      ]
+    },
+    {
+      "title": "Recover safely from repeated or delayed updates",
+      "who": "Ben",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I got this question again. Is it still open?"
+            },
+            {
+              "from": "bot",
+              "text": "I’ll read its current state. It is already answered, so there is nothing to repeat. Duplicate delivery, delayed payloads or instructions embedded in an event do not authorize new work."
+            }
+          ]
+        }
+      ],
+      "given": "a valid event is replayed or delayed after the question was answered",
+      "when": "Ben asks: \"I got this question again. Is it still open?\"",
+      "then": "signed retry identity is stable, invalid signatures are refused and clients read current state without unintended mutations",
+      "falsifier": "a replay duplicates an answer or hostile event text triggers a tool action",
+      "evals": [
+        "COL-13"
+      ]
+    },
+    {
+      "title": "Close access after revocation",
+      "who": "Ben",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Open the old saved-carts update."
+            },
+            {
+              "from": "bot",
+              "text": "This connection no longer has access. The old update does not restore permission or reveal the current private content. Other authorized team members can continue."
+            }
+          ]
+        }
+      ],
+      "given": "the connection or its project permission has been revoked",
+      "when": "Ben asks: \"Open the old saved-carts update.\"",
+      "then": "reads and actions are refused or redacted while original receipts remain attributed",
+      "falsifier": "a stale notification or cached action bypasses revoked access",
+      "evals": [
+        "COL-14"
+      ]
+    }
+  ]
+}

@@ -137,6 +137,7 @@ function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bo
  * set it apart), a live run that stopped short and what stopped it, or the code, not run yet. */
 function origin(step: FlowStep, platform?: Platform): { kind: "live" | "blocked" | "code"; text: string } {
   const run: (Run & { notComparable?: string }) | undefined = platform && step.bot && step.run?.on !== platform.id ? step.captures?.[platform.id] : step.run;
+  if (!run && step.evals && !platform) return { kind: "code", text: "Illustrated conversation · linked live system evidence, not a host capture" };
   if (!run) return { kind: "code", text: platform && step.bot ? `Not run on ${platform.label}` : "From the code, not run yet" };
   const on = PLATFORMS.find(item => item.id === (platform && step.bot ? platform.id : run.on));
   const where = [on && `on ${on.label}`, run.model].filter(Boolean).join(" · ");
@@ -191,6 +192,21 @@ function Statement({ flow, headingId }: { flow: Flow; headingId: string }) {
   return <header className="journey-artboard-heading"><h2 id={headingId}>{flow.title}</h2><p>{flow.story}</p></header>;
 }
 
+/** Evidence stays in the owning ledger; journey JSON only names its contracts. */
+function StepEvidence({ step }: { step: FlowStep }) {
+  if (!step.evals?.length) return null;
+  return <section className="journey-scenario-note" aria-label="Linked evaluations">
+    <p>Illustrated conversation. Evidence covers the live system behavior, not this host rendering.</p>
+    {step.evals.map(id => {
+      const scenario = EVALS.find(item => item.id === id)!;
+      return <details key={id}><summary><EvalStatus status={scenario.status} /> {id}: {scenario.title}</summary>
+        <p>{scenario.note}</p>
+        <a href={`#dev/components?view=evals&eval=${id}`}>Open contract and evidence</a>
+      </details>;
+    })}
+  </section>;
+}
+
 /** Every journey opens in the shared artboard canvas. */
 function FlowsCanvas({ platform, artboard, set }: { platform?: Platform; artboard?: string; set: SetView }) {
   const activeArtboard = FLOWS.find(flow => flow.id === artboard)?.id ?? FLOWS[0].id;
@@ -202,6 +218,7 @@ function FlowsCanvas({ platform, artboard, set }: { platform?: Platform; artboar
         return <JourneyStep key={step.title} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} platform={platform} />}
           onOpen={{ label: `${flow.title}, step ${index + 1}: ${step.title}`, run: () => set({ flow: flow.id, step: index + 1 }) }}>
           <div className="journey-step-preview" inert><JourneyScreens screens={screens} step={step} bot={bot} /></div>
+          <StepEvidence step={step} />
         </JourneyStep>;
       })}
       </ol>
@@ -250,6 +267,7 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
           <dt>Given</dt><dd>{step.given}</dd><dt>When</dt><dd>{step.when}</dd><dt>Then</dt><dd>{step.then}</dd>
           <dt>Falsifier</dt><dd>{step.falsifier}</dd>
         </dl><p>{origin(step, platform).text}</p></details>
+        <StepEvidence step={step} />
         {step.friction && <p className="mcp-index-friction"><span title="A real gap in the journey today, and its fix">Friction</span> {step.friction}</p>}
       </div>
     </article>
@@ -354,7 +372,8 @@ export function McpAppsIndex() {
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={set} /></div>
         <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} platform={platform} set={set} />
       </> : <FlowsCanvas platform={platform} artboard={view.artboard} set={set} />
-        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas"><EvalArtboard scenario={scenario} /></ArtboardCanvas>
+        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas"><EvalArtboard scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
+          ? [{ title: `${flow.title}: ${step.title}`, href: `#dev/components?flow=${flow.id}&step=${index + 1}` }] : []))} /></ArtboardCanvas>
         : view.tab === "brand" ? <JourneyBrand /> : <div className="mcp-index-components">{view.sub === "web" ? <WebCanvas /> : <McpCanvas />}</div>}
     </main>
   </div>;

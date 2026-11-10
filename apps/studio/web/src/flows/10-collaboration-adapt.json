@@ -1,0 +1,143 @@
+{
+  "id": "collaboration-adapt",
+  "title": "Adapt without losing the history",
+  "story": "Ben supplies new information in Claude; Ana follows the same delivery and its shared knowledge from ChatGPT.",
+  "done": {
+    "given": "an authorized delivery is active with an assumption that new information invalidates",
+    "when": "Ben supplies information that changes the implementation",
+    "then": "the existing delivery adapts within scope, adopted choices become knowledge and a changed late answer creates one linked follow-up",
+    "falsifier": "history is overwritten, scope expands silently or follow-ups duplicate"
+  },
+  "steps": [
+    {
+      "title": "Steer the delivery already in progress",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Wishlist-sync cannot support this. Use the cart service."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll adapt the existing saved-carts delivery within the authorized scope. If the change would materially alter the outcome, cost or commitment, I’ll surface that for Ana instead."
+            }
+          ]
+        }
+      ],
+      "given": "an authorized delivery is active with an assumption that new information invalidates",
+      "when": "Ben asks: \"Wishlist-sync cannot support this. Use the cart service.\"",
+      "then": "native MCP or Discovery steers the same delivery within scope; material expansion needs owner judgment",
+      "falsifier": "a duplicate delivery starts or the original commitment expands silently",
+      "evals": [
+        "COL-17"
+      ]
+    },
+    {
+      "title": "Save what is already being acted on",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Will the next person know why we chose the cart service?"
+            },
+            {
+              "from": "bot",
+              "text": "Yes. The adopted cart-service choice is shared reference knowledge with its source and delivery link. It is no longer presented as an unanswered proposal."
+            }
+          ]
+        }
+      ],
+      "given": "the cart-service choice has been adopted in the active delivery",
+      "when": "Ana asks: \"Will the next person know why we chose the cart service?\"",
+      "then": "search, peer reads and feature context expose attributed reference knowledge without fabricated approval receipts",
+      "falsifier": "an acted-on choice remains pending or its provenance disappears",
+      "evals": [
+        "COL-18"
+      ]
+    },
+    {
+      "title": "Handle conflicting guidance deliberately",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "The shared rule says wishlist-sync. Does this change it?"
+            },
+            {
+              "from": "bot",
+              "text": "For this feature, the guest-cart constraint justifies a documented exception; the general rule stays. Stronger applicable guidance should be followed. A significant architectural shift needs attention, and an explicit new standard should supersede the old guidance with history."
+            }
+          ]
+        }
+      ],
+      "given": "an adopted local choice conflicts with accepted shared guidance",
+      "when": "Ana asks: \"The shared rule says wishlist-sync. Does this change it?\"",
+      "then": "the recorded judgment distinguishes stronger guidance, a local exception, a surfaced architectural shift and explicit supersession",
+      "falsifier": "every conflict blocks delivery or a local exception silently replaces the shared standard",
+      "evals": [
+        "COL-19"
+      ]
+    },
+    {
+      "title": "Finish while judgment stays open",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Is saved carts done even though I have not answered merge or replace?"
+            },
+            {
+              "from": "bot",
+              "text": "Delivery finished using merge. The behavior question is still open for your judgment, with that implemented assumption clearly shown. A later answer can lead to follow-up work."
+            }
+          ]
+        }
+      ],
+      "given": "delivery can finish within scope using a recorded provisional merge behavior",
+      "when": "Ana asks: \"Is saved carts done even though I have not answered merge or replace?\"",
+      "then": "completion preserves the open question and links it to the implemented assumption",
+      "falsifier": "finishing delivery silently resolves the question",
+      "evals": [
+        "COL-24"
+      ]
+    },
+    {
+      "title": "Apply a late answer within scope",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Use replace instead."
+            },
+            {
+              "from": "bot",
+              "text": "I’ve recorded replace and started a follow-up linked to this decision and the prior merge delivery. The original delivery remains in the history. An answer matching the existing behavior would not create redundant work."
+            }
+          ]
+        }
+      ],
+      "given": "the prior delivery completed with merge and replace remains within its original scope and commitment",
+      "when": "Ana asks: \"Use replace instead.\"",
+      "then": "one automatic linked follow-up implements replace and retries create no additional work",
+      "falsifier": "the answer is only acknowledged, prior evidence is overwritten or follow-ups duplicate",
+      "evals": [
+        "COL-25"
+      ]
+    }
+  ]
+}

@@ -41,7 +41,7 @@ test("every flow file is a story, a done-when and its steps, named for its order
     for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);
     for (const step of flow.steps) {
       // A step is its screens and one scenario: Given, one When, Then and one falsifier.
-      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "run", "captures"].includes(key));
+      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "run", "captures", "evals"].includes(key));
       assert.deepEqual(extra, [], `${flow.id}: ${step.title}`);
     }
   }
@@ -191,4 +191,17 @@ test("each step has who, one Given, one When, one Then and one falsifier, in pla
     }
   }
   for (const bot of BOTS.bots) for (const item of BOTS.capabilities) assert.ok(bot.has[item.id]?.value && bot.has[item.id].note, `${bot.name}: ${item.id}`);
+});
+
+// A broken mapping must not silently lose a demonstration or invent a passing run.
+test("illustrated collaboration journeys cover every contract with valid evidence links", () => {
+  const contracts = readFileSync(new URL("../../docs/collaboration-eval-contracts.md", import.meta.url), "utf8");
+  const ids = [...contracts.matchAll(/^### (COL-\d{2}) — /gm)].map(match => match[1]);
+  const linked = new Set();
+  for (const flow of FLOWS) for (const step of flow.steps) for (const id of step.evals ?? []) {
+    assert.ok(ids.includes(id), `${flow.id}: unknown contract ${id}`);
+    assert.ok(!step.run && !step.captures, `${flow.id}: illustrations are not host captures`);
+    linked.add(id);
+  }
+  assert.deepEqual([...linked].sort(), ids.sort());
 });

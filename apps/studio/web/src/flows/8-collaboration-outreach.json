@@ -1,0 +1,169 @@
+{
+  "id": "collaboration-outreach",
+  "title": "Bring a teammate into the work",
+  "story": "Ana approves a focused question for Ben, who answers from Claude without receiving her private Discovery history.",
+  "done": {
+    "given": "a question would materially help and no outreach approval exists",
+    "when": "Ana approves a specific guest-cart question for Ben",
+    "then": "Ben answers the scoped question, relevant follow-ups remain authorized and delivery continues without exposing private Discovery history",
+    "falsifier": "outreach exceeds approval or private history leaks"
+  },
+  "steps": [
+    {
+      "title": "Explain whom to ask and why",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Can Ben help with guest-cart support?"
+            },
+            {
+              "from": "bot",
+              "text": "I’d like to ask Ben whether wishlist-sync preserves guest carts at sign-in because he owns that integration. May I contact him about this issue? Delivery can continue while you consider it."
+            }
+          ]
+        }
+      ],
+      "given": "a question would materially help and no outreach approval exists",
+      "when": "Ana asks: \"Can Ben help with guest-cart support?\"",
+      "then": "Ana sees the recipient, topic and reason before any message is sent; refusal is respected",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "title": "Send only the approved question",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Yes, ask Ben about guest-cart support."
+            },
+            {
+              "from": "bot",
+              "text": "I’ve sent Ben the scoped question and the relevant shared-work references. Your private Discovery conversation stays private."
+            }
+          ]
+        }
+      ],
+      "given": "Ana has reviewed the specific outreach request",
+      "when": "Ana asks: \"Yes, ask Ben about guest-cart support.\"",
+      "then": "Ben receives only his authorized question and references, answers as himself and cannot answer another recipient’s private question",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "title": "Use a sourced answer that already exists",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Do we already know what happens at sign-in?"
+            },
+            {
+              "from": "bot",
+              "text": "The shared integration note says guest carts survive sign-in through the cart service. I’ll use that source without contacting Ben again. A recipient’s own client decides whether its private memories are reliable enough to answer automatically."
+            }
+          ]
+        }
+      ],
+      "given": "reliable shared knowledge already answers the question",
+      "when": "Ana asks: \"Do we already know what happens at sign-in?\"",
+      "then": "Discovery uses the sourced shared fact without outreach and leaves recipient-client memory policy to that client",
+      "falsifier": "a redundant question is sent or Supabuild claims to control private client memory",
+      "evals": [
+        "COL-29"
+      ]
+    },
+    {
+      "title": "Keep follow-ups inside the approval",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Ask Ben whether that also covers anonymous devices."
+            },
+            {
+              "from": "bot",
+              "text": "That is a follow-up on guest-cart support with the same person, so I can ask it. Bringing Cleo in or changing the topic to billing would need your approval."
+            }
+          ]
+        }
+      ],
+      "given": "Ana approved relevant follow-ups with Ben for this issue",
+      "when": "Ana asks: \"Ask Ben whether that also covers anonymous devices.\"",
+      "then": "a same-person same-issue question is allowed; a new person or expanded topic awaits approval",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "title": "Handle a missing route honestly",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Ask the other Ben about guest-cart support."
+            },
+            {
+              "from": "bot",
+              "text": "I found more than one Ben. Please identify the teammate you mean. I haven’t contacted anyone or filled in an answer. If that person has no receiving connection, the question will show an actionable fallback."
+            }
+          ]
+        }
+      ],
+      "given": "the name is ambiguous and some members have no receiving route",
+      "when": "Ana asks: \"Ask the other Ben about guest-cart support.\"",
+      "then": "no guessed recipient or fabricated answer is used; unresolved routing remains visible",
+      "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
+      "evals": [
+        "COL-09"
+      ]
+    },
+    {
+      "title": "Answer inside the delivery thread",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Guest carts must survive sign-in."
+            },
+            {
+              "from": "bot",
+              "text": "Your answer is attached to the delivery question. The same team-visible delivery thread can continue with it; repeating the answer will return the existing resolution."
+            }
+          ]
+        }
+      ],
+      "given": "Ben is the named respondent for a delivery question",
+      "when": "Ben asks: \"Guest carts must survive sign-in.\"",
+      "then": "Ben can answer through his connected client and the same delivery continues; unrelated questions remain open",
+      "falsifier": "the wrong respondent can answer or another delivery is created",
+      "evals": [
+        "COL-10"
+      ]
+    }
+  ]
+}
