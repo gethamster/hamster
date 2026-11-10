@@ -18,21 +18,36 @@ fn retirement_requires_exact_operator_digest_and_never_applies_from_poll() -> Re
     let engine = f.engine();
     assert_eq!(engine.poll()?["status"], "held");
     assert!(f.host.calls.borrow().is_empty());
+    let obsolete = safety::obsolete_cache(&engine, 0)?;
+    fs::write(&obsolete, b"review required control")?;
     let retired = BTreeSet::from(["studio".into()]);
     let plan = engine.retire_services(true, &retired, None)?;
     let digest = plan["manifest_digest"].as_str().unwrap();
+    assert_eq!(fs::read(&obsolete)?, b"review required control");
     assert!(
         engine
             .retire_services(false, &retired, Some(&"0".repeat(64)))
             .is_err()
     );
+    assert_eq!(fs::read(&obsolete)?, b"review required control");
+    assert!(!engine.state.path("journal.json")?.exists());
     assert!(
         engine
             .retire_services(true, &BTreeSet::from(["database".into()]), None)
             .is_err()
     );
     assert!(f.host.calls.borrow().is_empty());
+    engine.state.write("reader-journal.json", &json!({}))?;
+    assert!(
+        engine
+            .retire_services(false, &retired, Some(digest))
+            .is_err()
+    );
+    assert_eq!(fs::read(&obsolete)?, b"review required control");
+    assert!(f.host.calls.borrow().is_empty());
+    engine.state.remove("reader-journal.json")?;
     engine.retire_services(false, &retired, Some(digest))?;
+    assert!(!obsolete.exists());
     assert!(
         f.host.catalog.borrow()["profile"]["services"]
             .get("studio")
