@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**20 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-20, COL-28, COL-29, COL-30, COL-31 and COL-33.** Partial proof is identified explicitly;
+**23 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-20, COL-27, COL-28, COL-29, COL-30, COL-31, COL-33 and COL-34.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -59,7 +59,7 @@ remaining requirements retain their original contract.
 | COL-05 | PASS | Authorized person, full attributed receipt, exact retry and no duplicate acceptance/publication verified below. |
 | COL-06 | PASS | Real changed-content review, atomic stale refusal, explicit fresh acceptance, retries and two-member races verified. |
 | COL-07 | PASS | Real Discovery/model question, same-ask continuation and duplicate-answer recovery; stored resolution and no unintended work verified below. |
-| COL-08 | PARTIAL | Real two-recipient privacy, cross-answer refusal, correctly attributed answers, same-owner/session continuation and access closure pass. Delivery-now variant remains. |
+| COL-08 | PASS | Real two-recipient privacy, cross-answer refusal, attributed answers, original-owner continuation and access closure pass. New delivery-now run starts before approval and continues coding with both questions open; Discovery then steers the same thread after the answers. |
 | COL-09 | PASS | Original missing-alert question remains open with actionable fallback; real ambiguous-name and controlled-expiry cases make no route or invented answer. Nonmember evidence and completed deliver-now work with a recorded missing-alert route are reused explicitly. |
 | COL-10 | PASS | Two real Delivery questions, three signed client callbacks with respondent-only actions, wrong-respondent refusal, answer replay/race, and unrelated-question preservation passed. Same thread continued with Codex and committed code using both answers. |
 | COL-11 | PASS | Both local webhook modes and lifecycle checks passed; actual Codex and Claude CLI polling runs deny unconfigured monitoring and preserve uncertainty about unavailable questions. |
@@ -78,14 +78,14 @@ remaining requirements retain their original contract.
 | COL-24 | PARTIAL | Device-cart delivery completed with seven real PostgreSQL checks and its judgment still proposed. Rebuilt-stack direct context now reports completed work, provisional merge and evidence, with private delivery excluded for Ben. Both late-answer variants remain. |
 | COL-25 | NOT RUN | Automatically implement a late decision within the original commitment |
 | COL-26 | PARTIAL | Two-member races, informed overrides and original-receipt retries passed; delivery steering remains untested. |
-| COL-27 | PARTIAL | Fixed live: approval requested privately, no contact before approval, refusal respected, approved contact scoped, explicit ask avoids repeated approval; delivery-now variant remains. |
+| COL-27 | PASS | Approval requested privately, no contact before approval, refusal respected, approved contact scoped, explicit ask avoids repeated approval. New delivery-now run starts before outreach approval and remains running while both teammate questions are unanswered. |
 | COL-28 | PASS | Current-workspace real MCP/Discovery run verifies same-issue follow-up, new-person and expanded-topic approval/refusal, attributed answers and privacy. Earlier explicit-approval-origin evidence reused. The separately retained transfer-blocked attempt is not recovery-qualified. |
 | COL-29 | PASS | Real Discovery uses sourced shared facts without outreach; synthetic automatic-context and human-confirming clients both answer through real MCP without fabricated policy approval. |
 | COL-30 | PASS | Shared-question fanout, concurrent/reversed answers, outcomes, retries, disconnect/readback and per-connection revocation verified |
 | COL-31 | PASS | Single direct/native feature context; in-progress, completed/open-choice, supersession, fresh-client explanations, references, privacy and missing-evidence interpretation verified |
 | COL-32 | PARTIAL | Real client reports accepted replace versus completed merge with no mutations; paired continuation in flight |
 | COL-33 | PASS | Fresh signed stopped callback has correct wording and read-only references; active question withdrawal, late reply and duplicate-stop checks pass. Earlier decision withdrawal, shared-choice preservation and context evidence are reused. |
-| COL-34 | PARTIAL | Resumption keeps answered format and obsolete email withdrawn, retains the filename choice and prior stopped thread, and starts linked delivery without waiting. Renewed outreach approval/contact and final delivery evidence remain. |
+| COL-34 | PASS | Reassessment preserves settled format and obsolete email as reference knowledge, retains only the relevant filename choice, and completes linked resumed delivery with eight PostgreSQL checks. Fresh approval precedes successful scoped contact; old withdrawn replies are refused without restarting either thread. |
 
 ## 9 November 2026 — reviewed revisions and concurrent answers
 
@@ -3259,3 +3259,41 @@ includes older private delivery threads and their inherited result documents.
 The user-defined boundary is team-bound delivery and private Discovery. A forward
 reconciliation for existing native delivery resources is under focused test;
 COL-34 remains partial until recipient contact is observed.
+
+## 10 November 2026 — nonblocking outreach and completed resumption
+
+The serving stack remains `af86240f`; the contributor checkout subsequently merged
+Foundry main through `9138c6d1`. The existing-thread team boundary correction is
+shipped in `fc5cb0f8`, and development-only loopback callbacks in `b8f6cdeb`.
+Both are ancestors of that canonical main revision.
+
+**COL-08 and COL-27: PASS.** The activity-summary scope started delivery before
+asking the owner to approve outreach to Ben and Cleo. Both synthetic recipients
+had no question access before approval. After approval, each could read only their
+own question; Ben could not answer Cleo's. Delivery was running with both questions
+open and retained the provisional assumptions. Ben answered while coding continued;
+Cleo's independent question stayed open. Both answers used the respondents' own
+OAuth clients. After the second answer, both question-only views returned 404,
+the original owner's Discovery continued, refreshed feature context and queued
+`message_thread` against the same delivery with both adopted choices. This completes
+the delivery-now variant alongside the earlier wait-for-input evidence.
+
+The queued automatic steer is only partial COL-17 evidence: revised implementation,
+validation, direct-client replay and the material-impact variant still need proof.
+Do not count those contracts complete from a queue receipt alone.
+
+**COL-34: PASS.** The original renewed-contact approval was submitted through the
+owner's MCP request. After the historical delivery audience correction, the retained
+Discovery prepared a verified Ben route and sent a fresh question about only the
+still-relevant filename constraint. Ben's client read that question without private
+progress or results. Seven final assertions passed: actual renewed contact, fresh
+question identity/scope, private-context isolation, settled format preserved,
+obsolete email preserved, stopped original plus completed resumed delivery, and
+passing real validation on the resumed delivery. Earlier four late-answer assertions
+verify that replying to the old withdrawn question changes neither delivery.
+The resumed implementation retains its Source revision and eight PostgreSQL checks.
+
+The replacement-on-save follow-up has published code but is not qualified: validation
+failed because the sandbox PostgreSQL dependency was not running. The same thread
+was recovered through the supported MCP retry and steered to prepare its test
+service and rerun actual validation. No successful completion is claimed yet.
