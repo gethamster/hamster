@@ -206,6 +206,20 @@ mod tests {
         let id = sent["messageId"].as_str().unwrap().to_owned();
         assert_eq!(sent["replayed"], false);
         assert_eq!(sent["recipients"][0]["notified"], false, "{sent}");
+        // Bob's agent is connected but hears no message events: the sender learns why.
+        assert_eq!(
+            sent["recipients"][0]["reason"], "no_message_events",
+            "{sent}"
+        );
+        assert!(
+            sent["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("Bob's agent does not get message alerts"),
+            "{sent}"
+        );
+        assert_eq!(team_messages::pending(&pool, &bob).await?, 1);
+        assert_eq!(team_messages::pending(&pool, &ana).await?, 0);
         let again = run(&state, &ana, "messages.send", send).await?;
         assert_eq!(
             (again["messageId"].as_str(), &again["replayed"]),

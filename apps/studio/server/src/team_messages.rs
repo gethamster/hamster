@@ -64,8 +64,8 @@ fn parse<T: for<'de> Deserialize<'de>>(args: &Value) -> AppResult<T> {
 
 /// Teammates the member can message: every other member who reads the project.
 async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
-    let rows = sqlx::query(&format!(
-        "SELECT u.id,u.name FROM users u JOIN memberships m ON m.user_id=u.id \
+    let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id \
          WHERE {MEMBER} AND u.id<>$3 ORDER BY u.name,u.id LIMIT 200"
     ))
     .bind(grant.org_id)
@@ -73,36 +73,97 @@ async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
     .bind(grant.actor_id)
     .fetch_all(&mut *conn)
     .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
-    let reach = reach(conn, grant, &ids).await?;
-    let teammates: Vec<Value> = rows
+    let teammates: Vec<Value> = reach(conn, grant, &ids)
+        .await?
         .iter()
-        .zip(reach)
-        .map(|(row, (connected, notified))| {
-            json!({"memberId": row.get::<Uuid, _>("id"), "name": row.get::<String, _>("name"),
-                   "connected": connected, "notified": notified})
-        })
+        .map(Reach::json)
         .collect();
     Ok(json!({ "teammates": teammates }))
 }
 
-/// For each member, in order: whether they hold a live agent connection to the project, and
-/// whether one of those connections hears `message.updated`.
-async fn reach(
-    conn: &mut PgConnection,
-    grant: &Grant,
-    members: &[Uuid],
-) -> AppResult<Vec<(bool, bool)>> {
-    let rows = sqlx::query("SELECT m.id, \
-        EXISTS(SELECT 1 FROM agent_connections c WHERE c.actor_id=m.id AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL) AS connected, \
-        EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=m.id AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event=$4 AND (s.expires_at IS NULL OR s.expires_at>now())) AS notified \
-        FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) ORDER BY m.n")
+/// Whether a member hears about a message, and if not, why, as the sender may know it.
+struct Reach {
+    id: Uuid,
+    name: String,
+    /// A live agent connection to the project.
+    connected: bool,
+    /// One of those connections subscribes to `message.updated`.
+    listening: bool,
+    /// Every such subscription's latest delivery failed.
+    failing: bool,
+}
+
+impl Reach {
+    fn notified(&self) -> bool {
+        self.listening && !self.failing
+    }
+
+    /// Why no alert reaches them. How their client is set up stays theirs: the sender only
+    /// learns what they can act on.
+    fn reason(&self) -> Option<(&'static str, String)> {
+        let name = &self.name;
+        if !self.connected {
+            Some((
+                "not_connected",
+                format!(
+                    "{name} has no agent connected to this project, so nothing alerts them. Tell them directly."
+                ),
+            ))
+        } else if !self.listening {
+            Some((
+                "no_message_events",
+                format!(
+                    "{name}'s agent does not get message alerts, so nothing alerts them. Tell them directly, or ask them to turn on message alerts for their agent in Studio Settings."
+                ),
+            ))
+        } else if self.failing {
+            Some((
+                "delivery_failing",
+                format!("Studio could not deliver {name}'s last alert. Tell them directly."),
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn json(&self) -> Value {
+        let mut value = json!({"memberId": self.id, "name": self.name,
+            "connected": self.connected, "notified": self.notified()});
+        if let Some((reason, tell)) = self.reason() {
+            value["reason"] = json!(reason);
+            value["tellSender"] = json!(tell);
+        }
+        value
+    }
+}
+
+/// Each member's reach, in the given order.
+async fn reach(conn: &mut PgConnection, grant: &Grant, members: &[Uuid]) -> AppResult<Vec<Reach>> {
+    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL";
+    let rows = sqlx::query(&format!("SELECT m.id,u.name, \
+        EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \
+        EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$4 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
+        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$4 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing \
+        FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY m.n"))
         .bind(members).bind(grant.org_id).bind(grant.project_id).bind(EVENT)
         .fetch_all(&mut *conn).await?;
     Ok(rows
         .iter()
-        .map(|row| (row.get("connected"), row.get("notified")))
+        .map(|row| Reach {
+            id: row.get("id"),
+            name: row.get("name"),
+            connected: row.get("connected"),
+            listening: row.get("listening"),
+            failing: row.get("failing"),
+        })
         .collect())
+}
+
+/// Messages waiting for the member's answer in the grant's project.
+pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND t.project_id=$3")
+        .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id)
+        .fetch_one(pool).await?)
 }
 
 #[derive(Deserialize)]
@@ -248,16 +309,18 @@ async fn receipt(
     replayed: bool,
 ) -> AppResult<Value> {
     let reach = reach(conn, grant, recipients).await?;
-    let unalerted = reach.iter().filter(|(_, notified)| !notified).count();
-    let recipients: Vec<Value> = recipients
+    let unalerted: Vec<String> = reach
         .iter()
-        .zip(&reach)
-        .map(|(id, (connected, notified))| json!({"memberId": id, "connected": connected, "notified": notified}))
+        .filter_map(|r| r.reason().map(|(_, tell)| tell))
         .collect();
-    let guidance = if unalerted == 0 {
-        "Studio saved the message and alerts each recipient's agent. This does not show that they read it. read messages/<messageId> shows each answer."
+    let recipients: Vec<Value> = reach.iter().map(Reach::json).collect();
+    let guidance = if unalerted.is_empty() {
+        "Studio saved the message and alerted each recipient's agent. This does not show that they read it. read messages/<messageId> shows each answer.".to_owned()
     } else {
-        "Studio saved the message. A recipient with notified false gets no alert, so tell them to read their messages, or contact them directly. read messages/<messageId> shows each answer."
+        format!(
+            "Studio saved the message. {} read messages/<messageId> shows each answer.",
+            unalerted.join(" ")
+        )
     };
     Ok(
         json!({"messageId": id, "replayed": replayed, "recipients": recipients, "guidance": guidance}),
@@ -453,4 +516,30 @@ pub(crate) async fn changed(
         ) changed WHERE ($5::uuid IS NULL OR id=$5) GROUP BY id ORDER BY max(at) LIMIT $6")
         .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(since).bind(only).bind(limit)
         .fetch_all(pool).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reach;
+    use uuid::Uuid;
+
+    fn reach(connected: bool, listening: bool, failing: bool) -> Reach {
+        Reach {
+            id: Uuid::nil(),
+            name: "Bob".into(),
+            connected,
+            listening,
+            failing,
+        }
+    }
+
+    #[test]
+    fn the_sender_learns_why_no_alert_goes_out() {
+        let reason = |r: Reach| r.reason().map(|(code, _)| code);
+        assert_eq!(reason(reach(false, false, true)), Some("not_connected"));
+        assert_eq!(reason(reach(true, false, true)), Some("no_message_events"));
+        assert_eq!(reason(reach(true, true, true)), Some("delivery_failing"));
+        assert_eq!(reason(reach(true, true, false)), None);
+        assert!(reach(true, true, false).notified() && !reach(true, true, true).notified());
+    }
 }

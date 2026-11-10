@@ -1,8 +1,9 @@
 -- Direct messages between project members, sent from their own agent connections
 -- (System MCP `message teammates`). A message goes to one or more teammates; each
 -- recipient answers it once with a reply (a new message back) or acknowledges it.
--- `operation_id` is the sender's idempotency key; `digest` covers the recipients and body,
--- so the same key with a different message is a conflict.
+-- `operation_id` is the sender's idempotency key; `digest` covers the body, the message a
+-- reply answers, and a new message's recipients, so the same key with a different message
+-- is a conflict.
 CREATE TABLE team_messages (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id uuid NOT NULL,

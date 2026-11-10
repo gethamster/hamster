@@ -293,14 +293,13 @@ delivery thread or its agent.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `teammates` | none | Lists the members you can message, each with `memberId`, `name`, `connected` (they hold an agent connection to this project) and `notified` (that connection hears `message.updated`). |
+| read | `teammates` | none | Lists the members you can message, each with `memberId`, `name`, `connected` (they hold an agent connection to this project) and `notified` (their agent gets message alerts). When `notified` is false, `reason` is `not_connected`, `no_message_events` or `delivery_failing`, and `tellSender` says it in one sentence. |
 | message | `teammates/<memberId>?key=<key>` | required: the message, up to 4,000 characters | Sends the message to that teammate. |
 | message | `teammates?key=<key>&to=<memberId>,<memberId>` | required: the message, up to 4,000 characters | Sends one message to 1 to 20 teammates. If one is not a member of this project, nothing is sent. |
 
-A send returns `messageId`, `replayed`, `guidance`, and `recipients` with each one's
-`connected` and `notified`. Show `guidance`: a saved message does not show that the teammate
-read it. When `notified` is false, nothing alerts them; tell the person to ask them to read
-their messages, or to contact them directly. To point at Studio work, put its path in the
+A send returns `messageId`, `replayed`, `guidance`, and `recipients` as `read teammates`
+gives them. Show `guidance`: a saved message does not show that the teammate read it, and
+for each teammate nothing alerts, it says why and what the person can do. To point at Studio work, put its path in the
 message, for example `threads/<threadId>`: the teammate reads it with their own permissions.
 
 ## messages
@@ -317,7 +316,8 @@ confirm with the person first.
 | read | `messages/<messageId>` | none | One message you sent or received, with its `replies`. |
 | update | `messages/<messageId>?key=<key>` | optional: your reply | Answers a message sent to you. With a body, sends your reply to the sender and the other recipients, and returns its receipt. Without a body, acknowledges it and returns the message. Your state changes only from `pending`; a later reply still sends. |
 
-The `message.updated` event tells a connection when a message arrives for its member
+While messages wait for the person's answer, `read /` says how many (`pendingMessages`):
+tell the person. The `message.updated` event tells a connection when a message arrives for its member
 (`received`) or a recipient acknowledges one they sent (`acknowledged`). A reply arrives as
 a new message.
 

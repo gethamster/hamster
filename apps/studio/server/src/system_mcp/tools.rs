@@ -932,6 +932,25 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
     result["structuredContent"]["suggestion"] = suggestion.clone();
 }
 
+/// Tell the agent that teammates' messages wait for the member: without message events, this
+/// first read of a session is where it hears about them.
+pub fn with_messages(result: &mut Value, pending: i64) {
+    if pending <= 0 {
+        return;
+    }
+    let waiting = if pending == 1 {
+        "1 message waits".to_owned()
+    } else {
+        format!("{pending} messages wait")
+    };
+    if let Some(text) = result["content"][0]["text"].as_str() {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Messages from teammates\n\n{waiting} for the person's answer. Tell the person, then read messages?state=pending.\n"
+        ));
+    }
+    result["structuredContent"]["pendingMessages"] = json!(pending);
+}
+
 /// Show the member's coding subscription setup before they ask for delivery.
 pub fn with_source(result: &mut Value, source: &Value) {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
