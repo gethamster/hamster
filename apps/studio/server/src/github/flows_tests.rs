@@ -61,5 +61,49 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         take_flow(&pool, &stale, member).await,
         Err(AppError::LoginExpired)
     ));
+
+    // A repeated callback reports a connect only when this member just finished one.
+    let done = |pool: PgPool| async move {
+        just_connected(&pool, member)
+            .await
+            .map_err(|_| anyhow::anyhow!("just_connected"))
+    };
+    assert!(!done(pool.clone()).await?);
+    let org = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Acme','acme')")
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,1,'octo')",
+    )
+    .bind(member)
+    .execute(&pool)
+    .await?;
+    assert!(
+        !done(pool.clone()).await?,
+        "linked, but no installation connected"
+    );
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,7,'octo','User',$2)")
+        .bind(org)
+        .bind(member)
+        .execute(&pool)
+        .await?;
+    assert!(done(pool.clone()).await?);
+    assert!(
+        !just_connected(&pool, other)
+            .await
+            .map_err(|_| anyhow::anyhow!("just_connected"))?
+    );
+    sqlx::query(
+        "UPDATE member_github_accounts SET linked_at=now()-interval '11 minutes' WHERE user_id=$1",
+    )
+    .bind(member)
+    .execute(&pool)
+    .await?;
+    assert!(
+        !done(pool.clone()).await?,
+        "an old connect is not this callback"
+    );
     Ok(())
 }

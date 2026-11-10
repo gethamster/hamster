@@ -276,11 +276,22 @@ pub(super) async fn callback(
 ) -> Response {
     // Return to the settings page that started the flow: an organization's
     // installations, or the member's own account link.
-    let scope = match organization_flow(&state, &user, input.state.as_deref()).await {
+    let mut scope = match organization_flow(&state, &user, input.state.as_deref()).await {
         Ok(true) => "&githubScope=organization",
         _ => "",
     };
-    let location = match complete(&state, &user, input).await {
+    let result = match complete(&state, &user, input).await {
+        // The flow is single use, so a reload, a prefetch or a second tab after
+        // a successful connect finds it gone. Report the finished connection.
+        Err(AppError::LoginExpired)
+            if matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
+        {
+            scope = "&githubScope=organization";
+            Ok(Next::Done)
+        }
+        result => result,
+    };
+    let location = match result {
         Ok(Next::Done) => format!("/?githubConnected=1{scope}"),
         Ok(Next::Authorize(url)) => url,
         Err(AppError::Conflict(_)) => format!("/?githubConnectionError=conflict{scope}"),
@@ -321,6 +332,20 @@ fn failure_detail(code: &str) -> String {
         _ => "GitHub did not finish connecting. Get a new link with update github/installations and try again.",
     }
     .to_owned()
+}
+
+/// Whether this member finished connecting an organization's installation
+/// within the last flow window: they linked GitHub then, and an installation
+/// they connected is still there.
+async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM member_github_accounts a JOIN github_installations i ON i.connected_by=a.user_id
+         WHERE a.user_id=$1 AND a.linked_at>now()-make_interval(mins=>$2))",
+    )
+    .bind(member)
+    .bind(FLOW_MINUTES as i32)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Whether the callback's flow belongs to an organization's installations.
