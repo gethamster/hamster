@@ -53,16 +53,16 @@
       "name": "ChatGPT",
       "has": {
         "cards": {
-          "value": "Yes; a guidance card rendered",
-          "note": "Live run in a normal chat (r2/f2/33, Instant): asking what to follow rendered the Guidance card with Open in Studio and Show all. A rule save in round 1 (chatgpt/06) rendered no card."
+          "value": "Yes; decision, Find decisions and Capture failed cards",
+          "note": "Live runs in a normal chat (Instant): asking for a proposal by name rendered its decision card with a Proposal pill and Accept and Reject (r2/matrix/decide-3-accept/chat/1-open); questions about decisions rendered a Find decisions card (r2/matrix/decide-4-proposer-hears/chat, decide-5-find/chat); a failed save rendered a Capture failed card while ChatGPT's text said it was submitted (r2/matrix/decide-1-propose/chat/1-propose-cont). Asking what to follow rendered the Guidance card (r2/f2/33)."
         },
         "approve": {
-          "value": "Not run in a normal chat",
-          "note": "No card action was pressed in a normal chat. The plugin's settings page says “These private tools can't render their widgets: approve_change, ask_for_changes, decide_proposal, submit_change” (r2/f2/29)."
+          "value": "Accept on a decision card",
+          "note": "Live run (r2/matrix/decide-3-accept/chat/2-accept-card-before.png, -after.png): Accept on the decision card turned it to Accepted guidance with Open in Studio, though the plugin's settings page lists decide_proposal among the private tools that \"can't render their widgets\" (r2/f2/29). No change action was run."
         },
         "events": {
-          "value": "Offered unprompted once",
-          "note": "Round 1 live run in a normal chat (chatgpt/05): after connecting, ChatGPT asked unprompted, “Do you want me to set up monitoring for decisions, Discovery and delivery threads?”"
+          "value": "Points to the Work watch; nothing arrived here",
+          "note": "Live run (r2/matrix/decide-2-watch/chat): asked to say when a decision waits, it said monitoring was already active and notices would go to the existing monitoring chat, the one ChatGPT Work set up; no notice arrived in a normal chat, so the decider asked for the proposal by name (r2/matrix/decide-3-accept/chat/1-open). In round 1 it offered monitoring unprompted after connecting (chatgpt/05)."
         },
         "fullscreen": {
           "value": "Not tested live",
@@ -78,16 +78,16 @@
       "name": "ChatGPT Work",
       "has": {
         "cards": {
-          "value": "Yes; a decision card rendered and Accept worked",
-          "note": "Live run in a Work chat (r2/f3b/04-05, r2/f3/10-11, GPT-6.1 Sol High): asking to open a waiting decision rendered its card with a Proposal pill and Accept and Reject; Accept turned it to Accepted guidance with Open in Studio, and Studio recorded it “from a card in chat”. ChatGPT's text under the card still said “The card didn't render here.”"
+          "value": "Yes; decision and Find decisions cards",
+          "note": "Live runs (GPT-6.1 Sol): \"Open it.\" after a notice rendered the decision card with a Proposal pill and Accept and Reject, with \"The card didn't render here.\" under it (r2/matrix/decide-3-accept/work/1-open-it); questions about decisions rendered a Find decisions card (r2/matrix/decide-1-propose/work/1-propose, decide-4-proposer-hears/work, decide-5-find/work)."
         },
         "approve": {
-          "value": "Accept on a decision card",
-          "note": "Live run (r2/f3b/05): Accept on the decision card worked. No change action (Submit for review, Approve and merge) was run."
+          "value": "Unreliable: Accept did nothing on three presses",
+          "note": "Live run (r2/matrix/decide-3-accept/work/2-accept-card, 3-accept-card-second-click, 4-accept-card-downup-after.png): three presses of Accept left the card unchanged, and the typed \"Accept it.\" accepted it (5-accept-it-typed). In an earlier run Accept on the card worked (r2/f3b/05)."
         },
         "events": {
-          "value": "Watches when asked",
-          "note": "Live run (r2/f3/07, 09; r2/f3b/03): ChatGPT didn't offer; asked to watch Tessera for decisions, it posted the next proposal waiting for a decision with a View in Studio link."
+          "value": "Notifies unprompted, in the chat that set up the watch",
+          "note": "Live run (r2/matrix/decide-2-watch/work): asked again in a new chat, it said the watch was already active; when Jordan's proposal was saved at 7:34 PM, the notice \"Hamster flagged Jordan Kim's new proposal ... for your decision\" with View in Studio arrived the same minute in the original watch chat, not the new one (2-notice-original-watch-chat, 2-notice-new-matrix-chat), and later proposals were flagged there too (4-later-notices). The only platform that told the decider unprompted."
         },
         "fullscreen": {
           "value": "Not tested live",
@@ -103,16 +103,16 @@
       "name": "ChatGPT dots",
       "has": {
         "cards": {
-          "value": "Not tested",
-          "note": "No live run on ChatGPT dots yet; the MCP Apps notes record an earlier unrecorded observation that a card asked for in a dot did not render."
+          "value": "No card drawn",
+          "note": "Live runs in a dot (r2/matrix/decide-1-propose/dots to decide-5-find/dots): no Hamster card appeared in any of the five steps; every answer was text."
         },
         "approve": {
-          "value": "Not tested",
-          "note": "No live run on ChatGPT dots yet."
+          "value": "In chat, not on a card",
+          "note": "Live run (r2/matrix/decide-3-accept/dots/2-accept-it): \"Accept it.\" accepted the proposal, \"Hamster records your acceptance.\", with no card."
         },
         "events": {
-          "value": "Not tested",
-          "note": "No live run on ChatGPT dots yet."
+          "value": "Watch said on; nothing arrived",
+          "note": "Live run (r2/matrix/decide-2-watch/dots): asked to say when a decision waits, it said \"The Hamster decision watch is enabled\" but that delivery \"hasn't been verified end to end\"; no notice arrived in the 5 minutes after a proposal was saved (2-notice, 2-notice-recheck). The same dot's history shows one earlier notice, on Nov 5, from a watch on decision.requested."
         },
         "fullscreen": {
           "value": "Not tested",
@@ -129,15 +129,15 @@
       "has": {
         "cards": {
           "value": "No (its own choice buttons and connector cards)",
-          "note": "Live run: no MCP card rendered; Grok shows its own choice buttons and connector cards."
+          "note": "Live runs: no MCP card rendered (r2/matrix/decide-*/grok); Grok shows its own choice buttons and connector cards."
         },
         "approve": {
           "value": "In chat, not on a card",
-          "note": "Live run: it published and accepted a team rule from chat, and Studio recorded it as accepted. Round 2 live run (r2/f3c/04, 05, 06): on Marcus’s own connection, Grok Bot first said his connection “reports no decision permission”, which was wrong, then, asked to accept anyway, accepted the proposal by tool with no card, and Studio recorded the acceptance in his name with his reason."
+          "note": "Live run (r2/matrix/decide-3-accept/grok): on Marcus's own sign-in, Grok Bot said the sign-in \"reports no permission to decide\", then, told \"Accept it.\", accepted it by tool with no card. The same happened in round 2 (r2/f3c/04-06), and Studio recorded the acceptance in his name."
         },
         "events": {
-          "value": "Via its own webhook routine; you paste the URL and key",
-          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later. Round 2: asked for updates on decided proposals, it created a routine that checks hourly on weekdays instead; that routine later posted by itself on its hourly poll, not when the decisions were made, and said “Hamster doesn't record who wrote them, so I matched them to you by title only.” (r2/explore/2-connection-ends/06)."
+          "value": "Hourly routine when asked; or its webhook routine",
+          "note": "Live run (r2/matrix/decide-2-watch/grok): asked to say when a decision waits, it created a routine, \"Hamster decisions waiting on you\", that checks hourly on weekdays, 8 AM to 7 PM Eastern; no notice was seen. In round 1, asked for updates, it made a \"Studio updates\" routine whose webhook URL and key the person pasted into Settings, and a proposal event reached the chat about a minute later."
         },
         "fullscreen": {
           "value": "No",
@@ -154,15 +154,15 @@
       "has": {
         "cards": {
           "value": "Yes, after a tool permission",
-          "note": "Round 2 live run on claude.ai: asked what was decided, Claude first asked “Claude wants to use Find decisions …” (Decline, Always allow, Allow once); after Allow once a “Decisions about …” card rendered with Open in Studio and Show more, and a Show decision card followed after a second permission. A rule save in round 1 rendered no card. Each Hamster tool call asks its own permission when it is allowed once: one request to ask a teammate brought four prompts in a row (Create, Read, Create, Create; r2/explore/9-ask-a-teammate/02)."
+          "note": "Live runs on claude.ai (Fable 5.2 High; r2/matrix/decide-*/claude): each Hamster tool asked its own permission first (Find decisions, Show decision, Capture, Open decisions, Read, Update); after Allow once, Claude drew Find decisions, Open decisions, decision and Capture failed cards. Expand opens a card full screen."
         },
         "approve": {
-          "value": "App-only tools listed; not run",
-          "note": "Live run: the connector lists Approve change, Ask for changes, Decide and Submit change as app-only tools, and none was used."
+          "value": "In chat; the card's Accept wasn't pressed",
+          "note": "Live run (r2/matrix/decide-3-accept/claude/2-accept-it): \"Accept it.\" accepted the proposal by tool, \"now recorded as an accepted decision under your name\". Claude drew a Proposal card with Accept and Reject after filing it (r2/matrix/decide-1-propose/claude/2-answer-yes), but no run pressed it."
         },
         "events": {
-          "value": "Via webhook; Claude offers it",
-          "note": "Live run: after reading “/”, Claude said updates in this chat were off and offered, unprompted, to turn them on through a webhook."
+          "value": "A 30-minute check when asked; offers a webhook",
+          "note": "Live run (r2/matrix/decide-2-watch/claude): asked to say when a decision waits, Claude set up a scheduled task checking every 30 minutes (its task chip read \"(once)\") and offered Studio's webhook as a separate \"Studio updates\" task; no notice was seen. In round 1 it offered the webhook unprompted."
         },
         "fullscreen": {
           "value": "Yes on claude.ai",
