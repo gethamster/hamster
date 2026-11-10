@@ -184,6 +184,8 @@ pub struct ThreadKey {
     pub state: String,
     /// Questions waiting for an answer, by ID.
     pub questions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered_questions: Vec<String>,
     pub results: usize,
     /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -202,9 +204,14 @@ impl ThreadKey {
             .filter_map(|q| q["id"].as_str().map(str::to_owned))
             .collect();
         questions.sort();
+        let mut answered_questions: Vec<String> = answered_questions(status)
+            .filter_map(|q| q["id"].as_str().map(str::to_owned))
+            .collect();
+        answered_questions.sort();
         Self {
             state: status["state"].as_str().unwrap_or("queued").to_owned(),
             questions,
+            answered_questions,
             results: status["results"].as_array().map_or(0, Vec::len),
             progress: match status["progress"].as_str() {
                 Some(text) if !text.is_empty() && status["state"] == "running" => {
@@ -233,6 +240,7 @@ impl ThreadKey {
         let queued = Self {
             state: "queued".into(),
             questions: Vec::new(),
+            answered_questions: Vec::new(),
             results: 0,
             progress: String::new(),
             source: String::new(),
@@ -241,6 +249,13 @@ impl ThreadKey {
         let mut out = Vec::new();
         if now.questions.iter().any(|q| !before.questions.contains(q)) {
             out.push("question");
+        }
+        if now
+            .answered_questions
+            .iter()
+            .any(|q| before.questions.contains(q))
+        {
+            out.push("answered");
         }
         if now.state != before.state {
             match now.state.as_str() {
@@ -267,6 +282,14 @@ impl ThreadKey {
         }
         out
     }
+}
+
+fn answered_questions(status: &Value) -> impl Iterator<Item = &Value> {
+    status["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|q| !q["answer"].is_null())
 }
 
 fn open_questions(status: &Value) -> impl Iterator<Item = &Value> {
@@ -356,6 +379,30 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .filter(|field| data.get(field).is_some())
         .collect();
     data["untrusted"] = json!(carried);
+    if change == "answered" {
+        data["answeredQuestions"] = answered_questions(status)
+            .map(|q| {
+                let mut answer = json!({});
+                for key in [
+                    "id",
+                    "question",
+                    "respondentId",
+                    "answer",
+                    "answeredBy",
+                    "answeredAt",
+                    "waitForAnswer",
+                ] {
+                    if let Some(value) = q.get(key) {
+                        answer[key] = value.clone();
+                    }
+                }
+                truncate_field(&mut answer, "question");
+                truncate_field(&mut answer, "answer");
+                answer
+            })
+            .collect();
+        push_untrusted(&mut data, "answeredQuestions");
+    }
     // Identity, state, size and links stay facts. The title is the change's own words, so a
     // change that has one is named in `untrusted`. The branch is not needed to decide.
     let change = &status["sourceChange"];
@@ -918,6 +965,10 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
     let progress = words(&data["progress"]);
     match change {
         "question" => question_notice(data, actor, title.as_deref()),
+        "answered" => (
+            "A delivery question was answered. This records judgment; it does not mean implementation changed.".into(),
+            false,
+        ),
         "started" => named(
             title.as_deref(),
             "started work",
@@ -1487,6 +1538,56 @@ mod tests {
             None => Value::Null,
         };
         status
+    }
+
+    #[test]
+    fn late_answers_notify_without_claiming_a_new_delivery() {
+        let pending = thread(
+            "completed",
+            json!([{"id":"q","question":"Which?","answer":null,"waitForAnswer":false}]),
+            1,
+        );
+        let answered = thread(
+            "completed",
+            json!([{"id":"q","question":"Which?","answer":"Keep merge","answeredBy":"member","answeredAt":"now","respondentId":"member","waitForAnswer":false}]),
+            1,
+        );
+        let before = ThreadKey::of(&pending);
+        let after = ThreadKey::of(&answered);
+        assert_eq!(ThreadKey::changes(Some(&before), &after), vec!["answered"]);
+        assert!(ThreadKey::changes(Some(&after), &after).is_empty());
+        assert_eq!(ThreadKey::changes(None, &after), vec!["completed"]);
+        let mut withdrawn = pending.clone();
+        withdrawn["state"] = json!("stopped");
+        assert_eq!(
+            ThreadKey::changes(Some(&before), &ThreadKey::of(&withdrawn)),
+            vec!["stopped"]
+        );
+        let mut payload = thread_payload("answered", &answered);
+        describe(
+            super::super::THREAD_UPDATED,
+            "answered",
+            &mut payload,
+            uuid::Uuid::nil(),
+        );
+        assert_eq!(payload["state"], "completed");
+        assert_eq!(payload["answeredQuestions"][0]["answer"], "Keep merge");
+        assert_eq!(payload["answeredQuestions"][0]["answeredBy"], "member");
+        assert_eq!(payload["answeredQuestions"][0]["waitForAnswer"], false);
+        assert!(
+            payload["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("answeredQuestions"))
+        );
+        assert!(
+            payload["summary"]
+                .as_str()
+                .unwrap()
+                .contains("does not mean implementation changed")
+        );
+        assert!(payload.get("answerWith").is_none());
+        assert!(payload.get("readWith").is_some());
     }
 
     /// A delivered thread's change is news each time it moves once submitted: submitted,
