@@ -45,7 +45,10 @@ pub(crate) async fn delivery(
             "studioUrl": studio_url,
         }));
     }
-    let app_configured = crate::github::GitHubApp::get().is_some();
+    let app = crate::github::GitHubApp::get();
+    // A shared callback that cannot return here makes the App unusable, not missing.
+    let unusable = app.and_then(|app| app.callback_problem(origin));
+    let app_configured = app.is_some() && unusable.is_none();
     let connected: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
             .bind(org)
@@ -62,7 +65,9 @@ pub(crate) async fn delivery(
     .fetch_all(pool)
     .await?;
     let mut missing = missing_steps(connected, !linked.is_empty());
-    if !app_configured {
+    if let Some(problem) = &unusable {
+        missing.insert(0, problem.as_str());
+    } else if !app_configured {
         missing.insert(0, APP_MISSING);
     }
     Ok(json!({

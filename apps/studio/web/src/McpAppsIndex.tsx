@@ -31,7 +31,8 @@ const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: 
 const FULL_HEIGHT = 640;
 /** A card's width: the inline default the hosts give it. */
 const CARD_WIDTH = 360;
-const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, ChatGPT: OpenAIGlyph };
+// Claude Duet shows no mark of its own (only its "Claude Duet" wordmark), so it carries Claude's.
+const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, "Claude Duet": ClaudeGlyph, ChatGPT: OpenAIGlyph };
 /** Where a bot is used, in bots.json's order: the switch offers each after "As cast". */
 const PLATFORMS = BOTS.platforms;
 type SetView = (patch: Partial<IndexView>) => void;

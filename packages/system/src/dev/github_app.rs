@@ -4,8 +4,11 @@
 //! serves the form that posts the manifest and receives GitHub's one-time code,
 //! which is converted into the App's credentials. The private key and client
 //! secret are written as 0600 files outside the checkout. For the local stack
-//! the settings are added to `.env`; for another Studio origin (a hosted
-//! installation) they are written next to the key for the operator to install.
+//! the settings are added to `.env`; for another origin they are written next to
+//! the key. A key-mode Studio (a local stack or a Standalone installation that
+//! owns its App) takes all of them. A platform App shared by hosted Studios is
+//! created with the shared domain's origin, and its key and client secret go
+//! only to sandbox access (`distribution/cloud/README.md`).
 use super::layout::{Layout, ports};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -18,8 +21,8 @@ use std::{
 };
 
 pub struct Options {
-    /// Studio public origins the App serves; the first is its homepage. One App
-    /// may serve a hosted Studio and local stacks alike.
+    /// Origins whose `/api/v1/github/callback` the App registers; the first is
+    /// its homepage. For a shared platform App this is the one shared domain.
     pub origins: Vec<String>,
     /// Create the App under this GitHub organization instead of the signed-in user.
     pub organization: Option<String>,
@@ -243,7 +246,7 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
     let hosted = options.hosted(&local_origin);
     if !hosted.is_empty() {
         println!(
-            "GitHub App {slug} also serves {}.\nPut these Studio settings in that installation's private configuration (for a hosted one, the studio-environment secret, with the two files' contents in the secret store and the *_FILE settings pointing at the mounted paths):\n  {}\nShare the App with other developers through your secret store, never the repository.",
+            "GitHub App {slug} also serves {}.\nFor a key-mode Studio that owns this App (Standalone), put these settings in its private configuration:\n  {}\nFor a platform App shared by hosted Studios, the private key and client secret go only to sandbox access's `github_app` setting, and each Studio gets STUDIO_GITHUB_AUTHORITY=access, the App's ID, slug and client ID, and STUDIO_GITHUB_CALLBACK_URL (distribution/cloud/README.md).\nShare the App with other developers through your secret store, never the repository.",
             hosted.join(", "),
             dir.join("studio.env").display()
         );

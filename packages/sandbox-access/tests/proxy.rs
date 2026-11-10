@@ -74,6 +74,9 @@ struct LegacyAuthorization {
     template_project: Option<Value>,
 }
 
+type ProviderWrites =
+    Arc<std::sync::Mutex<Vec<(String, String, std::collections::HashMap<String, String>)>>>;
+
 #[derive(Clone)]
 pub(crate) struct ServerState {
     allowed: Arc<AtomicBool>,
@@ -137,6 +140,9 @@ pub(crate) struct ServerState {
     pub(crate) profile_import_refused: Arc<AtomicBool>,
     /// Answers imports with this gRPC status and stores nothing.
     pub(crate) profile_import_status: Arc<std::sync::Mutex<Option<u32>>>,
+    /// Every operator provider write: method, provider, credentials or refresh material.
+    #[allow(dead_code)]
+    pub(crate) provider_writes: ProviderWrites,
 }
 pub(crate) struct Fixture {
     pub(crate) app: App,
@@ -270,6 +276,7 @@ pub(crate) async fn fixture() -> Fixture {
         profile_lookup_misses: Default::default(),
         profile_import_refused: Default::default(),
         profile_import_status: Default::default(),
+        provider_writes: Default::default(),
     };
     let routes = Router::new()
         .route("/.well-known/openid-configuration", get(|State(s):State<ServerState>| async move { Json(json!({"issuer":s.issuer,"jwks_uri":format!("{}/keys",s.issuer),"token_endpoint":format!("{}/token",s.issuer),"introspection_endpoint":format!("{}/introspect",s.issuer)})) }))
@@ -388,6 +395,8 @@ pub(crate) async fn fixture() -> Fixture {
         admin_client_cert_file: client_cert,
         admin_client_key_file: client_key,
         authorization_recheck_seconds: 1,
+        github_app: None,
+        github: None,
     };
     config.validate().expect("test fixture succeeds");
     let ca = std::fs::read(cert).expect("test fixture succeeds");
@@ -520,7 +529,12 @@ async fn upstream(
     // and enrollment ensures the fixed provider profiles the same way.
     let operator_lookup = matches!(
         method.as_str(),
-        "GetSandbox" | "GetProviderProfile" | "ImportProviderProfiles"
+        "GetSandbox"
+            | "GetProviderProfile"
+            | "ImportProviderProfiles"
+            | "CreateProvider"
+            | "UpdateProvider"
+            | "ConfigureProviderRefresh"
     );
     let admin = admin || (operator_lookup && authenticated.0 && no_bearer);
     let claims = if admin {
@@ -958,6 +972,51 @@ async fn upstream(
                     .encode_to_vec(),
                     0,
                 )
+            }
+            "CreateProvider" | "UpdateProvider" => {
+                let provider = if method == "CreateProvider" {
+                    v::CreateProviderRequest::decode(&body[5..])
+                        .expect("provider create")
+                        .provider
+                } else {
+                    v::UpdateProviderRequest::decode(&body[5..])
+                        .expect("provider update")
+                        .provider
+                }
+                .expect("provider");
+                let name = provider.metadata.clone().expect("provider name").name;
+                let mut writes = state
+                    .provider_writes
+                    .lock()
+                    .expect("fixture provider writes");
+                // As the gateway: a provider is created once, then only updated.
+                if method == "CreateProvider"
+                    && writes.iter().any(|(written, existing, _)| {
+                        *existing == name && written != "ConfigureProviderRefresh"
+                    })
+                {
+                    return grpc(Vec::new(), 6);
+                }
+                writes.push((method.clone(), name, provider.credentials.clone()));
+                drop(writes);
+                grpc(
+                    v::ProviderResponse {
+                        provider: Some(provider),
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ConfigureProviderRefresh" => {
+                let request = v::ConfigureProviderRefreshRequest::decode(&body[5..])
+                    .expect("provider refresh");
+                state
+                    .provider_writes
+                    .lock()
+                    .expect("fixture provider writes")
+                    .push((method.clone(), request.provider, request.material));
+                grpc(Vec::new(), 0)
             }
             _ => grpc(Vec::new(), 12),
         };

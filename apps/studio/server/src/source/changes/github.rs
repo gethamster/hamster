@@ -1,29 +1,23 @@
 use super::{AppError, AppResult, ApprovalInput, Change, stale};
-use crate::{AppState, github::GitHubApp};
+use crate::{
+    AppState,
+    github::{GitHubApp, authority::SelectedRepository as Repository},
+};
 use futures::{StreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
-struct Repository {
-    repository_id: i64,
-    installation_id: i64,
-    full_name: String,
-    branch: String,
-}
-
 async fn repositories(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Repository>> {
-    Ok(sqlx::query_as("SELECT repository_id,installation_id,full_name,COALESCE(base_branch,default_branch) AS branch FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$2 AND selected) ORDER BY repository_id LIMIT 10")
-        .bind(org).bind(project).fetch_all(&state.pool).await?)
+    Repository::load(&state.pool, org, project, None).await
 }
 
 async fn selected(state: &AppState, org: Uuid, project: Uuid, id: i64) -> AppResult<Repository> {
     repositories(state, org, project)
         .await?
         .into_iter()
-        .find(|r| r.repository_id == id)
+        .find(|r| r.binder.repository_id == id)
         .ok_or(AppError::NotFound)
 }
 
@@ -44,12 +38,12 @@ pub(super) async fn pull_request(
     Ok(repositories(state, org, project)
         .await?
         .into_iter()
-        .find(|repository| repository.full_name.eq_ignore_ascii_case(&full_name))
-        .map(|repository| (repository.repository_id, number)))
+        .find(|repository| repository.binder.full_name.eq_ignore_ascii_case(&full_name))
+        .map(|repository| (repository.binder.repository_id, number)))
 }
 
 fn repo_path(repository: &Repository) -> String {
-    format!("/repos/{}", repository.full_name)
+    format!("/repos/{}", repository.binder.full_name)
 }
 
 pub(super) async fn list(
@@ -65,7 +59,7 @@ pub(super) async fn list(
     let results = stream::iter(repositories)
         .map(|repository| async move {
             let result = list_repository(app, &repository).await;
-            (repository.full_name, result)
+            (repository.binder.full_name, result)
         })
         .buffer_unordered(3)
         .collect::<Vec<_>>()
@@ -84,15 +78,9 @@ pub(super) async fn list(
 }
 
 async fn list_repository(app: &GitHubApp, repository: &Repository) -> AppResult<Vec<Change>> {
-    let token = app
-        .review_token(
-            repository.installation_id as u64,
-            repository.repository_id as u64,
-            false,
-        )
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let write = app
-        .can_review_and_merge(repository.installation_id as u64)
+        .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     Ok(list_pull_requests(app, repository, &token)
         .await?
@@ -132,10 +120,12 @@ pub(super) async fn thread_changes(
         .collect();
     let repositories = repositories(state, org, project_id).await?;
     let targets = repositories.into_iter().filter_map(|repository| {
-        let checked_out = checkouts.contains(&repository.repository_id.to_string());
+        let checked_out = checkouts.contains(&repository.binder.repository_id.to_string());
         let numbers: std::collections::BTreeSet<_> = linked
             .iter()
-            .filter(|(name, number)| *number > 0 && repository.full_name.eq_ignore_ascii_case(name))
+            .filter(|(name, number)| {
+                *number > 0 && repository.binder.full_name.eq_ignore_ascii_case(name)
+            })
             .map(|(_, number)| *number)
             .collect();
         (checked_out || !numbers.is_empty()).then_some((repository, checked_out, numbers))
@@ -163,15 +153,9 @@ async fn thread_repository_changes(
     mut numbers: std::collections::BTreeSet<u64>,
 ) -> AppResult<Vec<AppResult<Change>>> {
     let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(
-            repository.installation_id as u64,
-            repository.repository_id as u64,
-            false,
-        )
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let write = app
-        .can_review_and_merge(repository.installation_id as u64)
+        .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut changes = Vec::new();
     if checked_out {
@@ -203,14 +187,14 @@ async fn thread_repository_changes(
 }
 
 fn is_thread_pr(row: &Value, repository: &Repository, thread: Uuid) -> bool {
-    row["head"]["repo"]["id"].as_i64() == Some(repository.repository_id)
+    row["head"]["repo"]["id"].as_i64() == Some(repository.binder.repository_id)
         && row["head"]["ref"]
             .as_str()
             .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread))
 }
 
 fn valid_pr(row: &Value, repository: &Repository) -> bool {
-    row["base"]["repo"]["id"].as_i64() == Some(repository.repository_id)
+    row["base"]["repo"]["id"].as_i64() == Some(repository.binder.repository_id)
         && row["base"]["ref"].as_str() == Some(&repository.branch)
         && row["number"].as_u64().is_some_and(|number| number > 0)
         && oid(row["head"]["sha"].as_str().unwrap_or_default())
@@ -244,13 +228,13 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
     Change {
         id: format!(
             "github:{}:{}",
-            repository.repository_id,
+            repository.binder.repository_id,
             row["number"].as_u64().unwrap_or_default()
         ),
         provider: "github".into(),
         title: row["title"].as_str().unwrap_or("Pull request").into(),
-        repository_id: repository.repository_id.to_string(),
-        repository: repository.full_name.clone(),
+        repository_id: repository.binder.repository_id.to_string(),
+        repository: repository.binder.full_name.clone(),
         branch: row["head"]["ref"].as_str().unwrap_or_default().into(),
         base_branch: repository.branch.clone(),
         head_sha: row["head"]["sha"].as_str().unwrap_or_default().into(),
@@ -310,9 +294,7 @@ pub(crate) async fn thread_merge(
     };
     let repository = selected(state, org, project, id).await?;
     let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, false)
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let pull = read_pr(app, &repository, number, &token).await?;
     if pull["number"].as_u64() != Some(number)
         || pull["merged_at"].as_str().is_none()
@@ -345,12 +327,10 @@ pub(super) async fn detail(
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, false)
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let row = read_pr(app, &repository, number, &token).await?;
     let write = app
-        .can_review_and_merge(repository.installation_id as u64)
+        .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut change = project(&row, &repository, write);
     if details {
@@ -371,9 +351,7 @@ pub(super) async fn accepted(
         .map_err(|_| AppError::NotFound)?;
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, false)
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
     let value = app
         .review_request(
             Method::GET,
@@ -513,9 +491,7 @@ pub(super) async fn approve(
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured()?;
-    let token = app
-        .review_token(repository.installation_id as u64, id as u64, true)
-        .await?;
+    let token = app.review_token(&repository.binder.grant()?, true).await?;
     approve_with(
         Review {
             state,
@@ -554,7 +530,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         app,
         token,
     } = context;
-    let id = repository.repository_id;
+    let id = repository.binder.repository_id;
     let base = input
         .base_sha
         .as_deref()
@@ -578,7 +554,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     // Hold the selected source and connection through the external operation.
     // Configuration changes take an exclusive project lock before switching sources.
     let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND p.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
-        .bind(project_id).bind(org).bind(id).bind(repository.installation_id).fetch_optional(&mut *tx).await?;
+        .bind(project_id).bind(org).bind(id).bind(repository.binder.installation_id).fetch_optional(&mut *tx).await?;
     if selected.is_none() {
         return Err(AppError::NotFound);
     }
@@ -695,7 +671,7 @@ async fn record_merge(
         project_id,
         &crate::source::revisions::Observation {
             provider: crate::source::Provider::Github,
-            repository_id: repository.repository_id.to_string(),
+            repository_id: repository.binder.repository_id.to_string(),
             branch_ref: format!("refs/heads/{}", repository.branch),
             commit_sha: commit.into(),
             tree_sha: tree.into(),
@@ -788,9 +764,14 @@ mod tests {
     #[test]
     fn source_identity_and_capability_guard_actions() {
         let repo = Repository {
-            repository_id: 9,
-            installation_id: 1,
-            full_name: "owner/repo".into(),
+            binder: crate::github::authority::BinderRow {
+                repository_id: 9,
+                installation_id: 1,
+                full_name: "owner/repo".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            },
             branch: "main".into(),
         };
         let row = json!({"number":7,"head":{"sha":"a".repeat(40),"ref":"change"},"base":{"repo":{"id":9},"ref":"main"},"state":"open","draft":false});

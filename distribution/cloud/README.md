@@ -61,23 +61,139 @@ setting for a new chosen organization; it is not synthetic user creation.
 values or model credentials.
 
 Optional GitHub App settings let organizations connect GitHub repositories to
-projects and members link their GitHub accounts. For one Studio, create the App
-with `cargo dev github-app --origin https://<studio host> --org <github org>` (add
-`--public` when Studios for other GitHub accounts install it) and copy
-its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
+projects and members link their GitHub accounts. There are two setups, and
+which one applies depends on who owns the App.
+
+Key mode (`STUDIO_GITHUB_AUTHORITY` unset, the default) is for a local stack or
+a Standalone installation that owns its own App: that Studio holds the App's
+private key and client secret itself. Create the App with
+`cargo dev github-app --origin https://<studio host> --org <github org>` (add
+`--public` when GitHub accounts other than the App's owner install it) and copy
+its `studio.env` into that Studio's Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
-as a mounted `*_FILE`). All five are set together or not at all. When one App
-serves many Studios under a shared domain, create it instead with
+as a mounted `*_FILE`). All five are set together or not at all.
+
+Hosted instances that share one platform App use access mode, never key mode:
+only sandbox access holds the App's private key and client secret (its
+`github_app` setting, `packages/sandbox-access/README.md`), and each Studio gets
+only `STUDIO_GITHUB_AUTHORITY=access`, the App's ID, slug and client ID, and the
+one shared callback (the access-mode steps are below). Because a Studio without
+`STUDIO_GITHUB_AUTHORITY` runs in key mode, never put the client secret or private
+key into a hosted Studio's Secret. Key mode stays because an existing
+self-hosted Studio cannot be moved to access mode without an outage: sandbox
+access has never seen its members, so every repository waits until its binder
+reconnects GitHub.
+
+Create the shared App once with
 `cargo dev github-app --origin https://<domain> --public --org <github org>`: the
 command registers `<origin>/api/v1/github/callback` for each `--origin`, so the
 App's one callback is `https://<domain>/api/v1/github/callback`, not any Studio's
-host. Set `STUDIO_GITHUB_CALLBACK_URL` to that exact callback in every Studio:
+host, and its key and client secret go to sandbox access, not to any Studio.
+Set `STUDIO_GITHUB_CALLBACK_URL` to that exact callback in every Studio:
 Studio then sends it as `redirect_uri` (GitHub answers `redirect_uri_mismatch`
 for an App created with the Studio hosts instead) and prefixes each flow's `state`
-with its host label, and that callback redirects the browser to
-`https://<label>.<domain>/api/v1/github/callback`. Never enable wildcard callback
-matching on a domain that also serves previews or other application code. The tenant
+with its host label. The platform dashboard (`oss-dashboard`,
+`cmd/dashboard/src/github_callback.rs`) answers that callback: it forwards only a
+`state` of `<tenant label>.<64 lowercase hex>` to
+`https://<label>.<domain>/api/v1/github/callback` with the query unchanged, and
+answers anything else with 404 after the member has already consented on GitHub.
+A Studio whose address is not exactly `https://<label>.<domain>` (no port) cannot
+be reached that way: it still starts, logs the mismatch as an error, and its
+settings and readiness say GitHub cannot be connected. Never enable wildcard callback
+matching on a domain that also serves previews or other application code.
+A project's repository is bound by the member who chose it, and only when that
+member's linked GitHub account can push to it (`write` or `admin`). Every token
+stands on those binders and re-checks them first, in both modes, on the repository
+GitHub names for the id being minted: a binder GitHub says cannot push unbinds the
+repository with that reason in the audit record (`binder_cannot_push`), and a
+repository no longer in the App's installation is unbound as
+`repository_left_installation`; an unanswered check keeps every binding and stores
+no new token. A binder who unlinks GitHub unbinds what they added, also recorded.
+A repository whose binder never linked GitHub, or whose Studio user is gone, is
+not removed: it gets no token, and GitHub settings say its binder must connect
+GitHub. A manager who can push to it may instead remove it, save, and choose it
+again, which binds it to them. Saving a project's repositories changes only what
+the manager changed: every other repository keeps its binder. An installation
+uninstalled on GitHub unbinds nothing either: its repositories get no token, and
+GitHub settings say so until a manager installs the App again or disconnects it.
+A binding is removed only on GitHub's own answer about that binder and that
+repository (cannot push, or no longer in the installation) or on the binder's own
+unlink, so a removed repository never comes back without someone choosing it
+again. A missing or unlinked binder or an uninstalled installation says nothing
+about anyone's write access, so those wait and resume once fixed. Either way no
+token is minted until the check passes.
+Connecting installations takes only those where the member can push to at least
+one repository. A member lists and chooses only the repositories GitHub listed
+them able to push to, with their own token, when they last linked GitHub; nothing
+they reached is listed once they unlink. Reconnecting GitHub refreshes that list.
+Only access mode derives which installations are connected from what linked
+members reach, because there the key holder sits outside the tenant; a key-mode
+Studio trusts its own connected installations, which an unlink leaves in place.
+
+Upgrading a Studio that already has GitHub repositories (key mode): earlier
+builds let an organization manager choose repositories without a linked GitHub
+account and without checking write, and recorded nothing of what a member can
+reach. As soon as the new Studio starts, its first rotation applies the rule above
+to those choices, so check and fix the rows below before upgrading. A repository
+whose chooser never linked GitHub, or
+is gone, waits: Releases, vocabulary scans,
+dependency preparation and pull request screenshots skip it, and threads keep it
+only while their member's own GitHub token covers it. The project's installation
+token stops covering it within the hour, or at once when the project also has a
+repository that still mints or one that rotation removed. A repository whose
+chooser can only read it is removed from its project, recorded as
+`binder_cannot_push`, and one no longer in the App's installation as
+`repository_left_installation`. Every member linked before the upgrade connects GitHub once
+more before they can list or choose repositories; what they already chose keeps
+minting. Before upgrading, list every chosen repository and its chooser
+(read-only):
+
+```sql
+BEGIN READ ONLY;
+SELECT o.slug AS organization, pj.name AS project, p.full_name,
+       COALESCE(p.base_branch, p.default_branch) AS base_branch,
+       u.name AS chooser, u.email, g.login AS chooser_github,
+       CASE WHEN p.added_by IS NULL THEN 'waits: chooser gone'
+            WHEN g.user_id IS NULL THEN 'waits: chooser must connect GitHub'
+            ELSE 'check write' END AS after_upgrade
+FROM project_repositories p
+JOIN organizations o ON o.id = p.org_id
+JOIN projects pj ON pj.id = p.project_id
+LEFT JOIN users u ON u.id = p.added_by
+LEFT JOIN member_github_accounts g ON g.user_id = p.added_by
+ORDER BY o.slug, pj.name, p.full_name;
+ROLLBACK;
+```
+
+For each `check write` row, `gh api repos/<full_name>/collaborators/<chooser_github>/permission --jq .permission`
+must answer `write` or `admin`. Fix every other row before upgrading: the
+chooser connects GitHub (Settings, GitHub account, Connect), or a manager who is
+linked and can push to all of that project's repositories chooses them again.
+On the build being upgraded, saving a project's repositories binds every one of
+them to whoever saves, so that manager must be able to push to all of them, not
+only the row being fixed. Removing a repository, saving and choosing it again
+binds only that one, and only on the new build, after the upgrade.
+
+A hosted tenant instead sets `STUDIO_GITHUB_AUTHORITY=access` with only
+`STUDIO_GITHUB_APP_ID`, `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID` and
+`STUDIO_GITHUB_CALLBACK_URL`, which must name the App sandbox access holds. Studio
+stops at startup only if sandbox access answers with another App. Otherwise it
+serves, and every GitHub call checks again first: until sandbox access answers
+with Studio's App, GitHub settings show GitHub as unavailable. Sandbox access then holds the App's key and client
+secret, exchanges authorization codes and mints every token
+(`packages/sandbox-access/README.md`), and Studio refuses to start with either
+secret set. A Studio build that has access mode supports the release flag
+`studio.github-access`; a release owner enables it on a track once that track's
+Studio has this code, and the hosted tenant manager writes the access-mode
+settings into an instance only when its release enables the flag. The flag
+gates nothing inside Studio. To switch an existing Studio from key mode to access mode, nothing is
+re-selected and nothing is removed, but sandbox access has never seen its members
+or installations: each member who added a repository reconnects their GitHub
+account once (Settings, GitHub account, Reconnect). In access mode an installation
+counts as connected while a linked member reaches it, so that reconnect also
+connects their installations again. Until then, a project's repositories get no
+token, and GitHub settings say which member must reconnect. The tenant
 workspace also needs the `github-user` and `github-installation` provider
 profiles from `apps/studio/server/examples/thread-minion/`. Sandbox access imports
 them when it enrolls the workspace, into every gateway it enrolls (both with normal

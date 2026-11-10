@@ -3547,6 +3547,7 @@ dependencies = [
  "studio-db",
  "studio-identity",
  "subtle",
+ "system-github-authority",
  "system-identity",
  "system-product-inventory",
  "system-provider-library",
@@ -3690,6 +3691,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "system-github-authority"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]

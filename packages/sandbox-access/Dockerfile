@@ -2,6 +2,7 @@ ARG BUILD_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
+COPY packages/github-authority ./packages/github-authority
 COPY packages/identity ./packages/identity
 COPY packages/platform-telemetry ./packages/platform-telemetry
 COPY packages/provider-library ./packages/provider-library

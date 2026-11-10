@@ -1,6 +1,6 @@
 # Flows
 
-The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots) and the capability table, one row per platform under the same name. The page reads every file here, so adding or editing a flow needs no code.
+The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every file here, so adding or editing a flow needs no code.
 
 Each flow is a Gherkin (BDD) journey, stored as JSON fields: a Feature (the flow's `title`, with its `story` as the description), then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false, which the copied `.feature` carries as a `# Falsifier:` comment. The page renders each flow as an artboard and exposes its scenarios in step details. Tooling can serialize it as a `.feature` with `gherkin` in `../mcp-apps-index.mjs`; `npm test` checks that each copies as valid Gherkin.
 
@@ -12,7 +12,7 @@ A flow is `{ id, title, story, done, steps }`:
 
 A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?, run?, captures?, evals? }`:
 
-- `bot` is `Grok Bot`, `Claude` or `ChatGPT`. Leave it out when the person is in a browser.
+- `bot` is `Grok Bot`, `Claude`, `Claude Duet` or `ChatGPT`. Leave it out when the person is in a browser.
 - `who` names the person taking the step; their chat turns carry it as their accessible name.
 - `screens` holds what the step shows, in order, as one or two frames: a conversation in the bot, its chat turns and the cards it returned as they came, or a page in a browser. A screen is one of:
   - `{ "card": "surface/state", "data": { "dotted.path": value } }`, a real MCP card from `SURFACES` in `../mcp-apps-index.mjs`, with `data` put over its fixture;

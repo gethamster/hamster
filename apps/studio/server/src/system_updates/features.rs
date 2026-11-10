@@ -6,7 +6,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub const RELEASE_DETAILS: &str = "studio.release-details";
-const SUPPORTED_FLAGS: &[&str] = &[RELEASE_DETAILS];
+/// This build has GitHub access mode. It gates nothing in Studio, where
+/// `STUDIO_GITHUB_AUTHORITY` still chooses the mode: the hosted tenant manager
+/// writes the access-mode settings into an instance only when its release
+/// enables this flag, so a build without access mode is never handed them.
+pub const GITHUB_ACCESS: &str = "studio.github-access";
+const SUPPORTED_FLAGS: &[&str] = &[RELEASE_DETAILS, GITHUB_ACCESS];
 
 /// Supplied by the installation controller, never by a browser request.
 #[derive(Deserialize)]
@@ -171,7 +176,8 @@ mod tests {
         assert_eq!(snapshot.track, Some(Track::GeneralRelease));
         assert!(snapshot.enabled(RELEASE_DETAILS));
         assert!(!snapshot.enabled("studio.unsupported"));
-        assert_eq!(snapshot.flags.len(), 1);
+        assert_eq!(snapshot.flags.len(), SUPPORTED_FLAGS.len());
+        assert_eq!(snapshot.flags.get(GITHUB_ACCESS), Some(&false));
         let response = release_details(Some(&status)).expect("enabled details");
         assert_eq!(response["artifact_digests"]["studio"], "b".repeat(64));
         assert!(
@@ -179,6 +185,16 @@ mod tests {
                 .get("studio.unsupported")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn github_access_is_supported_and_enabled_only_where_the_track_sets_it() {
+        let mut status = installed();
+        assert!(!Snapshot::installed(Some(&status)).enabled(GITHUB_ACCESS));
+        status.feature_flags.insert(GITHUB_ACCESS.into(), true);
+        let snapshot = Snapshot::installed(Some(&status));
+        assert!(snapshot.enabled("studio.github-access"));
+        assert_eq!(snapshot.flags.get(GITHUB_ACCESS), Some(&true));
     }
 
     #[test]

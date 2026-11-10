@@ -122,7 +122,7 @@ test("every step's screens resolve, as cast and as captured: a real card and the
 test("a step's live runs name their platform, who ran them and what stopped them, on the platforms bots.json lists", () => {
   const ids = BOTS.platforms.map(platform => platform.id);
   assert.equal(new Set(ids).size, ids.length, "one entry per platform");
-  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "ChatGPT"].includes(platform.bot), platform.id);
+  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "Claude Duet", "ChatGPT"].includes(platform.bot), platform.id);
   // The bot table and the platform switch name the same things, in the same order.
   assert.deepEqual(BOTS.bots.map(bot => bot.name), BOTS.platforms.map(platform => platform.label), "one bot-table row per platform");
   const said = (value, where) => assert.ok(value === undefined || (typeof value === "string" && value.trim()), where);
@@ -183,7 +183,7 @@ test("each flow copies as a valid Gherkin feature: a Feature, then scenarios of 
 
 test("each step has who, one Given, one When, one Then and one falsifier, in plain words", () => {
   // A step's bot is one the page draws a mark for (BOT_GLYPHS in McpAppsIndex.tsx), each in the bots table.
-  const bots = ["Grok Bot", "Claude", "ChatGPT"];
+  const bots = ["Grok Bot", "Claude", "Claude Duet", "ChatGPT"];
   for (const bot of bots) assert.ok(BOTS.bots.some(row => row.name.split(" / ").includes(bot)), `${bot} is not in bots.json`);
   for (const flow of FLOWS) {
     for (const step of flow.steps) {
