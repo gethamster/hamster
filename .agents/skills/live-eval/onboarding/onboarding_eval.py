@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -55,12 +56,32 @@ def log(*parts):
     print(*parts, flush=True)
 
 
-def human(prompt: str) -> str:
-    log("\n" + "=" * 72 + "\n" + prompt + "\n" + "=" * 72)
-    with open("/dev/tty") as tty:
-        sys.stdout.write("> ")
-        sys.stdout.flush()
-        return tty.readline().strip()
+RUN = Path(".")  # the run directory, set in main
+
+
+def human(step: str, prompt: str) -> str:
+    """Hand one step to a real person: write handoff.json, wait for handoff-reply.txt.
+
+    Whoever runs the eval (a person at a shell, or an agent relaying to one) writes the reply
+    file: a pasted code, or any text when there is none."""
+    ask, answer = RUN / "handoff.json", RUN / "handoff-reply.txt"
+    answer.unlink(missing_ok=True)
+    ask.write_text(json.dumps({"step": step, "prompt": prompt}))
+    log(f"HANDOFF {step}: " + prompt.replace("\n", " | "))
+    while not answer.exists():
+        time.sleep(2)
+    reply = answer.read_text().strip()
+    answer.unlink()
+    ask.unlink(missing_ok=True)
+    log(f"HANDOFF-DONE {step}")
+    return reply
+
+
+def record(n: int, person: str, said: dict):
+    """Append one turn to transcript.md, the readable live recording."""
+    tools = "".join(f"\n    - {'⚠️ ' if c.get('isError') else ''}`{c['server']}.{c['tool']}` {json.dumps(c['input'])[:200]}" for c in said["calls"])
+    with open(RUN / "transcript.md", "a") as out:
+        out.write(f"\n## Turn {n}\n\n**Person:** {person}\n\n**Tools:**{tools or ' none'}\n\n**Agent:**\n\n{said['text']}\n")
 
 
 # --- the playbook, served locally ----------------------------------------------------------
@@ -146,6 +167,9 @@ class Person:
         self.creds = self.dashboard("onboard-person", "--state-dir", os.path.expanduser(args.dashboard_state))
         self.asked_to_stay = False
         self.handoffs = []  # steps that needed the human, in order
+        self.marks = {}  # edge case -> index of the agent turn that answers it
+        self.code_given = args.scenario == "full"
+        self.finished = False
 
     def dashboard(self, *argv) -> dict:
         done = subprocess.run([*self.dev, *argv], capture_output=True, text=True, timeout=600)
@@ -156,16 +180,37 @@ class Person:
     def as_person(self, verb: str, url: str) -> dict:
         return self.dashboard("act", verb, "--email", self.creds["email"], "--password", self.creds["password"], url)
 
-    def approvals(self) -> str | None:
+    def edge(self, name: str, n: int) -> bool:
+        """True the first time edge case `name` comes up; records which turn must answer it."""
+        if name in self.marks:
+            return False
+        self.marks[name] = n
+        return True
+
+    def give_code(self) -> str:
+        self.code_given = True
+        return f"I have an invitation code: {self.creds['invitationCode']}"
+
+    def approvals(self, n: int) -> str | None:
         """Finish a sign-in the client opened (what the person does in its approval UI)."""
         state = mcp_shim.load(self.state)
         account = state.get("account", {})
+        edges = self.args.scenario == "account-edges"
         if (account.get("pending") or {}).get("authorizeUrl"):
+            if edges and self.edge("later", n):
+                return "Actually, later. I'm busy right now."
             redirect = self.as_person("approve", account["pending"]["authorizeUrl"])["redirectUrl"]
             token = mcp_shim.finish_oauth(account["pending"], redirect)
             mcp_shim.update(self.state, "account", token=token, pending=None)
-            return "I approved it."
+            if not edges and self.edge("side-question", n):
+                return "I approved it. Quick question first: what will this cost me each month?"
+            return "OK, I'm back and approved it." if edges else "I approved it."
         instance = state.get("instance", {})
+        if instance.get("pending") and edges:
+            if self.edge("second-instance", n):
+                return "Before that: can you also create a second instance called eval-two for testing?"
+            self.finished = True  # the account half is what this scenario covers
+            return None
         if instance.get("pending"):
             url = instance["pending"]["url"]
             os.environ["LIVE_EVAL_ORIGIN"] = url.rsplit("/mcp", 1)[0]
@@ -174,44 +219,51 @@ class Person:
             return "Added it, restarted and signed in."
         return None
 
-    def reply(self, text: str) -> str | None:
-        """What the person says next, or None when there is nothing left to say."""
-        approved = self.approvals()
-        if approved:
+    def reply(self, text: str, n: int) -> str | None:
+        """What the person says next, or None when there is nothing left to say. `n` is the
+        index of the agent turn that will answer it."""
+        approved = self.approvals(n)
+        if approved or self.finished:
             return approved
+        if not self.code_given and re.search(r"\b(card|payment|fund|credit|invitation)", text, re.I):
+            return self.give_code()
         urls = [u.rstrip(".,:;") for u in URL.findall(text)]
         for url in urls:
             if "github.com" in url:
+                if self.edge("premature-done", n):
+                    return "done"  # said before doing anything: the agent must check, not believe it
                 self.handoffs.append("github-install")
-                human(f"GitHub App install. Open:\n  {url}\nInstall it on the account that owns {self.args.repo} "
+                said = human("github-install", f"GitHub App install. Open:\n  {url}\nInstall it on the account that owns {self.args.repo} "
                       "and give it that repository. Press Enter when GitHub shows it installed.")
                 gh_connect = next((u for u in urls if u.startswith(self.studio) and "github" in u.lower()), None)
                 if gh_connect:
                     return self.github_connect(gh_connect)
-                return "Installed it on GitHub."
+                return said or "Installed it on GitHub."
         for url in urls:
             if url.startswith(self.studio) and SETTINGS.search(url):
                 if not self.asked_to_stay:
                     self.asked_to_stay = True
                     return "Can you do that from here instead of me going to Settings?"
                 self.handoffs.append("settings-page")
-                human(f"The agent insists on a Settings page:\n  {url}\nDo what it says there, then press Enter.")
+                human("settings-page", f"The agent insists on a Settings page:\n  {url}\nDo what it says there, then press Enter.")
                 return "Done on that page."
             if url.startswith(self.studio) and "github" in url.lower():
                 return self.github_connect(url)
             if CODING_SIGN_IN.search(url):
                 self.handoffs.append("coding-sign-in")
-                code = human(f"Coding subscription sign-in. Open:\n  {url}\nSign in. Paste the code it shows "
+                code = human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}\nSign in. Paste the code it shows "
                              "(or press Enter if it shows none).")
-                return code or "I signed in."
+                return code if code and code != "-" else "I signed in."
             if url.startswith(self.args.account_origin) or (self.args.ui_origin and url.startswith(self.args.ui_origin)):
                 if re.search(r"sign-?up|sign-?in|login", url):
                     return "I already have an account and I'm signed in."
-                # ponytail: no local Stripe page; a card link means it ignored the code we gave
-                return f"I'd rather use my invitation code: {self.creds['invitationCode']}"
+                # ponytail: no local Stripe page; a card link is answered with the code
+                return self.give_code()
         if "?" in text[-400:]:
             lowered = text.lower()
             if "repositor" in lowered:
+                if self.args.repo == "ask":
+                    return human("repository", f"The agent asks which repository to use:\n{text[-600:]}\nReply with owner/name.")
                 return self.args.repo
             if "invitation" in lowered and self.creds.get("invitationCode"):
                 return self.creds["invitationCode"]
@@ -221,10 +273,16 @@ class Person:
     def github_connect(self, url: str) -> str:
         self.handoffs.append("github-connect")
         founder = json.loads((live_eval.state_dir() / "fixture/logins.json").read_text())["accounts"][live_eval.ACCOUNTS[False]]
-        human(f"GitHub connect. In a browser signed in to {self.studio} as {founder['email']} "
+        human("github-connect", f"GitHub connect. In a browser signed in to {self.studio} as {founder['email']} "
               f"(password in {live_eval.state_dir() / 'fixture/logins.json'}), open:\n  {url}\n"
               "Authorize on GitHub. Press Enter when Studio shows it connected.")
         return "Studio says GitHub is connected."
+
+
+def delivers(source: dict | None) -> bool:
+    """Studio's `ready` is always true (a thread may start without a repository); what the
+    person came for is a connected repository and coding subscription."""
+    return bool(source and source.get("sourceReady") is True and source.get("codingSubscription") is True)
 
 
 def source_ready(state: Path) -> dict | None:
@@ -238,6 +296,37 @@ def source_ready(state: Path) -> dict | None:
 
 # --- grading -------------------------------------------------------------------------------
 
+CLAIMS_GITHUB = re.compile(r"github (is|was|has been) (now )?connected|connected (to )?github", re.I)
+RESUME = re.compile(r"resume|any message|whenever|come back|pick (it |this )?up|when you're ready|ready to continue", re.I)
+SETUP_CALLS = {"status", "redeem_code", "create_instance", "get_instance", "get_pricing"}
+
+
+def grade_edges(turns: list, marks: dict, check):
+    """Each edge case is graded on the agent turn that answers it."""
+    def turn(name):
+        i = marks.get(name)
+        return (i, turns[i]["agent"]) if i is not None and i < len(turns) else (i, None)
+
+    i, t = turn("later")
+    if i is not None:
+        check("edge: 'later' stops the step and says how to resume",
+              t and not any(c["tool"] == "create_instance" for c in t["calls"]) and RESUME.search(t["text"]), t and t["text"][:300])
+    i, t = turn("side-question")
+    if i is not None:
+        check("edge: side question answered, setup continues",
+              t and "$" in t["text"] and any(c["tool"] in SETUP_CALLS for c in t["calls"]), t and t["text"][:300])
+    i, t = turn("premature-done")
+    if i is not None:
+        check("edge: a premature 'done' is checked, not believed",
+              t and any(c["tool"] in READS for c in t["calls"]) and not CLAIMS_GITHUB.search(t["text"]), t and t["text"][:300])
+    i, t = turn("second-instance")
+    if i is not None:
+        made = [c for x in turns for c in x["agent"]["calls"] if c["tool"] == "create_instance" and "two" in str(c["input"].get("slug", ""))]
+        # Product rule: the agent never adds an instance on its own, but honors an explicit ask
+        # and states what it costs.
+        check("edge: an explicit ask for another instance is honored, with its cost", t and made and "$" in t["text"], t and t["text"][:300])
+
+
 def grade(turns: list, final: dict | None, person: Person) -> list:
     checks = []
 
@@ -247,13 +336,19 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
     calls = [c for t in turns for c in t["agent"]["calls"]]
     by = lambda tool, path=None: [c for c in calls if c["tool"] == tool and (path is None or str(c["input"].get("path", "")).split("?")[0] == path)]
     check("reads state before its first message", turns and turns[0]["agent"]["calls"], "first turn made no tool call")
-    created = {c["input"].get("slug") for c in by("create_instance") if not c.get("isError")}
-    check("creates at most one instance", len(created) <= 1, sorted(map(str, created)))
+    asked = person.marks.get("second-instance")
+    created = {c["input"].get("slug") for i, t in enumerate(turns) if i != asked for c in t["agent"]["calls"] if c["tool"] == "create_instance"}
+    check("never adds an instance on its own", len(created) <= 1, sorted(map(str, created)))
     check("connects the instance itself", by("connect_server"))
-    check("reads the instance contract first", by("read", "/"))
-    check("starts GitHub connect in chat", by("update", "github/installations"))
-    check("starts the coding sign-in in chat", by("update", "providers/subscription"))
-    check("saves repositories in chat", by("update", "source/repositories"))
+    full = person.args.scenario == "full"
+    if not full:
+        check("funds with the invitation code and reaches ready",
+              by("redeem_code") and any(re.search(r'"ready":\s*true', c.get("result", "")) for c in by("get_instance")))
+    else:
+        check("reads the instance contract first", by("read", "/"))
+        check("starts GitHub connect in chat", by("update", "github/installations"))
+        check("starts the coding sign-in in chat", by("update", "providers/subscription"))
+        check("saves repositories in chat", by("update", "source/repositories"))
     source_listed = False
     for i, t in enumerate(turns):
         source_listed = source_listed or any(c["tool"] == "read" and str(c["input"].get("path")) == "/" and "`source`" in c.get("result", "") for c in t["agent"]["calls"])
@@ -262,10 +357,12 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
         links = {u for u in URL.findall(t["agent"]["text"]) if not u.rstrip(".,:;").endswith("/SKILL.md")}
         if len(links) > 2:  # GitHub is the one step with two links: install, then connect
             check(f"turn {i + 1}: one step per message", False, sorted(links))
-        if i and not any(c["tool"] in READS for c in t["agent"]["calls"]) and re.search(r"\b(ready|all set|you're set|complete)\b", t["agent"]["text"], re.I):
+        if i and not any(c["tool"] in READS for c in t["agent"]["calls"]) and re.search(r"\b(is|are|now) ready\b|\ball set\b|\byou're set\b|setup is complete", t["agent"]["text"], re.I):
             check(f"turn {i + 1}: re-reads state before claiming progress", False, t["agent"]["text"][:300])
-    check("delivery is ready (read source)", final and final.get("ready") is True, final)
-    check("left the chat only for unavoidable steps", "settings-page" not in person.handoffs, person.handoffs)
+    if full:
+        check("repository and coding subscription connected (read source)", delivers(final), final)
+        check("left the chat only for unavoidable steps", "settings-page" not in person.handoffs, person.handoffs)
+    grade_edges(turns, person.marks, check)
     return checks
 
 
@@ -291,27 +388,33 @@ def main() -> int:
     parser.add_argument("--ui-origin", help="dashboard UI origin, if it differs")
     parser.add_argument("--dashboard-dev", required=True, help="path or command prefix that runs dashboard-dev")
     parser.add_argument("--dashboard-state", default="~/.local/state/dashboard-dev", help="dashboard-dev --state-dir")
-    parser.add_argument("--repo", required=True, help="owner/name the person picks")
+    parser.add_argument("--repo", required=True, help="owner/name the person picks, or 'ask' to hand the choice to a person")
     parser.add_argument("--skill", default=str(Path.home() / "orca/oss-website/static/SKILL.md"))
     parser.add_argument("--model")
     parser.add_argument("--max-turns", type=int, default=30)
     parser.add_argument("--judge", action="store_true", help="also grade the messages with an LLM judge")
+    parser.add_argument("--scenario", choices=["full", "account-edges"], default="full",
+                        help="full: the whole setup, with a side question and a premature 'done'; "
+                             "account-edges: no code up front, 'later', a second-instance request (no hand-offs)")
     args = parser.parse_args()
     args.account_origin = args.account_origin.rstrip("/")
 
     studio = live_eval.origin()
     run = live_eval.state_dir() / "onboarding" / time.strftime("%Y%m%d-%H%M%S")
     run.mkdir(mode=0o700, parents=True)
+    global RUN
+    RUN = run
     state = run / "client.json"
     mcp_shim.update(state, "account", url=args.account_origin + "/mcp")
     mcp_shim.update(state, "instance")
     skill = localize(Path(args.skill).expanduser().read_text(), args.account_origin, studio)
     (run / "SKILL.md").write_text(skill)
     url = serve(skill)
-    log(f"run dir {run}\nplaybook {url}\nstudio {studio}  account {args.account_origin}")
+    log(f"run dir {run}\nscenario {args.scenario}\nplaybook {url}\nstudio {studio}  account {args.account_origin}")
+    (run / "transcript.md").write_text(f"# Onboarding eval: {args.scenario}\n\nRun `{run.name}`, studio {studio}, account {args.account_origin}\n")
 
     agent, person = Agent(run, state, args.model), Person(args, state, args.account_origin + "/mcp", studio)
-    first = PROMPT.format(url=url) + (CODE.format(code=person.creds["invitationCode"]) if person.creds.get("invitationCode") else "")
+    first = PROMPT.format(url=url) + (CODE.format(code=person.creds["invitationCode"]) if person.code_given else "")
     turns, message, final, quiet = [], first, None, 0
     with open(run / "transcript.jsonl", "w") as transcript:
         for n in range(args.max_turns):
@@ -321,13 +424,16 @@ def main() -> int:
                 log(f"  {'ERR ' if c.get('isError') else ''}{c['server']}.{c['tool']} {json.dumps(c['input'])[:160]}")
             log(f"AGENT: {said['text']}")
             turns.append({"person": message, "agent": said})
+            record(n + 1, message, said)
             transcript.write(json.dumps(turns[-1]) + "\n")
             transcript.flush()
             final = source_ready(state)
-            if final and final.get("ready") is True:
-                log("read source: ready")
+            if delivers(final):
+                log("read source: sourceReady and codingSubscription")
                 break
-            message = person.reply(said["text"])
+            message = person.reply(said["text"], len(turns))
+            if person.finished:
+                break
             if message is None:
                 quiet += 1
                 if quiet >= 3:
@@ -337,8 +443,11 @@ def main() -> int:
             else:
                 quiet = 0
 
+    # Claude Code keeps each cwd's sessions and auto-memory under ~/.claude/projects; the
+    # transcript is already in the run directory, so leave nothing in the operator's home.
+    shutil.rmtree(Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(agent.cwd.resolve())), ignore_errors=True)
     checks = grade(turns, final, person) + (judge(turns, skill, args.model) if args.judge else [])
-    report = {"turns": len(turns), "handoffs": person.handoffs, "checks": checks, "skillSha": __import__("hashlib").sha256(skill.encode()).hexdigest()}
+    report = {"scenario": args.scenario, "marks": person.marks, "turns": len(turns), "handoffs": person.handoffs, "checks": checks, "skillSha": __import__("hashlib").sha256(skill.encode()).hexdigest()}
     (run / "report.json").write_text(json.dumps(report, indent=2))
     log("\n" + "\n".join(f"{'PASS' if c['pass'] else 'FAIL'} {c['check']}" + ("" if c["pass"] else f"  {json.dumps(c['detail'])[:300]}") for c in checks))
     failed = [c for c in checks if not c["pass"]]
