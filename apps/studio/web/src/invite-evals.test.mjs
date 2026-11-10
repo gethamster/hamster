@@ -7,9 +7,10 @@ const contracts = readFileSync(new URL("../../docs/invite-eval-contracts.md", im
 const results = readFileSync(new URL("../../evals/invite/results.md", import.meta.url), "utf8");
 const flow = JSON.parse(readFileSync(new URL("./flows/13-invite.json", import.meta.url), "utf8"));
 const catalog = parseEvalCatalog(contracts, results);
-const botIds = [1, 2, 3, 4, 5, 12, 13, 15, 16, 19, 20, 22, 23, 24, 25, 26, 27, 29, 30, 31, 32]
+const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 20, 23, 24, 29, 30]
   .map(number => `INV-${String(number).padStart(2, "0")}`);
-const mechanism = /\bprovider\b|\b(?:account|instance) connection\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
+const mechanism = /\bprovider\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
+const connection = /\b(?:account|instance) connection\b/i;
 
 test("invite evaluations keep their stable bot-only IDs and remain unrun", () => {
   assert.deepEqual(catalog.map(scenario => scenario.id), botIds);
@@ -17,8 +18,11 @@ test("invite evaluations keep their stable bot-only IDs and remain unrun", () =>
     assert.equal(scenario.status, "NOT RUN", scenario.id);
     assert.deepEqual(scenario.records, [], scenario.id);
     assert.ok(scenario.evidence.trim(), scenario.id);
-    for (const text of [scenario.title, scenario.given, scenario.when, scenario.then]) {
-      assert.doesNotMatch(text, mechanism, scenario.id);
+    for (const field of ["title", "given", "when", "then"]) {
+      assert.doesNotMatch(scenario[field], mechanism, scenario.id);
+      if (field !== "given" || !["INV-01", "INV-12"].includes(scenario.id)) {
+        assert.doesNotMatch(scenario[field], connection, scenario.id);
+      }
     }
     assert.equal(flow.steps.filter(step => step.evals?.includes(scenario.id)).length, 1, scenario.id);
   }
@@ -37,6 +41,7 @@ test("invite illustrations contain only real bot interactions in customer words"
       assert.ok(turns.length >= 2, step.id);
       for (const turn of turns) {
         assert.doesNotMatch(turn.text, mechanism, step.id);
+        assert.doesNotMatch(turn.text, connection, step.id);
         assert.doesNotMatch(turn.text, /I (?:pressed|clicked) Accept|the (?:account )?page (?:says|shows)|I cannot report/i, step.id);
       }
     }

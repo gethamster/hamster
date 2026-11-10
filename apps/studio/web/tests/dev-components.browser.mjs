@@ -277,7 +277,7 @@ try {
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
-  assert.equal(await evals.locator('.nav-row').count(), 55);
+  assert.equal(await evals.locator('.nav-row').count(), 48);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -296,7 +296,7 @@ try {
   assert.deepEqual(await page.locator('.journey-scenario').first().locator('.journey-scenario-note h5').allTextContents(), ['Recorded evidence', 'Required evidence']);
   assert.match(page.url(), /view=evals&eval=COL-34$/);
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
-  console.log('PASS: Evals lists the 55 BDD scenarios with recorded status and opens a searched scenario as an artboard');
+  console.log('PASS: Evals lists the 48 BDD scenarios with recorded status and opens a searched scenario as an artboard');
 
   for (const scenario of INVITES) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
