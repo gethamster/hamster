@@ -139,6 +139,36 @@ fn local_git(directory: &Path) -> Command {
     command
 }
 
+/// Confirm that Source has the current branch's commit before reporting delivery.
+pub(crate) async fn ensure_published(workspace: &Path) -> Result<()> {
+    for directory in crate::validation::revisions(workspace).keys() {
+        let directory = Path::new(directory);
+        // The prepared local application deliberately has no Source remote.
+        if directory.starts_with(ROOT) {
+            ensure_repository_published(directory).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_repository_published(directory: &Path) -> Result<()> {
+    let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
+        .await
+        .context("Completion requires a pushed branch, not a detached checkout")?;
+    let commit = git(local_git(directory).args(["rev-parse", "HEAD"])).await?;
+    let remote = git(local_git(directory).args(["ls-remote", "--refs", "origin", &branch]))
+        .await
+        .context("Cannot verify the delivered branch on Source; preserve the work and report the blocked push")?;
+    ensure!(
+        remote
+            .lines()
+            .any(|line| line.split_once('\t') == Some((commit.as_str(), branch.as_str()))),
+        "The current commit in {} is not published on origin's {branch}; push it before completing delivery",
+        directory.display()
+    );
+    Ok(())
+}
+
 async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) -> Result<PathBuf> {
     let (remote, key) = input.repository.transport()?;
     ensure!(
@@ -601,6 +631,45 @@ mod tests {
             .arg(&repository))
         .await?;
         git(local_git(&repository).arg("update-server-info")).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn completion_requires_the_current_commit_on_the_remote_branch() -> Result<()> {
+        let host = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        bare(host.path(), "published").await?;
+        let remote = host.path().join("git/team/published.git");
+        git(Command::new("git")
+            .arg("clone")
+            .arg(&remote)
+            .arg(work.path()))
+        .await?;
+        ensure_repository_published(work.path()).await?;
+        git(local_git(work.path()).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Unpublished change",
+        ]))
+        .await?;
+        assert!(
+            ensure_repository_published(work.path())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not published")
+        );
+        git(local_git(work.path()).args(["push", "origin", "HEAD"])).await?;
+        ensure_repository_published(work.path()).await?;
+        git(local_git(work.path()).args(["switch", "-c", "unpublished-branch"])).await?;
+        assert!(ensure_repository_published(work.path()).await.is_err());
+        git(local_git(work.path()).args(["checkout", "--detach"])).await?;
+        assert!(ensure_repository_published(work.path()).await.is_err());
         Ok(())
     }
 

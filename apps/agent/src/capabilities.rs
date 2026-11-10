@@ -153,6 +153,12 @@ where
                         crate::coding::execute(client, serde_json::from_value(args)?).await
                     } else if name == "repository_checkout" {
                         crate::source_checkout::run(client, serde_json::from_value(args)?).await
+                    } else if name == "restore_code_checkpoint" {
+                        crate::code_checkpoint::restore_retained(
+                            client,
+                            serde_json::from_value(args)?,
+                        )
+                        .await
                     } else if name == "validation_run" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::validation::execute(
@@ -193,6 +199,7 @@ where
                                 &workspace,
                                 &input.validation_runs,
                             )?;
+                            crate::source_checkout::ensure_published(&workspace).await?;
                         }
                         client
                             .execute(capability, args)
@@ -285,16 +292,21 @@ fn object_root(schema: JsonValue) -> JsonValue {
 /// callbacks, independent of tool definitions. A failure is logged: unadmitted
 /// sessions fail closed in guidance resolution, tool handlers and Studio.
 pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str) {
-    let admitted = async {
-        crate::external_native::admit_root(auth, session).await?;
-        let client = StudioClient::from_session(auth, session)?;
-        client.context().await?;
-        crate::guidance::register_client(session, client);
-        anyhow::Ok(())
-    };
-    if let Err(error) = admitted.await {
+    if let Err(error) = admit_root_client(auth, session).await {
         tracing::warn!(session_id = %session, error = %error, "root admission failed for this turn");
     }
+}
+
+/// Revalidate a root's authority after a worker restart as well as at turn admission.
+pub(crate) async fn admit_root_client(
+    auth: &SessionAuthContext,
+    session: &str,
+) -> anyhow::Result<StudioClient> {
+    crate::external_native::admit_root(auth, session).await?;
+    let client = StudioClient::from_session(auth, session)?;
+    client.context().await?;
+    crate::guidance::register_client(session, client.clone());
+    Ok(client)
 }
 
 /// Mirrors Studio's `dreaming::confine` for the offline catalog. A dreaming run's own
@@ -367,6 +379,13 @@ pub async fn native_tools(
         };
     }
     if crate::minion::thread_minion() {
+        tool!(
+            crate::code_checkpoint::RestoreInput,
+            "restore_code_checkpoint",
+            "team.code_checkpoint.read",
+            Collaboration,
+            "Restore an explicitly identified retained code checkpoint into this follow-up thread. First check out its repositories with repository_checkout and finish any coding session. System checks source-thread visibility and current repository access for this thread's readers. The restore preserves commit history and never overwrites changed working trees; inspect each repository's status, including kept_existing. Use only to continue authorized work, then validate and publish through the normal delivery boundaries. Repeating the same checkpoint preserves already restored work."
+        );
         tool!(
             Empty,
             "repositories_list",

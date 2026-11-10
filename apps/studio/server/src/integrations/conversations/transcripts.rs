@@ -65,6 +65,90 @@ pub(crate) async fn active(pool: &PgPool, conversation: Uuid) -> AppResult<Optio
         }))
 }
 
+/// A workspace transfer can retain the exact harness session. Confirm it through
+/// the current authenticated route before adopting the new binding; a changed
+/// binding alone does not prove that pending inputs disappeared.
+pub(crate) async fn recover_workspace_session(
+    state: &AppState,
+    conversation: &mut Conversation,
+    actor: Uuid,
+) -> AppResult<()> {
+    if conversation.thread.is_some() || conversation.application_id != "system-agent" {
+        return Ok(());
+    }
+    // Native delivery conversations can have no conversation-level thread ID;
+    // team_work owns that association. Their replacement sessions follow the
+    // normal transcript/dispatch recovery path, not workspace session adoption.
+    let delivery: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation.id)
+            .fetch_one(&state.pool)
+            .await?;
+    if delivery {
+        return Ok(());
+    }
+    let Some(route) = conversation.minion.as_ref().map(|route| route.binding) else {
+        return Ok(());
+    };
+    let row = sqlx::query("SELECT generation,harness_session_id,route_binding,state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 ORDER BY generation DESC LIMIT 1")
+        .bind(conversation.id).fetch_optional(&state.pool).await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let session: String = row.get("harness_session_id");
+    let active = row.get::<String, _>("state") == "active";
+    let recoverable =
+        row.get::<Option<String>, _>("ended_reason").as_deref() == Some(SANDBOX_REPLACED);
+    if (active
+        && (conversation.session.as_deref() != Some(session.as_str())
+            || row
+                .get::<Option<Uuid>, _>("route_binding")
+                .is_none_or(|bound| bound == route)))
+        || (!active && (!recoverable || conversation.session.is_some()))
+    {
+        return Ok(());
+    }
+    // Use the send lock, without waiting when a caller already holds it. Never
+    // revive an earlier generation while another message is creating its successor.
+    let mut tx = state.pool.begin().await?;
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("agent-send:{}", conversation.id))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !locked {
+        return Ok(());
+    }
+    let response = stream_request(state, conversation, actor, &session, 0, true)?
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| {
+            AppError::Unavailable("Retained agent session could not be checked.".into())
+        })?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    if !response.status().is_success() {
+        return Err(AppError::Unavailable(
+            "Retained agent session could not be checked.".into(),
+        ));
+    }
+    let generation: i64 = row.get("generation");
+    let rebound = sqlx::query("UPDATE conversation_sessions SET state='active',ended_reason=NULL,ended_at=NULL,route_binding=$3 WHERE conversation_id=$1 AND generation=$2 AND (state='active' OR ended_reason=$4) AND NOT EXISTS(SELECT 1 FROM conversation_sessions newer WHERE newer.conversation_id=$1 AND newer.generation>$2)")
+        .bind(conversation.id).bind(generation).bind(route).bind(SANDBOX_REPLACED).execute(&mut *tx).await?;
+    if rebound.rows_affected() != 1 {
+        return Ok(());
+    }
+    let changed = sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND (harness_session_id=$2 OR harness_session_id IS NULL)")
+        .bind(conversation.id).bind(&session).execute(&mut *tx).await?;
+    if changed.rows_affected() == 1 {
+        tx.commit().await?;
+        conversation.session = Some(session);
+    }
+    Ok(())
+}
+
 /// The generation number the next binding will receive.
 pub(crate) async fn next_generation(pool: &PgPool, conversation: Uuid) -> AppResult<i64> {
     Ok(sqlx::query_scalar(

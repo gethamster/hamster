@@ -1128,8 +1128,9 @@ async fn replacement_continuation(
     .bind(generation)
     .execute(&mut **tx)
     .await?;
-    // A continuation a dispatch is sending holds its row lock; it is sent first.
-    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
+    // A locked dispatch, or one whose receipt is still uncertain, must settle
+    // under its original identity before another continuation can be sent.
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED)")
         .bind(thread)
         .execute(&mut **tx)
         .await?;

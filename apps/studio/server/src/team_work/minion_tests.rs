@@ -931,6 +931,53 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     let (code, saved) = checkpoint(commit.clone()).await;
     assert_eq!(code, axum::http::StatusCode::OK, "{saved}");
+    // Cross-thread reads require source visibility and matching project scope.
+    // This transport fixture uses an app-only manifest; archive restoration is
+    // exercised by the agent's real Git-bundle tests.
+    let mut app_commit = commit.clone();
+    app_commit["repositories"] = json!([{"dir":"app"}]);
+    assert_eq!(checkpoint(app_commit).await.0, axum::http::StatusCode::OK);
+    let mut restore_context =
+        crate::intelligence::browser_context(&state, actor, org, Some(unplaced)).await?;
+    restore_context.conversation_id = Some(unplaced_conversation);
+    restore_context.project_id = Some(project);
+    let request = json!({"checkpointId":saved["checkpointId"]});
+    let metadata =
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await?;
+    assert_eq!(metadata["sourceThreadId"], json!(thread));
+    let bytes = super::code_checkpoint::read_for_restore(
+        &state,
+        &restore_context,
+        unplaced,
+        &json!({"checkpointId":saved["checkpointId"],"part":0}),
+    )
+    .await?;
+    assert_eq!(bytes["sha256"], part(0, chunks[0])["sha256"]);
+    restore_context.project_id = Some(Uuid::new_v4());
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err()
+    );
+    restore_context.project_id = Some(project);
+    restore_context.audience.push(Uuid::new_v4());
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err()
+    );
+    restore_context.audience.pop();
+    assert_eq!(
+        checkpoint(commit.clone()).await.0,
+        axum::http::StatusCode::OK
+    );
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err(),
+        "unmapped repository directories cannot be downloaded"
+    );
     // A re-commit of a committed digest only records the capture time: it does not
     // list or read the parts again (a corrupted part receipt would refuse a first commit).
     sqlx::query("UPDATE team_code_checkpoints SET created_at=now()-interval '1 hour' WHERE thread_id=$1 AND digest=$2")
@@ -2993,6 +3040,25 @@ async fn nul_history(
     assert_eq!(
         stdout,
         "==> src/app/favicon.ico <==\n\u{FFFD}\u{FFFD}\u{1}\u{FFFD}"
+    );
+    // Native delivery links the conversation through team_work even when the
+    // conversation-level thread ID is absent. Do not probe the lost session as
+    // a retained workspace: the harness conceals missing sessions with a 403.
+    let conversation: Uuid =
+        sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    let mut current = conversations::authorized(state, actor, conversation, "read").await?;
+    current.thread = None;
+    let mut replacement = route(state, conversation).await?.unwrap();
+    replacement.binding = Uuid::new_v4();
+    current.minion = Some(replacement);
+    conversations::transcripts::recover_workspace_session(state, &mut current, actor).await?;
+    assert_eq!(
+        conversations::transcripts::sync(state, &current, actor).await?,
+        conversations::transcripts::Sync::Lost,
+        "delivery replacement ends the old session without contacting the missing harness"
     );
     Ok(())
 }

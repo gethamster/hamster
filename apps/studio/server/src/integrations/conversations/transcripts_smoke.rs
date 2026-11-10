@@ -225,6 +225,39 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
     assert!(stable[0].contains(&actor.to_string()));
     assert_no_operation_in_model_text(&opened);
 
+    // A transferred workspace still knows the exact session. Changing its binding
+    // must preserve the generation, including recovery of an earlier false loss.
+    let mut transferred = super::super::load(&state, actor, conversation, "read").await?;
+    transferred.thread = None;
+    let old_binding = Uuid::new_v4();
+    let new_binding = Uuid::new_v4();
+    transferred.minion = Some(crate::team_work::minion::Route {
+        binding: new_binding,
+        url: format!("{runtime}/sandboxes/test/"),
+        key: "s".repeat(48),
+    });
+    sqlx::query("UPDATE conversation_sessions SET route_binding=$2 WHERE conversation_id=$1")
+        .bind(conversation)
+        .bind(old_binding)
+        .execute(&pool)
+        .await?;
+    let original = transferred.session.clone().unwrap();
+    recover_workspace_session(&state, &mut transferred, actor).await?;
+    assert_eq!(
+        active(&pool, conversation).await?.unwrap().route_binding,
+        Some(new_binding)
+    );
+    end(&pool, conversation, &original, SANDBOX_REPLACED).await?;
+    transferred.session = None;
+    recover_workspace_session(&state, &mut transferred, actor).await?;
+    assert_eq!(transferred.session.as_deref(), Some(original.as_str()));
+    assert_eq!(active(&pool, conversation).await?.unwrap().number, 1);
+    assert_eq!(
+        harness.messages.lock().unwrap().len(),
+        1,
+        "reads do not replay work"
+    );
+
     // The workspace is replaced: the new sandbox's harness knows no session.
     if ended {
         harness.end_sessions();

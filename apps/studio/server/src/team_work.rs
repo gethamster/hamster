@@ -862,6 +862,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.coding"
                     | "team.validation"
                     | "team.code_checkpoint"
+                    | "team.code_checkpoint.read"
                     | "team.source.list"
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
@@ -905,6 +906,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.code_checkpoint"
+                | "team.code_checkpoint.read"
                 | "team.source.list"
                 | "team.source.checkout"
                 | "team.source.authorize_remote"
@@ -969,6 +971,10 @@ pub(crate) async fn native(
     if operation == "team.code_checkpoint" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return code_checkpoint::save(state, binding, &args).await;
+    }
+    if operation == "team.code_checkpoint.read" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return code_checkpoint::read_for_restore(state, &current, thread, &args).await;
     }
     let mut tx = state.pool.begin().await?;
     state
@@ -1217,10 +1223,6 @@ async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Va
     }
     Ok(json!({ "threads": statuses, "truncated": truncated }))
 }
-/// `team.delegate`: Chief starts thread work for its member, bound at one exact
-/// revision to an accepted scope, every applicable accepted decision and the
-/// accepted method (ADR 0007). Without scopeId the request becomes the scope.
-/// Replays return the same thread.
 /// Stop Chief's delegated work through the member's existing lifecycle command.
 pub(crate) async fn stop_native(
     state: &AppState,
@@ -1584,6 +1586,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
 
 async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
+    // Recover continuations withdrawn before their transport receipt settled.
+    // Keep the original message and operation ID: the normal send path reconciles
+    // its receipt, and later deliveries remain behind it in admission order.
+    restore_uncertain_continuations(&mut tx).await?;
     let row = sqlx::query(NEXT_DELIVERY).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -1717,6 +1723,15 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     withdraw_if_stopped(&mut tx, delivery, thread).await?;
     tx.commit().await?;
     result.map(|_| true)
+}
+
+async fn restore_uncertain_continuations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_deliveries SET state='queued',failure_code=NULL,retry_after_attempt=attempts,next_attempt_at=now() WHERE id IN (SELECT d.id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN backend_operations o ON o.org_id=w.org_id AND o.resource_id=w.conversation_id AND o.actor_id=w.actor_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' WHERE d.state='withdrawn' AND d.failure_code='superseded' AND d.recovery_generation IS NOT NULL AND w.state NOT IN ('failed','completed','stopped') AND o.state IN ('unknown','dispatching','complete') FOR UPDATE OF d SKIP LOCKED)")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Withdraws a delivery this dispatch holds, unless it was delivered, when its work
@@ -1881,13 +1896,14 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                     .bind(thread)
                     .fetch_one(&state.pool)
                     .await?;
-                    (
-                        observed_lifecycle(
-                            &history,
-                            usize::try_from(delivered).unwrap_or(usize::MAX),
-                        ),
-                        None,
-                    )
+                    let lifecycle = observed_lifecycle(
+                        &history,
+                        usize::try_from(delivered).unwrap_or(usize::MAX),
+                    );
+                    let failure = (lifecycle == "failed")
+                        .then(|| observed_failure(&history))
+                        .flatten();
+                    (lifecycle, failure)
                 }
             }
         }
@@ -1994,6 +2010,28 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
     }
 }
 
+/// Keep the latest execution failure distinct from older agent progress or
+/// environment recovery notices. A later turn boundary makes an old error stale.
+fn observed_failure(history: &Value) -> Option<String> {
+    for event in history["events"].as_array()?.iter().rev() {
+        match event["type"].as_str() {
+            Some("session.failed" | "turn.failed") => {
+                let message = event["data"]["message"].as_str()?.trim();
+                if message.is_empty() {
+                    return None;
+                }
+                return Some(format!(
+                    "Delivery execution failed: {}",
+                    message.chars().take(2000).collect::<String>()
+                ));
+            }
+            Some("turn.started" | "turn.completed" | "session.completed") => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2081,6 +2119,19 @@ mod tests {
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {
         let parked = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.failed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&parked, 1), "failed");
+        let failure = json!({"events":[
+            {"type":"turn.failed","data":{"message":"The hosted model budget is exhausted."}},
+            {"type":"session.waiting"}
+        ]});
+        assert_eq!(
+            observed_failure(&failure).as_deref(),
+            Some("Delivery execution failed: The hosted model budget is exhausted.")
+        );
+        let resumed = json!({"events":[
+            {"type":"turn.failed","data":{"message":"Old failure"}},
+            {"type":"turn.started"}
+        ]});
+        assert_eq!(observed_failure(&resumed), None);
         let finished = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.completed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&finished, 1), "ready");
         // A later turn that finished supersedes an earlier failed one.

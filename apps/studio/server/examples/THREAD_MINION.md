@@ -210,6 +210,17 @@ unavailable rather than waking it. The lifecycle contract itself is covered by
 
 ## Code checkpoints
 
+A follow-up delivery can explicitly call `restore_code_checkpoint` with a retained
+checkpoint ID after checking out its repositories. Studio reauthorizes every
+`team.code_checkpoint.read` request against the source thread, the destination's
+readers, the same project, and current repository access. Repository paths must
+match the destination's recorded checkouts. The agent verifies each part and the
+complete archive, refuses restoration while a coding session runs, and uses the
+same pristine-clone/absent-app safeguards as boot-time restoration. Inspect each
+repository's restore report: `kept_existing` means existing work was preserved,
+not that the checkpoint replaced it. Restoration does not publish, merge, accept
+guidance, or complete delivery; validate and publish through the normal tools.
+
 A thread's code survives the loss of its sandbox. After every
 `coding_session` call (at most once a minute while a session is still
 writing, always once it settles) and before suspension, the minion captures

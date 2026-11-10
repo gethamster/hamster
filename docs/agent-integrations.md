@@ -97,3 +97,11 @@ Verify identity and scope first, then real context/tool use, stable retry identi
 human decision receipt recovery, and exact release readback. Record the source,
 artifact, client, environment, passed checks, and outstanding limitations. Keep
 credentials, raw transcripts, and private receipts outside the source repository.
+
+## Collaboration evaluation contracts
+
+The [collaboration scenarios](../apps/studio/docs/collaboration-eval-contracts.md)
+define the proposed acceptance contract for building features across members’ own
+clients: shared context, decisions, outstanding questions, teammate outreach,
+notifications, and delivery against accepted knowledge. They distinguish current
+implementation from target gaps and require evidence per client and transport.

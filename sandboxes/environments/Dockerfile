@@ -50,6 +50,12 @@ RUN mkdir -p /out \
  && strip /out/system-agent \
  && grep -Eqx '[1-9][0-9]{0,3}' contract && cp contract /out/contract
 
+# Export only the Linux agent and its compiled definitions for local packaging.
+FROM scratch AS sandbox-agent-build
+COPY --from=builder /out/system-agent /system-agent
+COPY --from=builder /out/delivery/.adam /delivery/
+COPY --from=builder /out/discovery/.adam /discovery/
+
 # Pinned coding harnesses and a Node runtime for the native architecture.
 # Archive digests pin the registry and official upstream artifacts.
 FROM base AS compiler-cache

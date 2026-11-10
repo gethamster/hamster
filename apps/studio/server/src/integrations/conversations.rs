@@ -120,6 +120,7 @@ pub async fn load(
         Some(route) => Some(route),
         None => crate::team_work::workspace::route(state, id).await?,
     };
+    transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
 /// The access checks of `load` without a route to the agent: for reads Studio serves

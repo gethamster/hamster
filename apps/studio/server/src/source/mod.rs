@@ -28,8 +28,9 @@ pub(crate) use project_source::{ProjectSource, project_sources, project_sources_
 mod status;
 mod submissions;
 pub(crate) use bindings::{
-    authorize_remote, git_author, require_our_git_access, require_repository_access,
-    require_repository_access_in, restore_sources, thread_repositories, thread_source,
+    authorize_remote, checkpoint_directories, git_author, require_our_git_access,
+    require_repository_access, require_repository_access_in, restore_sources, thread_repositories,
+    thread_source,
 };
 pub(crate) use git::{branch_subjects, hardened};
 pub(crate) use providers::providers_in;

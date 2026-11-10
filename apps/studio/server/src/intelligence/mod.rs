@@ -222,6 +222,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.code_checkpoint"
+            | "team.code_checkpoint.read"
             | "team.source.list"
             | "team.source.checkout"
             | "team.source.authorize_remote"
@@ -555,6 +556,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.code_checkpoint",
+        "team.code_checkpoint.read",
         "team.source.list",
         "team.source.checkout",
         "team.source.authorize_remote",
