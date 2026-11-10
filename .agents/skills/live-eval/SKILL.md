@@ -101,12 +101,16 @@ connect, and the Claude or Codex sign-in code.
 
 1. Start a fresh slot (nothing connected) with a GitHub App: `cargo dev github-app`, then
    `SUPABUILD_DEV_SLOT=N cargo dev up --no-open`.
-2. In oss-dashboard: `cargo run -p dashboard-dev -- up --tenant-origin http://localhost:<slot web port>`.
+2. In oss-dashboard, build `cargo build -p dashboard-dev` and start
+   `dashboard-dev up --state-dir <dir> --tenant-origin http://localhost:<slot web port>`.
+   Wait for `Ready: http://localhost:<port>`; that Vite origin also serves `/mcp` and OAuth.
+   Without Stripe keys, funding uses an invitation code. Each run mints one with a new person,
+   and the person's first message includes it.
 3. Run, with the same slot:
    ```sh
    SUPABUILD_DEV_SLOT=N python3 -I .agents/skills/live-eval/onboarding/onboarding_eval.py \
-     --account-origin <dashboard API origin> \
-     --dashboard-dev "cargo run -q --manifest-path <oss-dashboard>/Cargo.toml -p dashboard-dev --" \
+     --account-origin http://localhost:<dashboard port> \
+     --dashboard-dev <oss-dashboard target>/debug/dashboard-dev --dashboard-state <dir> \
      --repo <owner/throwaway-repo> [--judge]
    ```
 
