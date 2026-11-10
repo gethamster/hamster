@@ -3498,3 +3498,29 @@ replay). The final helper SHA-256 is
 `4e8761d7c2968678c83015e801117d5981c3873ac71b993ecd24e42636962c27`.
 System’s image recipe now pins that published source revision; image packaging
 verification and the remaining System main push follow separately.
+
+## 10 November 2026 — final shipping and resource handoff
+
+All 34 contracts and the final late-answer event fix reached System Foundry main
+at `ccc5baaa`; retained workspace recovery and verified helper packaging followed
+at `1e89bdeb`. The retained collaboration worktree has no implementation diff
+against that main. Upstream UI and signal-worker changes were preserved during
+integration. No production release or hosted-client UI qualification is claimed.
+
+Foundry helper main subsequently advanced to `aba8f2489501952a0fcee48d16e49a46cd2625a0`
+to preserve a newly published mirror runtime fix. GitHub now exposes that head and
+its ancestor `4399b31a01457811076ae8fa5021945bb3c3be64`, which is System’s immutable
+helper pin. The actual System Dockerfile fetched this pin successfully. Both full
+checkout-built environment images contain an executable helper reporting
+`openshell-kata-workspace/1`:
+
+- Workspace image: `sha256:4edee824f15d0fbd62d752a709d309d9b1cc6fa8d5871885c6d778eaea0f8724`.
+- Delivery image: `sha256:8b356be3d641aee02899cc43f15774ab2f15349b29969d5ce6519fc01e76ccfd`.
+
+The final recovery slice reuses the unchanged 137 lifecycle checks and actual
+retained-workspace/Delivery recovery evidence, plus the published helper’s focused
+checks and isolated recovery smoke. Temporary Ben execute/approve permissions
+were removed through the normal admin API after evaluation. Three obsolete,
+inactive host test executables were removed; running/current artifacts and all
+workspace data were preserved. The slot and callback are stopped at handoff,
+with local fixture state and private evidence retained for reproduction.
