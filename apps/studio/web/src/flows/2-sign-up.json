@@ -394,20 +394,8 @@
           ]
         },
         {
-          "wireframe": {
-            "page": "tessera.tryhamster.dev",
-            "title": "Webhook",
-            "elements": [
-              "Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.",
-              "Webhook URL",
-              "Authorization header (optional)",
-              "Events · ☐ Delivery threads: questions, progress, results · ☐ Discovery asks: input needed, progress, answers · ☑ Decisions: a proposal waiting for you to accept or reject"
-            ],
-            "actions": [
-              "Test and save",
-              "Close"
-            ]
-          }
+          "web": "agent-webhook",
+          "data": null
         }
       ],
       "given": "Lena's Grok Bot is connected with no webhook, and it hasn't offered updates",

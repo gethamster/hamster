@@ -32,6 +32,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AgentWebhook } from "./AgentWebhook";
+import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView } from "./knowledge-types";
@@ -44,6 +46,8 @@ const nothing = () => {};
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
+  /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
+  "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
 };
 
 const TABS = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }];

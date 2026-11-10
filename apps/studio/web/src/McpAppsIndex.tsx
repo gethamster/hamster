@@ -258,6 +258,12 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  // A real screen may focus its first field as it opens in Studio; on the page, arriving at a step leaves the arrow keys
+  // with the step-through until the person clicks into the screen.
+  useEffect(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest(".mcp-index-web-screen")) focused.blur();
+  }, [view.flow, view.step, view.platform]);
   return <section className="mcp-index-flow" aria-labelledby="mcp-index-flow-title">
     <Button variant="ghost" size="sm" onClick={() => set({ flow: "", step: 1 })}><ChevronLeft />All flows</Button>
     <div className="mcp-index-pinned">
