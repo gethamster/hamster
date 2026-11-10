@@ -157,7 +157,8 @@ Cache-reuse smoke evidence remains a separate required acceptance step.
 
 ## Component inputs
 
-`environments.json` and `model-broker.json` declare
+`environments.json`, `model-broker.json` and the three per-component
+tenant-service recipes declare
 `source_paths`, like the Studio and Agent recipes: Releases queues a build only
 when one of those files or trees, the recipe, or the project's configuration or
 inputs changes, and otherwise reuses the build it already holds for that exact
@@ -172,11 +173,26 @@ content instead of reusing the earlier one.
   (`sandboxes/environments`) and the dependency restore the images carry.
 - `model-broker.json`: the broker, its `model-federation` path dependency and
   the root `.cargo` configuration Cargo reads from the mounted source.
-`tenant-service.json` declares none: the enrolled Studio project builds through
-it as well as the two sandbox services, so it rebuilds on every revision.
+- `tenant-service-studio.json`, `tenant-service-sandbox-access.json` and
+  `tenant-service-sandbox-preview.json`: identical to `tenant-service.json`
+  (`build-tenant-service`, `test-tenant-service`, `publish-tenant-service`)
+  plus the inputs of one `COMPONENT`, so each builds exactly what the shared
+  recipe builds for it. Each list is the `COPY` lines of that component's
+  Dockerfile (`apps/studio/Dockerfile`, `packages/sandbox-access/Dockerfile`,
+  `packages/sandbox-preview/Dockerfile`) and what `services.py` reads from the
+  source directly; for Studio that is all of `apps/studio`, which holds its
+  Dockerfile, provider-client pins and migrations. Keep the recipe's `COMPONENT`
+  variable matching its file name.
 
-Both also name `.dagger`, `dagger.json` and `LICENSE`; the one that builds a
-Dockerfile names the root `.dockerignore`, which a Dockerfile build may apply to
+`tenant-service.json` declares none and rebuilds on every revision. The
+`oss-system-studio-linux-amd64`, `oss-system-sandbox-access-linux-amd64` and
+`oss-system-sandbox-preview-linux-amd64` projects build through it until they
+are re-enrolled to their per-component recipe with the same variables; remove it
+once no project uses it. Re-enrolling changes the recipe, so each project builds
+once more.
+
+All also name `.dagger`, `dagger.json` and `LICENSE`; those that build a
+Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
 its context.
 
 ## Delivery thread environment images
