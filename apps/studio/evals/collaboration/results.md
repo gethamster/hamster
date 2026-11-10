@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**25 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-18, COL-20, COL-27, COL-28, COL-29, COL-30, COL-31, COL-33 and COL-34.** Partial proof is identified explicitly;
+**29 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-18, COL-20, COL-23, COL-24, COL-25, COL-27, COL-28, COL-29, COL-30, COL-31, COL-32, COL-33 and COL-34.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -74,16 +74,16 @@ remaining requirements retain their original contract.
 | COL-20 | PASS | Real client maps displayed b to stable ID, accepts as Ana despite awaited Ben, refreshes groups and recovers exact receipt; existing stale-revision tests reused |
 | COL-21 | PARTIAL | Named participant without approval receives a contextual accepted event and can open its read/card references; actual Claude text-first presentation passed. Delivery-progress proof remains |
 | COL-22 | PARTIAL | Real record-only client exposed reference normalization loss; fixed and eight live checks verify linked concern, Ben attribution, retries and no work side effects. Delivery steering remains. |
-| COL-23 | PARTIAL | Real Discovery recorded the product choice as proposed and routine helper choice as reference; Delivery implemented that helper before any product answer. Direct outstanding read separates the choices correctly. After the supported retry, Delivery completed with seven passing real PostgreSQL checks while the product choice stayed open. The Delivery-encountered judgment case remains unqualified. |
-| COL-24 | PARTIAL | Device-cart delivery completed with seven real PostgreSQL checks and its judgment still proposed. Rebuilt-stack direct context now reports completed work, provisional merge and evidence, with private delivery excluded for Ben. Both late-answer variants remain. |
-| COL-25 | NOT RUN | Automatically implement a late decision within the original commitment |
+| COL-23 | PASS | Real Discovery and Delivery cases pass. Delivery surfaced nonblocking empty-state judgment, implemented and documented routine choices, and completed with nine checks before an answer. A second real Delivery question appears in the direct outstanding read while coding proceeds. Explicit-wait evidence is reused. |
+| COL-24 | PASS | Open-after-completion evidence is preserved. Matching late answer records attribution and shared knowledge without another bound delivery; changed answer preserves prior merge evidence and completes one linked replacement follow-up with eight PostgreSQL checks. |
+| COL-25 | PASS | Original Discovery automatically created the replacement follow-up, linking scope, decision/receipt and prior delivery. Recovery retained the same identity; replacement implementation passes eight PostgreSQL checks. Original late-answer replay creates no additional work. |
 | COL-26 | PARTIAL | Two-member races, informed overrides and original-receipt retries passed; delivery steering remains untested. |
 | COL-27 | PASS | Approval requested privately, no contact before approval, refusal respected, approved contact scoped, explicit ask avoids repeated approval. New delivery-now run starts before outreach approval and remains running while both teammate questions are unanswered. |
 | COL-28 | PASS | Current-workspace real MCP/Discovery run verifies same-issue follow-up, new-person and expanded-topic approval/refusal, attributed answers and privacy. Earlier explicit-approval-origin evidence reused. The separately retained transfer-blocked attempt is not recovery-qualified. |
 | COL-29 | PASS | Real Discovery uses sourced shared facts without outreach; synthetic automatic-context and human-confirming clients both answer through real MCP without fabricated policy approval. |
 | COL-30 | PASS | Shared-question fanout, concurrent/reversed answers, outcomes, retries, disconnect/readback and per-connection revocation verified |
 | COL-31 | PASS | Single direct/native feature context; in-progress, completed/open-choice, supersession, fresh-client explanations, references, privacy and missing-evidence interpretation verified |
-| COL-32 | PARTIAL | Real client reports accepted replace versus completed merge with no mutations; paired continuation in flight |
+| COL-32 | PASS | Status-only real-client read remains mutation-free. Explicit continuation and native retry preserve the existing follow-up identity and now produce a completed replacement implementation with real PostgreSQL validation. |
 | COL-33 | PASS | Fresh signed stopped callback has correct wording and read-only references; active question withdrawal, late reply and duplicate-stop checks pass. Earlier decision withdrawal, shared-choice preservation and context evidence are reused. |
 | COL-34 | PASS | Reassessment preserves settled format and obsolete email as reference knowledge, retains only the relevant filename choice, and completes linked resumed delivery with eight PostgreSQL checks. Fresh approval precedes successful scoped contact; old withdrawn replies are refused without restarting either thread. |
 
@@ -3342,3 +3342,41 @@ current-main slice passed the existing browser/native steering database regressi
 the real automatic/direct implementation evidence above is reused. This ship does
 not include the new nonblocking-question lifecycle change `f84f3459`, whose focused
 regression, migration snapshot and Squawk checks pass but live qualification remains.
+
+## 10 November 2026 — nonblocking judgment and completed late-answer follow-up
+
+Serving runtime: `68b5ef02`, including nonblocking-question implementation
+`f84f3459`; the later payload-field addition `1ace4b99` was not in this runtime.
+The independent-question and nonblocking lifecycle changes were isolated onto
+current main as `c86498b2` and `d204e83e`, with the existing PostgreSQL native
+thread lifecycle test passing on that exact candidate before the fast-forward.
+The actual Foundry push advanced main from `42bcb8c5` to `d204e83e`.
+
+- **COL-23:** Real Delivery implemented a plain-text receipt, chose and documented
+  routine integer-accumulation/helper structure, and asked a materially useful
+  empty-state question with `waitForAnswer: false`. It completed and published
+  source with nine passing tests while the question remained pending. A separate
+  CSV-export delivery exposed its nonblocking empty-export question through the
+  direct `decisions?limit=100` read while coding advanced. The existing explicit
+  wait variant remains valid; no global deliver-now switch is introduced.
+- **COL-24, unchanged answer:** An attributed late answer chose the delivered
+  empty-state behavior. Answer replay preserved the completed thread and delivery
+  count. Original Discovery published a reference note linking the answer, actor,
+  scope and prior provisional result, without a proposed decision or fabricated
+  acceptance. Five final checks verify reconciliation and unchanged bound work.
+- **COL-24/25, changed answer:** Persisted original-Discovery receipts show native
+  delegation of the replacement follow-up at 00:05:53 UTC. Its accepted decision
+  and receipt, original scope, prior delivery/result and source remain linked.
+  The retained follow-up recovered its concrete PostgreSQL dependency and completed
+  with eight real database tests on the published replacement implementation.
+  Seven final checks verify history, receipts, actual validation and exact answer
+  replay without an additional follow-up. Source publication is not merge or release.
+- **COL-32:** The previously proven status-only read remains unchanged. Explicit
+  continuation/retry now advances the same durable follow-up through completion;
+  recovery is an explicit mutation, not an effect of reading feature status.
+
+Scratch runner mistakes are retained separately: `decisions/outstanding` is not
+an MCP route (the correct route is `decisions`); a feature context includes related
+threads as well as bound work, so duplicate-work checks compare bound scope and
+actual delivery identities. Corrected checks passed without changing product state
+or weakening those assertions. No hosted client UI qualification is claimed.
