@@ -2,7 +2,7 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, setup, source, tools};
+use super::{Access, feedback, links, mcp_apps, prompts, setup, source, tools};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -14,8 +14,9 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
-        DiscoverResult, Implementation, InitializeRequestParams, InitializeResult,
-        ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+        DiscoverResult, GetPromptRequestParams, GetPromptResponse, Implementation,
+        InitializeRequestParams, InitializeResult, ListPromptsResult, ListResourcesResult,
+        ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
         ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
         ResourceContents, ServerCapabilities, ServerConfig, Tool,
     },
@@ -1000,6 +1001,7 @@ impl ServerHandler for SystemMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
+                .enable_prompts()
                 .enable_resources()
                 .enable_tools()
                 .build(),
@@ -1033,6 +1035,22 @@ impl ServerHandler for SystemMcp {
             result.instructions = Some(mcp_apps::instructions());
         }
         Ok(result)
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Ok(ListPromptsResult::with_all_items(prompts::list()))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        prompts::get(&request.name).map(GetPromptResponse::from)
     }
 
     async fn list_tools(

@@ -161,6 +161,7 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
     assert!(result["capabilities"]["tools"].is_object());
     assert!(result["capabilities"]["resources"].is_object());
+    assert!(result["capabilities"]["prompts"].is_object());
 
     let headers = [("mcp-protocol-version", "2025-06-18")];
     let (status, _) = exchange(
