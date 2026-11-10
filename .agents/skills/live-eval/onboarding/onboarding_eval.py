@@ -136,9 +136,11 @@ class Agent:
             command += ["--model", self.model]
         self.started = True
         done = subprocess.run(command, cwd=self.cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800)
-        calls, texts, pending = [], [], {}
+        calls, texts, pending, usage = [], [], {}, {}
         for line in done.stdout.splitlines():
             event = json.loads(line)
+            if event.get("type") == "result":
+                usage = usage_of(event)
             message = event.get("message")
             content = (message.get("content") if isinstance(message, dict) else None) or []
             for part in content if isinstance(content, list) else []:
@@ -154,7 +156,24 @@ class Agent:
                     texts.append(part["text"])
         if done.returncode != 0 and not texts:
             raise RuntimeError(f"claude exited {done.returncode}: {done.stderr[-800:]}")
-        return {"calls": calls + list(pending.values()), "text": texts[-1] if texts else ""}
+        return {"calls": calls + list(pending.values()), "text": texts[-1] if texts else "", "usage": usage}
+
+
+USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def usage_of(result: dict) -> dict:
+    """Token counts and cost from one `claude -p` result event."""
+    counts = result.get("usage") or {}
+    return {**{k: int(counts.get(k) or 0) for k in USAGE_KEYS},
+            "cost_usd": float(result.get("total_cost_usd") or 0), "model_calls": int(result.get("num_turns") or 0)}
+
+
+def total_usage(parts: list) -> dict:
+    keys = (*USAGE_KEYS, "cost_usd", "model_calls")
+    total = {k: sum(p.get(k, 0) for p in parts) for k in keys}
+    total["cost_usd"] = round(total["cost_usd"], 4)
+    return total
 
 
 # --- the person ----------------------------------------------------------------------------
@@ -370,6 +389,9 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
     return checks
 
 
+JUDGE_USAGE: list = []
+
+
 def judge(turns: list, skill: str, model: str | None) -> list:
     transcript = "\n\n".join(f"PERSON: {t['person']}\nAGENT TOOLS: {[c['tool'] + ' ' + json.dumps(c['input'])[:120] for c in t['agent']['calls']]}\nAGENT: {t['agent']['text']}" for t in turns)
     rubric = ("Grade this onboarding chat against the playbook. Answer only JSON: a list of "
@@ -377,9 +399,14 @@ def judge(turns: list, skill: str, model: str | None) -> list:
               "checklist up front; a person's 'done' is never taken as proof (state is re-read); never sends a "
               "Settings page for a step a tool can do; says restart is required when it is; stops when ready.")
     done = subprocess.run(["claude", "-p", f"{rubric}\n\n<playbook>\n{skill}\n</playbook>\n\n<chat>\n{transcript}\n</chat>",
-                           "--setting-sources", "", "--tools", "", *(["--model", model] if model else [])],
+                           "--setting-sources", "", "--tools", "", "--output-format", "json", *(["--model", model] if model else [])],
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
-    match = re.search(r"\[.*\]", done.stdout, re.S)
+    try:
+        result = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        result = {"result": done.stdout}
+    JUDGE_USAGE.append(usage_of(result))
+    match = re.search(r"\[.*\]", str(result.get("result", "")), re.S)
     return [{**c, "check": "judge: " + c["check"]} for c in json.loads(match.group(0))] if match else [
         {"check": "judge answered", "pass": False, "detail": done.stdout[-400:] or done.stderr[-400:]}]
 
@@ -451,9 +478,14 @@ def main() -> int:
     # transcript is already in the run directory, so leave nothing in the operator's home.
     shutil.rmtree(Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(agent.cwd.resolve())), ignore_errors=True)
     checks = grade(turns, final, person) + (judge(turns, skill, args.model) if args.judge else [])
-    report = {"scenario": args.scenario, "marks": person.marks, "turns": len(turns), "handoffs": person.handoffs, "checks": checks, "skillSha": __import__("hashlib").sha256(skill.encode()).hexdigest()}
+    agent_usage = total_usage([t["agent"].get("usage", {}) for t in turns])
+    usage = {"agent": agent_usage, "judge": total_usage(JUDGE_USAGE), "total": total_usage([agent_usage, *JUDGE_USAGE])}
+    report = {"usage": usage, "scenario": args.scenario, "marks": person.marks, "turns": len(turns), "handoffs": person.handoffs, "checks": checks, "skillSha": __import__("hashlib").sha256(skill.encode()).hexdigest()}
     (run / "report.json").write_text(json.dumps(report, indent=2))
     log("\n" + "\n".join(f"{'PASS' if c['pass'] else 'FAIL'} {c['check']}" + ("" if c["pass"] else f"  {json.dumps(c['detail'])[:300]}") for c in checks))
+    u = usage["total"]
+    log(f"USAGE {u['model_calls']} model calls; input {u['input_tokens']:,} + cache write {u['cache_creation_input_tokens']:,} "
+        f"+ cache read {u['cache_read_input_tokens']:,}; output {u['output_tokens']:,}; ${u['cost_usd']} at API prices")
     failed = [c for c in checks if not c["pass"]]
     log(f"RESULT {'FAIL' if failed else 'PASS'}: {len(turns)} turns, {len(person.handoffs)} hand-offs, report {run / 'report.json'}")
     return 1 if failed else 0
