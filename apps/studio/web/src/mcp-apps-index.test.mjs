@@ -299,7 +299,7 @@ test("each step has who, one Given, one When, one Then and one falsifier, in pla
 });
 
 // A broken mapping must not silently lose a demonstration or invent a passing run.
-test("illustrated collaboration journeys cover every contract with valid evidence links", () => {
+test("illustrated evaluation journeys cover every contract with valid evidence links", () => {
   const contracts = ["collaboration", "invite"].map(name => readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8")).join("\n");
   const ids = [...contracts.matchAll(/^### ((?:COL|INV)-\d{2}) — /gm)].map(match => match[1]);
   const linked = new Set();
