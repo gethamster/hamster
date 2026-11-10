@@ -74,4 +74,9 @@ opens as an artboard, and `?view=evals&eval=COL-01` restores its selection. Its
 scenario includes the expected outcome and required evidence once, followed by
 the recorded result. Evidence is presented as text.
 
+Flow 13 (`src/flows/13-invite.json`) illustrates the `INV-nn` invitation contracts
+in `../docs/invite-eval-contracts.md`, as flows 7–12 illustrate `COL-nn`.
+Their ledger is `../evals/invite/results.md`; every invitation rule is **Not run**
+and has no recorded evidence.
+
 Any signed-in person can open it by its link; no navigation leads to it.

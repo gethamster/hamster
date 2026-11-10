@@ -48,6 +48,31 @@ try{
   assert.equal(await page.getByRole('button',{name:/The shared meaning/}).count(),0);
   await page.getByRole('button',{name:'Load more',exact:true}).click();
   await page.getByRole('button',{name:/Local development notes Start/}).waitFor();
+  // A short viewport must scroll the table, leaving the library controls in place.
+  for (const viewport of [{width:1280,height:480}, {width:390,height:600}]) {
+    await page.setViewportSize(viewport);
+    const scrolling = await page.locator('.knowledge-table').evaluate(table => {
+      const scroller = table.parentElement;
+      const library = table.closest('[data-panel-id="library"]');
+      const controls = library.querySelector('.list-panel-toolbar');
+      const top = controls.getBoundingClientRect().top;
+      scroller.scrollTop = scroller.scrollHeight;
+      return {
+        tableScrolled: scroller.scrollTop > 0,
+        controlsStayed: controls.getBoundingClientRect().top === top,
+        headerStayed: Math.abs(table.tHead.getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 1,
+        paneOverflow: library.querySelector('.pane-content').scrollHeight - library.querySelector('.pane-content').clientHeight,
+        pageOverflow: document.documentElement.scrollHeight - window.innerHeight,
+      };
+    });
+    assert.ok(scrolling.tableScrolled, 'the table has its own scroll area');
+    assert.ok(scrolling.controlsStayed, 'filters remain visible while the table scrolls');
+    assert.ok(scrolling.headerStayed, 'column headers remain at the top of the table while scrolling');
+    assert.ok(scrolling.paneOverflow <= 1 && scrolling.pageOverflow <= 1, 'the library and page do not overflow');
+    await page.locator('.knowledge-table').evaluate(table => { table.parentElement.scrollTop = 0; });
+    if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});
+  }
+  await page.setViewportSize({width:1280,height:920});
   const alignment = await page.locator('.knowledge-table-title').evaluateAll(buttons=>buttons.map(button=>{
     const icon=button.querySelector('.knowledge-icon svg').getBoundingClientRect();
     const title=button.querySelector('.knowledge-title-content > span');
