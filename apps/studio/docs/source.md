@@ -213,6 +213,18 @@ lists submissions; `GET .../submissions/{id}` shows the frozen diff. Approve wit
 Read Git, accepting requires Write Git, and approval requires Merge Git on
 the project. A delivery push does not approve itself.
 
+A member's connected agent can take the same steps through the System MCP path
+tools, with no card and without opening Studio: `read changes` and
+`read changes/<changeId>` list and show changes, and
+`update changes/<changeId>/submission`, `/approval` and `/rejection` (each with
+`?key=<key>&head=<headSha>`) accept, approve and reject at the exact head. They
+run with that member's own Read Git, Write Git and Merge Git, under the same
+checks as the endpoints above, and are audited as agent operations naming the
+member and the agent client. There is no separate consent and no self-approval
+restriction: an agent connected as a member with Merge Git can approve, and so
+merge into the base branch, a change that the same agent wrote. See
+[agent integrations](agent-integrations.md#source-changes-by-path).
+
 **Reject** (`POST .../releases/changes/{id}/reject` with `operationId` and the
 exact `headSha`) is available to any member with Write Git for a Thread change
 that is available, held, or awaiting approval. Studio records the rejection on

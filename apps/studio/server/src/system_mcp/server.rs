@@ -346,6 +346,18 @@ impl SystemMcp {
             }
             Ok(tools::Resolved::Call(call))
                 if [
+                    tools::CHANGES_LIST,
+                    tools::CHANGES_GET,
+                    tools::CHANGES_SUBMIT,
+                    tools::CHANGES_APPROVE,
+                    tools::CHANGES_REJECT,
+                ]
+                .contains(&call.operation()) =>
+            {
+                tools::outcome(&call, self.changes(&call, access).await?)
+            }
+            Ok(tools::Resolved::Call(call))
+                if [
                     setup::GITHUB_CONNECT,
                     setup::SUBSCRIPTION_START,
                     setup::SUBSCRIPTION_CODE,
@@ -601,6 +613,7 @@ impl SystemMcp {
                         &change_id,
                         head_sha,
                         base_sha,
+                        None,
                         operation,
                     )
                     .await?
@@ -656,6 +669,89 @@ impl SystemMcp {
                 }))
             }
         }
+    }
+
+    /// `read changes`, `read changes/<changeId>` and `update changes/<changeId>/submission`,
+    /// `/approval` and `/rejection`: the project's Source changes under the member's own Git
+    /// permissions, for the grant's project only, audited as an agent operation. Unlike the
+    /// card's `submit_change` and `approve_change`, these need no card approval: any
+    /// connection holding the member's grant may take them, at the exact head it names.
+    async fn changes(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = self.changes_now(call, access).await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
+    }
+
+    async fn changes_now(&self, call: &tools::Call, access: &Access) -> Result<Value, AppError> {
+        let (grant, origin) = (&access.grant, self.state.config.origin());
+        let text = |name: &str| call.arguments[name].as_str().map(str::to_owned);
+        let linked = |change: &mut Value, id: &str| {
+            change["studioUrl"] = serde_json::json!(links::change(origin, grant.project_id, id));
+        };
+        if call.operation() == tools::CHANGES_LIST {
+            let mut listed = crate::source::changes_as_member(&self.state, grant).await?;
+            for change in listed["changes"].as_array_mut().into_iter().flatten() {
+                let id = change["id"].as_str().unwrap_or_default().to_owned();
+                linked(change, &id);
+            }
+            return Ok(listed);
+        }
+        let change_id = text("changeId").ok_or(AppError::NotFound)?;
+        if call.operation() == tools::CHANGES_GET {
+            let mut change =
+                crate::source::change_as_member(&self.state, grant, &change_id).await?;
+            linked(&mut change, &change_id);
+            return Ok(change);
+        }
+        let head_sha = text("headSha").ok_or(AppError::NotFound)?;
+        let operation = tools::change_operation(
+            call.operation(),
+            grant,
+            call.arguments["operationId"].as_str().unwrap_or_default(),
+        );
+        let mut receipt = match call.operation() {
+            tools::CHANGES_SUBMIT => {
+                crate::source::submit_as_member(&self.state, grant, &change_id, head_sha, operation)
+                    .await?
+            }
+            tools::CHANGES_APPROVE => {
+                crate::source::approve_as_member(
+                    &self.state,
+                    grant,
+                    &change_id,
+                    head_sha,
+                    text("baseSha"),
+                    text("mergeMethod"),
+                    operation,
+                )
+                .await?
+            }
+            _ => {
+                crate::source::reject_as_member(&self.state, grant, &change_id, head_sha, operation)
+                    .await?
+            }
+        };
+        let changed = receipt["changeId"]
+            .as_str()
+            .unwrap_or(&change_id)
+            .to_owned();
+        linked(&mut receipt, &changed);
+        Ok(receipt)
     }
 
     /// GitHub connect, a Claude, Codex or Cursor sign-in, and creating a project: the member's own
