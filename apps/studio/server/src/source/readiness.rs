@@ -158,7 +158,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(&subscription_step(origin));
-        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex or cursor if they already said they use one of those. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed. Say coding subscription to the person, not a provider name: Settings supports more than these two.");
+        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex or cursor if they already said they use one of those. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed. Say coding subscription to the person, not a provider name: Settings supports more providers than these.");
         if readiness["sourceReady"] == false {
             next.push_str(
                 " The subscription does not wait for GitHub: start its sign-in in the same reply.",
