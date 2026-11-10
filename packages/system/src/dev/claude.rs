@@ -26,10 +26,12 @@ struct Pin {
 }
 
 /// The pinned client for Studio, or `None` when Studio needs none from the stack:
-/// a loopback origin signs in without the pin, and an explicit setting wins.
+/// a loopback origin signs in without the pin unless `STUDIO_PROVIDER_SIGNIN=hosted`
+/// asks for the hosted sign-in, and an explicit setting wins.
 pub fn pinned(layout: &Layout) -> Result<Option<PathBuf>> {
     let configured = std::env::var_os(BINARY_SETTING).is_some_and(|value| !value.is_empty());
-    if configured || !hosted(&login::origin()) {
+    let forced = std::env::var("STUDIO_PROVIDER_SIGNIN").is_ok_and(|value| value == "hosted");
+    if configured || !(forced || hosted(&login::origin())) {
         return Ok(None);
     }
     let pin = read_pin(&layout.system.join("apps/studio/provider-clients.json"))?;

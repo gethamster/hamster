@@ -267,6 +267,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
         "SYSTEM_CLAUDE_BINARY",
         "SYSTEM_CODEX_BINARY",
+        // `hosted` makes a loopback stack use the paste-code sign-in hosted members get.
+        "STUDIO_PROVIDER_SIGNIN",
         "STUDIO_GITHUB_AUTHORITY",
         "STUDIO_GITHUB_APP_ID",
         "STUDIO_GITHUB_APP_SLUG",
