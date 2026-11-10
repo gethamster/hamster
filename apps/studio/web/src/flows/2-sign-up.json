@@ -104,7 +104,7 @@
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
           "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; on an account that already had an instance, not what a new person sees; its activity row reads \"Searched the web, ran 2 commands, and used Hamster\", and nothing shows whether it read SKILL.md",
+          "note": "one run; on an account that already had an instance, not what a new person sees; expanded, its activity shows a web row on tryhamster.dev and two terminal rows with no command or output, and its answer holds nothing only SKILL.md would say",
           "screens": [
             {
               "chat": [
