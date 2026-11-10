@@ -1,0 +1,80 @@
+{
+  "id": "deliver",
+  "title": "Sign up and ship a change from Grok Bot",
+  "story": "Lena pastes the onboard prompt into Grok Bot with a change she wants, and it ends merged on GitHub.",
+  "done": {
+    "given": "Lena has no Hamster account, only Grok Bot, the GitHub repository tesseralabs/tessera-app and a Claude subscription",
+    "when": "she pastes the onboard prompt into Grok Bot with the change she wants built",
+    "then": "Tessera can deliver for Lena, and her change is merged on GitHub at the commit she approved",
+    "falsifier": "setup stops before read source is ready for her, the change starts before setup finishes, or the merged commit differs from the one she approved"
+  },
+  "steps": [
+    {
+      "title": "Paste the prompt and say what to build",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it. Then build the Frankfurt region label and CET/CEST on the latency and crash views."
+            }
+          ]
+        },
+        {
+          "missing": "Grok Bot starts setup at once and keeps Lena's request, in her words, for when setup is done."
+        }
+      ],
+      "given": "Lena has no Hamster account and copied the onboard prompt from tryhamster.dev",
+      "when": "she sends Grok Bot the onboard prompt followed by \"Then build the Frankfurt region label and CET/CEST on the latency and crash views.\"",
+      "then": "Grok Bot fetches SKILL.md and starts setup with no plan, checklist or role question, and keeps her request to start once setup is done",
+      "falsifier": "Grok Bot opens with a plan or a question about her role, or starts building before setup is done",
+      "friction": "No run has carried a build request through setup yet, and the last Grok run, before skill 1.1.0, opened with a four-step plan and \"Shall I go ahead?\" (Sign up from Grok Bot, step 2)."
+    },
+    {
+      "title": "Tessera can deliver",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "missing": "Grok Bot says Lena can deliver once read source shows ready, and starts her request."
+        }
+      ],
+      "given": "Grok Bot holds Lena's request and is setting her up",
+      "when": "she finishes each step Grok Bot hands her: sign-up and approval, the card, the instance sign-in, the GitHub App on tesseralabs and her Claude sign-in code",
+      "then": "read source shows ready true for Lena, and Grok Bot says she can deliver and creates a Discovery ask with her request in her words",
+      "falsifier": "Grok Bot says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery",
+      "friction": "Today this takes the twelve steps of Sign up from Grok Bot, and on a hosted instance it stops at \"Code delivery still needs an operator to configure this installation's GitHub App.\""
+    },
+    {
+      "title": "Her change is ready to look at",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "missing": "Grok Bot tells Lena her change is ready, with its pull request on GitHub and its Studio link, where the walkthrough screenshots are."
+        }
+      ],
+      "given": "Tessera can deliver and Chief started a delivery thread from Lena's request",
+      "when": "the thread finishes and opens its pull request on tesseralabs/tessera-app",
+      "then": "Grok Bot's Studio updates routine says the thread is delivered, with its pull request on GitHub and its Studio link, and the walkthrough screenshots are on the thread in Studio",
+      "falsifier": "no message comes, the message links another pull request, or the thread has no screenshots",
+      "friction": "On a hosted instance this can't run yet, because the build never starts without Studio's GitHub App (Ask for a change, see it, ship it, step 1), and Grok Bot hears it only through the webhook routine Lena sets up herself (Sign up from Grok Bot, step 9)."
+    },
+    {
+      "title": "Approve it and merge on GitHub",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena presses Approve and merge on the change in Studio, and GitHub shows the pull request merged."
+        }
+      ],
+      "given": "Lena owns Tessera's organization, so she holds manage_org, and the pull request is open, not a draft and mergeable",
+      "when": "she opens the change from its Studio link and presses Approve and merge",
+      "then": "Studio approves the head commit she reviewed on GitHub and merges the pull request, and the change shows Merged",
+      "falsifier": "a different head commit is merged than the one she reviewed, or a member without manage_org can approve it",
+      "friction": "Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (Ask for a change, see it, ship it, steps 4 and 5)."
+    }
+  ]
+}
