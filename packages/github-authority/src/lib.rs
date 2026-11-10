@@ -1,0 +1,940 @@
+//! The GitHub App's private key and client secret, and the rules for spending
+//! them. An installation token leaves only through [`App::decide`], for the
+//! repositories whose binder's GitHub account still holds write; a member's
+//! own user token leaves only through [`App::link`], to be stored where the
+//! gateway refreshes it.
+//! Studio uses this in-process with its own key; a hosted installation's sandbox
+//! access uses it on behalf of every tenant, through the same calls.
+//!
+//! Nothing here logs or returns the key, an authorization code, or a token it
+//! minted only to check something. The client secret leaves only inside the
+//! gateway's refresh material ([`App::refresh`]).
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+use uuid::Uuid;
+
+pub mod wire;
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod fake;
+#[cfg(test)]
+mod tests;
+
+/// Installation permissions by name, each `read`, `write` or `admin`.
+pub type Permissions = BTreeMap<String, String>;
+
+/// What one member can reach through this App, as GitHub listed it for them with
+/// their own token when they linked: per installation, the repositories they can
+/// push to. Only then is their token at hand; every mint still asks GitHub again.
+pub type Reach = BTreeMap<u64, BTreeSet<u64>>;
+
+/// The member provider Studio attaches to that member's threads.
+pub const USER_PROVIDER_TYPE: &str = "github-user";
+pub const USER_CREDENTIAL: &str = "GITHUB_USER_TOKEN";
+/// Refresh material the gateway stores as secrets.
+const SECRET_MATERIAL_KEYS: [&str; 2] = ["client_secret", "refresh_token"];
+
+/// Every member provider's name starts with this.
+pub const USER_PROVIDER_PREFIX: &str = "github-user-";
+
+/// The first 12 hex digits of an id, which is all a provider name carries of it.
+fn compact(id: Uuid) -> String {
+    id.simple().to_string()[..12].to_owned()
+}
+
+/// The gateway provider holding `member`'s GitHub user token.
+pub fn user_provider(member: Uuid) -> String {
+    format!("{USER_PROVIDER_PREFIX}{}", compact(member))
+}
+
+/// The project provider holding its one-hour installation token.
+pub const REPO_PROVIDER_TYPE: &str = "github-installation";
+pub const REPO_CREDENTIAL: &str = "GITHUB_INSTALLATION_TOKEN";
+/// Every project provider's name starts with this.
+pub const REPO_PROVIDER_PREFIX: &str = "github-repo-";
+
+/// The gateway provider holding `project`'s installation token.
+pub fn repo_provider(project: Uuid) -> String {
+    format!("{REPO_PROVIDER_PREFIX}{}", compact(project))
+}
+
+/// GitHub's own hosts. Studio and sandbox access must name the same ones.
+pub const DEFAULT_API: &str = "https://api.github.com";
+pub const DEFAULT_WEB: &str = "https://github.com";
+
+/// Most pages read from one GitHub listing.
+const MAX_PAGES: u32 = 20;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("not found on GitHub")]
+    NotFound,
+    #[error("GitHub refused the request")]
+    Refused,
+    #[error("GitHub is unavailable")]
+    Unavailable,
+    #[error("GitHub refused the authorization code")]
+    Reauthenticate,
+    #[error("{0}")]
+    Invalid(&'static str),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// The App as GitHub registered it. Secrets are given inline; reading them is the caller's job.
+pub struct Config {
+    pub app_id: u64,
+    pub client_id: String,
+    pub client_secret: String,
+    pub private_key_pem: String,
+    pub api: String,
+    pub web: String,
+    /// Who GitHub sees calling: Studio, or sandbox access on every tenant's behalf.
+    pub user_agent: String,
+}
+
+pub struct App {
+    app_id: u64,
+    client_id: String,
+    client_secret: String,
+    key: jsonwebtoken::EncodingKey,
+    algorithm: jsonwebtoken::Algorithm,
+    api: String,
+    web: String,
+    http: reqwest::Client,
+}
+
+impl std::fmt::Debug for App {
+    /// Only what identifies the App; never its key or client secret.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("App")
+            .field("app_id", &self.app_id)
+            .field("client_id", &self.client_id)
+            .field("api", &self.api)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub login: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Installation {
+    pub id: u64,
+    pub account: Account,
+    pub app_id: u64,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct InstallationToken {
+    pub token: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    pub id: u64,
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+}
+
+#[derive(Deserialize)]
+pub struct UserToken {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<i64>,
+}
+
+/// How the gateway refreshes one member's user token itself.
+pub struct Refresh {
+    /// The OAuth refresh material, exactly as the gateway stores it.
+    pub material: BTreeMap<String, String>,
+    /// Which material names the gateway keeps secret.
+    pub secret_keys: &'static [&'static str],
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+struct User {
+    pub id: u64,
+    pub login: String,
+}
+
+/// The GitHub account a binding stands on, as seen when its member linked GitHub.
+/// The id decides; the login is only how GitHub is asked, and may have changed.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitHubAccount {
+    pub github_user_id: u64,
+    pub login: String,
+}
+
+/// What the key holder saw first-hand for one tenant: each linked member's
+/// GitHub account and what GitHub listed them reaching, both from that member's
+/// own code exchange. An installation is connected for the tenant only while a
+/// linked member reaches it. Repository bindings stay Studio's.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubTenant {
+    #[serde(default)]
+    pub links: BTreeMap<Uuid, GitHubLink>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubLink {
+    pub account: GitHubAccount,
+    pub reach: Reach,
+}
+
+impl GitHubTenant {
+    /// The installations at least one linked member reaches.
+    pub fn installations(&self) -> BTreeSet<u64> {
+        self.links
+            .values()
+            .flat_map(|link| link.reach.keys().copied())
+            .collect()
+    }
+
+    /// Each linked member's account, as [`App::decide`] takes them.
+    pub fn accounts(&self) -> BTreeMap<Uuid, GitHubAccount> {
+        self.links
+            .iter()
+            .map(|(member, link)| (*member, link.account.clone()))
+            .collect()
+    }
+}
+
+/// One binding to re-check before minting: a repository id and the account that
+/// bound it. Which repository the id is, GitHub says when the token is minted.
+struct Bound<'a> {
+    repository_id: u64,
+    account: &'a GitHubAccount,
+}
+
+/// What a request asks of its binders: a token with these permissions (all the
+/// installation granted when none), or only their outcomes.
+#[derive(Clone, Copy, Debug)]
+pub enum Ask<'a> {
+    Mint(Option<&'a Permissions>),
+    Check,
+}
+
+/// What one named binding decided.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    /// The binder's account holds write: the repository is live.
+    Write,
+    /// GitHub answered that this binder no longer authorizes the repository:
+    /// their account cannot push to it, or is gone.
+    Denied,
+    /// The repository is no longer in the installation: its scope changed, not
+    /// the binder's access.
+    NotCovered,
+    /// The member never linked GitHub where the key is held, so nothing is
+    /// minted on them. It is no revocation.
+    NotLinked,
+}
+
+/// What GitHub's permission answer says, before it becomes an outcome.
+#[derive(Debug, PartialEq, Eq)]
+enum Access {
+    Write,
+    Denied,
+    Unknown,
+}
+
+/// A token as GitHub mints it: the repositories it covers, by id and current name.
+#[derive(Deserialize)]
+struct Minted {
+    token: String,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    repositories: Option<Vec<Repository>>,
+}
+
+/// `admin` and `write` are the levels that may push.
+fn grants_write(permission: &str) -> bool {
+    matches!(permission, "write" | "admin")
+}
+
+fn level(permission: &str) -> Option<u8> {
+    match permission {
+        "read" => Some(1),
+        "write" => Some(2),
+        "admin" => Some(3),
+        _ => None,
+    }
+}
+
+/// Whether every requested permission is at or below what the installation granted.
+pub fn within(requested: &Permissions, granted: &Permissions) -> bool {
+    requested.iter().all(|(name, wanted)| {
+        match (
+            level(wanted),
+            granted.get(name).and_then(|have| level(have)),
+        ) {
+            (Some(wanted), Some(have)) => wanted <= have,
+            _ => false,
+        }
+    })
+}
+
+/// `owner/repo` with GitHub's name characters, so it is safe in a URL path.
+pub fn valid_full_name(full_name: &str) -> bool {
+    let mut parts = full_name.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(owner), Some(repo), None)
+            if !owner.is_empty()
+                && !repo.is_empty()
+                && [owner, repo].iter().all(|part| {
+                    part.len() <= 128
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                })
+    )
+}
+
+fn urlencode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn base(url: &str) -> String {
+    url.trim_end_matches('/').to_owned()
+}
+
+/// What GitHub's answer status means: success, or the error it is. The App's
+/// rate limit is unavailable, not a refusal: GitHub answers it with 429, or
+/// with 403 and these headers.
+pub fn classify(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> Result<()> {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(Error::NotFound);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && (headers
+                .get("x-ratelimit-remaining")
+                .is_some_and(|left| left == "0")
+                || headers.contains_key("retry-after")))
+    {
+        return Err(Error::Unavailable);
+    }
+    if status.is_client_error() {
+        return Err(Error::Refused);
+    }
+    if !status.is_success() {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+impl App {
+    pub fn new(config: Config) -> Result<Self> {
+        let key = jsonwebtoken::EncodingKey::from_rsa_pem(config.private_key_pem.as_bytes())
+            .map_err(|_| Error::Invalid("the GitHub App private key is not an RSA PEM key"))?;
+        if config.client_secret.is_empty() || config.client_id.is_empty() {
+            return Err(Error::Invalid(
+                "the GitHub App client ID and secret are required",
+            ));
+        }
+        Ok(Self {
+            app_id: config.app_id,
+            client_id: config.client_id,
+            client_secret: config.client_secret,
+            key,
+            algorithm: jsonwebtoken::Algorithm::RS256,
+            api: base(&config.api),
+            web: base(&config.web),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .user_agent(config.user_agent)
+                .build()
+                .map_err(|_| Error::Unavailable)?,
+        })
+    }
+
+    /// An App against a fake GitHub. It signs its JWTs with a shared secret, which
+    /// only a fake accepts.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn fixture(app_id: u64, api: &str) -> Self {
+        Self {
+            app_id,
+            client_id: fake::CLIENT_ID.into(),
+            client_secret: fake::CLIENT_SECRET.into(),
+            key: jsonwebtoken::EncodingKey::from_secret(b"fixture"),
+            algorithm: jsonwebtoken::Algorithm::HS256,
+            api: base(api),
+            web: base(api),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// What identifies the App to someone who must agree on it.
+    pub fn identity(&self) -> wire::AppIdentity {
+        wire::AppIdentity {
+            app_id: self.app_id,
+            client_id: self.client_id.clone(),
+        }
+    }
+
+    /// The gateway's OAuth refresh material for one member's refresh token.
+    fn refresh_material(&self, refresh_token: &str) -> BTreeMap<String, String> {
+        [
+            ("client_id".to_owned(), self.client_id.clone()),
+            ("client_secret".to_owned(), self.client_secret.clone()),
+            ("refresh_token".to_owned(), refresh_token.to_owned()),
+        ]
+        .into()
+    }
+
+    /// How the gateway refreshes a member's user token; none for a token that
+    /// does not expire. With one, the gateway may already refresh an earlier
+    /// credential of the member and refuse to overwrite it: arming this refresh
+    /// replaces that grant, so the refusal is no failure. Without one it is.
+    pub fn refresh(&self, token: &UserToken) -> Option<Refresh> {
+        let refresh_token = token.refresh_token.as_deref()?;
+        let expires_at = chrono::Utc::now()
+            .checked_add_signed(chrono::TimeDelta::try_seconds(token.expires_in?)?)?;
+        Some(Refresh {
+            material: self.refresh_material(refresh_token),
+            secret_keys: &SECRET_MATERIAL_KEYS,
+            expires_at,
+        })
+    }
+
+    fn jwt(&self) -> Result<String> {
+        #[derive(Serialize)]
+        struct Claims {
+            iat: i64,
+            exp: i64,
+            iss: String,
+        }
+        let now = chrono::Utc::now().timestamp();
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(self.algorithm),
+            // Backdated for clock drift; GitHub allows at most ten minutes.
+            &Claims {
+                iat: now - 60,
+                exp: now + 540,
+                iss: self.app_id.to_string(),
+            },
+            &self.key,
+        )
+        .map_err(|_| Error::Unavailable)
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        bearer: &str,
+    ) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.api))
+            .bearer_auth(bearer)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+    }
+
+    async fn send<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
+        let response = request.send().await.map_err(|_| Error::Unavailable)?;
+        classify(response.status(), response.headers())?;
+        response.json().await.map_err(|_| Error::Unavailable)
+    }
+
+    /// Every item under `key` of a paged listing.
+    async fn pages<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        key: &str,
+        bearer: &str,
+    ) -> Result<Vec<T>> {
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let value: Value = self
+                .send(self.request(
+                    reqwest::Method::GET,
+                    &format!("{path}?per_page=100&page={page}"),
+                    bearer,
+                ))
+                .await?;
+            let batch: Vec<T> =
+                serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
+            let done = batch.len() < 100;
+            all.extend(batch);
+            if done {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// The App's view of one of its own installations, including what it granted.
+    pub async fn installation(&self, id: u64) -> Result<Installation> {
+        let found: Installation = self
+            .send(self.request(
+                reqwest::Method::GET,
+                &format!("/app/installations/{id}"),
+                &self.jwt()?,
+            ))
+            .await?;
+        if found.app_id != self.app_id || found.id != id {
+            return Err(Error::NotFound);
+        }
+        Ok(found)
+    }
+
+    /// A token for some repositories, or for all of them when `repositories` is None.
+    async fn mint(
+        &self,
+        installation: u64,
+        repositories: Option<&[u64]>,
+        permissions: Option<&Permissions>,
+    ) -> Result<Minted> {
+        let mut body = json!({});
+        if let Some(repositories) = repositories {
+            body["repository_ids"] = json!(repositories);
+        }
+        if let Some(permissions) = permissions {
+            body["permissions"] = json!(permissions);
+        }
+        self.send(
+            self.request(
+                reqwest::Method::POST,
+                &format!("/app/installations/{installation}/access_tokens"),
+                &self.jwt()?,
+            )
+            .json(&body),
+        )
+        .await
+    }
+
+    /// Give back a token before it expires. Best effort: an unrevoked one still
+    /// expires within the hour and was never handed out.
+    async fn revoke(&self, token: &str) {
+        let _ = self
+            .request(reqwest::Method::DELETE, "/installation/token", token)
+            .send()
+            .await;
+    }
+
+    /// The repositories a minted token covers, as GitHub names them now.
+    async fn covered(&self, minted: &Minted) -> Result<Vec<Repository>> {
+        match &minted.repositories {
+            Some(listed) => Ok(listed.clone()),
+            None => {
+                self.pages("/installation/repositories", "repositories", &minted.token)
+                    .await
+            }
+        }
+    }
+
+    /// Every repository an installation grants, read with a metadata-only token
+    /// that never leaves this function.
+    async fn granted(&self, installation: u64) -> Result<Vec<Repository>> {
+        let metadata = metadata();
+        let minted = self.mint(installation, None, Some(&metadata)).await?;
+        let listed = self
+            .pages("/installation/repositories", "repositories", &minted.token)
+            .await;
+        self.revoke(&minted.token).await;
+        listed
+    }
+
+    /// The repositories of an installation that one member reaches: GitHub's
+    /// listing now, by current name, narrowed to that member's [`Reach`].
+    pub async fn repositories(
+        &self,
+        installation: u64,
+        reach: &BTreeSet<u64>,
+    ) -> Result<Vec<Repository>> {
+        if reach.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut listed = self.granted(installation).await?;
+        listed.retain(|repository| reach.contains(&repository.id));
+        Ok(listed)
+    }
+
+    /// A token naming `repositories`. GitHub refuses the whole request when one
+    /// of them has left the installation (422), so on a refusal only the ids
+    /// still granted are minted; the others are not covered. Answers the token
+    /// and the ids it names; none when no id is still granted.
+    async fn mint_named(
+        &self,
+        installation: u64,
+        repositories: &[u64],
+        permissions: Option<&Permissions>,
+    ) -> Result<Option<(Minted, Vec<u64>)>> {
+        match self
+            .mint(installation, Some(repositories), permissions)
+            .await
+        {
+            Err(Error::Refused) => {
+                let granted: BTreeSet<u64> = self
+                    .granted(installation)
+                    .await?
+                    .iter()
+                    .map(|repository| repository.id)
+                    .collect();
+                let still: Vec<u64> = repositories
+                    .iter()
+                    .copied()
+                    .filter(|id| granted.contains(id))
+                    .collect();
+                if still.len() == repositories.len() {
+                    return Err(Error::Refused);
+                }
+                if still.is_empty() {
+                    return Ok(None);
+                }
+                let minted = self.mint(installation, Some(&still), permissions).await?;
+                Ok(Some((minted, still)))
+            }
+            minted => minted.map(|minted| Some((minted, repositories.to_vec()))),
+        }
+    }
+
+    /// Exchange an authorization code for the member's user token.
+    async fn exchange(&self, code: &str, redirect: &str) -> Result<UserToken> {
+        let response = self
+            .http
+            .post(format!("{}/login/oauth/access_token", self.web))
+            .header("accept", "application/json")
+            .form(&[
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
+                ("code", code),
+                ("redirect_uri", redirect),
+            ])
+            .send()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let value: Value = response.json().await.map_err(|_| Error::Unavailable)?;
+        if value.get("error").is_some() {
+            return Err(Error::Reauthenticate);
+        }
+        serde_json::from_value(value).map_err(|_| Error::Unavailable)
+    }
+
+    async fn user(&self, token: &str) -> Result<User> {
+        self.send(self.request(reqwest::Method::GET, "/user", token))
+            .await
+    }
+
+    /// A member's link: exchange their code, read their account, and ask GitHub,
+    /// with their own token, what they can reach through this App. Nothing is
+    /// stored here; the caller stores the user token and records the link.
+    /// `installation` is the one installation GitHub named on the callback, if any.
+    pub async fn link(&self, request: &wire::LinkRequest) -> Result<(UserToken, wire::Linked)> {
+        let token = self.exchange(&request.code, &request.redirect_uri).await?;
+        let user = self.user(&token.access_token).await?;
+        let (reach, installations) = self.reach(&token.access_token).await?;
+        let installations: Vec<Installation> = installations
+            .into_iter()
+            .filter(|found| request.installation.is_none_or(|named| named == found.id))
+            .collect();
+        Ok((
+            token,
+            wire::Linked {
+                account: GitHubAccount {
+                    github_user_id: user.id,
+                    login: user.login,
+                },
+                forbidden: request.installation.is_some() && installations.is_empty(),
+                installations,
+                reach,
+            },
+        ))
+    }
+
+    /// The member's [`Reach`], and the installations of this App in it: those
+    /// where GitHub lists, for their own token, a repository they can push to.
+    /// `/user/installations` also lists installations they can only read. An
+    /// installation GitHub cannot answer for fails the link, since the stored
+    /// reach is replaced and must not quietly shrink.
+    async fn reach(&self, user_token: &str) -> Result<(Reach, Vec<Installation>)> {
+        #[derive(Deserialize)]
+        struct Listed {
+            id: u64,
+        }
+        #[derive(Deserialize)]
+        struct Reachable {
+            id: u64,
+            #[serde(default)]
+            permissions: BTreeMap<String, bool>,
+        }
+        let listed: Vec<Listed> = self
+            .pages("/user/installations", "installations", user_token)
+            .await?;
+        let mut reach = Reach::new();
+        let mut installations = Vec::new();
+        for id in listed.iter().map(|listed| listed.id) {
+            let reachable: Vec<Reachable> = match self
+                .pages(
+                    &format!("/user/installations/{id}/repositories"),
+                    "repositories",
+                    user_token,
+                )
+                .await
+            {
+                Ok(reachable) => reachable,
+                Err(Error::NotFound) => continue,
+                Err(error) => return Err(error),
+            };
+            let pushable: BTreeSet<u64> = reachable
+                .iter()
+                .filter(|repository| {
+                    repository.permissions.get("push") == Some(&true)
+                        || repository.permissions.get("admin") == Some(&true)
+                })
+                .map(|repository| repository.id)
+                .collect();
+            if pushable.is_empty() {
+                continue;
+            }
+            match self.installation(id).await {
+                Ok(found) => {
+                    installations.push(found);
+                    reach.insert(id, pushable);
+                }
+                Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((reach, installations))
+    }
+
+    /// GitHub's permission answer for one login on one repository.
+    async fn permission(&self, token: &str, full_name: &str, login: &str) -> Result<(String, u64)> {
+        #[derive(Deserialize)]
+        struct Answer {
+            permission: String,
+            user: User,
+        }
+        let answer: Answer = self
+            .send(self.request(
+                reqwest::Method::GET,
+                &format!(
+                    "/repos/{full_name}/collaborators/{}/permission",
+                    urlencode(login)
+                ),
+                token,
+            ))
+            .await?;
+        Ok((answer.permission, answer.user.id))
+    }
+
+    /// The binder's access to one repository, read with `token`, an installation
+    /// token that covers it, and `full_name`, GitHub's own name for it. GitHub
+    /// answers a non-collaborator with 200 and `none`. When the stored login no
+    /// longer names the account (404, or another id), the account's current login
+    /// is asked once more; the account is gone only if GitHub has no user by its id.
+    async fn binder_access(&self, token: &str, full_name: &str, account: &GitHubAccount) -> Access {
+        let decide = |answer: Result<(String, u64)>| match answer {
+            Ok((permission, id)) if id == account.github_user_id => {
+                Some(if grants_write(&permission) {
+                    Access::Write
+                } else {
+                    Access::Denied
+                })
+            }
+            Ok(_) | Err(Error::NotFound) => None,
+            Err(_) => Some(Access::Unknown),
+        };
+        if let Some(access) = decide(self.permission(token, full_name, &account.login).await) {
+            return access;
+        }
+        let current: Result<User> = self
+            .send(self.request(
+                reqwest::Method::GET,
+                &format!("/user/{}", account.github_user_id),
+                token,
+            ))
+            .await;
+        let login = match current {
+            Ok(user) if user.id == account.github_user_id => user.login,
+            Ok(_) | Err(Error::NotFound) => return Access::Denied,
+            Err(_) => return Access::Unknown,
+        };
+        decide(self.permission(token, full_name, &login).await).unwrap_or(Access::Denied)
+    }
+
+    /// Each binding's outcome, checked with `minted` against GitHub's own name for
+    /// its repository id. An id the token does not cover, having left the
+    /// installation, is not covered. Any unanswered check revokes the token and
+    /// answers nothing.
+    async fn outcomes(&self, minted: &Minted, bound: &[Bound<'_>]) -> Result<Vec<Outcome>> {
+        let covered = match self.covered(minted).await {
+            Ok(covered) => covered,
+            Err(error) => {
+                self.revoke(&minted.token).await;
+                return Err(error);
+            }
+        };
+        let mut outcomes = Vec::with_capacity(bound.len());
+        for binding in bound {
+            let Some(repository) = covered
+                .iter()
+                .find(|repository| repository.id == binding.repository_id)
+            else {
+                outcomes.push(Outcome::NotCovered);
+                continue;
+            };
+            let access = if valid_full_name(&repository.full_name) {
+                self.binder_access(&minted.token, &repository.full_name, binding.account)
+                    .await
+            } else {
+                Access::Denied
+            };
+            match access {
+                Access::Write => outcomes.push(Outcome::Write),
+                Access::Denied => outcomes.push(Outcome::Denied),
+                Access::Unknown => {
+                    self.revoke(&minted.token).await;
+                    return Err(Error::Unavailable);
+                }
+            }
+        }
+        Ok(outcomes)
+    }
+
+    /// The bound repository ids, sorted. A repository has one binder.
+    fn requested(bound: &[Bound<'_>]) -> Result<Vec<u64>> {
+        let mut repositories: Vec<u64> = bound.iter().map(|b| b.repository_id).collect();
+        repositories.sort_unstable();
+        repositories.dedup();
+        if repositories.len() != bound.len() {
+            return Err(Error::Invalid("a repository is named twice"));
+        }
+        Ok(repositories)
+    }
+
+    /// Mint one token for every bound repository, re-check every binding with it,
+    /// and hand out a token for exactly the repositories whose binder kept write.
+    /// When none of them is still in the installation, every binding is not
+    /// covered and nothing is minted. Any unanswered check gives out nothing.
+    async fn mint_checked(
+        &self,
+        installation: u64,
+        bound: &[Bound<'_>],
+        permissions: Option<&Permissions>,
+    ) -> Result<wire::Decided> {
+        let repositories = Self::requested(bound)?;
+        let Some((minted, named)) = (if repositories.is_empty() {
+            None
+        } else {
+            self.mint_named(installation, &repositories, permissions)
+                .await?
+        }) else {
+            return Ok(wire::Decided {
+                outcomes: vec![Outcome::NotCovered; bound.len()],
+                token: None,
+            });
+        };
+        let outcomes = self.outcomes(&minted, bound).await?;
+        let mut live: Vec<u64> = bound
+            .iter()
+            .zip(&outcomes)
+            .filter(|(_, outcome)| **outcome == Outcome::Write)
+            .map(|(binding, _)| binding.repository_id)
+            .collect();
+        live.sort_unstable();
+        let token = if live == named {
+            Some(minted)
+        } else {
+            self.revoke(&minted.token).await;
+            if live.is_empty() {
+                None
+            } else {
+                Some(self.mint(installation, Some(&live), permissions).await?)
+            }
+        };
+        Ok(wire::Decided {
+            outcomes,
+            token: token.map(|minted| InstallationToken {
+                token: minted.token,
+                expires_at: minted.expires_at,
+            }),
+        })
+    }
+
+    /// Each binding's outcome, from one metadata-only token that never leaves
+    /// here; every binding is not covered when none is still in the installation.
+    async fn check_binders(&self, installation: u64, bound: &[Bound<'_>]) -> Result<Vec<Outcome>> {
+        let repositories = Self::requested(bound)?;
+        let metadata = metadata();
+        let Some((minted, _)) = (if repositories.is_empty() {
+            None
+        } else {
+            self.mint_named(installation, &repositories, Some(&metadata))
+                .await?
+        }) else {
+            return Ok(vec![Outcome::NotCovered; bound.len()]);
+        };
+        let outcomes = self.outcomes(&minted, bound).await?;
+        self.revoke(&minted.token).await;
+        Ok(outcomes)
+    }
+
+    /// Decide what `binders` ask of `installation`, standing only on members in
+    /// `links`, the accounts the key holder saw linked itself. A member not in
+    /// `links` is `NotLinked` and never asked about, whatever GitHub would say.
+    /// A linked binder is `Write`, `Denied`, or `NotCovered` when its repository
+    /// has left the installation.
+    pub async fn decide(
+        &self,
+        installation: u64,
+        binders: &[wire::Standing],
+        links: &BTreeMap<Uuid, GitHubAccount>,
+        ask: Ask<'_>,
+    ) -> Result<wire::Decided> {
+        let linked: Vec<(usize, Bound)> = binders
+            .iter()
+            .enumerate()
+            .filter_map(|(index, standing)| {
+                Some((
+                    index,
+                    Bound {
+                        repository_id: standing.repository_id,
+                        account: links.get(&standing.member)?,
+                    },
+                ))
+            })
+            .collect();
+        let (indices, bound): (Vec<usize>, Vec<Bound>) = linked.into_iter().unzip();
+        let decided = match ask {
+            Ask::Mint(permissions) => self.mint_checked(installation, &bound, permissions).await?,
+            Ask::Check => wire::Decided {
+                outcomes: self.check_binders(installation, &bound).await?,
+                token: None,
+            },
+        };
+        let mut outcomes = vec![Outcome::NotLinked; binders.len()];
+        for (index, outcome) in indices.into_iter().zip(decided.outcomes) {
+            outcomes[index] = outcome;
+        }
+        Ok(wire::Decided {
+            outcomes,
+            token: decided.token,
+        })
+    }
+}
+
+fn metadata() -> Permissions {
+    [("metadata".to_owned(), "read".to_owned())].into()
+}

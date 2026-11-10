@@ -1,5 +1,10 @@
 /** Read the BDD definitions and the current result table from their owning documents. */
-export function parseEvalCatalog(contracts, results) {
+export function parseEvalCatalog(contracts, results, evidenceSections = {}) {
+  const recordHeadings = [...results.matchAll(/^## (.+)$/gm)];
+  const records = new Map(recordHeadings.map((heading, index) => [heading[1], {
+    title: heading[1],
+    content: results.slice(heading.index + heading[0].length, recordHeadings[index + 1]?.index ?? results.length).trim(),
+  }]));
   const checklistStart = results.indexOf("## Scenario checklist\n");
   if (checklistStart < 0) throw new Error("The evaluation ledger has no scenario checklist");
   const remaining = results.slice(checklistStart + "## Scenario checklist\n".length);
@@ -21,6 +26,11 @@ export function parseEvalCatalog(contracts, results) {
       content.slice(marker.index + marker[0].length, markers[position + 1]?.index ?? content.length).trim(),
     ]));
     if (!phases.given || !phases.when || !phases.then) throw new Error(`Incomplete BDD scenario for ${id}`);
-    return { id, title, content, given: phases.given, when: phases.when, then: phases.then, evidence: phases.evidence ?? "", ...result };
+    const evidenceRecords = (evidenceSections[id] ?? []).map(title => {
+      const record = records.get(title);
+      if (!record) throw new Error(`Missing evidence record for ${id}: ${title}`);
+      return record;
+    });
+    return { id, title, content, given: phases.given, when: phases.when, then: phases.then, evidence: phases.evidence ?? "", records: evidenceRecords, ...result };
   });
 }

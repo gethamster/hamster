@@ -7,6 +7,35 @@ use serde_json::json;
 
 pub type AppResult<T> = Result<T, AppError>;
 
+/// Why a GitHub repository waits for its binder, the member who chose it.
+/// Callers that skip a waiting repository match this, never its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinderWait {
+    /// The binder has no GitHub account linked where the App's key is held.
+    MustLink,
+    /// The binder is no longer in Studio.
+    Gone,
+}
+
+impl std::fmt::Display for BinderWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MustLink => {
+                "The member who added this repository must connect their GitHub account in Studio."
+            }
+            Self::Gone => {
+                "The member who added this repository is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again to bind it."
+            }
+        })
+    }
+}
+
+impl From<BinderWait> for AppError {
+    fn from(wait: BinderWait) -> Self {
+        Self::BinderWaiting(wait)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("Sign in to continue.")]
@@ -23,6 +52,14 @@ pub enum AppError {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    /// A GitHub repository waits for its binder: work that can skip it does.
+    #[error("{0}")]
+    BinderWaiting(BinderWait),
+    /// The member has no GitHub reach recorded where the App's key is held, so
+    /// nothing is listed for them until they connect GitHub or reconnect it once.
+    // It shares `BinderWait::MustLink`'s words, which clients already show.
+    #[error("{}", BinderWait::MustLink)]
+    MustLinkGitHub,
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
     /// The agent has not yet made a new session ready; the message was not delivered.
@@ -52,6 +89,9 @@ impl IntoResponse for AppError {
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
+            Self::BinderWaiting(_) | Self::MustLinkGitHub => {
+                (StatusCode::CONFLICT, self.to_string())
+            }
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
             Self::AgentSessionStarting => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),

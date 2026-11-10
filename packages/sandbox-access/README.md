@@ -371,6 +371,93 @@ Tenant removal also retires owned project templates left by earlier installation
 Existing running sandboxes retain their resources until their normal lifecycle
 ends. New placements accept only the configured thread and team templates.
 
+## Platform GitHub App
+
+With `github_app` in the configuration, this service alone holds the platform
+GitHub App's private key and client secret for every tenant's Studio, which then
+runs with `STUDIO_GITHUB_AUTHORITY=access` and no App secret:
+
+```json
+"github_app": {
+  "app_id": 123456,
+  "client_id": "Iv23liExample",
+  "private_key_file": "/run/github-app/private-key.pem",
+  "client_secret_file": "/run/github-app/client-secret"
+}
+```
+
+Both files must be absolute, owner-only regular files; the App loads once at
+startup, so a rotation replaces the files and restarts this service. `api_url`
+and `web_url` default to GitHub's, and must equal each tenant Studio's
+`STUDIO_GITHUB_API_URL` and `STUDIO_GITHUB_WEB_URL`: Studio checks only the App ID
+and client ID. The client secret also goes, as secret refresh material, into each
+linked member's `github-user-<member>` provider in the Docker gateway, which
+refreshes their user token there; rotating the client secret needs each member
+to reconnect once.
+
+Only a tenant's registered Studio subject reaches `/v1/github/*`, and only for
+its own tenant. Per tenant, this service records only what it saw first-hand, in
+`github-<sha256>.json` in the state directory, deleted with the tenant under the
+same lock: each linked member's GitHub account, and what GitHub listed that
+member reaching with their own token at linking (per installation of this App,
+the repositories they can push to). An installation is connected for a tenant
+only while one of its linked members reaches it, and a member lists only what
+they reach, so an unlink leaves nothing that member brought. Which repositories a
+project uses stays Studio's record; every request names the binders it stands on
+and changes nothing here. The routes, bodies and every refusal's status and code
+live once in `system_github_authority::wire`, which this router, Studio's client
+and its test stand-in all use. This service cannot tell which member chose a
+repository: a Studio can stand only on members linked in its own tenant, on
+installations one of them reaches, and on repositories those members can push to
+at that moment, checked against GitHub's own name for the repository id being
+minted. Every `/v1/github/*` call counts in the tenant's own window of 120 calls a
+minute, apart from its lifecycle calls. The window counts calls, not the GitHub
+requests each makes, all against the one platform App's rate limit, which
+GitHub's 429 or rate-limit 403 reports here as unavailable. A token request
+reads the installation, then makes up to three permission or user lookups per
+named binder, plus the mint, a coverage listing of up to 20 pages when GitHub
+omits it, and a revoke and a narrowed re-mint when a binder lost write. After a
+422 it adds a metadata mint, a listing of up to 20 pages, a revoke and the mint
+of what remains. A repository listing reads the installation, mints, reads up to
+20 pages and revokes.
+
+Only this service checks requested permissions against what the installation
+granted; a key-mode Studio asks only for its own fixed sets. Policy still lets a
+tenant Studio write `github-user-<member>` through the proxy, because key mode and
+the normal-gateway mirror both write it; this service never takes that provider
+as proof of a link.
+
+- `GET /v1/github/app` names the App held here. Studio stops at startup only if
+  this answers with another App than its `STUDIO_GITHUB_APP_ID` and
+  `STUDIO_GITHUB_CLIENT_ID`. Otherwise it serves, and every GitHub call checks
+  this first until sandbox access answers with Studio's App.
+- `POST /v1/github/link` exchanges a member's authorization code, reads what they
+  reach, writes their `github-user-<member>` provider with refresh into the Docker
+  gateway, and then records the member and their reach (a relink replaces it).
+  The answer names the installations they can push in, for an organization flow
+  to connect. An installation GitHub cannot answer for fails the link, so a
+  relink never shrinks the stored reach on a passing error. Studio mirrors the
+  provider to the normal gateway.
+  `DELETE /v1/github/links/{member}` forgets a member and all they reached.
+- `POST /v1/github/tokens` returns a one-hour token standing on the named binders,
+  within the installation's own permissions, with one outcome per binder. A binder
+  this tenant never linked is `notLinked` and never asked about. A linked binder
+  is checked on the repository GitHub lists for the minted token under that id,
+  and is `denied` when their account (asked under its current login) answers
+  `read` or `none`, or is gone. A binder whose repository is no longer in the
+  installation is `notCovered`: its scope changed, not the binder's access. The
+  token covers exactly the repositories with a `write` binder. A 403, 429, 5xx or
+  network failure mints nothing. `POST /v1/github/checks` decides the same
+  outcomes and returns no token. A refused authorization code answers 409.
+- `POST /v1/github/tokens` and `checks` name repository ids; one that has left the
+  installation makes GitHub refuse the whole mint (422), so it is `notCovered` and
+  the rest are minted.
+- `GET /v1/github/links` lists the linked members and the installations they
+  reach. `GET /v1/github/installations/{id}` answers only for an installation
+  connected for the tenant; `DELETE` on it drops it from every member's reach.
+  `GET /v1/github/links/{member}/installations/{id}/repositories` lists what that
+  member reaches there, current names from GitHub.
+
 ## Verification and limits
 
 ```sh

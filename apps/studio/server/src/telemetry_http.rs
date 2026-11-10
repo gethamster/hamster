@@ -470,6 +470,9 @@ pub(crate) fn broker_inference(
                             | "invalid_stream"
                             | "stream_decode"
                             | "output_budget_exceeded"
+                            | "authorization"
+                            | "billing_rejected"
+                            | "billing_unavailable"
                     ) {
                         return Err(AppError::Forbidden);
                     }
@@ -517,7 +520,7 @@ pub(crate) fn broker_inference(
             if !code.is_empty() {
                 crate::platform_telemetry::record_error(
                     "inference",
-                    "model_stream",
+                    "model_call",
                     code,
                     code,
                     &format!("Model broker reported {code}"),

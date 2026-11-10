@@ -45,7 +45,10 @@ pub(crate) async fn delivery(
             "studioUrl": studio_url,
         }));
     }
-    let app_configured = crate::github::GitHubApp::get().is_some();
+    let app = crate::github::GitHubApp::get();
+    // A shared callback that cannot return here makes the App unusable, not missing.
+    let unusable = app.and_then(|app| app.callback_problem(origin));
+    let app_configured = app.is_some() && unusable.is_none();
     let connected: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
             .bind(org)
@@ -62,7 +65,9 @@ pub(crate) async fn delivery(
     .fetch_all(pool)
     .await?;
     let mut missing = missing_steps(connected, !linked.is_empty());
-    if !app_configured {
+    if let Some(problem) = &unusable {
+        missing.insert(0, problem.as_str());
+    } else if !app_configured {
         missing.insert(0, APP_MISSING);
     }
     Ok(json!({
@@ -97,8 +102,14 @@ pub(crate) async fn with_subscription(
     Ok(())
 }
 
+/// Without a known origin the step names the page and gives no link: a relative link
+/// opens nothing from the person's chat.
 fn subscription_step(origin: &str) -> String {
-    format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+    if origin.is_empty() {
+        format!("{SUBSCRIPTION_STEP}.")
+    } else {
+        format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+    }
 }
 const SUBSCRIPTION_STEP: &str =
     "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
@@ -268,5 +279,13 @@ mod tests {
         let mut ready = json!({"ready": true, "studioUrl": "u"});
         for_member(&mut ready, false);
         assert_eq!(ready["nextStep"], READY_STEP);
+        // Without a known origin the step names the page and never a relative link.
+        let mut no_origin = json!({"ready": true, "codingSubscription": false, "studioUrl": ""});
+        for_member(&mut no_origin, false);
+        let next = no_origin["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("Settings → Providers") && !next.contains("/#settings"),
+            "{next}"
+        );
     }
 }

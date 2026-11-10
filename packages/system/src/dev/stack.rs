@@ -186,12 +186,14 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 /// within about three minutes of real work. 100 is the most Studio accepts
 /// (`studio-core` `model_access_config`). Long collaboration histories also need
 /// room for repeated context: 4 MiB allowed only a few steps before an hour-long
-/// hold. Keep a finite 64 MiB input window; per-call and aggregate limits remain.
+/// hold. Keep finite 64 MiB input and 8 MiB output windows: the former 1 MiB
+/// output window exhausted during a reviewed, multi-step delivery. Per-call token
+/// and aggregate limits remain, and existing windows retain their recorded limits.
 // ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
         "max_calls": 100, "max_input_bytes": 67_108_864,
-        "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
+        "max_output_bytes": 8_388_608, "max_output_tokens": 4096,
         "duration_seconds": 3600,
         "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
             "max_output_bytes": 134_217_728, "window_seconds": 3600 }
@@ -265,15 +267,25 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
         "SYSTEM_CLAUDE_BINARY",
         "SYSTEM_CODEX_BINARY",
+        "STUDIO_GITHUB_AUTHORITY",
         "STUDIO_GITHUB_APP_ID",
         "STUDIO_GITHUB_APP_SLUG",
         "STUDIO_GITHUB_CLIENT_ID",
-        "STUDIO_GITHUB_CLIENT_SECRET",
-        "STUDIO_GITHUB_CLIENT_SECRET_FILE",
-        "STUDIO_GITHUB_PRIVATE_KEY_FILE",
     ]) {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
+        }
+    }
+    // In access mode sandbox access holds the App's secrets (`access.rs`).
+    if !access::github_access_mode() {
+        for name in [
+            "STUDIO_GITHUB_CLIENT_SECRET",
+            "STUDIO_GITHUB_CLIENT_SECRET_FILE",
+            "STUDIO_GITHUB_PRIVATE_KEY_FILE",
+        ] {
+            if let Some(value) = env::var_os(name) {
+                studio.env(name, value);
+            }
         }
     }
     studio.env(
@@ -359,6 +371,9 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
 /// sandbox-owner principal and serves Studio through its private ingress.
 fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
+    if let Some(deployments) = env::var_os("ADAM_COMPATIBLE_DEPLOYMENTS_JSON") {
+        owner.env("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", deployments);
+    }
     let ingress = format!("127.0.0.1:{}", ports().ingress);
     owner
         .env(

@@ -181,8 +181,8 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
-        let github_repository = crate::github::tokens::repo_provider(project);
-        let github_member = crate::github::tokens::user_provider(input.actor_id);
+        let github_repository = system_github_authority::repo_provider(project);
+        let github_member = system_github_authority::user_provider(input.actor_id);
         if input.action == "detach_provider"
             && !crate::providers::can_detach(
                 pool,
@@ -310,7 +310,7 @@ async fn authorize_credential(
         return Err(AppError::Forbidden);
     }
     if input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id)
-        && input.sandbox_ref != crate::github::tokens::user_provider(input.actor_id)
+        && input.sandbox_ref != system_github_authority::user_provider(input.actor_id)
     {
         crate::model_access::router_providers::authorize_credential(
             pool,
@@ -346,7 +346,7 @@ async fn authorize_repository_credential(
         .await?;
     if !projects
         .iter()
-        .any(|project| crate::github::tokens::repo_provider(*project) == input.sandbox_ref)
+        .any(|project| system_github_authority::repo_provider(*project) == input.sandbox_ref)
     {
         return Err(AppError::Forbidden);
     }
@@ -928,8 +928,8 @@ mod tests {
                 json!({"tenant_id":"tenant-a","actor_id":actor,"organization_id":org,"conversation_id":org,"operation_id":Uuid::new_v4(),"action":"credential","sandbox_ref":provider}),
             )?)
         };
-        let user = crate::github::tokens::user_provider;
-        let repo = crate::github::tokens::repo_provider;
+        let user = system_github_authority::user_provider;
+        let repo = system_github_authority::repo_provider;
         // A member writes only their own GitHub user provider.
         assert!(
             authorize_credential(&pool, "tenant-a", request(member, user(member))?)

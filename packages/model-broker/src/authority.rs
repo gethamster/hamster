@@ -63,22 +63,32 @@ impl Authority {
         path: &str,
         body: &T,
     ) -> anyhow::Result<R> {
+        self.post_with_error_code(path, body, None).await
+    }
+    pub async fn post_with_error_code<T: Serialize, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &T,
+        error_code: Option<&'static str>,
+    ) -> anyhow::Result<R> {
+        let request = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(self.token.as_str())
+            .json(body);
+        let request = match error_code {
+            Some(code) => request.header("x-hamster-model-error-code", code),
+            None => request,
+        };
         // Entire response read is under the deadline, including a stalled body.
         tokio::time::timeout(Duration::from_secs(5), async {
-            let response = self
-                .client
-                .post(format!("{}{path}", self.base))
-                .bearer_auth(self.token.as_str())
-                .json(body)
-                .send()
-                .await
-                .map_err(|error| {
-                    if error.is_connect() {
-                        anyhow::Error::new(Unavailable)
-                    } else {
-                        error.into()
-                    }
-                })?;
+            let response = request.send().await.map_err(|error| {
+                if error.is_connect() {
+                    anyhow::Error::new(Unavailable)
+                } else {
+                    error.into()
+                }
+            })?;
             if matches!(response.status().as_u16(), 502..=504) {
                 return Err(Unavailable.into());
             }

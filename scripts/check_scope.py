@@ -158,6 +158,9 @@ def affected(path):
     if under(path, 'packages/identity'):
         jobs.update(('system_runtime', 'native_macos', 'studio_runtime', 'studio_database',
                      'agent_runtime', 'sandbox_access'))
+    if under(path, 'packages/github-authority'):
+        # A root workspace member that Studio and sandbox access compile.
+        jobs.update(('system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access'))
     if under(path, 'packages/provider-library'):
         # Root `cargo test` and Studio/sandbox compile this crate. The macOS
         # job only tests system libs, which do not depend on it.

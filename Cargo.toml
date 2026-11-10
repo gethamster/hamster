@@ -1,5 +1,5 @@
 [workspace]
-members = ["packages/system", "packages/identity", "packages/provider-library", "packages/product-inventory"]
+members = ["packages/system", "packages/identity", "packages/provider-library", "packages/product-inventory", "packages/github-authority"]
 exclude = ["apps/studio/server", "apps/agent", "examples/local-projects/hello", "examples/local-projects/calculator", "examples/local-projects/notes"]
 resolver = "3"
 

@@ -1840,6 +1840,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-github-authority"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "system-identity"
 version = "0.1.0"
 dependencies = [
@@ -1900,6 +1917,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "subtle",
+ "system-github-authority",
  "system-identity",
  "system-provider-library",
  "system-sandbox-network-profile",

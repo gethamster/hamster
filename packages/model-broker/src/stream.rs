@@ -98,10 +98,12 @@ pub(crate) fn relay(
         if !matches!(outcome, Outcome::Completed) && !reported {
             let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
         }
+        let timed_out =
+            matches!(outcome, Outcome::Cancelled) && proxy::now_ms() >= lease.deadline_unix_ms;
         timing.finish(
             match outcome {
                 Outcome::Completed => "completed",
-                Outcome::Cancelled if proxy::now_ms() >= lease.deadline_unix_ms => "timed_out",
+                Outcome::Cancelled if timed_out => "timed_out",
                 Outcome::Cancelled => "cancelled",
                 Outcome::Failed => "failed",
                 Outcome::Unknown => "unknown",
@@ -118,13 +120,12 @@ pub(crate) fn relay(
         match outcome {
             Outcome::Failed => timing.failure("failed", failure_code),
             Outcome::Unknown => timing.failure("unknown", "incomplete_stream"),
-            Outcome::Cancelled if proxy::now_ms() >= lease.deadline_unix_ms => {
-                timing.failure("timed_out", "timeout")
-            }
+            Outcome::Cancelled if timed_out => timing.failure("timed_out", "timeout"),
             _ => {}
         }
+        let error_code = timing.error_code();
         drop(timing);
-        complete(&tenant, &lease, outcome, bytes, usage.receipt()).await;
+        complete(&tenant, &lease, outcome, bytes, usage.receipt(), error_code).await;
     });
     async_stream::stream! {while let Some(chunk)=receive.recv().await {yield chunk;}}
 }
@@ -134,6 +135,7 @@ pub(crate) async fn complete(
     outcome: Outcome,
     bytes: u64,
     usage: Option<(u64, u64)>,
+    error_code: Option<&'static str>,
 ) {
     if let Some(usage) = usage
         && platform_funded(tenant, lease)
@@ -151,7 +153,7 @@ pub(crate) async fn complete(
     };
     if tenant
         .authority
-        .post::<_, Value>("/internal/models/complete", &receipt)
+        .post_with_error_code::<_, Value>("/internal/models/complete", &receipt, error_code)
         .await
         .is_err()
     {

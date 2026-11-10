@@ -130,7 +130,7 @@ pub(super) async fn execute_with(
                 .unwrap_or_default()
                 .to_owned();
             result["summary"] = json!(format!(
-                "Studio accepted the test event at {host} and now sends this connection's events there. Tell the person where their updates go."
+                "Studio accepted the test event at {host} and now sends this connection's events there. Tell the person where their updates go, and that the next real event proves delivery: read webhook shows lastDeliveryAt, or lastDeliveryError if it failed."
             ));
             Ok(result)
         }
@@ -351,7 +351,10 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
     };
     let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>). Studio sends a signed test event first, so the receiver must answer it with 2xx.";
-    let studio = "Or, in Studio, open Settings > Agents, choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save.";
+    let agents = format!("{}/#settings/agents", state.config.origin());
+    let studio = format!(
+        "Or, in Studio, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save."
+    );
     let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
             "Nothing to set up: this client subscribed itself (events/subscribe) to {}.",
@@ -368,7 +371,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             format!("Create a {receiver} with a webhook trigger, and get its URL and key."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
             save.into(),
-            studio.into(),
+            studio,
         ],
     };
     if webhooks.is_empty() {
@@ -390,7 +393,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         help["suggestion"] = if provider == "openai" {
             watch_suggestion()
         } else {
-            suggestion(receiver)
+            suggestion(receiver, &agents)
         };
     }
     Ok(help)
@@ -403,7 +406,7 @@ const PRODUCT: &str = "Supabuild";
 const ROUTINE: &str = "Supabuild updates";
 
 /// The offer an agent makes once, when its connection cannot hear events yet.
-fn suggestion(receiver: &str) -> Value {
+fn suggestion(receiver: &str, agents: &str) -> Value {
     let routine = ROUTINE;
     json!({
         "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
@@ -414,7 +417,7 @@ fn suggestion(receiver: &str) -> Value {
             "Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Do not wait for the person to ask for the link. Send the key as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.".to_string(),
             format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook."),
+        "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}."),
         "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
 }

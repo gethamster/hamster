@@ -4,6 +4,8 @@ WORKDIR /src/web
 COPY apps/studio/web/package.json apps/studio/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY apps/studio/web ./
+COPY apps/studio/docs/collaboration-eval-contracts.md /src/docs/
+COPY apps/studio/evals/collaboration/results.md /src/evals/collaboration/
 RUN npm run build
 
 # Studio's subscription sign-in clients (Settings → Providers), pinned in
@@ -15,6 +17,7 @@ RUN node --use-env-proxy /src/apps/studio/scripts/provider-clients.mjs /clients
 
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /src/apps/studio/server
+COPY packages/github-authority /src/packages/github-authority
 COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
 COPY packages/sandbox-credential-relay /src/packages/sandbox-credential-relay

@@ -323,6 +323,7 @@ fn public_error(error: &AppError) -> String {
         AppError::Unavailable(message)
         | AppError::Conflict(message)
         | AppError::Invalid(message) => message.clone(),
+        AppError::BinderWaiting(_) | AppError::MustLinkGitHub => error.to_string(),
         _ => "Some source changes could not be loaded. Refresh to try again.".into(),
     }
 }

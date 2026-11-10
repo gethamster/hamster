@@ -10,10 +10,7 @@ use sha2::{Digest, Sha256};
 const HELPER: &str = "/usr/local/bin/kata-workspace";
 
 /// Keep the transport alive after the controlled workload stops so the owner can export it.
-pub(super) fn command(name: &str, runtime: Runtime, argv: &[String]) -> Result<Vec<String>> {
-    if runtime == Runtime::Docker {
-        return Ok(argv.to_vec());
-    }
+pub(super) fn command(name: &str, argv: &[String]) -> Result<Vec<String>> {
     let digest = Sha256::digest(name.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
@@ -160,6 +157,21 @@ impl Owner {
                 // release after a broken one). The source still holds the workspace, so drop
                 // the stale target and transfer to the current image instead of refusing
                 // forever.
+                ensure!(
+                    self.config.workspace_image_revision.is_some(),
+                    "workspace image revision missing"
+                );
+                // Keep the destination if the source is no longer a safe retained copy.
+                let retained = self
+                    .placement
+                    .sandbox(&source_authority, &source.name)
+                    .await?
+                    .context("workspace transfer source is absent; preserve its destination")?;
+                ensure!(
+                    Some(&retained.id) == source.sandbox_id.as_ref()
+                        && retained.phase != super::placement::Phase::Deleting,
+                    "workspace transfer source changed; preserve its destination"
+                );
                 let target_authority = Authority {
                     runtime: source_authority.runtime,
                     ..source_authority.clone()
@@ -187,6 +199,8 @@ impl Owner {
                 intent.workspace_image_revision = self.config.workspace_image_revision.clone();
                 self.store.update(&key, |r| Record {
                     promotion: Some(intent),
+                    pending_deletion: None,
+                    start_image: None,
                     ..r
                 })?;
                 anyhow::bail!(
@@ -274,11 +288,7 @@ impl Owner {
             } else {
                 super::delivery::Role::Thread
             };
-            let command = command(
-                &intent.target_name,
-                target_authority.runtime,
-                &super::delivery::command(role),
-            )?;
+            let command = command(&intent.target_name, &super::delivery::command(role))?;
             let command = command.iter().map(String::as_str).collect::<Vec<_>>();
             let (target, report) = self
                 .placement
@@ -362,7 +372,10 @@ impl Owner {
                     == b"openshell-kata-workspace/1\n",
                 "target helper protocol mismatch"
             );
-            if target_authority.runtime == Runtime::Docker {
+            // Docker promotion must prove the new build capability. A workspace
+            // image refresh preserves its runtime; a locally Docker-hosted
+            // Discovery workspace does not include the Delivery Docker CLI.
+            if !image_update && target_authority.runtime == Runtime::Docker {
                 self.placement
                     .exec(
                         &target_authority,
@@ -415,6 +428,7 @@ impl Owner {
         }
         let mut retained = source.clone();
         retained.promotion = None;
+        retained.pending_deletion = None;
         retained.replaced.clear();
         let mut replaced = source.replaced.clone();
         replaced.push(serde_json::to_value(retained)?);
@@ -424,6 +438,7 @@ impl Owner {
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority.clone()),
             promotion: None,
+            pending_deletion: self.store.get(&key)?.pending_deletion.clone(),
             workspace_image_revision: intent
                 .workspace_image_revision
                 .clone()
@@ -481,20 +496,13 @@ impl Owner {
 mod tests {
     use super::*;
     #[test]
-    fn standard_workloads_are_cancellable_without_ending_the_transport() {
+    fn workloads_are_cancellable_without_ending_the_transport() {
         let argv = super::super::delivery::command(super::super::delivery::Role::Thread);
-        let command = command("tm-test", Runtime::Standard, &argv).unwrap();
+        let command = command("tm-test", &argv).unwrap();
         assert_eq!(&command[..2], ["/bin/sh", "-c"]);
         assert!(command[2].contains("kata-workspace run"));
         assert!(command[2].contains("exec /usr/local/bin/kata-workspace hold"));
-        assert_eq!(
-            command,
-            super::command("tm-test", Runtime::Standard, &argv).unwrap()
-        );
-        assert_eq!(
-            super::command("tm-test", Runtime::Docker, &argv).unwrap(),
-            argv
-        );
+        assert_eq!(command, super::command("tm-test", &argv).unwrap());
     }
 
     #[test]

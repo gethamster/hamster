@@ -94,6 +94,36 @@ try {
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await defaultModel.getByText('Instance', { exact: true }).waitFor();
+  // An admin whose only provider is a personal Codex: the instance tab explains
+  // that personal providers don't cover shared work, and names the fallback.
+  const codex = { ...connection, id: 'codex', libraryId: 'codex', name: 'Codex' };
+  const shots = process.env.MODEL_SETTINGS_SHOTS;
+  for (const [installation, label, text] of [
+    [installationDefault, 'Using the installation default', 'Team chats and other members use gemini-4-argon.'],
+    [null, 'No instance model providers', 'Connect a provider with Entire instance access'],
+  ]) {
+    settings = { ...complete, canManageInstance: true, installationDefault: installation, connections: [codex] };
+    await open();
+    await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+    await dialog.getByText(label, { exact: true }).waitFor();
+    await dialog.getByText(text, { exact: false }).waitFor();
+    assert.equal(await dialog.getByText(label === 'No instance model providers' ? 'Using the installation default' : 'No instance model providers', { exact: true }).count(), 0);
+    if (shots) await dialog.screenshot({ path: `${shots}/instance-${installation ? 'installation' : 'none'}.png` });
+    await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+    assert.equal(await dialog.getByText(label, { exact: true }).count(), 0, 'personal tab has no instance notice');
+    if (shots) await dialog.screenshot({ path: `${shots}/personal-${installation ? 'installation' : 'none'}.png` });
+  }
+  // Members who can't manage the instance get no admin notice.
+  settings = { ...complete, installationDefault: null, connections: [codex] };
+  await open();
+  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  await dialog.getByText('Only an instance administrator can change these defaults.', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText('No instance model providers', { exact: true }).count(), 0);
+
+  settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
+    defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
+  await open();
+  await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), 'Model settings should fit the narrow dialog');
   assert.deepEqual(errors, []);

@@ -1758,7 +1758,8 @@ CREATE TABLE public.member_github_accounts (
     user_id uuid NOT NULL,
     github_user_id bigint NOT NULL,
     login text NOT NULL,
-    linked_at timestamp with time zone DEFAULT now() NOT NULL
+    linked_at timestamp with time zone DEFAULT now() NOT NULL,
+    reach jsonb
 );
 
 --

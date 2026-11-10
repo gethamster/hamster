@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { SURFACES } from '../src/mcp-apps-index.mjs';
+import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 
 // The flow files, in the page's order.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -43,7 +44,7 @@ try {
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
   assert.equal(await index.locator('.nav-row').count(), FLOWS.length);
   for (const flow of FLOWS) {
-    await index.getByRole('button', { name: new RegExp(flow.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
+    await index.locator(`button[title="${flow.id}"]`).click();
     const row = page.getByRole('region', { name: flow.title, exact: true });
     await row.getByText(flow.story, { exact: true }).waitFor();
     assert.equal(await row.locator('.journey-scenario').count(), flow.steps.length + 1);
@@ -96,7 +97,7 @@ try {
   console.log('PASS: the canvas contains overflow, zooms, fits, and pans');
 
   for (const journey of FLOWS) {
-    await index.getByRole('button', { name: new RegExp(journey.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
+    await index.locator(`button[title="${journey.id}"]`).click();
     assert.equal(await page.locator('.journey-artboard').count(), 1);
     await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('80%', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
@@ -109,7 +110,7 @@ try {
   }
   await page.reload();
   await index.locator('button[aria-current="page"]').waitFor();
-  assert.match(page.url(), /artboard=ship$/);
+  assert.ok(page.url().endsWith(`artboard=${FLOWS.at(-1).id}`));
   await page.goto(`${server.resolvedUrls.local[0]}#dev/components?artboard=ship`);
   console.log('PASS: each artboard opens at 80%, Fit centers it on demand, and reload restores the selection');
 
@@ -148,18 +149,19 @@ try {
       await article.waitFor();
       // One frame per place the person is: a bot's chat and cards share one, a page has its own.
       const inBot = screen => !screen.web && !screen.wireframe;
-      const frames = step.screens.filter((screen, at) => !(at && inBot(screen) && inBot(step.screens[at - 1]))).length;
+      const frames = step.screens.filter((screen, at) => !(at && !screen.conversation && !step.screens[at - 1].conversation && inBot(screen) && inBot(step.screens[at - 1]))).length;
       assert.equal(await article.locator('figure').count(), frames, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
       await article.getByText(step.then, { exact: true }).first().waitFor();
       // Where the screen comes from, on every step: a live run, a blocked one, or the code.
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
-      if (!step.run) assert.equal(origin, 'From the code, not run yet', `${each.id}: ${step.title}`);
+      if (!step.run) assert.equal(origin, step.evals ? 'Illustrated conversation · linked live system evidence, not a host capture' : 'From the code, not run yet', `${each.id}: ${step.title}`);
       else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
-      for (const screen of step.screens) {
-        // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words.
-        if (screen.chat) await article.getByText(screen.chat[0].text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).waitFor();
+      for (const screen of step.screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
+        // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
+        // paragraphs render in one block, so the first line is found within it.
+        if (screen.chat) await article.getByText(screen.chat[0].text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')).first().waitFor();
         if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
         if (screen.wireframe) await (screen.wireframe.title
           ? article.locator('strong', { hasText: screen.wireframe.title })
@@ -203,6 +205,18 @@ try {
   assert.doesNotMatch(page.url(), /platform=/);
   console.log('PASS: the platform switch shows each platform’s capture or that it wasn’t run there, and keeps the choice in the link');
 
+  for (const platform of BOTS.platforms) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=collaboration-start&platform=${platform.id}`);
+    const article = page.getByRole('article', { name: 'A fresh client gets oriented', exact: true });
+    await article.getByText('What is happening with saved carts?', { exact: true }).waitFor();
+    assert.equal(await article.locator('figure').getAttribute('data-agent'), platform.bot);
+    assert.equal(await article.locator('.mcp-index-origin-mark').getAttribute('aria-label'), 'Illustrated conversation · linked live system evidence, not a host capture');
+    assert.equal(await article.getByText(`This step hasn't been run on ${platform.label}.`, { exact: true }).count(), 0);
+  }
+  await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=ship`);
+  await page.getByRole('button', { name: 'Back to canvas', exact: true }).waitFor();
+  console.log('PASS: illustrated eval conversations remain visible in every selected client frame without claiming a live capture');
+
   await page.getByRole('button', { name: 'Back to canvas', exact: true }).click();
   assert.equal(await page.locator('.journey-artboard').count(), 1);
   assert.match(page.url(), /#dev\/components(?:\?artboard=\w+)?$/);
@@ -243,13 +257,71 @@ try {
   await page.getByRole('heading', { name: 'Resume against current knowledge without replaying old outreach', exact: true }).waitFor();
   assert.equal(await page.locator('.journey-artboard[data-artboard^="COL-"]').count(), 1);
   assert.equal(await page.locator('.journey-artboard-content .journey-artboard-heading').count(), 0);
-  assert.deepEqual(await page.locator('.journey-scenario dt').allTextContents(), ['Given', 'When', 'Then']);
-  assert.equal(await page.locator('.journey-artboard .journey-scenario').count(), 1);
-  assert.equal(await page.locator('.journey-artboard figure, .journey-artboard .mcp-index-lane').count(), 0);
-  assert.deepEqual(await page.locator('.journey-scenario-note h5').allTextContents(), ['Required evidence', 'Recorded evidence']);
+  assert.deepEqual(await page.locator('.journey-scenario').first().locator('dt').allTextContents(), ['Given', 'When', 'Then']);
+  const resumeSteps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes('COL-34')));
+  assert.equal(await page.locator('.journey-artboard .journey-scenario').count(), resumeSteps.length + 1);
+  assert.equal(await page.locator('.journey-artboard figure').count(), resumeSteps.flatMap(step => step.screens).length);
+  assert.deepEqual(await page.locator('.journey-scenario').first().locator('.journey-scenario-note h5').allTextContents(), ['Recorded evidence', 'Required evidence']);
   assert.match(page.url(), /view=evals&eval=COL-34$/);
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
   console.log('PASS: Evals lists the 34 BDD scenarios with recorded status and opens a searched scenario as an artboard');
+
+  const catalog = parseEvalCatalog(
+    readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../evals/collaboration/results.md', import.meta.url), 'utf8'),
+    JSON.parse(readFileSync(new URL('../src/collaboration-evidence.json', import.meta.url), 'utf8')));
+  for (const scenario of catalog) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
+    const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
+    await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
+    await artboard.getByText(scenario.note, { exact: true }).waitFor();
+    assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), scenario.status);
+    const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
+    assert.ok(steps.length >= 3, `${scenario.id}: has a multi-step interaction`);
+    const conversations = steps.flatMap(step => step.screens);
+    assert.equal(await artboard.locator('figure').count(), conversations.length);
+    assert.ok(conversations.some(screen => screen.conversation?.screens.flatMap(content => content.chat ?? []).length >= 4), `${scenario.id}: shows a continuing conversation`);
+    const picturedPeople = conversations.filter(screen => screen.conversation).map(screen => screen.conversation.who);
+    const labels = await artboard.locator('.journey-frame-person').allTextContents();
+    assert.deepEqual(labels, picturedPeople, `${scenario.id}: every perspective names its person`);
+    for (const notification of await artboard.locator('.journey-notification').all()) {
+      await notification.getByText('Webhook details', { exact: true }).click();
+      assert.ok(await notification.locator('details').evaluate(el => el.open), `${scenario.id}: notification payload can be inspected`);
+      assert.ok((await notification.locator('code').textContent()).match(/^(discovery.updated|thread.updated|decision.requested)$/));
+      await notification.getByText('Webhook details', { exact: true }).click();
+    }
+    for (const step of steps) {
+      for (const turn of step.screens.flatMap(screen => screen.conversation?.screens ?? [screen]).flatMap(screen => screen.chat ?? [])) {
+        assert.ok((await artboard.locator('figure').allTextContents()).some(text => text.includes(turn.text.replace(/\*\*|`/g, ''))), `${scenario.id}: conversation turn is rendered`);
+      }
+    }
+    const evidenceFirst = await artboard.locator('.journey-scenario').first().evaluate(el => el.firstElementChild.querySelector('h5')?.textContent);
+    assert.equal(evidenceFirst, 'Recorded evidence', `${scenario.id}: checklist evidence precedes the contract`);
+    await artboard.locator('.journey-evidence-records > summary').click();
+    assert.equal(await artboard.locator('.journey-evidence-record').count(), scenario.records.length);
+    for (const record of scenario.records) {
+      const detail = artboard.locator('.journey-evidence-record').filter({ has: page.locator('summary', { hasText: record.title }) });
+      await detail.locator(':scope > summary').click();
+      assert.ok(await detail.evaluate(el => el.open), `${scenario.id}: original verification record opens with canvas panning enabled`);
+      assert.ok((await detail.textContent()).length > record.title.length + 100, `${scenario.id}: full evidence is present`);
+      await detail.locator(':scope > summary').click();
+    }
+    console.log(`PASS: ${scenario.id} displays ${steps.length} interaction steps, checklist evidence and ${scenario.records.length} full verification records`);
+    for (const platform of BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id))) {
+      await page.getByRole('combobox', { name: 'Client', exact: true }).click();
+      await page.getByRole('option', { name: platform.label, exact: true }).click();
+      assert.ok(page.url().includes(`eval=${scenario.id}&platform=${platform.id}`));
+      assert.deepEqual(await artboard.locator('figure').evaluateAll(frames => frames.map(frame => frame.dataset.agent)), conversations.map(() => platform.bot));
+      await artboard.getByText(scenario.note, { exact: true }).waitFor();
+      assert.ok(await artboard.locator('.journey-evidence-records').evaluate(el => el.open), 'switching clients preserves expanded evidence');
+    }
+    console.log(`PASS: ${scenario.id} switches between Grok, Claude and ChatGPT without losing its evidence`);
+  }
+
+  await page.reload();
+  const lastClient = BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id)).at(-1);
+  await page.getByRole('combobox', { name: 'Client', exact: true }).getByText(lastClient.label, { exact: true }).waitFor();
+  assert.ok(page.url().includes(`eval=COL-34&platform=${lastClient.id}`));
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();

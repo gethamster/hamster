@@ -24,7 +24,8 @@ The Claude pilot uses `anthropic` / `claude-haiku-5-5`; qualify that exact packa
 and retain its generated revision and deployment ID before installing it.
 
 The sandbox-access image uses the repository root as its Docker context. Its
-recipe copies `packages/sandbox-access`, `packages/identity`, and the pure shared
+recipe copies `packages/sandbox-access`, `packages/identity`,
+`packages/github-authority`, and the pure shared
 profile crate under `apps/agent/extensions/sandbox-network-profile`; it does not
 build Studio or link the Adam SDK. Both consumers retain their existing lockfiles.
 

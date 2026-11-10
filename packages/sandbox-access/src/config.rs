@@ -164,9 +164,71 @@ pub struct Config {
     pub admin_client_key_file: PathBuf,
     #[serde(default = "default_recheck")]
     pub authorization_recheck_seconds: u64,
+    /// The platform GitHub App this service alone holds the key of, for every
+    /// tenant's Studio. Absent, the GitHub routes answer `github_not_configured`.
+    #[serde(default)]
+    pub github_app: Option<GitHubAppConfig>,
+    /// The App loaded from `github_app` at startup.
+    #[serde(skip)]
+    pub github: Option<std::sync::Arc<system_github_authority::App>>,
 }
 fn default_recheck() -> u64 {
     30
+}
+
+/// The App's public identity and its privately mounted secrets.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubAppConfig {
+    pub app_id: u64,
+    pub client_id: String,
+    /// Absolute path of an owner-only file holding the App's RSA private key PEM.
+    pub private_key_file: PathBuf,
+    /// Absolute path of an owner-only file holding the App's OAuth client secret.
+    pub client_secret_file: PathBuf,
+    #[serde(default = "default_github_api")]
+    pub api_url: String,
+    #[serde(default = "default_github_web")]
+    pub web_url: String,
+}
+fn default_github_api() -> String {
+    system_github_authority::DEFAULT_API.into()
+}
+fn default_github_web() -> String {
+    system_github_authority::DEFAULT_WEB.into()
+}
+impl GitHubAppConfig {
+    pub fn load(&self) -> anyhow::Result<system_github_authority::App> {
+        let private = |path: &std::path::Path, name: &str| -> anyhow::Result<String> {
+            ensure!(
+                path.is_absolute(),
+                "GitHub App {name} path must be absolute"
+            );
+            let metadata =
+                std::fs::metadata(path).with_context(|| format!("read GitHub App {name}"))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+                    "GitHub App {name} must be an owner-only file"
+                );
+            }
+            Ok(std::fs::read_to_string(path)
+                .with_context(|| format!("read GitHub App {name}"))?
+                .trim()
+                .to_owned())
+        };
+        system_github_authority::App::new(system_github_authority::Config {
+            app_id: self.app_id,
+            client_id: self.client_id.clone(),
+            client_secret: private(&self.client_secret_file, "client secret")?,
+            private_key_pem: private(&self.private_key_file, "private key")?,
+            api: self.api_url.clone(),
+            web: self.web_url.clone(),
+            user_agent: "hamster-system-sandbox-access".into(),
+        })
+        .map_err(|error| anyhow::anyhow!("invalid GitHub App: {error}"))
+    }
 }
 impl Config {
     /// Resolve a complete operator profile without accepting per-request overrides.
@@ -253,9 +315,15 @@ impl Config {
                     .map(|policy| (placement.template.clone(), policy.canonical()))
             })
             .collect::<anyhow::Result<_>>()?;
+        let github = config
+            .github_app
+            .as_ref()
+            .map(|app| app.load().map(std::sync::Arc::new))
+            .transpose()?;
         let loaded = Self {
             network_profile,
             owner_policies,
+            github,
             ..config
         };
         let config = loaded;
@@ -423,6 +491,10 @@ impl Config {
         if let Some(profile) = &self.network_profile {
             profile.canonical()?;
         }
+        ensure!(
+            self.github_app.is_some() == self.github.is_some(),
+            "the GitHub App must be loaded before startup"
+        );
         ensure!(
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"

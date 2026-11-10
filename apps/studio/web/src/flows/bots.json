@@ -46,6 +46,11 @@
       "id": "claude",
       "label": "Claude",
       "bot": "Claude"
+    },
+    {
+      "id": "claude-duet",
+      "label": "Claude Duet",
+      "bot": "Claude Duet"
     }
   ],
   "bots": [
@@ -53,24 +58,24 @@
       "name": "ChatGPT",
       "has": {
         "cards": {
-          "value": "Yes; decision, Find decisions and Capture failed cards",
-          "note": "Live runs in a normal chat (Instant): asking for a proposal by name rendered its decision card with a Proposal pill and Accept and Reject (r2/matrix/decide-3-accept/chat/1-open); questions about decisions rendered a Find decisions card (r2/matrix/decide-4-proposer-hears/chat, decide-5-find/chat); a failed save rendered a Capture failed card while ChatGPT's text said it was submitted (r2/matrix/decide-1-propose/chat/1-propose-cont). Asking what to follow rendered the Guidance card (r2/f2/33)."
+          "value": "Yes; decision, Find decisions and Guidance cards",
+          "note": "Live runs in a normal chat (Instant): asking for a proposal by name rendered its decision card with a Proposal pill and Accept and Reject (one run, r2/matrix/decide-3-accept/chat/1-open); questions about decisions rendered a Find decisions card (two runs, r2/matrix/decide-4-proposer-hears/chat, decide-5-find/chat); asking what to follow rendered the Guidance card (r2/f2/33-gpt-frankfurt-rules, r2/matrix/teammate-7-rules/chat/2-ask-retake). In one run a failed save drew a Capture failed card while ChatGPT's text said it was submitted (r2/matrix/decide-1-propose/chat/1-propose-cont)."
         },
         "approve": {
-          "value": "Accept on a decision card",
-          "note": "Live run (r2/matrix/decide-3-accept/chat/2-accept-card-before.png, -after.png): Accept on the decision card turned it to Accepted guidance with Open in Studio, though the plugin's settings page lists decide_proposal among the private tools that \"can't render their widgets\" (r2/f2/29). No change action was run."
+          "value": "Accept on a decision card worked (one run)",
+          "note": "One live run (r2/matrix/decide-3-accept/chat/2-accept-card-before.png, -after.png): Accept on the decision card turned it to Accepted guidance with Open in Studio. Reject on the card was not run in a normal chat. No change action was run."
         },
         "events": {
-          "value": "Points to the Work watch; nothing arrived here",
-          "note": "Live run (r2/matrix/decide-2-watch/chat): asked to say when a decision waits, it said monitoring was already active and notices would go to the existing monitoring chat, the one ChatGPT Work set up; no notice arrived in a normal chat, so the decider asked for the proposal by name (r2/matrix/decide-3-accept/chat/1-open). In round 1 it offered monitoring unprompted after connecting (chatgpt/05)."
+          "value": "Not set up from a normal chat in 2 runs; it pointed to Work",
+          "note": "Two live runs. Asked to say when a decision waits, it read the existing automation and said notices would go to \"the existing monitoring chat\", the one ChatGPT Work set up (r2/matrix/decide-2-watch/chat). Asked for updates in this chat, it said decisions were already subscribed, offered all three kinds, then \"I couldn't enable all three event subscriptions from this chat\" and told the person to ask in a ChatGPT Work conversation (r2/matrix/signup-9-updates/chat). Whether a normal chat receives notices is untested. In round 1 it offered monitoring unprompted after connecting (chatgpt/05-what-can-you-do), which was declined."
         },
         "fullscreen": {
           "value": "Not tested live",
           "note": "No live run pressed Expand on a card; the view offers full screen where the host can open it (bridge.canExpand)."
         },
         "signup": {
-          "value": "Yes",
-          "note": "Live run (r2/explore/5-signup-from-bots/fetch-probe): in fresh Chat-mode chats ChatGPT fetches SKILL.md (served as text/plain, version 1.1.0) and the other agent files, and the onboard prompt is fetched and followed, “Fetched and followed the Hamster OSS setup instructions.”, reporting an existing instance’s state and creating nothing (08-onboard-chat); an earlier Chat-mode attempt the same day, after the site already served plain text, failed with “The web fetch rejected the Markdown content type.” (10-chatgpt-onboard); adding an MCP server goes through the Plugin Creator plugin, since Settings → Plugins has no add-URL button."
+          "value": "Fetched in 3 runs, said it had in a 4th; 2 earlier runs failed",
+          "note": "Live runs (r2/explore/5-signup-from-bots/fetch-probe): in fresh Chat-mode chats ChatGPT fetched SKILL.md and quoted it (01-skill, 02-skill-probe1) and followed the onboard prompt, \"Fetched and followed the Hamster OSS setup instructions.\" (08-onboard-chat). In a fourth run, on an account that already had an instance, it said \"Fetched the Hamster OSS setup instructions.\" and stopped at account authorization (r2/matrix/signup-2-prompt/chat/1-prompt). Two earlier Chat-mode onboard attempts failed with \"The web fetch rejected the Markdown content type.\" (chatgpt/01-onboard, r2/explore/5-signup-from-bots/10-chatgpt-onboard). Adding an MCP server goes through the Plugin Creator plugin, since Settings, Plugins has no add-URL button."
         }
       }
     },
@@ -78,24 +83,24 @@
       "name": "ChatGPT Work",
       "has": {
         "cards": {
-          "value": "Yes; decision and Find decisions cards",
-          "note": "Live runs (GPT-6.1 Sol): \"Open it.\" after a notice rendered the decision card with a Proposal pill and Accept and Reject, with \"The card didn't render here.\" under it (r2/matrix/decide-3-accept/work/1-open-it); questions about decisions rendered a Find decisions card (r2/matrix/decide-1-propose/work/1-propose, decide-4-proposer-hears/work, decide-5-find/work)."
+          "value": "Yes; decision, Find decisions and Guidance cards",
+          "note": "Live runs (GPT-6.1 Sol): opening a waiting proposal rendered its decision card with a Proposal pill and Accept and Reject (three runs: r2/f3/10, r2/f3b/04, r2/matrix/decide-3-accept/work/1-open-it); questions about decisions rendered a Find decisions card (r2/matrix/decide-1-propose/work/1-propose, decide-4-proposer-hears/work, decide-5-find/work); asking what to follow rendered the Guidance card (r2/matrix/teammate-7-rules/work/1-ask). In the long watch chat ChatGPT said \"The card didn't render here.\" under the card in all three runs; a fresh Work chat said \"Opened the decision card\" (r2/f5/06-door-card)."
         },
         "approve": {
-          "value": "Unreliable: Accept did nothing on three presses",
-          "note": "Live run (r2/matrix/decide-3-accept/work/2-accept-card, 3-accept-card-second-click, 4-accept-card-downup-after.png): three presses of Accept left the card unchanged, and the typed \"Accept it.\" accepted it (5-accept-it-typed). In an earlier run Accept on the card worked (r2/f3b/05)."
+          "value": "Accept on a decision card worked in 2 of 3 runs",
+          "note": "Live runs in the same watch chat: Accept on the card worked twice, Studio recording \"Accepted this version as project guidance from a card in chat\" (r2/f3/10-11 with 13-studio-receipt, 4:51 PM; r2/f3b/04-05 with 06-studio-activity, 5:30 PM); in a third run three presses did nothing and the typed \"Accept it.\" accepted it (r2/matrix/decide-3-accept/work/2-5). Reject on the card worked once (r2/f5/11-door-studio-after, \"Rejected this proposal from a card in chat\")."
         },
         "events": {
           "value": "Notifies unprompted, in the chat that set up the watch",
-          "note": "Live run (r2/matrix/decide-2-watch/work): asked again in a new chat, it said the watch was already active; when Jordan's proposal was saved at 7:34 PM, the notice \"Hamster flagged Jordan Kim's new proposal ... for your decision\" with View in Studio arrived the same minute in the original watch chat, not the new one (2-notice-original-watch-chat, 2-notice-new-matrix-chat), and later proposals were flagged there too (4-later-notices). The only platform that told the decider unprompted."
+          "note": "Live run (r2/matrix/decide-2-watch/work): asked again in a new chat, it said the watch was already active; when Jordan's proposal was saved at 7:34 PM, the notice \"Hamster flagged Jordan Kim's new proposal ... for your decision\" with View in Studio arrived the same minute in the original watch chat, not the new one (2-notice-original-watch-chat, 2-notice-new-matrix-chat), and later proposals were flagged there too (4-later-notices). The only platform that told the decider unprompted. In another run, asked for updates in this chat, it offered decisions, delivery threads and Discovery and enabled all three when told \"All of them.\" (r2/matrix/signup-9-updates/work)."
         },
         "fullscreen": {
           "value": "Not tested live",
           "note": "No live run pressed Expand on a card; the view offers full screen where the host can open it (bridge.canExpand)."
         },
         "signup": {
-          "value": "Blocked: can't fetch SKILL.md",
-          "note": "Live run (r2/explore/5-signup-from-bots/fetch-probe/09-onboard-work, work-mode-probe/04-onboard): the onboard prompt ends “Hamster OSS setup is blocked. I couldn’t retrieve SKILL.md” in Work mode, while a normal chat fetches it."
+          "value": "Couldn't fetch SKILL.md in 4 of 4 fetch runs; a 5th is unclear",
+          "note": "Live runs (r2/explore/5-signup-from-bots/work-mode-probe/01-skill, 04-onboard, 06-skill-websearch-on; fetch-probe/09-onboard-work): Work mode answered \"I couldn't retrieve SKILL.md\" or \"Hamster OSS setup is blocked.\" every time, including with web search on, while a normal chat fetches it. In a fifth run, on an account that already had an instance, its collapsed activity row read \"Searched the web, ran 2 commands, and used Hamster\" and it answered from the instance's readiness check, with no sign of whether it read SKILL.md (r2/matrix/signup-2-prompt/work/1-prompt); open until the domain probe reports."
         }
       }
     },
@@ -104,7 +109,7 @@
       "has": {
         "cards": {
           "value": "No card drawn",
-          "note": "Live runs in a dot (r2/matrix/decide-1-propose/dots to decide-5-find/dots): no Hamster card appeared in any of the five steps; every answer was text."
+          "note": "Live runs in a dot (r2/matrix/decide-1-propose/dots to decide-5-find/dots, teammate-6-whatcan/dots, teammate-7-rules/dots): no Hamster card appeared in any of the seven steps, including a guidance question that drew a Guidance card in ChatGPT and Work; every answer was text."
         },
         "approve": {
           "value": "In chat, not on a card",
@@ -112,15 +117,15 @@
         },
         "events": {
           "value": "Watch said on; nothing arrived",
-          "note": "Live run (r2/matrix/decide-2-watch/dots): asked to say when a decision waits, it said \"The Hamster decision watch is enabled\" but that delivery \"hasn't been verified end to end\"; no notice arrived in the 5 minutes after a proposal was saved (2-notice, 2-notice-recheck). The same dot's history shows one earlier notice, on Nov 5, from a watch on decision.requested."
+          "note": "Live run (r2/matrix/decide-2-watch/dots): asked to say when a decision waits, it said \"The Hamster decision watch is enabled\" but that delivery \"hasn't been verified end to end\"; no notice arrived in the 5 minutes after a proposal was saved (2-notice, 2-notice-recheck). The same dot's history shows one earlier notice, on Nov 5, from a watch on decision.requested. In another run, asked for updates in this chat, it said its decision watch was on and added Discovery and delivery updates to it (r2/matrix/signup-9-updates/dots); no notice was seen in either run."
         },
         "fullscreen": {
           "value": "Not tested",
           "note": "No live run on ChatGPT dots yet."
         },
         "signup": {
-          "value": "Not tested",
-          "note": "No live run on ChatGPT dots yet."
+          "value": "Not tested from a new account",
+          "note": "Not run from a new account. In one run on an account that already had an instance, it checked that workspace, stopped at the installation's GitHub App and said \"I didn't create an instance\" (r2/matrix/signup-2-prompt/dots/1-prompt)."
         }
       }
     },
@@ -129,7 +134,7 @@
       "has": {
         "cards": {
           "value": "No (its own choice buttons and connector cards)",
-          "note": "Live runs: no MCP card rendered (r2/matrix/decide-*/grok); Grok shows its own choice buttons and connector cards."
+          "note": "Live runs: no MCP card rendered in any of the seven matrix steps (r2/matrix/decide-*/grok, teammate-6-whatcan/grok, teammate-7-rules/grok); Grok shows its own choice buttons and connector cards."
         },
         "approve": {
           "value": "In chat, not on a card",
@@ -137,7 +142,7 @@
         },
         "events": {
           "value": "Hourly routine when asked; or its webhook routine",
-          "note": "Live run (r2/matrix/decide-2-watch/grok): asked to say when a decision waits, it created a routine, \"Hamster decisions waiting on you\", that checks hourly on weekdays, 8 AM to 7 PM Eastern; no notice was seen. In round 1, asked for updates, it made a \"Studio updates\" routine whose webhook URL and key the person pasted into Settings, and a proposal event reached the chat about a minute later."
+          "note": "Live run (r2/matrix/decide-2-watch/grok): asked to say when a decision waits, it created a routine, \"Hamster decisions waiting on you\", that checks hourly on weekdays, 8 AM to 7 PM Eastern; no notice was seen. In round 1, asked for updates, it made a \"Studio updates\" routine whose webhook URL and key the person pasted into Settings, and a proposal event reached the chat about a minute later. In another run on a workspace already sending updates to another Grok Bot address, it offered to create a routine here and switch the workspace to it, which \"would replace the current destination\"; told to keep it, it changed nothing (r2/matrix/signup-9-updates/grok/1-ask, 2-reask, 3-answer)."
         },
         "fullscreen": {
           "value": "No",
@@ -154,7 +159,7 @@
       "has": {
         "cards": {
           "value": "Yes, after a tool permission",
-          "note": "Live runs on claude.ai (Fable 5.2 High; r2/matrix/decide-*/claude): each Hamster tool asked its own permission first (Find decisions, Show decision, Capture, Open decisions, Read, Update); after Allow once, Claude drew Find decisions, Open decisions, decision and Capture failed cards. Expand opens a card full screen."
+          "note": "Live runs on claude.ai (Fable 5.2 High; r2/matrix/decide-*/claude, teammate-7-rules/claude): each Hamster tool asked its own permission first (Find decisions, Show decision, Capture, Open decisions, Read, Update, Get guidance); after Allow once, Claude drew Find decisions, Open decisions, decision, Capture failed and Guidance cards, cards in 6 of 7 matrix steps (none for \"What can you do here?\", r2/matrix/teammate-6-whatcan/claude). Expand opens a card full screen."
         },
         "approve": {
           "value": "In chat; the card's Accept wasn't pressed",
@@ -162,7 +167,7 @@
         },
         "events": {
           "value": "A 30-minute check when asked; offers a webhook",
-          "note": "Live run (r2/matrix/decide-2-watch/claude): asked to say when a decision waits, Claude set up a scheduled task checking every 30 minutes (its task chip read \"(once)\") and offered Studio's webhook as a separate \"Studio updates\" task; no notice was seen. In round 1 it offered the webhook unprompted."
+          "note": "Live run (r2/matrix/decide-2-watch/claude): asked to say when a decision waits, Claude set up a scheduled task checking every 30 minutes (its task chip read \"(once)\") and offered Studio's webhook as a separate \"Studio updates\" task; no notice was seen. In round 1 it offered the webhook unprompted. In another run, asked for updates in this chat, it said pushed updates \"would arrive as a new chat per event, not in this thread\" and that it would need the \"Studio updates\" task's webhook URL and key pasted in; told \"Not now.\", it set nothing up (r2/matrix/signup-9-updates/claude)."
         },
         "fullscreen": {
           "value": "Yes on claude.ai",
@@ -170,7 +175,32 @@
         },
         "signup": {
           "value": "Yes; you add the connector yourself",
-          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent. Under the 1.1.0 skill, on an account that already existed, Claude opened with no plan and no “shall I go ahead” and asked four questions in its own question widget (what setup should do, which organization, what size, what address) before creating anything (r2/explore/5-signup-from-bots/01-05)."
+          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent. Under the 1.1.0 skill, on an account that already existed, Claude opened with no plan and no “shall I go ahead” and asked four questions in its own question widget (what setup should do, which organization, what size, what address) before creating anything (r2/explore/5-signup-from-bots/01-05). In one run on an account that already had an instance, it asked to use Status, Get pricing and Fetch doc, then asked in its own question widget whether to use the existing instance or create one, and said its fetch of SKILL.md \"returned a summary of the playbook rather than its full text\"; told \"Not now.\", it created nothing (r2/matrix/signup-2-prompt/claude)."
+        }
+      }
+    },
+    {
+      "name": "Claude Duet",
+      "has": {
+        "cards": {
+          "value": "Yes; Find decisions and Capture failed widgets",
+          "note": "Live runs on claude.ai/duet (one thread, no model label shown): asking to propose and asking what was decided drew a Find decisions widget (r2/matrix/decide-1-propose/duet/1-propose, decide-5-find/duet/1-ask); a failed save drew a Capture failed widget while Duet's text said \"Filed.\" (r2/matrix/decide-1-propose/duet/3-typed-file-anyway-later.png); the guidance question drew none (r2/matrix/teammate-7-rules/duet/1-ask). Widgets in 2 of 7 steps, each under \"Widget from [Claude] Tessera <tool>\". No tool asked permission first, and its connectors are account-wide with no per-chat toggle (r2/explore/10-claude-duet/04-connections-dialog). No decision card was drawn."
+        },
+        "approve": {
+          "value": "Blocked by its own safety check (one run)",
+          "note": "Live run (r2/matrix/decide-3-accept/duet/2-accept, 3-why-blocked): told \"Accept the Frankfurt one.\", Duet said \"I couldn't accept it, because the step was blocked on my side.\" and, asked how, \"A safety check on my side stopped the accept before it reached Studio, and it didn't say why.\" Nothing changed in Studio."
+        },
+        "events": {
+          "value": "A check every 3 hours when asked (2 runs)",
+          "note": "Live run (r2/matrix/decide-2-watch/duet): asked to say when a decision waits, it said it \"checks at set times rather than live\", offered Every 3 hours, Twice a day or Once each morning, and set a check every 3 hours from about 9:45 AM to 9:45 PM, first check the next morning; no notice was seen. In discovery it said it can't receive webhooks (r2/explore/10-claude-duet/01-first-screen). In a second run it set a check of the Hamster account every 3 hours from 10 AM to 10 PM, posting \"only when something needs you\", and said decisions already had their own watch (r2/matrix/signup-9-updates/duet)."
+        },
+        "fullscreen": {
+          "value": "Not tested",
+          "note": "No live run opened a Duet widget full screen."
+        },
+        "signup": {
+          "value": "Not tested from a new account",
+          "note": "Not run from a new account. In one run on an account that already had an instance, it asked no permission, read the setup guide and asked \"Which address should I use?\" for a new Micro instance; told \"Not now.\", it created nothing (r2/matrix/signup-2-prompt/duet)."
         }
       }
     }

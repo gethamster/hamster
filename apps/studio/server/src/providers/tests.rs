@@ -15,6 +15,33 @@ fn exhausted_provider_admission_reports_installation_recovery() {
     assert!(!message.contains("credentials"));
 }
 
+#[test]
+fn gateway_failures_after_sign_in_say_what_failed() {
+    use crate::sandbox_access::Error;
+    let message = |error| match mutations::connection_error(error) {
+        AppError::Unavailable(message) => message,
+        other => panic!("unexpected {other:?}"),
+    };
+    let generic = "Could not connect this provider";
+    for (error, expected) in [
+        (Error::Unavailable, "did not respond"),
+        (Error::Status(tonic::Code::Unavailable), "did not respond"),
+        // A gateway that stops answering surfaces as Cancelled when the client gives up.
+        (Error::Status(tonic::Code::Cancelled), "did not respond"),
+        (Error::NotConfigured, "administrator"),
+        (
+            Error::Status(tonic::Code::PermissionDenied),
+            "administrator",
+        ),
+        (Error::Status(tonic::Code::InvalidArgument), "sign in again"),
+        (Error::Status(tonic::Code::Internal), "Internal"),
+    ] {
+        let text = message(error);
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains(generic), "{text}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_provider_library_preserves_personal_and_instance_authority() -> anyhow::Result<()>
@@ -594,12 +621,17 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let mut result = Value::Null;
     for _ in 0..100 {
         result = body(get(&hosted, &format!("/api/v1/providers/oauth/{id}"), &cookie).await).await;
-        if result["status"] != "pending" {
+        if !matches!(result["status"].as_str(), Some("pending" | "saving")) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(result["status"], "error", "{result}");
+    let message = result["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("administrator needs to check sandbox access"),
+        "{result}"
+    );
     let saved: Option<String> =
         sqlx::query_scalar("SELECT state FROM provider_connections WHERE id=$1")
             .bind(operation)

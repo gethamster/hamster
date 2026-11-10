@@ -114,6 +114,10 @@ class CheckScopeTest(unittest.TestCase):
             'system_runtime', 'native_macos', 'studio_runtime', 'studio_database',
             'agent_runtime', 'sandbox_access',
         })
+        authority, _ = jobs(['packages/github-authority/src/lib.rs'])
+        self.assertEqual(authority, {
+            'system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access',
+        })
         provider, _ = jobs(['packages/provider-library/src/lib.rs'])
         self.assertEqual(provider, {
             'system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access',

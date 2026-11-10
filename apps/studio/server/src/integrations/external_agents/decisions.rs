@@ -209,7 +209,7 @@ pub(super) async fn overview(
             };
             let id = question["id"].as_str().unwrap_or_default();
             groups.get_mut(group).expect("known group").push(json!({
-                "id":id,"kind":"question","state":"pending","threadId":thread,
+                "id":id,"kind":"question","state":"pending","threadId":thread,"waitForAnswer":question["waitForAnswer"],
                 "title":question["question"],"prompt":question["question"],"waitingOn":[question["respondentId"]],
                 "readWith":call("read",format!("threads/{thread}")),
                 "answerWith":call("update",format!("threads/{thread}/questions/{id}?key=<key>")),

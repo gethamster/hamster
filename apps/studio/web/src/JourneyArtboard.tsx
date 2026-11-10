@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
 import { MarkdownView } from "./MarkdownView";
+import { EvaluationEvidence } from "./EvaluationEvidence";
 
-type Scenario = { given: string; when: string; then: string; falsifier?: string; evidence?: string; note?: string };
+type Scenario = { given: string; when: string; then: string; falsifier?: string; evidence?: string; note?: string; records?: { title: string; content: string }[] };
 
 function JourneyScenario({ scenario }: { scenario: Scenario }) {
   return <section className="journey-scenario" aria-label="Gherkin">
+    {scenario.note && <EvaluationEvidence note={scenario.note} records={scenario.records} />}
     <dl>
       {([['Given', scenario.given], ['When', scenario.when], ['Then', scenario.then]] as const).map(([keyword, value]) => <div key={keyword}>
         <dt>{keyword}</dt><dd><MarkdownView content={value} frontmatter={false} compact /></dd>
@@ -12,7 +14,6 @@ function JourneyScenario({ scenario }: { scenario: Scenario }) {
     </dl>
     {scenario.falsifier && <div className="journey-scenario-note"><h5>Falsifier</h5><MarkdownView content={scenario.falsifier} frontmatter={false} compact /></div>}
     {scenario.evidence && <div className="journey-scenario-note"><h5>Required evidence</h5><MarkdownView content={scenario.evidence} frontmatter={false} compact /></div>}
-    {scenario.note && <div className="journey-scenario-note"><h5>Recorded evidence</h5><MarkdownView content={scenario.note} frontmatter={false} compact /></div>}
   </section>;
 }
 

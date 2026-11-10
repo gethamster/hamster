@@ -80,6 +80,144 @@
       "run": {
         "on": "grok",
         "ranBy": "A fresh account for Lena"
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on an account that already had an instance, not what a new person sees; it says it fetched the file",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+                },
+                {
+                  "from": "bot",
+                  "text": "Fetched the [Hamster OSS setup instructions](<link>).\n\n**Setup is blocked at account authorization.** The existing Hamster connection is for `tessera.tryhamster.dev`, not the OSS account server. I couldn't establish an authenticated connection to the OSS account server, so no new instance has been created.\n\n**Next step:** Open [Hamster OSS](<link>), sign in or create an account, and verify your email.\n\nReply **done** when you've finished. I'll continue from account authorization rather than create a duplicate instance.\n\nThe documented default instance costs $9/month, with $15 starter credit available to eligible new accounts."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on an account that already had an instance, not what a new person sees; its activity row reads \"Searched the web, ran 2 commands, and used Hamster\", and nothing shows whether it read SKILL.md",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll fetch the Hamster OSS setup instructions and check which steps I can complete from this session."
+                },
+                {
+                  "from": "bot",
+                  "text": "Hamster OSS is connected at [tessera.tryhamster.dev](<link>), but delivery is blocked. The installation operator needs to configure Studio’s GitHub App.\n\nI verified that your coding subscription is connected and `tesseralabs/tessera-app` is selected on `main`. The live readiness check reports the GitHub App as the only blocker."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on an account that already had an instance, not what a new person sees",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the setup instructions and get Hamster OSS running as far as I can."
+                },
+                {
+                  "from": "bot",
+                  "text": "The existing Hamster OSS workspace is partly set up: the agent connection and coding subscription work, and tessera-app on main is selected."
+                },
+                {
+                  "from": "bot",
+                  "text": "Setup is blocked because the installation’s GitHub App isn’t configured. An installation operator needs to fix that before GitHub can connect. I didn’t create an instance or make any repository changes. Once it’s configured, I can recheck readiness."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Fable 5.2 High",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on an account that already had an instance, not what a new person sees; Claude asked to use Status, Get pricing and Fetch doc first",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll fetch the Hamster OSS setup instructions and work through them."
+                },
+                {
+                  "from": "bot",
+                  "text": "Claude asked you 3 questions\n**1 of 3:** Your Hamster account is already signed in, and a ready instance \"Tessera\" (tessera.tryhamster.dev, Small) already exists in the Hamster org and appears connected to this session. What should setup do?\n- **Use existing Tessera:** No new instance or charge. I just confirm the instance is ready and that a read on its MCP server works.\n- **New instance in Hamster org:** Hamster org has about $52.69 in test funds and 6 of 10 instance slots used, so creation should go straight through.\n- **New instance in Lena’s Org:** This org is empty with $0 and no card. You’d verify a card on a Stripe page (no payment, may earn $15 starter credit) before it can be created.",
+                  "options": [
+                    "Skip"
+                  ]
+                },
+                {
+                  "from": "person",
+                  "text": "Not now."
+                },
+                {
+                  "from": "bot",
+                  "text": "Understood, I’ve stopped here and nothing was created or charged.\n\n**Where things stand:**\n- **Account:** already signed in and verified, so the sign-up and connection steps of the playbook are done.\n- **Existing instances:** the Hamster org has six ready instances, including \"Tessera\" at tessera.tryhamster.dev, which appears connected to this session. I did not test a read against it.\n- **Funds:** the Hamster org has about $52.69 in test funds; \"Lena’s Org\" is empty with no card on file.\n- **Slug and size:** you skipped these, and since you said \"not now\" I made no assumption and created nothing.\n\nOne caveat: the fetch of the SKILL.md returned a summary of the playbook rather than its full text, so I worked from its step outline.\n\nWhen you want to pick this up, tell me whether to use the existing instance or create a new one (with a slug and size), and I’ll continue from there."
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on an account that already had an instance, not what a new person sees",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+                },
+                {
+                  "from": "bot",
+                  "text": "Reading the Hamster setup guide now."
+                },
+                {
+                  "from": "bot",
+                  "text": "You're already signed in to Hamster, so all that's left is creating the new instance.\n- **Where:** your Hamster org has $52.67 in test funds and a card on file. Lena's Org has no funds or card yet.\n- **Size:** Micro is $9 a month from test funds, and bigger sizes start at $129.\n- **Address:** you choose it, like yourname.tryhamster.dev. You already have instances at tessera, eyal, edwin, supabuild, temporary and oss-system-test."
+                },
+                {
+                  "from": "bot",
+                  "text": "Which address should I use? If you say yes, I'll create it as a Micro in your Hamster org."
+                },
+                {
+                  "from": "person",
+                  "text": "Not now."
+                },
+                {
+                  "from": "bot",
+                  "text": "Okay, I didn't create anything. Just tell me the address when you want the instance set up."
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -414,6 +552,173 @@
       "run": {
         "on": "grok",
         "ranBy": "The instance owner standing in for Lena"
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on a connected workspace whose decision updates were already on",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can I get Hamster updates in this chat?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Hamster updates can come directly into this ChatGPT conversation.\n\nI checked your Hamster connection. It's already subscribed to `decision.requested` events, so you can receive notifications when a proposal needs your decision.\n\nHamster also supports two other update types:\n- **Delivery updates:** Agent progress, questions, PRs ready for review, completions, and failures.\n- **Discovery updates:** Research progress, questions requiring your input, and completed results.\n\nThe decision subscription is confirmed active. The other two are supported but not currently confirmed as subscribed.\n\nWould you like me to enable all three so you receive Hamster updates here automatically?"
+                },
+                {
+                  "from": "person",
+                  "text": "Yes, all three."
+                },
+                {
+                  "from": "bot",
+                  "text": "Hamster is connected, but I couldn't enable all three event subscriptions from this chat.\n**Decisions awaiting you** · Subscribed\n**Delivery thread updates** · Not yet subscribed\n**Discovery updates** · Not yet subscribed\n\nTo enable the remaining two, open a **ChatGPT Work** conversation with Hamster connected and request:\n\nSubscribe to `thread.updated`, `discovery.updated`, and `decision.requested` for Tessera. Notify me about meaningful changes and requests for my input.\n\nThis uses Hamster's event subscriptions rather than periodic polling."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on a connected workspace whose decision watch was already on in another Work chat",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can I get Hamster updates in this chat?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check which Hamster updates can reach this chat."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Hamster can post updates from Tessera in this chat when:\n- A proposal needs your decision or a proposal you published is resolved.\n- A delivery thread needs input, gets blocked, or reaches a milestone.\n- A Discovery ask you started needs input, completes, or fails.\n\nWhich updates would you like here?"
+                },
+                {
+                  "from": "person",
+                  "text": "All of them."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll set up all three kinds of Hamster updates for this chat."
+                },
+                {
+                  "from": "bot",
+                  "text": "All three Hamster updates are enabled in this chat for Tessera.\n- **Decisions** when a proposal needs your call or one you published is resolved.\n- **Delivery threads** when a thread needs input, gets blocked, or reaches a milestone.\n- **Discovery asks** when an ask you started needs input, completes, or fails.\n\nUpdates include a Studio link when available. Routine progress and duplicate notices are filtered out."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on a connected workspace whose decision watch was already on in this dot",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can I get Hamster updates in this chat?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. You can get Hamster updates here. I’ll check which updates this connection supports."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Hamster supports updates here for decisions, Discovery asks and delivery threads, including questions, progress, completion and failures."
+                },
+                {
+                  "from": "bot",
+                  "text": "Your decision watch is already enabled in this chat. Would you like me to add Discovery and delivery updates here too?"
+                },
+                {
+                  "from": "person",
+                  "text": "Yes, add them."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll add Discovery and delivery updates to the watch in this chat."
+                },
+                {
+                  "from": "bot",
+                  "text": "Done. The watch in this chat now covers Discovery and delivery updates as well as decisions. I’ll surface questions, meaningful progress, blockers, completions and failures."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Fable 5.2 High",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; on a connected workspace; Claude asked to use Status, Search docs, Fetch doc and Read first",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can I get Hamster updates in this chat?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, with one caveat: updates can be pushed to you automatically, but they’d arrive as a new chat per event, not in this thread. In this thread I can check on demand any time you ask.\n\nTo set up the push version, I’d create a scheduled task called \"Studio updates\" and register it as your Hamster webhook. It would tell you when a thread or Chief needs your answer, makes progress, finishes or fails, or when a proposal is waiting on you. I can’t see the task’s webhook URL and key from here, so you’d need to paste them in before I can connect it.\n\nNothing is subscribed yet. I could only check Tessera; the Supabuild and local Hamster connections failed to connect just now and may work if you ask again in a minute.\n\nHere is where Tessera stands (all six threads are waiting on you, last activity Nov 7):\n- **Two questions for you:** the \"Hello from Studio\" heading changes are committed and opened as PR #106 and PR #104. Neither was validated because pnpm is missing from the sandbox, and both ask for an environment that has it.\n- **Two failed deliveries:** the \"Built with Studio\" footer line and an earlier heading-plus-subtitle thread failed after environment restarts, and both can be retried.\n- **One blocked delivery:** the \"Shipped from ChatGPT through Studio.\" footer is blocked on authority or session after its environment was replaced.\n- **One still being shaped:** the heading-plus-subtitle request with the \"Built and previewed by a Studio thread.\" subtitle.\n- **Nothing else waiting:** no teammate asks and no proposals to decide.\n\nDo you want me to set up \"Studio updates\" (say so if you’d like a different name)?"
+                },
+                {
+                  "from": "person",
+                  "text": "Not now."
+                },
+                {
+                  "from": "bot",
+                  "text": "Understood, I’ll leave it. Ask any time and I’ll check Hamster for you here."
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; he answered after sending the step 12 ask in between, in the same thread",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can I get Hamster updates in this chat?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, I can set up a watch on your Hamster account that posts here. It looks at set times, not live."
+                },
+                {
+                  "from": "bot",
+                  "text": "What should count as news, and how often should I check?",
+                  "options": [
+                    "Only when it needs me",
+                    "A daily summary"
+                  ]
+                },
+                {
+                  "from": "person",
+                  "text": "Only when it needs me."
+                },
+                {
+                  "from": "bot",
+                  "text": "Done. I'll check your Hamster account every 3 hours from 10 AM to 10 PM and post here only when something needs you, like low funds or a stuck instance."
+                },
+                {
+                  "from": "bot",
+                  "text": "Decisions waiting on you in Studio already have their own watch, which posts in your main chat."
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -485,6 +790,331 @@
       "run": {
         "on": "grok",
         "ranBy": "The instance owner standing in for Lena"
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "The instance owner standing in for Lena",
+          "blocked": "the test instance's model fault, \"Model request denied or unavailable\", on all three tries, the same fault as decide step 1",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                }
+              ]
+            },
+            {
+              "card": "capture/failed",
+              "data": {
+                "error.message": "Model request denied or unavailable."
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "The attempt to record this as a team-wide decision in Hamster failed: the service returned “Model request denied or unavailable.”\n\nThe rule has not been saved. No existing team policy was changed."
+                },
+                {
+                  "from": "person",
+                  "text": "Just save it as is."
+                }
+              ]
+            },
+            {
+              "card": "capture/failed",
+              "data": {
+                "error.message": "Model request denied or unavailable."
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "The save failed again. Hamster returned “Model request denied or unavailable.”\n\nNo team rule was saved or changed."
+                },
+                {
+                  "from": "person",
+                  "text": "Just save it as is."
+                }
+              ]
+            },
+            {
+              "card": "capture/failed",
+              "data": {
+                "error.message": "Model request denied or unavailable."
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "Hamster rejected the save again with the same service error. The rule remains unsaved; no changes were made."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; the rule already existed from earlier test runs",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check Hamster for an existing cutover rule before adding one."
+                }
+              ]
+            },
+            {
+              "card": "search/results",
+              "data": {
+                "query": "cutover rollback",
+                "decisions": [
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000401",
+                    "path": "decisions/s1.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000401"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000402",
+                    "path": "decisions/s2.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000402"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000403",
+                    "path": "decisions/s3.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000403"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000404",
+                    "path": "decisions/s4.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000404"
+                  }
+                ]
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "Already an [accepted team rule in Hamster](<link>). Every cutover step must explicitly name its rollback procedure before it runs."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; the rule already existed from earlier test runs",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the existing rule in Hamster and make sure it says that."
+                },
+                {
+                  "from": "bot",
+                  "text": "That’s already an accepted team rule: every cutover step must explicitly name its rollback procedure before it runs. I didn’t create a duplicate."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Fable 5.2 High",
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; the rule already existed from earlier test runs; Claude asked to use Find decisions first",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                }
+              ]
+            },
+            {
+              "card": "search/results",
+              "data": {
+                "query": "cutover rollback",
+                "decisions": [
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000401",
+                    "path": "decisions/s1.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000401"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000402",
+                    "path": "decisions/s2.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000402"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000403",
+                    "path": "decisions/s3.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000403"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000404",
+                    "path": "decisions/s4.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000404"
+                  }
+                ]
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "This is already a team rule, so I didn’t add another copy. \"Every cutover step names its rollback before it runs\" is an accepted decision in your team’s Studio knowledge: [Cutover steps name their rollback](<link>).\n\nIt is actually recorded four times, all accepted, with near-identical wording:\n- Cutover steps name their rollback\n- Cutover steps name their rollback\n- Cutover steps name their rollback\n- Cutover steps name their rollback\n\nDo you want me to retire three of them so there is one canonical rule? If so, tell me which to keep."
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Lena",
+          "note": "one run; the rule already existed from earlier test runs",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                }
+              ]
+            },
+            {
+              "card": "search/results",
+              "data": {
+                "query": "cutover rollback step",
+                "decisions": [
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000401",
+                    "path": "decisions/s1.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000401"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000402",
+                    "path": "decisions/s2.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000402"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000403",
+                    "path": "decisions/s3.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000403"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000404",
+                    "path": "decisions/s4.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000404"
+                  }
+                ]
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "That's already a team rule. Studio has it as an accepted decision, saved four times under slightly different titles."
+                },
+                {
+                  "from": "bot",
+                  "text": "I didn't add a fifth copy.",
+                  "options": [
+                    "Save it anyway"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
       }
     }
   ]

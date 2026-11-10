@@ -81,7 +81,10 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
         {value:'instance',label:'Instance',disabled:!!busy},
       ]}>
       {scope==='instance'&&!settings.canManageInstance&&<SettingsStatus label="Instance defaults" description="Only an instance administrator can change these defaults." />}
-      {scope==='instance'&&settings.canManageInstance&&!notice&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&<SettingsStatus label="No instance model providers" action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />}
+      {/* Personal providers only power the member's own chats and delivery threads; shared work uses instance providers or the installation default. */}
+      {scope==='instance'&&settings.canManageInstance&&!notice&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&(settings.installationDefault
+        ? <SettingsStatus label="Using the installation default" description={`Team chats and other members use ${settings.installationDefault.modelId}. Personal providers apply only to their owner's chats and delivery threads.`} action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />
+        : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and delivery threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />)}
       {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>:undefined} />}
       <div className="grid gap-6">
         {roles.map(role=>{

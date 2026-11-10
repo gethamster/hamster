@@ -71,7 +71,8 @@ def changed_images(paths):
     inputs = {
         'studio': studio,
         'agent': agent,
-        'sandbox-access': ('packages/identity', 'packages/platform-telemetry', 'packages/provider-library', 'packages/sandbox-access',
+        'sandbox-access': ('packages/github-authority', 'packages/identity', 'packages/platform-telemetry',
+                           'packages/provider-library', 'packages/sandbox-access',
                            'packages/sandbox-credential-relay', 'apps/agent/extensions/sandbox-network-profile',
                            'apps/agent/extensions/sandbox-placement-policy',
                            'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
