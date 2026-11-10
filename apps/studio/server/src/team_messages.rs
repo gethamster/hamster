@@ -113,7 +113,7 @@ impl Reach {
             Some((
                 "no_message_events",
                 format!(
-                    "{name}'s agent does not get message alerts, so nothing alerts them. Tell them directly, or ask them to turn on message alerts for their agent in Studio Settings."
+                    "{name}'s agent does not get message alerts, so nothing alerts them. Tell them directly, or ask them to tell their agent to alert them when a teammate messages them."
                 ),
             ))
         } else if self.failing {
