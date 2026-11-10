@@ -244,7 +244,21 @@ async fn admit(
     let connection = match admitted {
         Ok(connection) => connection,
         Err(status) => {
-            stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+            let (outcome, code) = match status {
+                StatusCode::SERVICE_UNAVAILABLE => ("failed", "billing_unavailable"),
+                StatusCode::PAYMENT_REQUIRED => ("rejected", "billing_rejected"),
+                _ => ("rejected", "authorization"),
+            };
+            timing.failure(outcome, code);
+            stream::complete(
+                &tenant,
+                &lease,
+                Outcome::Failed,
+                0,
+                None,
+                timing.error_code(),
+            )
+            .await;
             return Err(status.into());
         }
     };
@@ -321,11 +335,27 @@ async fn admit(
         // reconciliation.
         if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
             timing.failure("unknown", "upstream_outcome_unknown");
-            stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+            stream::complete(
+                &tenant,
+                &lease,
+                Outcome::Unknown,
+                0,
+                None,
+                timing.error_code(),
+            )
+            .await;
             return Err(Denied::OutcomeUnknown);
         }
         timing.failure("failed", "upstream_unavailable");
-        stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+        stream::complete(
+            &tenant,
+            &lease,
+            Outcome::Failed,
+            0,
+            None,
+            timing.error_code(),
+        )
+        .await;
         return Err(StatusCode::BAD_GATEWAY.into());
     };
     let event_stream = response
@@ -343,11 +373,27 @@ async fn admit(
         drop(response);
         if answered_success {
             timing.failure("unknown", "invalid_stream");
-            stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+            stream::complete(
+                &tenant,
+                &lease,
+                Outcome::Unknown,
+                0,
+                None,
+                timing.error_code(),
+            )
+            .await;
             return Err(Denied::OutcomeUnknown);
         }
         timing.failure("failed", "provider_error");
-        stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+        stream::complete(
+            &tenant,
+            &lease,
+            Outcome::Failed,
+            0,
+            None,
+            timing.error_code(),
+        )
+        .await;
         return Err(StatusCode::BAD_GATEWAY.into());
     }
     cancel_guard.disarm();

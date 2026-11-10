@@ -74,6 +74,7 @@ impl Telemetry {
             attributes: Vec::new(),
             stages: Vec::new(),
             outcome: "rejected",
+            error_code: None,
             first_byte: false,
             first_token: false,
             last_chunk: None,
@@ -93,6 +94,7 @@ pub(crate) struct RequestTrace {
     attributes: Vec<Value>,
     stages: Vec<Value>,
     outcome: &'static str,
+    error_code: Option<&'static str>,
     first_byte: bool,
     first_token: bool,
     last_chunk: Option<Instant>,
@@ -215,7 +217,10 @@ impl RequestTrace {
     }
     pub fn failure(&mut self, outcome: &'static str, code: &'static str) {
         self.outcome = outcome;
-        self.attribute("error.type", code.into());
+        self.error_code = Some(code);
+    }
+    pub fn error_code(&self) -> Option<&'static str> {
+        self.error_code
     }
 }
 impl Drop for RequestTrace {
@@ -230,6 +235,9 @@ impl Drop for RequestTrace {
             );
         }
         self.attribute("inference.outcome", self.outcome.into());
+        if let Some(code) = self.error_code {
+            self.attribute("error.type", code.into());
+        }
         self.number(
             "inference.max_chunk_gap_ms",
             self.max_gap.as_secs_f64() * 1000.0,
