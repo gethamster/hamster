@@ -44,3 +44,16 @@ conversation in the selected client frame, retaining the illustration label.
 For other journeys, it continues to show actual captures or a missing-run notice.
 A demonstrated interaction is not a claim that every branch of its linked eval
 is pictured; the contract and evidence describe the complete verification.
+
+Each collaboration eval now maps to a sequence of steps, including named paired
+cases where the original verification used independent fixtures or arrival orders.
+The Evals canvas renders those steps directly with their Given/When/Then and
+falsifiers. The same steps remain editable in these journey files; there is no
+second copy of the interactions for Evals.
+
+`../collaboration-evidence.json` maps every COL ID to exact section headings in
+the owning results ledger. The parser loads the original section text, including
+request identities, Source revisions, validation and historical limitations.
+The current checklist verdict is shown first; expandable verification records
+preserve older failures and partial checkpoints without treating them as current
+status. Add a heading mapping and linked journey steps when adding an eval.

@@ -36,6 +36,58 @@
       ]
     },
     {
+      "title": "Inspect the proposed record",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Show me the proposal before I answer."
+            },
+            {
+              "from": "bot",
+              "text": "The record includes the problem, alternatives, recommendation, rationale, feature scope, evidence source and named decider. Its document ID and revision are stable. It records the actual proposer."
+            }
+          ]
+        }
+      ],
+      "given": "one reviewable proposal carries provenance and revision without manufacturing acceptance",
+      "when": "Ben asks: \"Show me the proposal before I answer.\"",
+      "then": "The record includes the problem, alternatives, recommendation, rationale, feature scope, evidence source and named decider. Its document ID and revision are stable. It records the actual proposer.",
+      "falsifier": "creating a proposal also accepts it or a retry duplicates it",
+      "evals": [
+        "COL-03"
+      ]
+    },
+    {
+      "title": "Repeat the save safely",
+      "who": "Ana",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Retry the same save after the connection dropped."
+            },
+            {
+              "from": "bot",
+              "text": "The exact retry returned the existing document and revision. Changed wording under the same operation key was refused, so it cannot silently overwrite the proposal."
+            }
+          ]
+        }
+      ],
+      "given": "The record includes the problem, alternatives, recommendation, rationale, feature scope, evidence source and named decider. Its document ID and revision are stable. It records the actual proposer.",
+      "when": "Ana asks: \"Retry the same save after the connection dropped.\"",
+      "then": "The exact retry returned the existing document and revision. Changed wording under the same operation key was refused, so it cannot silently overwrite the proposal.",
+      "falsifier": "creating a proposal also accepts it or a retry duplicates it",
+      "evals": [
+        "COL-03"
+      ]
+    },
+    {
       "title": "Read outstanding choices directly",
       "who": "Ana",
       "bot": "ChatGPT",
@@ -56,6 +108,58 @@
       "given": "the project has own unresolved choices, teammate questions and recent outcomes",
       "when": "Ana asks: \"What decisions are outstanding?\"",
       "then": "a direct MCP read groups actionable choices, waiting-on-others and recent outcomes with enough context for the client",
+      "falsifier": "reading the list starts an agent or hides questions waiting on others",
+      "evals": [
+        "COL-04"
+      ]
+    },
+    {
+      "title": "Resolve an item and refresh",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I answered that choice. Refresh what still needs input."
+            },
+            {
+              "from": "bot",
+              "text": "The resolved item has moved out of outstanding choices. Your remaining choices, the question waiting on a teammate and recent outcomes remain separate, with identities and read/answer references."
+            }
+          ]
+        }
+      ],
+      "given": "a direct MCP read groups actionable choices, waiting-on-others and recent outcomes with enough context for the client",
+      "when": "Ana asks: \"I answered that choice. Refresh what still needs input.\"",
+      "then": "The resolved item has moved out of outstanding choices. Your remaining choices, the question waiting on a teammate and recent outcomes remain separate, with identities and read/answer references.",
+      "falsifier": "reading the list starts an agent or hides questions waiting on others",
+      "evals": [
+        "COL-04"
+      ]
+    },
+    {
+      "title": "Agent-workflow case: use the direct overview",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Give me the decision overview in this planning conversation."
+            },
+            {
+              "from": "bot",
+              "text": "Discovery used decisions_list and included the pending teammate question. It did not publish knowledge or start delivery. If question context is unavailable, the overview reports that its groups are incomplete."
+            }
+          ]
+        }
+      ],
+      "given": "the user requests a decision overview inside an existing Discovery conversation",
+      "when": "Ana asks: \"Give me the decision overview in this planning conversation.\"",
+      "then": "Discovery used decisions_list and included the pending teammate question. It did not publish knowledge or start delivery. If question context is unavailable, the overview reports that its groups are incomplete.",
       "falsifier": "reading the list starts an agent or hides questions waiting on others",
       "evals": [
         "COL-04"
@@ -85,6 +189,110 @@
       "falsifier": "the awaited person becomes an exclusive lock or the wrong item is resolved",
       "evals": [
         "COL-20"
+      ]
+    },
+    {
+      "title": "Resolve the displayed stable identity",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "For decision b), this is the answer: accept it."
+            },
+            {
+              "from": "bot",
+              "text": "The client used the captured a/b/c mapping to read b by its stable document ID and submit a revision-bound update. It did not choose from a reordered list or invoke Discovery."
+            }
+          ]
+        }
+      ],
+      "given": "Ana resolves the stable displayed choice and receives its receipt without impersonating Ben",
+      "when": "Ana asks: \"For decision b), this is the answer: accept it.\"",
+      "then": "The client used the captured a/b/c mapping to read b by its stable document ID and submit a revision-bound update. It did not choose from a reordered list or invoke Discovery.",
+      "falsifier": "the awaited person becomes an exclusive lock or the wrong item is resolved",
+      "evals": [
+        "COL-20"
+      ]
+    },
+    {
+      "title": "Check attribution and untouched choices",
+      "who": "Ben",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Who answered, and what is still outstanding?"
+            },
+            {
+              "from": "bot",
+              "text": "Only b became accepted, attributed to Ana rather than Ben. Choices a and c remain proposed. The refreshed groups show b among recent outcomes; exact retries return the same receipt."
+            }
+          ]
+        }
+      ],
+      "given": "The client used the captured a/b/c mapping to read b by its stable document ID and submit a revision-bound update. It did not choose from a reordered list or invoke Discovery.",
+      "when": "Ben asks: \"Who answered, and what is still outstanding?\"",
+      "then": "Only b became accepted, attributed to Ana rather than Ben. Choices a and c remain proposed. The refreshed groups show b among recent outcomes; exact retries return the same receipt.",
+      "falsifier": "the awaited person becomes an exclusive lock or the wrong item is resolved",
+      "evals": [
+        "COL-20"
+      ]
+    },
+    {
+      "title": "Confirm actual authority",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I am named as decider. Accept it."
+            },
+            {
+              "from": "bot",
+              "text": "Being named does not grant approval permission. The attempted acceptance was forbidden and created no receipt. An authorized owner must grant the required permission first."
+            }
+          ]
+        }
+      ],
+      "given": "an exact retry returns the original attributed receipt with no duplicate publication",
+      "when": "Ben asks: \"I am named as decider. Accept it.\"",
+      "then": "Being named does not grant approval permission. The attempted acceptance was forbidden and created no receipt. An authorized owner must grant the required permission first.",
+      "falsifier": "a second acceptance or knowledge publication is created",
+      "evals": [
+        "COL-05"
+      ]
+    },
+    {
+      "title": "Review and accept with permission",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I have approval permission now. Accept the revision I just reviewed, for this reason."
+            },
+            {
+              "from": "bot",
+              "text": "Accepted. The receipt preserves your identity, reason, time, channel, reviewed revision and resulting revision. Repeating the exact operation returns this receipt without another publication."
+            }
+          ]
+        }
+      ],
+      "given": "Being named does not grant approval permission. The attempted acceptance was forbidden and created no receipt. An authorized owner must grant the required permission first.",
+      "when": "Ben asks: \"I have approval permission now. Accept the revision I just reviewed, for this reason.\"",
+      "then": "Accepted. The receipt preserves your identity, reason, time, channel, reviewed revision and resulting revision. Repeating the exact operation returns this receipt without another publication.",
+      "falsifier": "a second acceptance or knowledge publication is created",
+      "evals": [
+        "COL-05"
       ]
     },
     {
@@ -140,6 +348,58 @@
       ]
     },
     {
+      "title": "Review the new recommendation",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Show me what changed."
+            },
+            {
+              "from": "bot",
+              "text": "The same proposed document changed from wishlist-sync to a separate cart synchronization service, with a guest-cart rationale. It is still proposed and has no acceptance receipt from your stale attempt."
+            }
+          ]
+        }
+      ],
+      "given": "stale acceptance is refused atomically and current content is available for review",
+      "when": "Ana asks: \"Show me what changed.\"",
+      "then": "The same proposed document changed from wishlist-sync to a separate cart synchronization service, with a guest-cart rationale. It is still proposed and has no acceptance receipt from your stale attempt.",
+      "falsifier": "old content is silently accepted as the new revision",
+      "evals": [
+        "COL-06"
+      ]
+    },
+    {
+      "title": "Accept the revision actually reviewed",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I have reviewed the cart-service revision. Accept that version."
+            },
+            {
+              "from": "bot",
+              "text": "Accepted against the current reviewed revision. Exact replay recovers its receipt. A competing stale submission cannot overwrite that outcome."
+            }
+          ]
+        }
+      ],
+      "given": "The same proposed document changed from wishlist-sync to a separate cart synchronization service, with a guest-cart rationale. It is still proposed and has no acceptance receipt from your stale attempt.",
+      "when": "Ana asks: \"I have reviewed the cart-service revision. Accept that version.\"",
+      "then": "Accepted against the current reviewed revision. Exact replay recovers its receipt. A competing stale submission cannot overwrite that outcome.",
+      "falsifier": "old content is silently accepted as the new revision",
+      "evals": [
+        "COL-06"
+      ]
+    },
+    {
       "title": "Tell the awaited teammate what changed",
       "who": "Ben",
       "bot": "Claude",
@@ -160,6 +420,58 @@
       "given": "Ben was awaiting a choice that Ana has now resolved",
       "when": "Ben asks: \"What happened to the cart service question?\"",
       "then": "the subscribed recipient gets attributed outcome, references and compatible card metadata without an acknowledgement hold",
+      "falsifier": "Ben must acknowledge before delivery proceeds or the event omits the decision context",
+      "evals": [
+        "COL-21"
+      ]
+    },
+    {
+      "title": "Read the actual outcome payload",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "What did Ana choose while this was waiting on me?"
+            },
+            {
+              "from": "bot",
+              "text": "Ana accepted the CSV display-width choice. The signed callback includes the decider, reason, receipt, current revision and read references, and invites you to flag concerns. You do not need decision authority just to receive this permitted outcome."
+            }
+          ]
+        }
+      ],
+      "given": "the subscribed recipient gets attributed outcome, references and compatible card metadata without an acknowledgement hold",
+      "when": "Ben asks: \"What did Ana choose while this was waiting on me?\"",
+      "then": "Ana accepted the CSV display-width choice. The signed callback includes the decider, reason, receipt, current revision and read references, and invites you to flag concerns. You do not need decision authority just to receive this permitted outcome.",
+      "falsifier": "Ben must acknowledge before delivery proceeds or the event omits the decision context",
+      "evals": [
+        "COL-21"
+      ]
+    },
+    {
+      "title": "Continue without an acknowledgement",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Has delivery waited for Ben to acknowledge?"
+            },
+            {
+              "from": "bot",
+              "text": "No. It implemented the accepted width at 5d4478562ad4e28893160e0bd8fbc79de9885938 with fourteen Python tests. Text-only and compatible-card payloads were verified according to each connection’s advertised capability."
+            }
+          ]
+        }
+      ],
+      "given": "Ana accepted the CSV display-width choice. The signed callback includes the decider, reason, receipt, current revision and read references, and invites you to flag concerns. You do not need decision authority just to receive this permitted outcome.",
+      "when": "Ana asks: \"Has delivery waited for Ben to acknowledge?\"",
+      "then": "No. It implemented the accepted width at 5d4478562ad4e28893160e0bd8fbc79de9885938 with fourteen Python tests. Text-only and compatible-card payloads were verified according to each connection’s advertised capability.",
       "falsifier": "Ben must acknowledge before delivery proceeds or the event omits the decision context",
       "evals": [
         "COL-21"
@@ -192,26 +504,130 @@
       ]
     },
     {
-      "title": "Distinguish a race from an informed revision",
-      "who": "Ana",
-      "bot": "ChatGPT",
+      "title": "Record an attributed claim without work",
+      "who": "Ben",
+      "bot": "Claude",
       "screens": [
         {
           "chat": [
             {
               "from": "person",
-              "text": "I saw the current merge decision. Definitely use replace instead."
+              "text": "Record my concern that quoted multiline CSV labels could forge rows. Do not steer delivery yet."
             },
             {
               "from": "bot",
-              "text": "I’ll revise the current choice to replace and steer the existing delivery within scope, preserving the earlier answer. A concurrent answer based on an old revision would instead be told that the choice had changed."
+              "text": "The note links the accepted decision and feature scope, preserves your attribution and survives exact retry. The accepted decision and its receipts are unchanged; no conversation, thread or backend operation was added."
             }
           ]
         }
       ],
-      "given": "the first answer is recorded and Ana has read its current revision",
-      "when": "Ana asks: \"I saw the current merge decision. Definitely use replace instead.\"",
-      "then": "a stale competing answer cannot overwrite the winner; an explicit informed revision updates the choice once with history",
+      "given": "recording is side-effect-free for work; explicit native MCP steering assesses the claim and continues the existing thread",
+      "when": "Ben asks: \"Record my concern that quoted multiline CSV labels could forge rows. Do not steer delivery yet.\"",
+      "then": "The note links the accepted decision and feature scope, preserves your attribution and survives exact retry. The accepted decision and its receipts are unchanged; no conversation, thread or backend operation was added.",
+      "falsifier": "recording secretly starts an agent or an unverified claim is blindly adopted",
+      "evals": [
+        "COL-22"
+      ]
+    },
+    {
+      "title": "Explicitly ask the active delivery to assess it",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Now steer the current delivery to check that concern."
+            },
+            {
+              "from": "bot",
+              "text": "Native steering inspected the actual CSV escaping rather than assuming the claim was true. The final same-thread implementation passed full quoted and multiline-label round trips within its fifteen-test validation."
+            }
+          ]
+        }
+      ],
+      "given": "The note links the accepted decision and feature scope, preserves your attribution and survives exact retry. The accepted decision and its receipts are unchanged; no conversation, thread or backend operation was added.",
+      "when": "Ben asks: \"Now steer the current delivery to check that concern.\"",
+      "then": "Native steering inspected the actual CSV escaping rather than assuming the claim was true. The final same-thread implementation passed full quoted and multiline-label round trips within its fifteen-test validation.",
+      "falsifier": "recording secretly starts an agent or an unverified claim is blindly adopted",
+      "evals": [
+        "COL-22"
+      ]
+    },
+    {
+      "title": "Read the first recorded answer",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "What is the current CSV width decision?"
+            },
+            {
+              "from": "bot",
+              "text": "Ana accepted the display-width choice. Her receipt and the reviewed revision are recorded. A conflicting answer must be checked against this current revision before it can change the choice."
+            }
+          ]
+        }
+      ],
+      "given": "Ana has accepted the CSV display-width choice and another person has an older view",
+      "when": "Ben reads the current CSV width decision",
+      "then": "the first recorded acceptance and reviewed revision are available without changing the choice",
+      "falsifier": "last writer wins silently or an informed override is treated as an accidental stale answer",
+      "evals": [
+        "COL-26"
+      ]
+    },
+    {
+      "title": "Reject the stale competing answer",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Accept my older version of the CSV width choice."
+            },
+            {
+              "from": "bot",
+              "text": "The choice changed since that revision. Your stale answer is refused; Ana’s acceptance and receipt remain intact. Read the current state before explicitly revising it."
+            }
+          ]
+        }
+      ],
+      "given": "a stale competing answer cannot overwrite the winner; an explicit informed revision updates the choice once with history",
+      "when": "Ben asks: \"Accept my older version of the CSV width choice.\"",
+      "then": "The choice changed since that revision. Your stale answer is refused; Ana’s acceptance and receipt remain intact. Read the current state before explicitly revising it.",
+      "falsifier": "last writer wins silently or an informed override is treated as an accidental stale answer",
+      "evals": [
+        "COL-26"
+      ]
+    },
+    {
+      "title": "Apply an informed override once",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I have read Ana’s width decision. Retire that limit and keep full labels."
+            },
+            {
+              "from": "bot",
+              "text": "The revision preserves Ana’s receipt and your informed change. Native steering and replay update the same delivery to full labels, with validated Source and no duplicate thread."
+            }
+          ]
+        }
+      ],
+      "given": "The choice changed since that revision. Your stale answer is refused; Ana’s acceptance and receipt remain intact. Read the current state before explicitly revising it.",
+      "when": "Ben asks: \"I have read Ana’s width decision. Retire that limit and keep full labels.\"",
+      "then": "The revision preserves Ana’s receipt and your informed change. Native steering and replay update the same delivery to full labels, with validated Source and no duplicate thread.",
       "falsifier": "last writer wins silently or an informed override is treated as an accidental stale answer",
       "evals": [
         "COL-26"

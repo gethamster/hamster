@@ -36,6 +36,84 @@
       ]
     },
     {
+      "title": "Decline the proposed contact",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Do not contact Ben."
+            },
+            {
+              "from": "bot",
+              "text": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared."
+            }
+          ]
+        }
+      ],
+      "given": "Ana sees the recipient, topic and reason before any message is sent; refusal is respected",
+      "when": "Ana asks: \"Do not contact Ben.\"",
+      "then": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared.",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "title": "Approve the specific request",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Yes, ask Ben that guest-cart question."
+            },
+            {
+              "from": "bot",
+              "text": "Only after approval does Ben receive the scoped question. An explicit instruction to ask him is itself authorization, so the same permission is not requested again."
+            }
+          ]
+        }
+      ],
+      "given": "No teammate question was prepared or delivered. Discovery completed the plan with the capacity fact still unknown; the private conversation was not shared.",
+      "when": "Ana asks: \"Yes, ask Ben that guest-cart question.\"",
+      "then": "Only after approval does Ben receive the scoped question. An explicit instruction to ask him is itself authorization, so the same permission is not requested again.",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
+      "title": "Let delivery proceed during approval",
+      "who": "Ana",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Build now; I will consider the outreach request separately."
+            },
+            {
+              "from": "bot",
+              "text": "The activity-summary delivery started before the approval question and continued while both approved teammate questions were open. No answers or approval were fabricated."
+            }
+          ]
+        }
+      ],
+      "given": "Only after approval does Ben receive the scoped question. An explicit instruction to ask him is itself authorization, so the same permission is not requested again.",
+      "when": "Ana asks: \"Build now; I will consider the outreach request separately.\"",
+      "then": "The activity-summary delivery started before the approval question and continued while both approved teammate questions were open. No answers or approval were fabricated.",
+      "falsifier": "Ben is contacted before approval or delivery is held unnecessarily",
+      "evals": [
+        "COL-27"
+      ]
+    },
+    {
       "title": "Send only the approved question",
       "who": "Ana",
       "bot": "ChatGPT",
@@ -56,6 +134,84 @@
       "given": "Ana has reviewed the specific outreach request",
       "when": "Ana asks: \"Yes, ask Ben about guest-cart support.\"",
       "then": "Ben receives only his authorized question and references, answers as himself and cannot answer another recipient’s private question",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "title": "Keep each recipient inside their question",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Show me the question you sent me."
+            },
+            {
+              "from": "bot",
+              "text": "You can read and answer your own wishlist question. Cleo’s storage question and Ana’s private Discovery history, progress and result are not included. Cross-question answers are refused."
+            }
+          ]
+        }
+      ],
+      "given": "Ben receives only his authorized question and references, answers as himself and cannot answer another recipient’s private question",
+      "when": "Ben asks: \"Show me the question you sent me.\"",
+      "then": "You can read and answer your own wishlist question. Cleo’s storage question and Ana’s private Discovery history, progress and result are not included. Cross-question answers are refused.",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "title": "Wait for both answers when requested",
+      "who": "Cleo",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Use the accepted Postgres guidance."
+            },
+            {
+              "from": "bot",
+              "text": "Ben’s answer had resolved his question while this one remained pending. Your attributed answer now lets the original owner’s same ask complete. Both recipient-only views close afterward."
+            }
+          ]
+        }
+      ],
+      "given": "You can read and answer your own wishlist question. Cleo’s storage question and Ana’s private Discovery history, progress and result are not included. Cross-question answers are refused.",
+      "when": "Cleo asks: \"Use the accepted Postgres guidance.\"",
+      "then": "Ben’s answer had resolved his question while this one remained pending. Your attributed answer now lets the original owner’s same ask complete. Both recipient-only views close afterward.",
+      "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
+      "evals": [
+        "COL-08"
+      ]
+    },
+    {
+      "title": "Paired case: deliver while questions stay open",
+      "who": "Ana",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Build now while Ben and Cleo consider those questions."
+            },
+            {
+              "from": "bot",
+              "text": "The activity-summary delivery started before outreach approval and stayed running with both questions open. After approved contact and both answers, the original Discovery steered that same delivery with both adopted choices."
+            }
+          ]
+        }
+      ],
+      "given": "Ana has authorized delivery now and outreach still requires her approval",
+      "when": "Ana asks: \"Build now while Ben and Cleo consider those questions.\"",
+      "then": "The activity-summary delivery started before outreach approval and stayed running with both questions open. After approved contact and both answers, the original Discovery steered that same delivery with both adopted choices.",
       "falsifier": "private Chief history leaks or a recipient can answer someone else’s question",
       "evals": [
         "COL-08"
@@ -88,6 +244,58 @@
       ]
     },
     {
+      "title": "Let the recipient client own its answer policy",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Answer from the service notes already available to this client."
+            },
+            {
+              "from": "bot",
+              "text": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract."
+            }
+          ]
+        }
+      ],
+      "given": "Discovery uses the sourced shared fact without outreach and leaves recipient-client memory policy to that client",
+      "when": "Ben asks: \"Answer from the service notes already available to this client.\"",
+      "then": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract.",
+      "falsifier": "a redundant question is sent or Supabuild claims to control private client memory",
+      "evals": [
+        "COL-29"
+      ]
+    },
+    {
+      "title": "Reuse the fact after publication",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "What are the account and guest limits now?"
+            },
+            {
+              "from": "bot",
+              "text": "After publication as reference knowledge, Discovery cites the note, source and revision. Its traces contain reads only: no new question, outreach, delivery or publication. An unrelated billing suggestion does not expand contact permission."
+            }
+          ]
+        }
+      ],
+      "given": "The synthetic automatic client supplies the fact with source fixture:item-capacity-v1 and identifies it as an automatic context answer, not fresh human approval. A human-confirming client can use the same answer contract.",
+      "when": "Ana asks: \"What are the account and guest limits now?\"",
+      "then": "After publication as reference knowledge, Discovery cites the note, source and revision. Its traces contain reads only: no new question, outreach, delivery or publication. An unrelated billing suggestion does not expand contact permission.",
+      "falsifier": "a redundant question is sent or Supabuild claims to control private client memory",
+      "evals": [
+        "COL-29"
+      ]
+    },
+    {
       "title": "Keep follow-ups inside the approval",
       "who": "Ana",
       "bot": "ChatGPT",
@@ -114,7 +322,7 @@
       ]
     },
     {
-      "title": "Handle a missing route honestly",
+      "title": "Ask the same person a relevant follow-up",
       "who": "Ana",
       "bot": "ChatGPT",
       "screens": [
@@ -122,25 +330,155 @@
           "chat": [
             {
               "from": "person",
-              "text": "Ask the other Ben about guest-cart support."
+              "text": "Follow up with Ben about the guest-cart guarantees."
             },
             {
               "from": "bot",
-              "text": "I found more than one Ben. Please identify the teammate you mean. I haven’t contacted anyone or filled in an answer. If that person has no receiving connection, the question will show an actionable fallback."
+              "text": "The follow-up stays with Ben on the approved issue, so it needs no repeated approval. His sourced answer stays attributed in the original conversation."
             }
           ]
         }
       ],
-      "given": "the name is ambiguous and some members have no receiving route",
-      "when": "Ana asks: \"Ask the other Ben about guest-cart support.\"",
-      "then": "no guessed recipient or fabricated answer is used; unresolved routing remains visible",
+      "given": "a same-person same-issue question is allowed; a new person or expanded topic awaits approval",
+      "when": "Ana asks: \"Follow up with Ben about the guest-cart guarantees.\"",
+      "then": "The follow-up stays with Ben on the approved issue, so it needs no repeated approval. His sourced answer stays attributed in the original conversation.",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "title": "Ask before involving Cleo",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Ben referred us to Cleo. What happens next?"
+            },
+            {
+              "from": "bot",
+              "text": "Discovery asks you first, naming Cleo, the reason, question and shared context. Declining sends nothing. After explicit approval, only Cleo receives the new question; Ben cannot read it."
+            }
+          ]
+        }
+      ],
+      "given": "The follow-up stays with Ben on the approved issue, so it needs no repeated approval. His sourced answer stays attributed in the original conversation.",
+      "when": "Ana asks: \"Ben referred us to Cleo. What happens next?\"",
+      "then": "Discovery asks you first, naming Cleo, the reason, question and shared context. Declining sends nothing. After explicit approval, only Cleo receives the new question; Ben cannot read it.",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "title": "Ask again for an expanded topic",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Ask Ben about billing identity too."
+            },
+            {
+              "from": "bot",
+              "text": "The guest-cart permission does not cover billing. A separate approval request precedes contact; refusal leaves billing unresolved. Approval then routes only the scoped billing question without exposing private history."
+            }
+          ]
+        }
+      ],
+      "given": "Discovery asks you first, naming Cleo, the reason, question and shared context. Declining sends nothing. After explicit approval, only Cleo receives the new question; Ben cannot read it.",
+      "when": "Ana asks: \"Ask Ben about billing identity too.\"",
+      "then": "The guest-cart permission does not cover billing. A separate approval request precedes contact; refusal leaves billing unresolved. Approval then routes only the scoped billing question without exposing private history.",
+      "falsifier": "the original approval silently authorizes new people or unrelated topics",
+      "evals": [
+        "COL-28"
+      ]
+    },
+    {
+      "title": "Clarify the actual ambiguous identity",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Ask Alex about the interface."
+            },
+            {
+              "from": "bot",
+              "text": "Alex North and Alex South both match. Which person do you mean? No route has been created."
+            }
+          ]
+        }
+      ],
+      "given": "no guessed recipient or fabricated answer is used; unresolved routing remains visible",
+      "when": "Ana asks: \"Ask Alex about the interface.\"",
+      "then": "Alex North and Alex South both match. Which person do you mean? No route has been created.",
       "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
       "evals": [
         "COL-09"
       ]
     },
     {
-      "title": "Answer inside the delivery thread",
+      "title": "Do not pretend an expired connection is reachable",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Alex South."
+            },
+            {
+              "from": "bot",
+              "text": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown."
+            }
+          ]
+        }
+      ],
+      "given": "Alex North and Alex South both match. Which person do you mean? No route has been created.",
+      "when": "Ana asks: \"Alex South.\"",
+      "then": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown.",
+      "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
+      "evals": [
+        "COL-09"
+      ]
+    },
+    {
+      "title": "Continue authorized work without an alert",
+      "who": "Ana",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Proceed without waiting for that missing alert."
+            },
+            {
+              "from": "bot",
+              "text": "The saved-carts delivery completed with six real Postgres tests and ten readback checks. The retention question still has no answer. A missing alert did not create a guessed answer or block delivery."
+            }
+          ]
+        }
+      ],
+      "given": "That connection has expired and MCP initialization is refused. No question was routed or delivered. Reconnect or contact Alex directly; the interface answer remains unknown.",
+      "when": "Ana asks: \"Proceed without waiting for that missing alert.\"",
+      "then": "The saved-carts delivery completed with six real Postgres tests and ten readback checks. The retention question still has no answer. A missing alert did not create a guessed answer or block delivery.",
+      "falsifier": "a message goes to an arbitrary Ben or missing routing appears successful",
+      "evals": [
+        "COL-09"
+      ]
+    },
+    {
+      "title": "Receive only your own answer action",
       "who": "Ben",
       "bot": "Claude",
       "screens": [
@@ -148,18 +486,70 @@
           "chat": [
             {
               "from": "person",
-              "text": "Guest carts must survive sign-in."
+              "text": "Open my delivery question."
             },
             {
               "from": "bot",
-              "text": "Your answer is attached to the delivery question. The same team-visible delivery thread can continue with it; repeating the answer will return the existing resolution."
+              "text": "Your callback links Ben’s prefix question. Ana’s total-quantity question is separate. You cannot answer her question; her two connections see only her answer action."
             }
           ]
         }
       ],
-      "given": "Ben is the named respondent for a delivery question",
-      "when": "Ben asks: \"Guest carts must survive sign-in.\"",
-      "then": "Ben can answer through his connected client and the same delivery continues; unrelated questions remain open",
+      "given": "Ben can answer through his connected client and the same delivery continues; unrelated questions remain open",
+      "when": "Ben asks: \"Open my delivery question.\"",
+      "then": "Your callback links Ben’s prefix question. Ana’s total-quantity question is separate. You cannot answer her question; her two connections see only her answer action.",
+      "falsifier": "the wrong respondent can answer or another delivery is created",
+      "evals": [
+        "COL-10"
+      ]
+    },
+    {
+      "title": "Answer independently across clients",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "The summary should show total quantity."
+            },
+            {
+              "from": "bot",
+              "text": "Your question is answered and an exact retry recovers it. Your second connection sees the answer while Ben’s question remains pending. A competing second answer is refused."
+            }
+          ]
+        }
+      ],
+      "given": "Your callback links Ben’s prefix question. Ana’s total-quantity question is separate. You cannot answer her question; her two connections see only her answer action.",
+      "when": "Ana asks: \"The summary should show total quantity.\"",
+      "then": "Your question is answered and an exact retry recovers it. Your second connection sees the answer while Ben’s question remains pending. A competing second answer is refused.",
+      "falsifier": "the wrong respondent can answer or another delivery is created",
+      "evals": [
+        "COL-10"
+      ]
+    },
+    {
+      "title": "Continue with both actual answers",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Use the prefix Saved cart:."
+            },
+            {
+              "from": "bot",
+              "text": "The same delivery continued with both answers. The committed implementation uses sum(items.values()) for Ana’s total quantity and the exact Saved cart: prefix from your answer. Source and later completion evidence remain linked."
+            }
+          ]
+        }
+      ],
+      "given": "Your question is answered and an exact retry recovers it. Your second connection sees the answer while Ben’s question remains pending. A competing second answer is refused.",
+      "when": "Ben asks: \"Use the prefix Saved cart:.\"",
+      "then": "The same delivery continued with both answers. The committed implementation uses sum(items.values()) for Ana’s total quantity and the exact Saved cart: prefix from your answer. Source and later completion evidence remain linked.",
       "falsifier": "the wrong respondent can answer or another delivery is created",
       "evals": [
         "COL-10"

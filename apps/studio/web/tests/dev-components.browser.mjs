@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { SURFACES } from '../src/mcp-apps-index.mjs';
+import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 
 // The flow files, in the page's order.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -255,13 +256,46 @@ try {
   await page.getByRole('heading', { name: 'Resume against current knowledge without replaying old outreach', exact: true }).waitFor();
   assert.equal(await page.locator('.journey-artboard[data-artboard^="COL-"]').count(), 1);
   assert.equal(await page.locator('.journey-artboard-content .journey-artboard-heading').count(), 0);
-  assert.deepEqual(await page.locator('.journey-scenario dt').allTextContents(), ['Given', 'When', 'Then']);
-  assert.equal(await page.locator('.journey-artboard .journey-scenario').count(), 1);
-  assert.equal(await page.locator('.journey-artboard figure, .journey-artboard .mcp-index-lane').count(), 0);
-  assert.deepEqual(await page.locator('.journey-scenario-note h5').allTextContents(), ['Required evidence', 'Recorded evidence']);
+  assert.deepEqual(await page.locator('.journey-scenario').first().locator('dt').allTextContents(), ['Given', 'When', 'Then']);
+  const resumeSteps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes('COL-34')));
+  assert.equal(await page.locator('.journey-artboard .journey-scenario').count(), resumeSteps.length + 1);
+  assert.equal(await page.locator('.journey-artboard figure').count(), resumeSteps.length);
+  assert.deepEqual(await page.locator('.journey-scenario').first().locator('.journey-scenario-note h5').allTextContents(), ['Recorded evidence', 'Required evidence']);
   assert.match(page.url(), /view=evals&eval=COL-34$/);
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
   console.log('PASS: Evals lists the 34 BDD scenarios with recorded status and opens a searched scenario as an artboard');
+
+  const catalog = parseEvalCatalog(
+    readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../evals/collaboration/results.md', import.meta.url), 'utf8'),
+    JSON.parse(readFileSync(new URL('../src/collaboration-evidence.json', import.meta.url), 'utf8')));
+  for (const scenario of catalog) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
+    const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
+    await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
+    await artboard.getByText(scenario.note, { exact: true }).waitFor();
+    assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), scenario.status);
+    const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
+    assert.ok(steps.length >= 3, `${scenario.id}: has a multi-step interaction`);
+    assert.equal(await artboard.locator('figure').count(), steps.length);
+    for (const step of steps) {
+      for (const turn of step.screens.flatMap(screen => screen.chat ?? [])) {
+        assert.ok((await artboard.locator('figure').allTextContents()).some(text => text.includes(turn.text.replace(/\*\*|`/g, ''))), `${scenario.id}: conversation turn is rendered`);
+      }
+    }
+    const evidenceFirst = await artboard.locator('.journey-scenario').first().evaluate(el => el.firstElementChild.querySelector('h5')?.textContent);
+    assert.equal(evidenceFirst, 'Recorded evidence', `${scenario.id}: checklist evidence precedes the contract`);
+    await artboard.locator('.journey-evidence-records > summary').click();
+    assert.equal(await artboard.locator('.journey-evidence-record').count(), scenario.records.length);
+    for (const record of scenario.records) {
+      const detail = artboard.locator('.journey-evidence-record').filter({ has: page.locator('summary', { hasText: record.title }) });
+      await detail.locator(':scope > summary').click();
+      assert.ok(await detail.evaluate(el => el.open), `${scenario.id}: original verification record opens with canvas panning enabled`);
+      assert.ok((await detail.textContent()).length > record.title.length + 100, `${scenario.id}: full evidence is present`);
+      await detail.locator(':scope > summary').click();
+    }
+    console.log(`PASS: ${scenario.id} displays ${steps.length} interaction steps, checklist evidence and ${scenario.records.length} full verification records`);
+  }
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();

@@ -372,8 +372,16 @@ export function McpAppsIndex() {
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={set} /></div>
         <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} platform={platform} set={set} />
       </> : <FlowsCanvas platform={platform} artboard={view.artboard} set={set} />
-        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas"><EvalArtboard scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
-          ? [{ title: `${flow.title}: ${step.title}`, href: `#dev/components?flow=${flow.id}&step=${index + 1}` }] : []))} /></ArtboardCanvas>
+        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas"><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
+          ? [{ title: `${flow.title}: ${step.title}`, href: `#dev/components?flow=${flow.id}&step=${index + 1}` }] : []))}>
+          <ol className="mcp-index-lane" aria-label={`${scenario.id} interactions`}>
+            {FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)).map((step, index) =>
+              <JourneyStep key={`${flow.id}:${step.title}`} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} />}
+                onOpen={{ label: `${scenario.id}: ${step.title}`, run: () => set({ tab: "flows", flow: flow.id, step: flow.steps.indexOf(step) + 1 }) }}>
+                <div className="journey-step-preview" inert><JourneyScreens screens={step.screens} step={step} bot={step.bot} /></div>
+              </JourneyStep>))}
+          </ol>
+        </EvalArtboard></ArtboardCanvas>
         : view.tab === "brand" ? <JourneyBrand /> : <div className="mcp-index-components">{view.sub === "web" ? <WebCanvas /> : <McpCanvas />}</div>}
     </main>
   </div>;

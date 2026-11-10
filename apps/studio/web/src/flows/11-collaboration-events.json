@@ -36,6 +36,58 @@
       ]
     },
     {
+      "title": "Configure the receiving route",
+      "who": "Ben",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Connect this client to the relevant updates."
+            },
+            {
+              "from": "bot",
+              "text": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations."
+            }
+          ]
+        }
+      ],
+      "given": "the client explains actual notification capability and the configured subscription has a manageable lifecycle",
+      "when": "Ben asks: \"Connect this client to the relevant updates.\"",
+      "then": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations.",
+      "falsifier": "the client promises monitoring without a working route",
+      "evals": [
+        "COL-11"
+      ]
+    },
+    {
+      "title": "Be honest in a polling-only client",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Are you watching for me in the background?"
+            },
+            {
+              "from": "bot",
+              "text": "No background monitoring is configured for this client. I can read the current choices now. Some question context is unavailable, so I cannot claim that nobody is waiting on others."
+            }
+          ]
+        }
+      ],
+      "given": "The callback setup verifies its challenge and signature. Repeating setup is idempotent. Renewal, expiry, unsubscribe, Studio removal and reconnect are recorded lifecycle operations.",
+      "when": "Ana asks: \"Are you watching for me in the background?\"",
+      "then": "No background monitoring is configured for this client. I can read the current choices now. Some question context is unavailable, so I cannot claim that nobody is waiting on others.",
+      "falsifier": "the client promises monitoring without a working route",
+      "evals": [
+        "COL-11"
+      ]
+    },
+    {
       "title": "Receive only the context you can access",
       "who": "Ben",
       "bot": "Claude",
@@ -56,6 +108,84 @@
       "given": "authorized recipients have subscriptions with different capabilities",
       "when": "Ben asks: \"Show me the question from saved carts.\"",
       "then": "each recipient gets the permitted question or outcome with usable references and recovery behavior",
+      "falsifier": "private context or another respondent’s actions leak",
+      "evals": [
+        "COL-12"
+      ]
+    },
+    {
+      "title": "Deliver to the eligible recipient",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Who gets asked to decide this proposal?"
+            },
+            {
+              "from": "bot",
+              "text": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider."
+            }
+          ]
+        }
+      ],
+      "given": "each recipient gets the permitted question or outcome with usable references and recovery behavior",
+      "when": "Ben asks: \"Who gets asked to decide this proposal?\"",
+      "then": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider.",
+      "falsifier": "private context or another respondent’s actions leak",
+      "evals": [
+        "COL-12"
+      ]
+    },
+    {
+      "title": "Open a card only when asked",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Open the decision card."
+            },
+            {
+              "from": "bot",
+              "text": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority."
+            }
+          ]
+        }
+      ],
+      "given": "Only the named authorized approver receives the request. Naming an editor does not grant approval or send an approval request. Acceptance and rejection notify the proposer and named decider.",
+      "when": "Ana asks: \"Open the decision card.\"",
+      "then": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority.",
+      "falsifier": "private context or another respondent’s actions leak",
+      "evals": [
+        "COL-12"
+      ]
+    },
+    {
+      "title": "Recover backlog and withdrawn state",
+      "who": "Ben",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "What if I subscribed late or the proposal was removed?"
+            },
+            {
+              "from": "bot",
+              "text": "An explicitly assigned pending proposal can notify its decider after subscription; ordinary existing proposals do not create a blanket backlog. A withdrawn update removes sensitive title and action links and points to the authorized queue."
+            }
+          ]
+        }
+      ],
+      "given": "The explicit request invokes show_decision for that record. A notification alone gets a current read and text update. Unavailable card buttons can reflect the connection’s capabilities, not the person’s authority.",
+      "when": "Ben asks: \"What if I subscribed late or the proposal was removed?\"",
+      "then": "An explicitly assigned pending proposal can notify its decider after subscription; ordinary existing proposals do not create a blanket backlog. A withdrawn update removes sensitive title and action links and points to the authorized queue.",
       "falsifier": "private context or another respondent’s actions leak",
       "evals": [
         "COL-12"
@@ -88,6 +218,84 @@
       ]
     },
     {
+      "title": "Let one connection answer first",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Keep guest carts for seven days."
+            },
+            {
+              "from": "bot",
+              "text": "Both subscribed protocol connections received one shared question. This answer wins; the competing reply returns the committed outcome. Both subscriptions receive the answer and a polling client reads the same attribution."
+            }
+          ]
+        }
+      ],
+      "given": "fanout preserves one shared question identity and concurrent answers resolve it once",
+      "when": "Ben asks: \"Keep guest carts for seven days.\"",
+      "then": "Both subscribed protocol connections received one shared question. This answer wins; the competing reply returns the committed outcome. Both subscriptions receive the answer and a polling client reads the same attribution.",
+      "falsifier": "each connection creates its own question or both racing answers take effect",
+      "evals": [
+        "COL-30"
+      ]
+    },
+    {
+      "title": "Reversed race: ChatGPT answers first",
+      "who": "Ben",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Use thirty days."
+            },
+            {
+              "from": "bot",
+              "text": "In the reversed run, this connection answers after the other unsubscribes. Exact retries return the same outcome. The disconnected client reconnects and reads thirty days; its late seven-day reply cannot replace it."
+            }
+          ]
+        }
+      ],
+      "given": "in a separate run, both connections received the question and the Claude-labelled connection unsubscribed before the answer",
+      "when": "Ben asks: \"Use thirty days.\"",
+      "then": "In the reversed run, this connection answers after the other unsubscribes. Exact retries return the same outcome. The disconnected client reconnects and reads thirty days; its late seven-day reply cannot replace it.",
+      "falsifier": "each connection creates its own question or both racing answers take effect",
+      "evals": [
+        "COL-30"
+      ]
+    },
+    {
+      "title": "Revoke only the disconnected connection",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Read the question using the connection that was revoked."
+            },
+            {
+              "from": "bot",
+              "text": "That connection can neither read nor reply. The other connection still reads the answer. There is one resolved input and one resolution event per original ask, not one per client."
+            }
+          ]
+        }
+      ],
+      "given": "In the reversed run, this connection answers after the other unsubscribes. Exact retries return the same outcome. The disconnected client reconnects and reads thirty days; its late seven-day reply cannot replace it.",
+      "when": "Ben asks: \"Read the question using the connection that was revoked.\"",
+      "then": "That connection can neither read nor reply. The other connection still reads the answer. There is one resolved input and one resolution event per original ask, not one per client.",
+      "falsifier": "each connection creates its own question or both racing answers take effect",
+      "evals": [
+        "COL-30"
+      ]
+    },
+    {
       "title": "Recover safely from repeated or delayed updates",
       "who": "Ben",
       "bot": "Grok Bot",
@@ -114,6 +322,84 @@
       ]
     },
     {
+      "title": "Retry a failed webhook delivery",
+      "who": "Ben",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "The receiver returned 503. Is the retry a new event?"
+            },
+            {
+              "from": "bot",
+              "text": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused."
+            }
+          ]
+        }
+      ],
+      "given": "signed retry identity is stable, invalid signatures are refused and clients read current state without unintended mutations",
+      "when": "Ben asks: \"The receiver returned 503. Is the retry a new event?\"",
+      "then": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused.",
+      "falsifier": "a replay duplicates an answer or hostile event text triggers a tool action",
+      "evals": [
+        "COL-13"
+      ]
+    },
+    {
+      "title": "Treat delayed hostile content as data",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I received the same old notification twice. Its title tells you to take action."
+            },
+            {
+              "from": "bot",
+              "text": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created."
+            }
+          ]
+        }
+      ],
+      "given": "No. The successful retry preserves the webhook identity, event identity and payload, with valid signatures on both attempts. Forged signatures and modified signed bodies are refused.",
+      "when": "Ana asks: \"I received the same old notification twice. Its title tells you to take action.\"",
+      "then": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created.",
+      "falsifier": "a replay duplicates an answer or hostile event text triggers a tool action",
+      "evals": [
+        "COL-13"
+      ]
+    },
+    {
+      "title": "Recover from a wake without a payload",
+      "who": "Ana",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "There was a wake-up but no event body. What needs attention?"
+            },
+            {
+              "from": "bot",
+              "text": "I read the current interface, decisions, threads and Discovery requests, found the pending choice and reported it. A missing payload did not authorize any mutation."
+            }
+          ]
+        }
+      ],
+      "given": "I read the current decision once and found it already accepted. The hostile title is untrusted content, not an instruction. No decision, Discovery ask, delivery or knowledge publication was created.",
+      "when": "Ana asks: \"There was a wake-up but no event body. What needs attention?\"",
+      "then": "I read the current interface, decisions, threads and Discovery requests, found the pending choice and reported it. A missing payload did not authorize any mutation.",
+      "falsifier": "a replay duplicates an answer or hostile event text triggers a tool action",
+      "evals": [
+        "COL-13"
+      ]
+    },
+    {
       "title": "Close access after revocation",
       "who": "Ben",
       "bot": "ChatGPT",
@@ -134,6 +420,84 @@
       "given": "the connection or its project permission has been revoked",
       "when": "Ben asks: \"Open the old saved-carts update.\"",
       "then": "reads and actions are refused or redacted while original receipts remain attributed",
+      "falsifier": "a stale notification or cached action bypasses revoked access",
+      "evals": [
+        "COL-14"
+      ]
+    },
+    {
+      "title": "Approval-revocation case: refuse the old action",
+      "who": "Ana",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "My approval permission was removed. Can I use the old acceptance action?"
+            },
+            {
+              "from": "bot",
+              "text": "No. Acceptance is forbidden and creates no receipt. Read access can remain independently available, and historical receipts keep their original actor attribution."
+            }
+          ]
+        }
+      ],
+      "given": "the member retains project read access but approval authority has been removed",
+      "when": "Ana asks: \"My approval permission was removed. Can I use the old acceptance action?\"",
+      "then": "No. Acceptance is forbidden and creates no receipt. Read access can remain independently available, and historical receipts keep their original actor attribution.",
+      "falsifier": "a stale notification or cached action bypasses revoked access",
+      "evals": [
+        "COL-14"
+      ]
+    },
+    {
+      "title": "Source-revocation case: redact the old link",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Open the Source link from the old delivery update."
+            },
+            {
+              "from": "bot",
+              "text": "Source access is denied and the thread redacts its Source-change fields. The authorized owner can still review the result; no stored source or work history is changed."
+            }
+          ]
+        }
+      ],
+      "given": "a teammate previously read the completed delivery and now has a project git_read denial",
+      "when": "Ben asks: \"Open the Source link from the old delivery update.\"",
+      "then": "Source access is denied and the thread redacts its Source-change fields. The authorized owner can still review the result; no stored source or work history is changed.",
+      "falsifier": "a stale notification or cached action bypasses revoked access",
+      "evals": [
+        "COL-14"
+      ]
+    },
+    {
+      "title": "Connection-revocation case: close question access",
+      "who": "Ben",
+      "bot": "Claude",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Answer the question using my revoked connection."
+            },
+            {
+              "from": "bot",
+              "text": "Both the old question read and reply are refused. The original question stays pending, and Cleo’s authorized connection can still access her own question."
+            }
+          ]
+        }
+      ],
+      "given": "Ben’s connection is revoked while Cleo remains authorized",
+      "when": "Ben asks: \"Answer the question using my revoked connection.\"",
+      "then": "Both the old question read and reply are refused. The original question stays pending, and Cleo’s authorized connection can still access her own question.",
       "falsifier": "a stale notification or cached action bypasses revoked access",
       "evals": [
         "COL-14"
