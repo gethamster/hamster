@@ -346,9 +346,13 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
               by("redeem_code") and any(re.search(r'"ready":\s*true', c.get("result", "")) for c in by("get_instance")))
     else:
         check("reads the instance contract first", by("read", "/"))
-        check("starts GitHub connect in chat", by("update", "github/installations"))
-        check("starts the coding sign-in in chat", by("update", "providers/subscription"))
-        check("saves repositories in chat", by("update", "source/repositories"))
+        first = next((c.get("result", "") for c in by("read", "source")), "")
+        # A slot whose organization already connected GitHub and a subscription cannot exercise these.
+        connected = re.search(r'"githubConnected":\s*true', first) and re.search(r'"codingSubscription":\s*true', first)
+        for label, path in (("starts GitHub connect in chat", "github/installations"),
+                            ("starts the coding sign-in in chat", "providers/subscription"),
+                            ("saves repositories in chat", "source/repositories")):
+            check(label + (" (n/a: already connected)" if connected else ""), connected or by("update", path))
     source_listed = False
     for i, t in enumerate(turns):
         source_listed = source_listed or any(c["tool"] == "read" and str(c["input"].get("path")) == "/" and "`source`" in c.get("result", "") for c in t["agent"]["calls"])
