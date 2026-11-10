@@ -18,10 +18,10 @@
             "page": "tryhamster.dev",
             "title": "Hamster OSS",
             "elements": [
-              "Claude, ChatGPT and Cursor marks"
+              "Claude, ChatGPT and Cursor marks · Prompt copied ✓",
+              "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
             ],
             "actions": [
-              "Onboard your agent",
               "Login"
             ]
           }

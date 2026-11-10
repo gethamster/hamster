@@ -100,7 +100,7 @@
           "chat": [
             {
               "from": "bot",
-              "text": "“Frankfurt region label and CET/CEST on the latency and crash views” is awaiting your approval: 3 files, +40 -2. Open in Studio: <link>"
+              "text": "“Frankfurt region label and CET/CEST on the latency and crash views” is awaiting your approval: 3 files, +29 -3. Open in Studio: <link>"
             }
           ]
         },
@@ -153,7 +153,7 @@
           "missing": "A release event says “Deployed · <environment> · 9e8d7c6b5a4f”, and a read answers “Is it deployed?” the same way."
         }
       ],
-      "given": "Marcus merged the Frankfurt label change at commit Y",
+      "given": "Marcus merged the Frankfurt label change at commit X",
       "when": "a deploy build for commit Y succeeds",
       "then": "within 60 seconds of the deploy record Marcus's ChatGPT says it is Deployed, with the commit and environment, and Priya's Claude answers \"Is it deployed?\" the same way",
       "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask"

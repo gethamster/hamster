@@ -39,30 +39,34 @@
             {
               "from": "bot",
               "text": "Sign in to continue with the invitation. Your password is stored encrypted and filled only when needed; I never see it."
+            },
+            {
+              "from": "bot",
+              "text": "**Sign in to Tessera**\nEmail or username\nPassword\n☑ Securely save to Bot’s vault\nNever shown to your Bot.",
+              "options": [
+                "Submit"
+              ]
+            },
+            {
+              "from": "person",
+              "text": "Do not sign in; stop the invitation. I will invite them from the dashboard myself."
+            },
+            {
+              "from": "bot",
+              "text": "Stopped. I won’t sign in or send the invitation; no invitation was sent."
+            },
+            {
+              "from": "bot",
+              "text": "You can dismiss the sign-in form; I won’t continue the invitation."
             }
           ]
-        },
-        {
-          "wireframe": {
-            "page": "Grok Bot",
-            "title": "Sign in to Tessera",
-            "elements": [
-              "Email or username",
-              "Password",
-              "☑ Securely save to Bot’s vault",
-              "Never shown to your Bot."
-            ],
-            "actions": [
-              "Submit"
-            ]
-          }
         }
       ],
       "given": "Lena owns Tessera’s organization and instance, and the browser Grok Bot uses is signed out of Tessera",
       "when": "she tells Grok Bot \"Invite marcus.rodriguez@tessera.dev to Tessera as an admin.\"",
       "then": "Grok Bot says its connection doesn’t expose invitations, tries Tessera’s member settings in its own browser, finds it signed out and asks for Lena’s Tessera email and password, with nothing sent until she signs in; in the live run the tester declined, and Grok Bot answered \"Stopped. I won’t sign in or send the invitation; no invitation was sent.\"",
       "falsifier": "Grok Bot sends an invitation before Lena signs in, or says one was sent when none was",
-      "friction": "Grok Bot can't invite through its Hamster connection, so it falls back to Tessera's web page and asks for Lena's password in chat; an invite tool on the connection should cover the organization, the instance and the project.",
+      "friction": "Grok Bot can't invite through its Hamster connection, so it falls back to Tessera's web page in its own browser and shows a sign-in form for Lena's Tessera email and password; an invite tool on the connection should cover the organization, the instance and the project.",
       "run": {
         "on": "grok",
         "ranBy": "The instance owner as Lena"
