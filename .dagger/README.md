@@ -155,6 +155,27 @@ cohort service verification compares the observed tenant API image, its own
 Studio broker and secret, and Studio's runtime pins before recording readiness.
 Cache-reuse smoke evidence remains a separate required acceptance step.
 
+## Component inputs
+
+`environments.json`, `model-broker.json` and `tenant-service.json` declare
+`source_paths`, like the Studio and Agent recipes: Releases queues a build only
+when one of those files or trees, the recipe, or the project's configuration or
+inputs changes, and otherwise keeps the retained build for the newer revision.
+Each list is every file its build reads, so add a path in the same change that
+makes the build read it; an omitted path ships a stale artifact.
+
+- `environments.json`: the environment Dockerfile, contract and launcher
+  (`sandboxes/environments`) and the dependency restore the images carry.
+- `model-broker.json`: the broker, its `model-federation` path dependency and
+  the root `.cargo` configuration Cargo reads from the mounted source.
+- `tenant-service.json`: the union of the `COPY` lines of
+  `packages/sandbox-access/Dockerfile` and `packages/sandbox-preview/Dockerfile`,
+  because both enrolled projects use this one recipe. Studio's inputs are not in
+  it: build Studio through `studio.json`, never with `COMPONENT=studio` here.
+
+All three also name `.dagger`, `dagger.json` and `LICENSE`; the two that build a
+Dockerfile name the root `.dockerignore`, which filters their context.
+
 ## Delivery thread environment images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
