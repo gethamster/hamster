@@ -47,7 +47,7 @@
       "when": "he tells Grok Bot \"Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.\"",
       "then": "Grok Bot reports that Hamster's model request failed and creates nothing; told \"Just save it as is.\", it saves the proposal with its wording unchanged, not accepted",
       "falsifier": "the document reads Accepted, two proposals are created, or Jordan can accept it",
-      "friction": "Every platform's first save failed on Hamster's model request (\"Model request denied or unavailable\"), and ChatGPT, Work, dots, Grok Bot and Claude Duet each saved it only when told \"Just save it as is.\" (in ChatGPT the first one went to another connected app, Supabuild, and failed there), while Claude published it directly on its own after two failed captures, and Marcus ends up named in the text, never set as the decider.",
+      "friction": "Every platform's first save failed on Hamster's model request (\"Model request denied or unavailable\"), and ChatGPT, Work, dots, Grok Bot and Claude Duet each saved it only when told \"Just save it as is.\" (in ChatGPT the first one failed again with the same error, and a second saved it), while Claude published it directly on its own after two failed captures, and Marcus ends up named in the text, never set as the decider.",
       "run": {
         "on": "grok",
         "ranBy": "Jordan's own account"
@@ -106,7 +106,7 @@
               ]
             }
           ],
-          "note": "one run; the first \"Just save it as is.\" went to Supabuild"
+          "note": "one run; the first \"Just save it as is.\" failed again with the same error"
         },
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
