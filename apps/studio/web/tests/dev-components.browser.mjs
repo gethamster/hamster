@@ -203,6 +203,18 @@ try {
   assert.doesNotMatch(page.url(), /platform=/);
   console.log('PASS: the platform switch shows each platform’s capture or that it wasn’t run there, and keeps the choice in the link');
 
+  for (const platform of BOTS.platforms) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=collaboration-start&platform=${platform.id}`);
+    const article = page.getByRole('article', { name: 'A fresh client gets oriented', exact: true });
+    await article.getByText('What is happening with saved carts?', { exact: true }).waitFor();
+    assert.equal(await article.locator('figure').getAttribute('data-agent'), platform.bot);
+    assert.equal(await article.locator('.mcp-index-origin-mark').getAttribute('aria-label'), 'Illustrated conversation · linked live system evidence, not a host capture');
+    assert.equal(await article.getByText(`This step hasn't been run on ${platform.label}.`, { exact: true }).count(), 0);
+  }
+  await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=ship`);
+  await page.getByRole('button', { name: 'Back to canvas', exact: true }).waitFor();
+  console.log('PASS: illustrated eval conversations remain visible in every selected client frame without claiming a live capture');
+
   await page.getByRole('button', { name: 'Back to canvas', exact: true }).click();
   assert.equal(await page.locator('.journey-artboard').count(), 1);
   assert.match(page.url(), /#dev\/components(?:\?artboard=\w+)?$/);

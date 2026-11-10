@@ -123,9 +123,9 @@ function frames(screens: StepScreen[]) {
 
 /** What a step shows on a platform: as cast, its own screens; on a platform, a step where a bot acts shows that
  * platform's run, or says it hasn't been run there or that its run answered something else, and a step in a browser
- * or Studio stays as it is. */
+ * or Studio stays as it is. Illustrated eval steps reuse their conversation in the selected client frame. */
 function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bot?: Bot } {
-  if (!platform || !step.bot || step.run?.on === platform.id) return { screens: step.screens, bot: platform && step.bot ? platform.bot : step.bot };
+  if (!platform || !step.bot || step.evals?.length || step.run?.on === platform.id) return { screens: step.screens, bot: platform && step.bot ? platform.bot : step.bot };
   const capture = step.captures?.[platform.id];
   const screens = !capture ? [{ missing: `This step hasn't been run on ${platform.label}.` }]
     : capture.notComparable ? [{ missing: `Run on ${platform.label}, but not comparable: ${capture.notComparable}.` }]
@@ -137,7 +137,7 @@ function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bo
  * set it apart), a live run that stopped short and what stopped it, or the code, not run yet. */
 function origin(step: FlowStep, platform?: Platform): { kind: "live" | "blocked" | "code"; text: string } {
   const run: (Run & { notComparable?: string }) | undefined = platform && step.bot && step.run?.on !== platform.id ? step.captures?.[platform.id] : step.run;
-  if (!run && step.evals && !platform) return { kind: "code", text: "Illustrated conversation · linked live system evidence, not a host capture" };
+  if (!run && step.evals?.length) return { kind: "code", text: "Illustrated conversation · linked live system evidence, not a host capture" };
   if (!run) return { kind: "code", text: platform && step.bot ? `Not run on ${platform.label}` : "From the code, not run yet" };
   const on = PLATFORMS.find(item => item.id === (platform && step.bot ? platform.id : run.on));
   const where = [on && `on ${on.label}`, run.model].filter(Boolean).join(" · ");

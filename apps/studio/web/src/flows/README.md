@@ -39,6 +39,8 @@ Each step names its `evals` (for example `["COL-17"]`); the page reads the curre
 status and recorded evidence from the same ledger as the Evals section. Follow
 that link for the full contract, or follow a contract back to its demonstration.
 Do not add `run` or `captures` to an illustration: those fields require actual
-host observations. The platform switch continues to show only actual captures.
+host observations. For these illustrations, the platform switch shows the same
+conversation in the selected client frame, retaining the illustration label.
+For other journeys, it continues to show actual captures or a missing-run notice.
 A demonstrated interaction is not a claim that every branch of its linked eval
 is pictured; the contract and evidence describe the complete verification.
