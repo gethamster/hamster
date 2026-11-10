@@ -1619,7 +1619,42 @@ async fn record_transient_failure(
     Ok(())
 }
 
-/// Background reconciliation projects lifecycle only; private event bodies stay private.
+/// Bring native delivery resources onto their project audience. Chief conversations
+/// are separate resources and are never changed by this reconciliation.
+async fn share_existing_delivery(state: &AppState) -> AppResult<bool> {
+    let candidate = sqlx::query("SELECT w.thread_id,w.org_id,w.project_id,w.actor_id FROM team_work w JOIN resources r ON r.id=w.thread_id AND r.org_id=w.org_id WHERE r.kind='thread' AND (r.private OR r.parent_id IS DISTINCT FROM w.project_id) ORDER BY w.thread_id LIMIT 1")
+        .fetch_optional(&state.pool).await?;
+    let Some(row) = candidate else {
+        return Ok(false);
+    };
+    let thread: Uuid = row.get("thread_id");
+    let org: Uuid = row.get("org_id");
+    let project: Uuid = row.get("project_id");
+    let mut tx = state.pool.begin().await?;
+    // Match authorization mutation lock order before changing the resource.
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await?;
+    let changed = sqlx::query("UPDATE resources SET private=false,parent_id=$3,version=version+1,updated_at=now() WHERE id=$1 AND org_id=$2 AND kind='thread' AND (private OR parent_id IS DISTINCT FROM $3)")
+        .bind(thread).bind(org).bind(project).execute(&mut *tx).await?;
+    if changed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        row.get("actor_id"),
+        thread,
+        "delivery.team_bound",
+        json!({"projectId":project}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Background reconciliation projects delivery state; private Chief bodies stay private.
 /// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     let started = std::time::Instant::now();
@@ -1631,6 +1666,9 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
 }
 
 async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
+    if share_existing_delivery(state).await? {
+        return Ok(true);
+    }
     workspace::idle_one(state).await?;
     // Studio promotes asked suspensions and suspends a thread its runtime left running.
     if let Err(error) = minion::idle_one(state).await {

@@ -216,6 +216,45 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert!(!private);
     assert_eq!(parent, Some(project));
 
+    // Existing native deliveries converge to the same audience without exposing Chief.
+    sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    assert!(
+        state
+            .authz
+            .check(editor, org, thread, "read")
+            .await
+            .is_err()
+    );
+    assert!(share_existing_delivery(&state).await?);
+    state.authz.check(editor, org, thread, "read").await?;
+    assert!(
+        state
+            .authz
+            .check(
+                editor,
+                org,
+                approver.context.conversation_id.unwrap(),
+                "read"
+            )
+            .await
+            .is_err()
+    );
+    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert!(!share_existing_delivery(&state).await?);
+    assert_eq!(
+        version,
+        sqlx::query_scalar::<_, i64>("SELECT version FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?
+    );
+
     let binding = &started["scopeBinding"];
     let scope: Uuid = serde_json::from_value(binding["scope"]["fileId"].clone())?;
     let path = binding["scope"]["path"].as_str().unwrap_or_default();
