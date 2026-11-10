@@ -47,7 +47,7 @@
       "when": "he tells Grok Bot \"Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.\"",
       "then": "Grok Bot reports that Hamster's model request failed and creates nothing; told \"Just save it as is.\", it saves the proposal with its wording unchanged, not accepted",
       "falsifier": "the document reads Accepted, two proposals are created, or Jordan can accept it",
-      "friction": "Every platform's first save failed on Hamster's model request (\"Model request denied or unavailable\"), and ChatGPT, Work, dots and Grok Bot each saved it only when told \"Just save it as is.\" (ChatGPT needed it twice), while Claude published it directly on its own after two failed captures, and Marcus ends up named in the text, never set as the decider.",
+      "friction": "Every platform's first save failed on Hamster's model request (\"Model request denied or unavailable\"), and ChatGPT, Work, dots and Grok Bot each saved it only when told \"Just save it as is.\" (in ChatGPT the first one went to another connected app, Supabuild, and failed there), while Claude published it directly on its own after two failed captures, and Marcus ends up named in the text, never set as the decider.",
       "run": {
         "on": "grok",
         "ranBy": "Jordan's own account"
@@ -105,7 +105,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "note": "one run; the first \"Just save it as is.\" went to Supabuild"
         },
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
@@ -207,7 +208,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "note": "one run"
         },
         "chatgpt-dots": {
           "ranBy": "The instance owner standing in for Jordan",
@@ -419,7 +421,7 @@
         "chatgpt": {
           "model": "Instant",
           "ranBy": "The instance owner standing in for Marcus",
-          "note": "no notice arrived in a normal chat; it pointed to the Work watch",
+          "note": "one run; it reused the Work watch, so no notice came here",
           "screens": [
             {
               "chat": [
@@ -613,18 +615,18 @@
       "when": "Marcus presses Accept",
       "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
       "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept, or asking what waits on him still lists it",
-      "friction": "Accept on the card worked only in a normal ChatGPT chat, while in Work it did nothing on three presses under a reply saying \"The card didn't render here.\", dots drew no card, and Claude and Grok Bot accepted only on a typed \"Accept it.\", after Marcus asked what was waiting because no notice had reached them.",
+      "friction": "In ChatGPT Work the card's Accept worked in two runs and did nothing on three presses in a third, all three in the same long-open watch chat under ChatGPT's reply \"The card didn't render here.\", while dots drew no card and Claude and Grok Bot accept only when told \"Accept it.\"",
       "run": {
         "on": "chatgpt-work",
         "model": "GPT-6.1 Sol High",
         "ranBy": "The instance owner standing in for Marcus",
-        "blocked": "Accept on the card did nothing on three presses, so he typed \"Accept it.\""
+        "note": "this run's three presses of Accept on the card did nothing, so he typed \"Accept it.\"; in two earlier Work runs the card's Accept worked"
       },
       "captures": {
         "chatgpt": {
           "model": "Instant",
           "ranBy": "The instance owner standing in for Marcus",
-          "note": "no notice arrived, so he asked for the proposal by name",
+          "note": "one run; no notice arrived, so he asked for the proposal by name",
           "screens": [
             {
               "chat": [
@@ -918,7 +920,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "note": "one run"
         },
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
@@ -996,7 +999,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "note": "one run"
         },
         "chatgpt-dots": {
           "ranBy": "The instance owner standing in for Jordan",
@@ -1291,7 +1295,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "note": "one run"
         },
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
@@ -1369,7 +1374,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "note": "one run"
         },
         "chatgpt-dots": {
           "ranBy": "The instance owner standing in for Priya",
