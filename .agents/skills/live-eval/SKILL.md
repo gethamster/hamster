@@ -88,6 +88,44 @@ Discovery asks and delivery threads call real models and can take minutes. Say b
 running a scenario that starts agent work, keep it to the asks the change needs, and let
 it finish rather than replaying it.
 
+## Onboarding, end to end
+
+`onboarding/onboarding_eval.py` runs the public prompt ("Set up Hamster OSS for me. Fetch
+…/SKILL.md and follow it.") with Claude Code as the agent, and grades the chat. The playbook
+is the real `oss-website/static/SKILL.md` with only its hosts pointed at the local stack. The
+account server is `dashboard-dev`; its tenant manager reports the instance ready at this slot.
+`onboarding/mcp_shim.py` plays the client's connector UI: sign-in approval, and adding the
+instance server followed by a restart. A script plays the person. It approves sign-ins and
+the card page over HTTP. It asks you at the terminal only for the GitHub App install, GitHub
+connect, and the Claude or Codex sign-in code.
+
+1. Start a fresh slot (nothing connected) with a GitHub App: `cargo dev github-app`, then
+   `SUPABUILD_DEV_SLOT=N cargo dev up --no-open`.
+2. In oss-dashboard: `cargo run -p dashboard-dev -- up --tenant-origin http://localhost:<slot web port>`.
+3. Run, with the same slot:
+   ```sh
+   SUPABUILD_DEV_SLOT=N python3 -I .agents/skills/live-eval/onboarding/onboarding_eval.py \
+     --account-origin <dashboard API origin> \
+     --dashboard-dev "cargo run -q --manifest-path <oss-dashboard>/Cargo.toml -p dashboard-dev --" \
+     --repo <owner/throwaway-repo> [--judge]
+   ```
+
+Graders check the tool trace and an independent `read source`. They cover these rules:
+- the agent reads state first;
+- it creates at most one instance;
+- it starts GitHub connect, the coding sign-in and the repository choice in chat;
+- it sends no Settings link while `source` is listed;
+- it sends one step per message;
+- it does not claim progress without reading state again;
+- the run ends with `ready: true`.
+
+`--judge` adds an LLM grade of the messages. The run directory under the slot's state
+directory keeps `transcript.jsonl`, `report.json` and the localized `SKILL.md`. Run it after
+changing SKILL.md, the account MCP or the instance setup paths.
+
+This eval does not cover real tenant provisioning, DNS and TLS, Stripe's hosted page, or a
+hosted client's own UI. The release canary covers those.
+
 ## 4. Decide and report
 
 Pass only on what the stack returned: the results, the operation and document IDs, and
