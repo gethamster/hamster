@@ -10,13 +10,6 @@ UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba
 PLATFORMS = {"linux/amd64": "linux-amd64", "linux/arm64": "linux-arm64"}
 
 
-def tenant_service(variables):
-    """The tenant-service recipe's variables: its source_paths omit Studio's inputs, so it never builds Studio."""
-    if json.loads(variables).get('COMPONENT') == 'studio':
-        raise ValueError('Build Studio through .dagger/studio.json: tenant-service.json does not track its inputs')
-    return variables
-
-
 @object_type
 class SystemBuild:
     @function
@@ -182,11 +175,11 @@ class SystemBuild:
 
     @function
     async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
-        return await services.test_tenant_image(source, platform, tenant_service(variables))
+        return await services.test_tenant_image(source, platform, variables)
 
     @function
     def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
-        return services.tenant_image_output(source, platform, tenant_service(variables))
+        return services.tenant_image_output(source, platform, variables)
 
     @function
     async def publish_tenant_service(self, platform: str, artifacts: dagger.Directory, execution: str,

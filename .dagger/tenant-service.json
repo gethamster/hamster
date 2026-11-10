@@ -13,26 +13,5 @@
       "REGISTRY_TOKEN": "registry-token"
     },
     "secret_versions_argument": "secret-versions"
-  },
-  "source_paths": [
-    ".dagger",
-    ".dockerignore",
-    "LICENSE",
-    "apps/agent/extensions/sandbox-network-profile",
-    "apps/agent/extensions/sandbox-placement-policy",
-    "apps/studio/server/examples/thread-minion/github-installation.profile.yaml",
-    "apps/studio/server/examples/thread-minion/github-user.profile.yaml",
-    "apps/studio/web/package-lock.json",
-    "apps/studio/web/package.json",
-    "apps/studio/web/src",
-    "apps/studio/web/tsconfig.json",
-    "dagger.json",
-    "packages/github-authority",
-    "packages/identity",
-    "packages/platform-telemetry",
-    "packages/provider-library",
-    "packages/sandbox-access",
-    "packages/sandbox-credential-relay",
-    "packages/sandbox-preview"
-  ]
+  }
 }

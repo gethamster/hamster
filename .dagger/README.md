@@ -157,7 +157,7 @@ Cache-reuse smoke evidence remains a separate required acceptance step.
 
 ## Component inputs
 
-`environments.json`, `model-broker.json` and `tenant-service.json` declare
+`environments.json` and `model-broker.json` declare
 `source_paths`, like the Studio and Agent recipes: Releases queues a build only
 when one of those files or trees, the recipe, or the project's configuration or
 inputs changes, and otherwise reuses the build it already holds for that exact
@@ -172,14 +172,11 @@ content instead of reusing the earlier one.
   (`sandboxes/environments`) and the dependency restore the images carry.
 - `model-broker.json`: the broker, its `model-federation` path dependency and
   the root `.cargo` configuration Cargo reads from the mounted source.
-- `tenant-service.json`: the union of the `COPY` lines of
-  `packages/sandbox-access/Dockerfile` and `packages/sandbox-preview/Dockerfile`,
-  because both enrolled projects use this one recipe. Studio's inputs are not in
-  it, so `build-tenant-service` and `test-tenant-service` reject
-  `COMPONENT=studio`: build Studio through `studio.json`.
+`tenant-service.json` declares none: the enrolled Studio project builds through
+it as well as the two sandbox services, so it rebuilds on every revision.
 
-All three also name `.dagger`, `dagger.json` and `LICENSE`; the two that build a
-Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
+Both also name `.dagger`, `dagger.json` and `LICENSE`; the one that builds a
+Dockerfile names the root `.dockerignore`, which a Dockerfile build may apply to
 its context.
 
 ## Delivery thread environment images
