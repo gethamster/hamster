@@ -355,7 +355,7 @@
       "when": "Lena adds access for Marcus with the Reviewer role on the Tessera project",
       "then": "the project’s Access lists \"Marcus Rodriguez · Reviewer\", \"Allowed · Direct access\", a role that grants View, Comment, Review and Approve",
       "falsifier": "Marcus lacks Approve on the project, or the grant reaches another project",
-      "friction": "No role grants merge: of the eight roles, Content steward lists the most (View, Create work, Comment, Edit, Review, Approve, Run agents and builds, Publish releases, Manage access, Delegate permissions) and none lists merge, so \"can decide and merge\" can't be given to Marcus.",
+      "friction": "Approve in Reviewer covers scopes and decisions, not code, and Studio merges a GitHub pull request only for Manage organization, so Lena can't let Marcus merge without making him an organization administrator.",
       "run": {
         "ranBy": "The instance owner as Lena"
       }
