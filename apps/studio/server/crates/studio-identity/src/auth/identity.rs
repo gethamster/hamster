@@ -67,6 +67,20 @@ impl IdentityConfig {
         }))
     }
 }
+/// A hosted instance has one owner, its bootstrap subject, and only that owner
+/// holds installation authority. An owner transfer restarts Studio with the new
+/// owner, so startup removes the authority a former owner held.
+pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
+    if !config.hosted {
+        return Ok(0);
+    }
+    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2")
+        .bind(&config.issuer)
+        .bind(config.bootstrap_subject.as_deref())
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
 /// An installation administrator holds the configured issuer's administrator binding
 /// and signed in to this session through that identity.
 pub async fn installation_admin(

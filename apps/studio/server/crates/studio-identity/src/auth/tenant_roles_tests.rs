@@ -102,3 +102,49 @@ async fn unreachable_identity_refuses() -> anyhow::Result<()> {
     assert_eq!(current_in(&z, "tenant-subject").await?, CurrentRole::Member);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_startup_removes_a_former_owners_installation_authority() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("former_owner", |pool| async move {
+        let issuer = "https://tenant.identity.test";
+        let mut identities = Vec::new();
+        for (issuer, subject) in [(issuer, "former"), (issuer, "owner"), ("https://other.test", "elsewhere")] {
+            let (user, identity) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)").bind(user).bind(subject).execute(&pool).await?;
+            sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)").bind(identity).bind(user).bind(issuer).bind(subject).execute(&pool).await?;
+            sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)").bind(identity).execute(&pool).await?;
+            identities.push(identity);
+        }
+        let config = IdentityConfig {
+            api_url: issuer.into(),
+            issuer: issuer.into(),
+            service_token_file: "/unused".into(),
+            service_key_file: None,
+            client_id: "fixture".into(),
+            client_secret_file: None,
+            org_id: "fixture".into(),
+            project_id: "project".into(),
+            hosted: false,
+            bootstrap_subject: Some("owner".into()),
+            setup_token_file: None,
+        };
+        let remaining = || async {
+            sqlx::query_scalar::<_, uuid::Uuid>("SELECT identity_id FROM identity_administrators ORDER BY identity_id")
+                .fetch_all(&pool)
+                .await
+        };
+        let retire = crate::auth::identity::retire_former_owners;
+        assert_eq!(retire(&pool, &config).await?, 0, "self-hosted installations keep their administrators");
+        let hosted = IdentityConfig { hosted: true, ..config };
+        assert_eq!(retire(&pool, &hosted).await?, 1);
+        let mut kept = identities[1..].to_vec();
+        kept.sort();
+        assert_eq!(remaining().await?, kept, "the owner and other issuers keep authority");
+        assert_eq!(retire(&pool, &hosted).await?, 0, "startup is idempotent");
+        let unowned = IdentityConfig { bootstrap_subject: None, ..hosted };
+        assert_eq!(retire(&pool, &unowned).await?, 1, "an unassigned instance has no owner");
+        Ok(())
+    })
+    .await
+}

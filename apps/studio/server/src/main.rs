@@ -144,6 +144,13 @@ async fn serve() -> anyhow::Result<()> {
         .connect(&config.database_url)
         .await?;
     studio_db::prepare(&pool, mode).await?;
+    if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
+        let retired =
+            studio_identity::auth::identity::retire_former_owners(&pool, &identity).await?;
+        if retired > 0 {
+            tracing::info!(retired, "Removed installation authority from former owners");
+        }
+    }
     let state = AppState {
         pool: pool.clone(),
         config: config.clone(),
