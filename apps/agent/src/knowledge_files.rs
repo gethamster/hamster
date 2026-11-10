@@ -1119,6 +1119,14 @@ pub struct Delegate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
 }
+/// A scoped adjustment to delivery already underway, with a stable retry identity.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadMessage {
+    pub thread_id: String,
+    pub operation_id: String,
+    pub message: String,
+}
 /// A feature request to prepare context for; no lookup key is needed.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

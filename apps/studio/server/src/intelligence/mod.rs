@@ -553,6 +553,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "terminology.check",
         "knowledge.draft",
         "team.delegate",
+        "team.message",
         "knowledge.read",
         "knowledge.accepted",
         "knowledge.publish",
@@ -838,6 +839,9 @@ pub async fn execute(
     }
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
+    }
+    if capability == "team.message" {
+        return crate::team_work::message_native(state, context, &args).await;
     }
     if capability.starts_with("team.") || capability == "terminology.check" {
         return crate::team_work::native(state, context, capability, args).await;

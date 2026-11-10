@@ -239,5 +239,83 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     let lapsed = send(owner, json!({"text":"Carry on."}), "steer-3").await;
     assert!(matches!(lapsed, Err(AppError::Conflict(_))), "{lapsed:?}");
+
+    // Chief uses the same queue and lifecycle guards, with conversation-scoped
+    // retry identity. It cannot impersonate another client or cross projects.
+    sqlx::query("UPDATE agent_connections SET revoked_at=NULL WHERE id=$1")
+        .bind(grant)
+        .execute(pool)
+        .await?;
+    let mut chief = crate::intelligence::browser_context(&state, owner, org, Some(project)).await?;
+    chief.conversation_id = Some(Uuid::new_v4());
+    chief.external_grant_id = Some(grant);
+    let adjustment = json!({"threadId":thread,"operationId":"late-answer","message":"Ben answered: use thirty days instead of provisional seven."});
+    let receipt = message_native(&state, &chief, &adjustment).await?;
+    assert_eq!(receipt["threadId"], json!(thread));
+    assert_eq!(receipt["queued"], true);
+    assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND origin_grant_id=$2",
+    )
+    .bind(thread)
+    .bind(grant)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(count, 1, "Chief retries enqueue exactly once");
+    let mut changed = adjustment.clone();
+    changed["message"] = json!("Different instruction");
+    assert!(matches!(
+        message_native(&state, &chief, &changed).await,
+        Err(AppError::Conflict(_))
+    ));
+    let mut wrong = chief.clone();
+    wrong.project_id = Some(Uuid::new_v4());
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    wrong = chief.clone();
+    wrong.actor_id = commenter;
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    wrong = chief.clone();
+    wrong.conversation_id = Some(conversation);
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    changed["operationId"] = json!("after-completion");
+    assert!(matches!(
+        message_native(&state, &chief, &changed).await,
+        Err(AppError::Conflict(_))
+    ));
+    // An identical retry remains a receipt even when the original work has ended.
+    assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let delivery = ExecutionContext {
+        conversation_id: Some(conversation),
+        ..chief.clone()
+    };
+    native(
+        &state,
+        &delivery,
+        "team.question",
+        json!({"operationId":"pending-choice","respondentId":owner,"question":"Which format?"}),
+    )
+    .await?;
+    let pending = read_pending_questions(&state, thread).await?;
+    let steer = json!({"threadId":thread,"operationId":"keep-moving","message":"Continue independent implementation while this question remains pending."});
+    message_native(&state, &chief, &steer).await?;
+    message_native(&state, &chief, &steer).await?;
+    assert_eq!(read_pending_questions(&state, thread).await?, pending);
     Ok(())
 }

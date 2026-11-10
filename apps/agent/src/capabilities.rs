@@ -455,6 +455,13 @@ pub async fn native_tools(
             "Start a new thread of delivery work for the requesting member. For a small, clear request, omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. For larger or ambiguous work, author a scope first and pass scopeId, its stable ID. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. It also refuses until the project has a connected GitHub account and at least one repository with its base branch, which only an organization admin can set up: tell the member the steps and Studio link the refusal names, that an admin has to do it unless they are one, and delegate again once they say it is done. Use a stable operationId; a retry returns the same thread and scope."
         );
         tool!(
+            crate::knowledge_files::ThreadMessage,
+            "message_thread",
+            "team.message",
+            Collaboration,
+            "Steer an existing delivery thread within the already authorized scope and commitment. Refresh feature_context first; include the sourced answer, the assumption it replaces, and the requested adjustment. This queues a message on the same thread; it does not create work, accept a decision, expand the scope, merge, or release. Use a stable operationId and retry identical arguments after uncertainty. An open delivery question must be answered through its owning route first; ended work needs a linked follow-up rather than this operation."
+        );
+        tool!(
             crate::knowledge_files::ContextRequest,
             "knowledge_context",
             "knowledge.context",

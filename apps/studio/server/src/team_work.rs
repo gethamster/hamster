@@ -727,7 +727,15 @@ pub(crate) async fn takes_composer_message(
     // A replay stays where its first send went.
     let (replay, to_chief): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3),EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$4 AND actor_id=$2 AND operation_id=$3 AND action='agent_message')")
         .bind(thread).bind(actor).bind(op).bind(org).fetch_one(&mut *tx).await?;
-    if !replay && (to_chief || wake_for_follow_up(&mut tx, thread).await?.is_some()) {
+    // Composer text may be an answer, so Chief still interprets it while input
+    // is pending. Explicit MCP/native steering is already disambiguated.
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
+    )
+    .bind(thread)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !replay && (to_chief || pending || wake_for_follow_up(&mut tx, thread).await?.is_some()) {
         // Undo the wake now: Chief's path takes the organization's lock next.
         tx.rollback().await?;
         return Ok(false);
@@ -757,8 +765,8 @@ pub(crate) async fn takes_composer_message(
 }
 
 /// Wakes thread work for a follow-up message, or returns why it takes none: it is
-/// missing, blocked or ended, or its question is open. The wake holds only when the
-/// caller's transaction commits.
+/// missing, blocked or ended. Pending questions remain independent of steering.
+/// The wake holds only when the caller's transaction commits.
 async fn wake_for_follow_up(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -772,15 +780,7 @@ async fn wake_for_follow_up(
             "Reconcile the existing session before sending follow-up work.".into(),
         )));
     }
-    let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
-    )
-    .bind(thread)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(pending.then(|| {
-        AppError::Conflict("Answer the recorded question before steering this work.".into())
-    }))
+    Ok(None)
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
@@ -1198,6 +1198,70 @@ async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Va
 /// revision to an accepted scope, every applicable accepted decision and the
 /// accepted method (ADR 0007). Without scopeId the request becomes the scope.
 /// Replays return the same thread.
+/// Queue Chief's scoped adjustment through the same admission as a client message.
+pub(crate) async fn message_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let thread = id(args, "threadId")?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let message = text(args, "message", 16000)?;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = context.external_grant_id {
+        let grant = agent_access::active_grant(state, grant_id).await?;
+        if grant.actor_id != context.actor_id
+            || grant.org_id != context.organization_id
+            || Some(grant.project_id) != context.project_id
+        {
+            return Err(AppError::Forbidden);
+        }
+        authorize(state, &grant, thread, "execute").await?;
+    }
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "comment", true).await?;
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(context.organization_id).bind(context.project_id)
+        .fetch_one(&mut *tx).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    // Scope model-selected operation IDs to their conversation, while preserving
+    // the existing queue's actor/grant provenance and identical-retry checks.
+    let operation = format!("chief:{conversation}:{op}");
+    queue_follow_up(
+        state,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        context.external_grant_id,
+        thread,
+        &operation,
+        message,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"threadId":thread,"operationId":op,"queued":true}))
+}
+
+/// `team.delegate`: Chief starts thread work for its member, bound at one exact
+/// revision to an accepted scope, every applicable accepted decision and the
+/// accepted method (ADR 0007). Without scopeId the request becomes the scope.
+/// Replays return the same thread.
+/// Delivery inherits its project team; the originating Chief conversation stays private.
 pub(crate) async fn delegate(
     state: &AppState,
     context: &ExecutionContext,
