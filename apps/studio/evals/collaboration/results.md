@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**19 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-20, COL-28, COL-29, COL-30 and COL-31.** Partial proof is identified explicitly;
+**20 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-20, COL-28, COL-29, COL-30, COL-31 and COL-33.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -84,7 +84,7 @@ remaining requirements retain their original contract.
 | COL-30 | PASS | Shared-question fanout, concurrent/reversed answers, outcomes, retries, disconnect/readback and per-connection revocation verified |
 | COL-31 | PASS | Single direct/native feature context; in-progress, completed/open-choice, supersession, fresh-client explanations, references, privacy and missing-evidence interpretation verified |
 | COL-32 | PARTIAL | Real client reports accepted replace versus completed merge with no mutations; paired continuation in flight |
-| COL-33 | PARTIAL | Direct stop, late-answer refusal and duplicate-stop checks pass. Discovery now withdraws both feature decisions, preserves the shared choice and records stopped delivery; all four direct reconciliation assertions pass. The prior callback used outdated stop wording, so current-build notification proof remains. |
+| COL-33 | PASS | Fresh signed stopped callback has correct wording and read-only references; active question withdrawal, late reply and duplicate-stop checks pass. Earlier decision withdrawal, shared-choice preservation and context evidence are reused. |
 | COL-34 | PARTIAL | Resumption keeps answered format and obsolete email withdrawn, retains the filename choice and prior stopped thread, and starts linked delivery without waiting. Renewed outreach approval/contact and final delivery evidence remain. |
 
 ## 9 November 2026 — reviewed revisions and concurrent answers
@@ -3232,3 +3232,30 @@ Fresh stop-notification qualification remains pending: stopping completed work
 correctly returns conflict, and its proposed bounded same-thread follow-up was
 refused during runtime reconciliation. Neither refusal is reported as a stop
 notification pass. Full contract count remains **19/34**.
+
+
+## 10 November 2026 — COL-33 complete on the current stack
+
+Serving candidate `ac5e4b51` created active delivery
+`5a04d1da-308b-400e-a69b-687c6343c6fd` from Discovery
+`c40c1d8c-a8c2-4f09-84ac-03cd50fb94c4`. Delivery genuinely waited for the owner's
+placement answer in question `d1811c9a-a172-4695-96b0-befc6a747ddd` before editing.
+Ten real OAuth/MCP/webhook assertions pass: the pending question, active
+subscription, successful stop, one signature-verified stopped notification,
+read-only callback references, correct stopped rather than deleted wording,
+preserved withdrawn question, 409 on a late answer, successful exact stop replay,
+and unchanged stopped delivery/question state after both attempts.
+
+This closes the remaining notification variant. The earlier actual shelving
+reconciliation already proved feature-specific decision withdrawal without
+acceptance/rejection, preserved history and outstanding/context reads, and retention
+of the shared filename choice still needed by another feature. Those unchanged
+proofs are reused; the current scratch run does not pretend to have rerun them.
+Private evidence: `collaboration-fresh-stop-proof.json`. **20/34 complete.**
+
+The approved resumption response was consumed after local deployment admission
+was corrected. Its actual `teammate_prepare` then returned 403: the source ceiling
+includes older private delivery threads and their inherited result documents.
+The user-defined boundary is team-bound delivery and private Discovery. A forward
+reconciliation for existing native delivery resources is under focused test;
+COL-34 remains partial until recipient contact is observed.
