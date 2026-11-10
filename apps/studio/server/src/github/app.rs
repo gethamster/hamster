@@ -1,12 +1,19 @@
 //! The installation's GitHub App: its configuration and the GitHub API calls
 //! Studio makes with installation tokens its authority minted (in-process in
-//! key mode, by sandbox access in access mode). Tokens are returned to callers
-//! and never logged.
+//! key mode, by sandbox access when Studio learned the App from it). Tokens are
+//! returned to callers and never logged.
+use super::access::Client;
 use super::authority::{Authority, Grant};
 use crate::error::{AppError, AppResult};
+use crate::sandbox_access::SandboxAccess;
 use serde_json::Value;
-use std::{collections::HashMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 use system_github_authority as authority;
+use tokio::sync::OnceCell;
 
 pub use authority::{
     Account, GitHubAccount, Installation, InstallationToken, Permissions, Repository,
@@ -34,19 +41,164 @@ pub struct GitHubApp {
     pub(crate) authority: Authority,
     api: String,
     web: String,
-    /// `STUDIO_GITHUB_CALLBACK_URL`: one exact callback shared by many Studios,
-    /// which forwards GitHub's redirect to the Studio its `state` names.
-    callback: Option<String>,
+    /// How GitHub's redirect returns to this Studio, or why it never can. A
+    /// shared callback (`STUDIO_GITHUB_CALLBACK_URL` in key mode, or the one
+    /// sandbox access names with its App) forwards it to the Studio its `state`
+    /// names.
+    route: Result<Route, String>,
     http: reqwest::Client,
 }
 
-/// Who holds the App's secrets, as the settings name it.
-enum Mode {
-    Key {
-        client_secret: String,
-        private_key: String,
+/// Where this Studio's App comes from, as its settings say. Nothing is guessed:
+/// all of its own settings are key mode, and only with none of them does it
+/// learn the App sandbox access holds.
+pub(crate) enum Source {
+    /// All of its own settings: this Studio holds the App's key.
+    Key(GitHubApp),
+    /// None of its own settings, and sandbox access configured.
+    Access {
+        access: SandboxAccess,
+        api: String,
+        web: String,
     },
-    Access,
+    /// Neither: this installation has no GitHub App.
+    None,
+}
+
+/// This Studio's GitHub App as start-up set it up: the App itself in key mode,
+/// or how to learn it from sandbox access, which is asked at the first use and
+/// kept once it answers with an App.
+pub(crate) struct GitHub {
+    app: OnceCell<GitHubApp>,
+    lookup: Option<Lookup>,
+    origin: String,
+    /// The last lookup that found no App or failed, and when. Callers within
+    /// [`MISS_KEPT`] of it get its answer without asking again, and only one
+    /// lookup runs at a time: callers during one wait for it and share its answer.
+    miss: tokio::sync::Mutex<Option<(Instant, Miss)>>,
+}
+
+/// How long a lookup that found no App, or failed, answers for later callers.
+/// Shorter than the token rotation loop's minute, so each of its passes asks
+/// again and an App added to sandbox access is learned within about a minute.
+const MISS_KEPT: Duration = Duration::from_secs(30);
+
+/// How long one lookup may take, connecting included, before GitHub is
+/// unavailable: sandbox access answers it from memory.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why the last lookup learned no App.
+#[derive(Clone, Copy)]
+enum Miss {
+    NoApp,
+    Unavailable,
+}
+
+/// How a Studio with none of its own settings learns its App.
+struct Lookup {
+    client: Client,
+    api: String,
+    web: String,
+}
+
+/// Set once by [`super::start`]; the same pattern as `knowledge_files::Storage`.
+static GITHUB: OnceLock<GitHub> = OnceLock::new();
+
+impl GitHub {
+    /// The App from `source`, for this Studio at `origin`.
+    pub(crate) fn new(source: Source, origin: &str) -> Self {
+        let (app, lookup) = match source {
+            Source::Key(app) => (OnceCell::new_with(Some(app)), None),
+            Source::Access { access, api, web } => (
+                OnceCell::new(),
+                Some(Lookup {
+                    client: Client::new(access),
+                    api,
+                    web,
+                }),
+            ),
+            Source::None => (OnceCell::new(), None),
+        };
+        Self {
+            app,
+            lookup,
+            origin: origin.trim_end_matches('/').to_owned(),
+            miss: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Set up once for the process; an error when it already was.
+    pub(super) fn install(self) -> anyhow::Result<()> {
+        GITHUB
+            .set(self)
+            .map_err(|_| anyhow::anyhow!("GitHub was already set up"))
+    }
+
+    /// The App: built at start-up in key mode, or learned from sandbox access
+    /// once it answers with one, then kept until Studio restarts. Not
+    /// configured while there is no App; unavailable while sandbox access can't
+    /// answer.
+    pub(crate) async fn app(&self) -> AppResult<&GitHubApp> {
+        if let Some(app) = self.app.get() {
+            return Ok(app);
+        }
+        let Some(lookup) = &self.lookup else {
+            return Err(no_app());
+        };
+        let mut miss = self.miss.lock().await;
+        if let Some(app) = self.app.get() {
+            return Ok(app);
+        }
+        if let Some((at, kind)) = *miss
+            && at.elapsed() < MISS_KEPT
+        {
+            return Err(match kind {
+                Miss::NoApp => no_app(),
+                Miss::Unavailable => unavailable(),
+            });
+        }
+        match lookup.learn(&self.origin).await {
+            Ok(app) => Ok(self.app.get_or_init(|| async { app }).await),
+            Err(error) => {
+                let kind = match error {
+                    AppError::NotConfigured(_) => Miss::NoApp,
+                    _ => Miss::Unavailable,
+                };
+                *miss = Some((Instant::now(), kind));
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Lookup {
+    /// One ask of sandbox access for the App it holds.
+    async fn learn(&self, origin: &str) -> AppResult<GitHubApp> {
+        let Ok(answer) = tokio::time::timeout(LOOKUP_TIMEOUT, self.client.identity()).await else {
+            tracing::warn!("sandbox access did not say which GitHub App it holds in time");
+            return Err(unavailable());
+        };
+        let held = match answer {
+            Ok(held) => held,
+            Err(error @ (AppError::NotConfigured(_) | AppError::Unavailable(_))) => {
+                return Err(error);
+            }
+            // An answer outside the contract, already logged where it was met.
+            Err(AppError::Internal(_)) => return Err(unavailable()),
+            // A refusal that has no meaning for this lookup.
+            Err(error) => {
+                tracing::error!(%error, "sandbox access refused the GitHub App lookup");
+                return Err(unavailable());
+            }
+        };
+        let app = GitHubApp::from_access(held, self.client.clone(), &self.api, &self.web, origin)
+            .map_err(|error| {
+            tracing::error!(%error, "sandbox access holds a GitHub App this Studio cannot use");
+            unavailable()
+        })?;
+        tracing::info!(slug = %app.slug, "learned the GitHub App sandbox access holds");
+        Ok(app)
+    }
 }
 
 fn var(name: &str) -> Option<String> {
@@ -54,16 +206,18 @@ fn var(name: &str) -> Option<String> {
 }
 
 impl GitHubApp {
-    /// `None` when the installation has no GitHub App; an error when it is half-configured.
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
-        Self::from_lookup(var, crate::sandbox_access::SandboxAccess::from_env)
+    /// Where the App comes from, for this Studio at `origin`; an error when its
+    /// own settings are only partly set.
+    pub(crate) fn source(origin: &str) -> anyhow::Result<Source> {
+        Self::source_from(var, SandboxAccess::from_env, origin)
     }
 
-    /// [`GitHubApp::from_env`] over any source of settings.
-    fn from_lookup(
+    /// [`GitHubApp::source`] over any source of settings.
+    fn source_from(
         lookup: impl Fn(&str) -> Option<String>,
-        sandbox_access: impl FnOnce() -> Option<crate::sandbox_access::SandboxAccess>,
-    ) -> anyhow::Result<Option<Self>> {
+        sandbox_access: impl FnOnce() -> Option<SandboxAccess>,
+        origin: &str,
+    ) -> anyhow::Result<Source> {
         let var = |name: &str| {
             lookup(name)
                 .map(|value| value.trim().to_owned())
@@ -78,55 +232,6 @@ impl GitHubApp {
             }
             Ok(var(name))
         };
-        let app_id = var("STUDIO_GITHUB_APP_ID");
-        let slug = var("STUDIO_GITHUB_APP_SLUG");
-        let client_id = var("STUDIO_GITHUB_CLIENT_ID");
-        let mode = match var("STUDIO_GITHUB_AUTHORITY").as_deref() {
-            None | Some("key") => {
-                let client_secret = secret("STUDIO_GITHUB_CLIENT_SECRET")?;
-                let private_key = secret("STUDIO_GITHUB_PRIVATE_KEY")?;
-                match (&app_id, &slug, &client_id, client_secret, private_key) {
-                    (None, None, None, None, None) => return Ok(None),
-                    (Some(_), Some(_), Some(_), Some(client_secret), Some(private_key)) => {
-                        Mode::Key {
-                            client_secret,
-                            private_key,
-                        }
-                    }
-                    _ => anyhow::bail!(
-                        "STUDIO_GITHUB_APP_ID, STUDIO_GITHUB_APP_SLUG, STUDIO_GITHUB_CLIENT_ID, STUDIO_GITHUB_CLIENT_SECRET and STUDIO_GITHUB_PRIVATE_KEY(_FILE) must be set together"
-                    ),
-                }
-            }
-            Some("access") => {
-                anyhow::ensure!(
-                    [
-                        "STUDIO_GITHUB_CLIENT_SECRET",
-                        "STUDIO_GITHUB_CLIENT_SECRET_FILE",
-                        "STUDIO_GITHUB_PRIVATE_KEY",
-                        "STUDIO_GITHUB_PRIVATE_KEY_FILE",
-                    ]
-                    .iter()
-                    .all(|name| var(name).is_none()),
-                    "STUDIO_GITHUB_AUTHORITY=access keeps the GitHub App's secrets out of Studio: unset STUDIO_GITHUB_CLIENT_SECRET(_FILE) and STUDIO_GITHUB_PRIVATE_KEY(_FILE)"
-                );
-                anyhow::ensure!(
-                    app_id.is_some() && slug.is_some() && client_id.is_some(),
-                    "STUDIO_GITHUB_AUTHORITY=access needs STUDIO_GITHUB_APP_ID, STUDIO_GITHUB_APP_SLUG and STUDIO_GITHUB_CLIENT_ID"
-                );
-                Mode::Access
-            }
-            Some(_) => anyhow::bail!("STUDIO_GITHUB_AUTHORITY must be key or access"),
-        };
-        let slug = slug.unwrap_or_default();
-        anyhow::ensure!(
-            slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "STUDIO_GITHUB_APP_SLUG must be the App's URL name"
-        );
-        let app_id = app_id
-            .unwrap_or_default()
-            .parse()
-            .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_APP_ID must be a number"))?;
         let api = var("STUDIO_GITHUB_API_URL")
             .unwrap_or_else(|| authority::DEFAULT_API.into())
             .trim_end_matches('/')
@@ -135,50 +240,106 @@ impl GitHubApp {
             .unwrap_or_else(|| authority::DEFAULT_WEB.into())
             .trim_end_matches('/')
             .to_owned();
-        let client_id = client_id.unwrap_or_default();
-        let authority = match mode {
-            Mode::Key {
-                client_secret,
-                private_key,
-            } => Authority::Key(
-                authority::App::new(authority::Config {
-                    app_id,
-                    client_id: client_id.clone(),
-                    client_secret,
-                    private_key_pem: private_key,
-                    api: api.clone(),
-                    web: web.clone(),
-                    user_agent: USER_AGENT.into(),
-                })
-                .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_PRIVATE_KEY is not an RSA PEM key"))?,
-            ),
-            Mode::Access => {
-                let access = sandbox_access().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "STUDIO_GITHUB_AUTHORITY=access needs sandbox access (STUDIO_SANDBOX_ACCESS_URL, STUDIO_SANDBOX_ACCESS_TENANT, SYSTEM_SERVICE_IDENTITY_FILE)"
-                    )
-                })?;
-                Authority::access(
-                    access,
-                    authority::wire::AppIdentity {
-                        app_id,
-                        client_id: client_id.clone(),
-                    },
-                )
+        let (app_id, slug, client_id, client_secret, private_key) = match (
+            var("STUDIO_GITHUB_APP_ID"),
+            var("STUDIO_GITHUB_APP_SLUG"),
+            var("STUDIO_GITHUB_CLIENT_ID"),
+            secret("STUDIO_GITHUB_CLIENT_SECRET")?,
+            secret("STUDIO_GITHUB_PRIVATE_KEY")?,
+        ) {
+            (None, None, None, None, None) => {
+                return Ok(match sandbox_access() {
+                    Some(access) => Source::Access { access, api, web },
+                    None => Source::None,
+                });
             }
+            (Some(app_id), Some(slug), Some(client_id), Some(client_secret), Some(private_key)) => {
+                (app_id, slug, client_id, client_secret, private_key)
+            }
+            _ => anyhow::bail!(
+                "STUDIO_GITHUB_APP_ID, STUDIO_GITHUB_APP_SLUG, STUDIO_GITHUB_CLIENT_ID, STUDIO_GITHUB_CLIENT_SECRET and STUDIO_GITHUB_PRIVATE_KEY(_FILE) must be set together"
+            ),
         };
-        Ok(Some(Self {
+        anyhow::ensure!(
+            authority::valid_slug(&slug),
+            "STUDIO_GITHUB_APP_SLUG must be the App's URL name"
+        );
+        let app_id = app_id
+            .parse()
+            .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_APP_ID must be a number"))?;
+        let callback = callback_url(var(KEY_CALLBACK), KEY_CALLBACK)?;
+        let authority = Authority::Key(
+            authority::App::new(authority::Config {
+                app_id,
+                client_id: client_id.clone(),
+                slug: slug.clone(),
+                callback_url: callback.clone(),
+                client_secret,
+                private_key_pem: private_key,
+                api: api.clone(),
+                web: web.clone(),
+                user_agent: USER_AGENT.into(),
+            })
+            .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_PRIVATE_KEY is not an RSA PEM key"))?,
+        );
+        Ok(Source::Key(Self::new(
             slug,
             client_id,
             authority,
             api,
             web,
-            callback: callback_url(var("STUDIO_GITHUB_CALLBACK_URL"))?,
+            route(callback.as_deref(), KEY_CALLBACK, origin),
+        )?))
+    }
+
+    /// The App sandbox access answered it holds, reached through it.
+    fn from_access(
+        held: authority::wire::AppIdentity,
+        client: Client,
+        api: &str,
+        web: &str,
+        origin: &str,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            authority::valid_slug(&held.slug),
+            "the App's slug is not a URL name"
+        );
+        let callback = callback_url(held.callback_url, LEARNED_CALLBACK)?;
+        Self::new(
+            held.slug,
+            held.client_id,
+            Authority::Access(client),
+            api.to_owned(),
+            web.to_owned(),
+            route(callback.as_deref(), LEARNED_CALLBACK, origin),
+        )
+    }
+
+    /// A shared callback that can never return here is logged once, as the App
+    /// is built; settings and readiness show it from then on.
+    fn new(
+        slug: String,
+        client_id: String,
+        authority: Authority,
+        api: String,
+        web: String,
+        route: Result<Route, String>,
+    ) -> anyhow::Result<Self> {
+        if let Err(problem) = &route {
+            tracing::error!("{problem}");
+        }
+        Ok(Self {
+            slug,
+            client_id,
+            authority,
+            api,
+            web,
+            route,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(20))
                 .user_agent(USER_AGENT)
                 .build()?,
-        }))
+        })
     }
 
     /// An App against a fake GitHub at `api`, holding its own key.
@@ -195,21 +356,22 @@ impl GitHubApp {
             authority,
             api: api.trim_end_matches('/').to_owned(),
             web: authority::DEFAULT_WEB.into(),
-            callback: None,
+            route: route(None, KEY_CALLBACK, "http://localhost"),
             http: reqwest::Client::new(),
         }
     }
 
-    /// The process-wide App, validated once at startup by `require`.
-    pub fn get() -> Option<&'static Self> {
-        static APP: OnceLock<Option<GitHubApp>> = OnceLock::new();
-        APP.get_or_init(|| Self::from_env().ok().flatten()).as_ref()
-    }
-
-    pub fn configured() -> AppResult<&'static Self> {
-        Self::get().ok_or_else(|| {
-            AppError::NotConfigured("This installation has no GitHub App configured.".into())
-        })
+    /// The App this Studio was set up with ([`GitHub::app`]).
+    pub async fn configured() -> AppResult<&'static Self> {
+        GITHUB
+            .get()
+            .ok_or_else(|| {
+                AppError::Internal(anyhow::anyhow!(
+                    "GitHub was never set up: studio::github::start did not run"
+                ))
+            })?
+            .app()
+            .await
     }
 
     /// Where an organization manager installs the App on GitHub. One App may
@@ -231,28 +393,30 @@ impl GitHubApp {
 
     /// The `redirect_uri` for both authorization and the code exchange: the
     /// shared callback when configured, else this Studio's own.
-    pub fn redirect_uri(&self, public_origin: &str) -> String {
-        redirect_uri(self.callback.as_deref(), public_origin)
+    pub fn redirect_uri(&self) -> AppResult<&str> {
+        self.route().map(|route| route.redirect.as_str())
     }
 
     /// A flow's `state`. With a shared callback it starts with this Studio's
     /// host label, which is how the callback finds its way back here; a Studio
     /// that is not `<label>.<callback host>` cannot be reached that way.
-    pub fn flow_state(&self, public_origin: &str, random: &str) -> AppResult<String> {
-        if let Some(problem) = self.callback_problem(public_origin) {
-            return Err(AppError::NotConfigured(problem));
-        }
-        flow_state(self.callback.as_deref(), public_origin, random).ok_or_else(|| {
-            AppError::NotConfigured(
-                "STUDIO_GITHUB_CALLBACK_URL does not serve this installation's host.".into(),
-            )
+    pub fn flow_state(&self, random: &str) -> AppResult<String> {
+        Ok(match &self.route()?.label {
+            Some(label) => format!("{label}.{random}"),
+            None => random.to_owned(),
         })
     }
 
     /// Why the shared callback can never bring a member back to this Studio, in
-    /// words an operator can act on, or none. Both values are fixed at startup.
-    pub fn callback_problem(&self, public_origin: &str) -> Option<String> {
-        callback_problem(self.callback.as_deref(), public_origin)
+    /// words an operator can act on, or none.
+    pub fn callback_problem(&self) -> Option<&str> {
+        self.route.as_ref().err().map(String::as_str)
+    }
+
+    fn route(&self) -> AppResult<&Route> {
+        self.route
+            .as_ref()
+            .map_err(|problem| AppError::NotConfigured(problem.clone()))
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> AppResult<Value> {
@@ -503,75 +667,87 @@ fn commit_author(commit: &serde_json::Value) -> String {
         .to_owned()
 }
 
+pub(crate) const UNAVAILABLE: &str = "GitHub is unavailable. Try again.";
+
+/// Why a member cannot connect GitHub from this Studio, for settings and
+/// readiness: a shared callback that cannot return here, or a sandbox access
+/// that can't answer yet. None when connecting works or there is no App at all.
+pub(crate) fn unusable(app: &AppResult<&GitHubApp>) -> Option<String> {
+    match app {
+        Ok(app) => app.callback_problem().map(str::to_owned),
+        Err(AppError::NotConfigured(_)) => None,
+        Err(_) => Some(UNAVAILABLE.into()),
+    }
+}
+
+fn no_app() -> AppError {
+    AppError::NotConfigured("This installation has no GitHub App configured.".into())
+}
+
 pub(crate) fn unavailable() -> AppError {
-    AppError::Unavailable("GitHub is unavailable. Try again.".into())
+    AppError::Unavailable(UNAVAILABLE.into())
 }
 
 pub fn urlencode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-/// A shared callback is an exact HTTPS URL (loopback may use HTTP). GitHub
-/// sends the authorization code to it, so it carries no query or fragment.
-fn callback_url(value: Option<String>) -> anyhow::Result<Option<String>> {
+/// Where a key-mode Studio's shared callback comes from.
+const KEY_CALLBACK: &str = "STUDIO_GITHUB_CALLBACK_URL";
+/// Where a learned App's shared callback comes from.
+const LEARNED_CALLBACK: &str = "the callback_url in sandbox access's github_app";
+
+/// A shared callback, checked by [`authority::check_shared_callback`]; errors
+/// name `setting`, where the value came from.
+fn callback_url(value: Option<String>, setting: &str) -> anyhow::Result<Option<String>> {
     let Some(value) = value else { return Ok(None) };
-    let url = url::Url::parse(&value)
-        .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_CALLBACK_URL must be a URL"))?;
-    anyhow::ensure!(
-        (url.scheme() == "https"
-            || (url.scheme() == "http"
-                && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "STUDIO_GITHUB_CALLBACK_URL must be an exact HTTPS URL without query or fragment"
-    );
+    authority::check_shared_callback(&value).map_err(|why| anyhow::anyhow!("{setting} {why}"))?;
     Ok(Some(value))
 }
 
-fn redirect_uri(callback: Option<&str>, public_origin: &str) -> String {
-    match callback {
-        Some(callback) => callback.to_owned(),
-        None => format!(
-            "{}/api/v1/github/callback",
-            public_origin.trim_end_matches('/')
-        ),
-    }
+/// How GitHub's redirect comes back to this Studio.
+#[derive(Debug, PartialEq, Eq)]
+struct Route {
+    /// The `redirect_uri`: the shared callback, or this Studio's own.
+    redirect: String,
+    /// With a shared callback, this Studio's host label, which starts each flow's
+    /// `state`; the redirector accepts only `<label>.<64 lowercase hex>`.
+    label: Option<String>,
 }
 
-/// This Studio's label when its public host is exactly `<label>.<callback host>`;
-/// without a shared callback the state is the random value alone. The shared
-/// callback's redirector accepts only `<label>.<64 lowercase hex>`.
-fn flow_state(callback: Option<&str>, public_origin: &str, random: &str) -> Option<String> {
+/// How GitHub's redirect returns to this Studio at `public_origin`, or why the
+/// shared callback never can: it redirects to `https://<label>.<callback host>`,
+/// so this Studio must sit exactly there, and a port in its address is lost on
+/// the way back.
+fn route(callback: Option<&str>, setting: &str, public_origin: &str) -> Result<Route, String> {
+    let public_origin = public_origin.trim_end_matches('/');
     let Some(callback) = callback else {
-        return Some(random.to_owned());
+        return Ok(Route {
+            redirect: format!("{public_origin}/api/v1/github/callback"),
+            label: None,
+        });
     };
-    let host = url::Url::parse(public_origin)
-        .ok()?
-        .host_str()?
-        .to_ascii_lowercase();
-    let domain = url::Url::parse(callback)
-        .ok()?
-        .host_str()?
-        .to_ascii_lowercase();
-    let label = host.strip_suffix(&format!(".{domain}"))?;
-    (!label.is_empty() && !label.contains('.')).then(|| format!("{label}.{random}"))
-}
-
-/// The callback's redirect goes to `https://<label>.<callback host>`, so this
-/// Studio must sit exactly there: a port in its address is lost on the way back.
-fn callback_problem(callback: Option<&str>, public_origin: &str) -> Option<String> {
-    let callback = callback?;
-    let fits = flow_state(Some(callback), public_origin, "x").is_some()
-        && url::Url::parse(public_origin).is_ok_and(|url| url.port().is_none());
-    (!fits).then(|| {
-        format!(
-            "GitHub cannot be connected: STUDIO_GITHUB_CALLBACK_URL ({callback}) can only return to a Studio at <label>.<its host> without a port, and this Studio is at {}. An operator fixes either setting and restarts Studio.",
-            public_origin.trim_end_matches('/')
-        )
-    })
+    let host = |url: &str| {
+        url::Url::parse(url)
+            .ok()
+            .and_then(|url| Some((url.host_str()?.to_ascii_lowercase(), url.port())))
+    };
+    let here = host(public_origin).and_then(|(host, port)| port.is_none().then_some(host));
+    let domain = host(callback).map(|(domain, _)| domain);
+    let label = here.zip(domain).and_then(|(host, domain)| {
+        host.strip_suffix(&format!(".{domain}"))
+            .filter(|label| !label.is_empty() && !label.contains('.'))
+            .map(str::to_owned)
+    });
+    match label {
+        Some(label) => Ok(Route {
+            redirect: callback.to_owned(),
+            label: Some(label),
+        }),
+        None => Err(format!(
+            "GitHub cannot be connected: the shared GitHub callback ({callback}, from {setting}) can only return to a Studio at <label>.<its host> without a port, and this Studio is at {public_origin}. An operator fixes {setting} or this Studio's address, then restarts this Studio."
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -583,25 +759,23 @@ mod callback_tests {
     #[test]
     fn without_a_shared_callback_studio_keeps_its_own_redirect_and_plain_state() {
         assert_eq!(
-            redirect_uri(None, "https://acme.tryhamster.dev/"),
-            "https://acme.tryhamster.dev/api/v1/github/callback"
-        );
-        assert_eq!(
-            flow_state(None, "https://acme.tryhamster.dev", "ab12").as_deref(),
-            Some("ab12")
+            route(None, KEY_CALLBACK, "https://acme.tryhamster.dev/"),
+            Ok(Route {
+                redirect: "https://acme.tryhamster.dev/api/v1/github/callback".into(),
+                label: None,
+            })
         );
     }
 
     #[test]
     fn a_shared_callback_is_the_redirect_and_the_state_names_this_studio() {
         assert_eq!(
-            redirect_uri(Some(SHARED), "https://acme.tryhamster.dev"),
-            SHARED
+            route(Some(SHARED), KEY_CALLBACK, "https://Acme.tryhamster.dev"),
+            Ok(Route {
+                redirect: SHARED.into(),
+                label: Some("acme".into()),
+            })
         );
-        let state =
-            flow_state(Some(SHARED), "https://Acme.tryhamster.dev", "ab12").expect("tenant host");
-        assert_eq!(state, "acme.ab12");
-        assert_eq!(state.split_once('.'), Some(("acme", "ab12")));
     }
 
     #[test]
@@ -614,26 +788,45 @@ mod callback_tests {
             "http://localhost:8080",
             "not a url",
         ] {
-            assert_eq!(flow_state(Some(SHARED), origin, "ab12"), None, "{origin}");
+            assert!(
+                route(Some(SHARED), KEY_CALLBACK, origin).is_err(),
+                "{origin}"
+            );
         }
     }
 
     #[test]
     fn the_shared_callback_must_be_an_exact_https_url() {
-        assert_eq!(callback_url(None).unwrap(), None);
+        assert_eq!(callback_url(None, KEY_CALLBACK).unwrap(), None);
         assert_eq!(
-            callback_url(Some(SHARED.into())).unwrap().as_deref(),
+            callback_url(Some(SHARED.into()), "STUDIO_GITHUB_CALLBACK_URL")
+                .unwrap()
+                .as_deref(),
             Some(SHARED)
         );
-        assert!(callback_url(Some("http://127.0.0.1:8080/api/v1/github/callback".into())).is_ok());
+        assert!(
+            callback_url(
+                Some("http://127.0.0.1:8080/api/v1/github/callback".into()),
+                "STUDIO_GITHUB_CALLBACK_URL"
+            )
+            .is_ok()
+        );
         for invalid in [
             "tryhamster.dev/api/v1/github/callback",
             "http://tryhamster.dev/api/v1/github/callback",
+            "https://tryhamster.dev/api/v1/github/other",
             "https://tryhamster.dev/api/v1/github/callback?next=x",
             "https://tryhamster.dev/api/v1/github/callback#x",
             "https://user@tryhamster.dev/api/v1/github/callback",
         ] {
-            assert!(callback_url(Some(invalid.into())).is_err(), "{invalid}");
+            let error =
+                callback_url(Some(invalid.into()), "STUDIO_GITHUB_CALLBACK_URL").unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("STUDIO_GITHUB_CALLBACK_URL must be"),
+                "{invalid}: {error}"
+            );
         }
     }
 
@@ -642,9 +835,10 @@ mod callback_tests {
     /// to anything else, after the member has already consented on GitHub.
     #[test]
     fn the_state_a_shared_callback_carries_is_label_dot_64_lowercase_hex() {
+        let mut app = GitHubApp::fixture("http://127.0.0.1:9");
+        app.route = route(Some(SHARED), KEY_CALLBACK, "https://acme.tryhamster.dev");
         let random = crate::github::flows::random_state().expect("random");
-        let state =
-            flow_state(Some(SHARED), "https://acme.tryhamster.dev", &random).expect("tenant host");
+        let state = app.flow_state(&random).expect("tenant host");
         let (label, rest) = state.split_once('.').expect("label");
         assert_eq!(label, "acme");
         assert_eq!(rest.len(), 64, "{state}");
@@ -653,25 +847,34 @@ mod callback_tests {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
             "{state}"
         );
+        // A Studio the callback cannot return to starts no flow, and says why.
+        app.route = route(Some(SHARED), KEY_CALLBACK, "https://acme.example.dev");
+        assert!(matches!(
+            app.flow_state(&random),
+            Err(AppError::NotConfigured(_))
+        ));
+        assert!(app.callback_problem().is_some());
     }
 
     #[test]
     fn a_studio_the_shared_callback_cannot_return_to_is_named_at_startup() {
-        assert_eq!(callback_problem(None, "http://localhost:8765"), None);
-        assert_eq!(
-            callback_problem(Some(SHARED), "https://acme.tryhamster.dev/"),
-            None
-        );
+        assert!(route(None, KEY_CALLBACK, "http://localhost:8765").is_ok());
+        assert!(route(Some(SHARED), KEY_CALLBACK, "https://acme.tryhamster.dev/").is_ok());
         for origin in [
             "https://acme.tryhamster.dev:8443",
             "https://acme.example.dev",
             "http://localhost:8765",
         ] {
-            let problem = callback_problem(Some(SHARED), origin).expect(origin);
-            assert!(
-                problem.contains(SHARED) && problem.contains(origin),
-                "{problem}"
-            );
+            for setting in [KEY_CALLBACK, LEARNED_CALLBACK] {
+                let problem = route(Some(SHARED), setting, origin).expect_err(origin);
+                assert!(
+                    problem.contains(SHARED)
+                        && problem.contains(origin)
+                        && problem.contains(&format!("An operator fixes {setting}"))
+                        && problem.ends_with("then restarts this Studio."),
+                    "{problem}"
+                );
+            }
         }
     }
 }

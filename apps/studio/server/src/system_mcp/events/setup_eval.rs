@@ -333,9 +333,11 @@ async fn github_app(api: &str) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_GITHUB_PRIVATE_KEY", String::from_utf8(key.stdout)?);
         std::env::set_var("STUDIO_GITHUB_API_URL", api);
     }
+    // As `studio serve` sets it up; once per process, so run setup_eval alone.
+    crate::github::start("http://127.0.0.1:8765")?;
     anyhow::ensure!(
-        crate::github::GitHubApp::get().is_some(),
-        "the GitHub App was read before this eval configured it; run setup_eval alone"
+        crate::github::GitHubApp::configured().await.is_ok(),
+        "the GitHub App was not set up from this eval's settings"
     );
     Ok(())
 }

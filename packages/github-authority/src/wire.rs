@@ -109,12 +109,20 @@ impl Refusal {
     }
 }
 
-/// `GET /v1/github/app`: Studio's App settings must name the same App.
+/// `GET /v1/github/app`: the App sandbox access holds, which a Studio without
+/// App settings of its own learns and uses.
+/// Unknown fields are ignored: Studio and sandbox access ship separately, and a
+/// field added here later must not stop deployed Studios from learning the App.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct AppIdentity {
     pub app_id: u64,
     pub client_id: String,
+    /// The App's URL name, for its install page.
+    pub slug: String,
+    /// The one callback shared by every Studio, when the App has one; without
+    /// it each Studio's own `/api/v1/github/callback` is the callback.
+    pub callback_url: Option<String>,
 }
 
 /// `POST /v1/github/link`.

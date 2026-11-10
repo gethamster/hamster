@@ -75,7 +75,7 @@ def tenant_image(source, platform, variables, *, source_commit=None):
     if component not in TENANT_RECIPES:
         raise ValueError('Unknown tenant service')
     dockerfile, binary, arguments = TENANT_RECIPES[component]
-    if source_commit is not None:
+    if component == 'studio' and source_commit is not None:
         arguments = {**arguments, 'SYSTEM_SOURCE_COMMIT': source_commit}
     image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
                                 build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])

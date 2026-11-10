@@ -140,9 +140,9 @@ Settings, an organization manager installs the App and chooses each project's
 repositories under GitHub, and each member connects their own GitHub account so
 the branches and pull requests their threads open are authored by them. Threads
 clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
-credential placeholders. Add `STUDIO_GITHUB_AUTHORITY=access` to run the App as hosted
-tenants do: the stack's sandbox access then holds its private key and client
-secret, and Studio receives only its ID, slug and client ID.
+credential placeholders. Add `SUPABUILD_DEV_GITHUB_IN_ACCESS=1` to run the App as
+hosted tenants do: the stack's sandbox access then holds it, and Studio receives
+none of its settings and learns the App from sandbox access.
 
 Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack:
 the `system-local-walgit` image (WALGIT on a

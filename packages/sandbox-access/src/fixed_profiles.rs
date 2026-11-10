@@ -4,7 +4,12 @@
 //! project's installation token) but sandbox access never lets it read or import
 //! their profiles. Enrollment imports each one a gateway's workspace lacks and
 //! never changes one that is already stored: a release that edits a profile
-//! still updates the stored copy as an operator step.
+//! still updates the stored copy as an operator step. Linking a member's GitHub
+//! account imports them too, for a workspace enrolled before they existed.
+//!
+//! This lowering is hand-ported from OpenShell's profile parser
+//! (`openshell-providers` `parse_profile_yaml`, which its CLI imports with) and
+//! must track it.
 use crate::{
     ApiError,
     proto::openshell::{

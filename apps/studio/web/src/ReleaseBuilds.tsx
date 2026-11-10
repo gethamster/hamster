@@ -15,7 +15,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
 import { userMessage } from "./api-errors.mjs";
 
-const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
+const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 function buildTitle(build: ReleaseBuild) {
   return build.change?.title?.trim() || `Build ${build.id.slice(0, 12)}`;
 }

@@ -7,6 +7,13 @@ use super::*;
 /// it. Checked before routing.
 /// The route a person's decision takes; `SystemMcp::path` runs it itself.
 pub const DECIDE_OPERATION: &str = "knowledge.decide";
+/// The project's Source changes, read and moved along by the member's agent under the
+/// member's own Git permissions; `SystemMcp::path` runs them itself.
+pub const CHANGES_LIST: &str = "changes.list";
+pub const CHANGES_GET: &str = "changes.get";
+pub const CHANGES_SUBMIT: &str = "changes.submit";
+pub const CHANGES_APPROVE: &str = "changes.approve";
+pub const CHANGES_REJECT: &str = "changes.reject";
 
 pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
     (
@@ -147,6 +154,11 @@ const FACT: Seg = Seg::Id {
     name: "factId",
     arg: "factId",
 };
+const CHANGE: Seg = Seg::Name {
+    name: "changeId",
+    arg: "changeId",
+};
+const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
@@ -166,7 +178,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 47] = [
+pub(super) static ROUTES: [Route; 52] = [
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
@@ -410,6 +422,45 @@ pub(super) static ROUTES: [Route; 47] = [
             Query::Text("snapshot", "snapshot"),
         ],
         ..base(&[Seg::Lit("decisions")], "collaboration.decisions")
+    },
+    // The project's Source changes. Any connection holding the member's grant reads them and,
+    // at the exact head it read, submits, approves or rejects one under the member's own Git
+    // permissions: no card and no further consent, including for a change this agent wrote.
+    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("submission")],
+            CHANGES_SUBMIT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[
+            HEAD,
+            Query::Text("base", "baseSha"),
+            Query::Text("method", "mergeMethod"),
+        ],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("approval")],
+            CHANGES_APPROVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("rejection")],
+            CHANGES_REJECT,
+        )
     },
     // Whether the project can start delivery, and what a person still has to connect.
     base(&[Seg::Lit("source")], "source.get"),
@@ -772,7 +823,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, features, decisions, knowledge or memory."
+                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge or memory."
             ),
             r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],

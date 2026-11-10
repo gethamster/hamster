@@ -155,6 +155,30 @@ cohort service verification compares the observed tenant API image, its own
 Studio broker and secret, and Studio's runtime pins before recording readiness.
 Cache-reuse smoke evidence remains a separate required acceptance step.
 
+## Component inputs
+
+`environments.json` and `model-broker.json` declare
+`source_paths`, like the Studio and Agent recipes: Releases queues a build only
+when one of those files or trees, the recipe, or the project's configuration or
+inputs changes, and otherwise reuses the build it already holds for that exact
+content. Each list is every file its build reads, so add a path in the same
+change that makes the build read it; an omitted path ships a stale artifact.
+
+Releases reuses a build only while it is the project's newest non-failed
+build. Reverting a listed input therefore queues a new build of the restored
+content instead of reusing the earlier one.
+
+- `environments.json`: the environment Dockerfile, contract and launcher
+  (`sandboxes/environments`) and the dependency restore the images carry.
+- `model-broker.json`: the broker, its `model-federation` path dependency and
+  the root `.cargo` configuration Cargo reads from the mounted source.
+`tenant-service.json` declares none: the enrolled Studio project builds through
+it as well as the two sandbox services, so it rebuilds on every revision.
+
+Both also name `.dagger`, `dagger.json` and `LICENSE`; the one that builds a
+Dockerfile names the root `.dockerignore`, which a Dockerfile build may apply to
+its context.
+
 ## Delivery thread environment images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
@@ -166,7 +190,10 @@ Its `kata` source input is oss-openshell-kata: the build also retains that
 revision's Kata guest layer (`runtime/Dockerfile.layer`) as `kata-layer.json`,
 the final `FROM ${BASE}` stage as ordered steps, plus the files it copies
 (`kata-layer-<n>.file`, from the layer's `helper` and `compose` stages or its
-source). The `images` check applies the layer to both images. Publication
+source). The `images` check applies the layer to both images. The build measures
+the two retained archives against the 2 GiB managed transfer allowance as it
+exports them, so an oversized image fails the build and the check exports no
+archive. Publication
 pushes the two retained images and their Kata guests (`thread-minion-kata`,
 `team-workspace-kata`) under `REGISTRY_BASE`, tagged
 `<commit>-amd64-<build id>`, and returns each digest-pinned reference. Four image

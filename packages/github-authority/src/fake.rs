@@ -18,6 +18,9 @@
 //!   mints in 6 (403 with `x-ratelimit-remaining: 0`), 3 (429) and 10 (403
 //!   with `retry-after`), each as GitHub answers it.
 //!   [`GitHub::fail_listing`] makes one installation's per-user listing 502.
+//!   [`GitHub::crowd`] pads every installation listing with other repositories
+//!   to a total, paged as GitHub pages it, with its `total_count`. [`GitHub::archive`] lists a repository as
+//!   archived; it stays granted.
 //!   Installation 404 is gone: GitHub answers 404 for it.
 //! - Users, by login (each with its own id, [`user_id`]): `writer` and `admin`
 //!   push everywhere, `reader` reads, `stranger` is no collaborator, `two-only`
@@ -27,7 +30,7 @@
 //!   and [`GitHub::rename`] gives an account a new login.
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::any,
@@ -84,6 +87,10 @@ struct Fake {
     gone: Vec<u64>,
     /// Installations whose per-user repository listing answers 502.
     failing: Vec<u64>,
+    /// Installation listings padded with other repositories to this total.
+    crowded: Option<usize>,
+    /// Repositories GitHub lists as archived.
+    archived: Vec<u64>,
     calls: Vec<Call>,
 }
 
@@ -126,10 +133,24 @@ impl GitHub {
         }
     }
 
+    /// List a repository as archived.
+    pub fn archive(&self, repository: u64) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.archived.push(repository);
+        }
+    }
+
     /// Make `installation`'s listing for a user token answer 502.
     pub fn fail_listing(&self, installation: u64) {
         if let Ok(mut fake) = self.fake.lock() {
             fake.failing.push(installation);
+        }
+    }
+
+    /// Pad every installation listing with other repositories to `total`.
+    pub fn crowd(&self, total: usize) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.crowded = Some(total);
         }
     }
 
@@ -208,6 +229,7 @@ async fn reply(
     State(github): State<GitHub>,
     method: Method,
     Path(path): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -293,6 +315,7 @@ async fn reply(
         // Installation 4 refuses every mint; 6, 3 and 10 are out of rate limit,
         // each as GitHub can say it.
         ("POST", "app/installations/4/access_tokens") => StatusCode::FORBIDDEN.into_response(),
+        ("POST", "app/installations/404/access_tokens") => StatusCode::NOT_FOUND.into_response(),
         ("POST", "app/installations/6/access_tokens") => (
             StatusCode::FORBIDDEN,
             [("x-ratelimit-remaining", "0")],
@@ -345,12 +368,33 @@ async fn reply(
             StatusCode::NO_CONTENT.into_response()
         }
         ("GET", "installation/repositories") => {
-            let listed: Vec<Value> = granted
+            let mut listed: Vec<Value> = granted
                 .iter()
                 .filter(|(id, _)| covers(&fake, *id))
-                .map(|(id, name)| repository(*id, name))
+                .map(|(id, name)| {
+                    let mut listed = repository(*id, name);
+                    listed["archived"] = json!(fake.archived.contains(id));
+                    listed
+                })
                 .collect();
-            Json(json!({"repositories": listed})).into_response()
+            if let Some(total) = fake.crowded {
+                let fillers = (1000..).map(|id| repository(id, &format!("acme/filler-{id}")));
+                listed.extend(fillers.take(total.saturating_sub(listed.len())));
+            }
+            let number = |name: &str, default: usize| {
+                query
+                    .get(name)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(default)
+            };
+            let (page, per_page) = (number("page", 1).max(1), number("per_page", 30));
+            let total_count = listed.len();
+            let page: Vec<Value> = listed
+                .into_iter()
+                .skip((page - 1) * per_page)
+                .take(per_page)
+                .collect();
+            Json(json!({"total_count": total_count, "repositories": page})).into_response()
         }
         // A branch's head commit, for a token that covers the repository.
         ("GET", p) if p.starts_with("repos/") && p.contains("/commits/") => {

@@ -219,6 +219,94 @@ async fn a_repository_that_left_the_installation_is_not_covered_and_the_rest_sti
 }
 
 #[tokio::test]
+async fn a_listing_cut_at_the_page_cap_refuses_instead_of_dropping_bindings() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.leave(3);
+    // One repository more than the pages read: the listing is cut.
+    github.crowd(MAX_PAGES as usize * PER_PAGE + 1);
+    assert!(matches!(
+        app.mint_checked(5, &[bound(2, &writer), bound(3, &writer)], None)
+            .await,
+        Err(Error::Refused)
+    ));
+    // Refused whole, then listed with a metadata token; nothing is minted again.
+    assert_eq!(github.minted(), vec![vec![2, 3], vec![]]);
+}
+
+#[tokio::test]
+async fn a_complete_listing_of_exactly_the_page_cap_still_re_mints() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.leave(3);
+    github.crowd(MAX_PAGES as usize * PER_PAGE);
+    let decided = app
+        .mint_checked(5, &[bound(2, &writer), bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write, Outcome::NotCovered]);
+    assert_eq!(github.minted(), vec![vec![2, 3], vec![], vec![2]]);
+}
+
+#[tokio::test]
+async fn listing_leaves_out_an_archived_repository() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.archive(3);
+    let listed = app.repositories(5, &[2, 3].into()).await.expect("listed");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|repository| repository.id)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+    // Archiving unbinds nothing: a bound repository still mints.
+    let decided = app
+        .mint_checked(5, &[bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write]);
+}
+
+#[test]
+fn an_identity_answer_with_a_field_added_later_still_reads() {
+    let identity: crate::wire::AppIdentity = serde_json::from_value(serde_json::json!({
+        "appId": 1, "clientId": "Iv1.x", "slug": "x", "callbackUrl": null, "addedLater": true
+    }))
+    .expect("identity");
+    assert_eq!(identity.slug, "x");
+}
+
+#[test]
+fn one_rule_for_the_slug_and_the_shared_callback() {
+    assert!(crate::valid_slug("hamster-system-dev"));
+    for slug in ["", "hamster app", "hamster/app", "hamster?"] {
+        assert!(!crate::valid_slug(slug), "{slug:?}");
+    }
+    for callback in [
+        "https://tryhamster.dev/api/v1/github/callback",
+        "http://127.0.0.1:8080/api/v1/github/callback",
+        "http://localhost/api/v1/github/callback",
+    ] {
+        assert_eq!(crate::check_shared_callback(callback), Ok(()), "{callback}");
+    }
+    for callback in [
+        "tryhamster.dev/api/v1/github/callback",
+        "http://tryhamster.dev/api/v1/github/callback",
+        "https://tryhamster.dev/api/v1/github/other",
+        "https://tryhamster.dev/api/v1/github/callback?next=x",
+        "https://tryhamster.dev/api/v1/github/callback#x",
+        "https://user@tryhamster.dev/api/v1/github/callback",
+    ] {
+        assert!(
+            crate::check_shared_callback(callback).is_err(),
+            "{callback}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn read_only_permissions_reach_every_mint() {
     let (app, github) = app().await;
     let (writer, reader) = (account("writer"), account("reader"));
@@ -433,6 +521,8 @@ fn a_key_that_is_not_rsa_is_refused() {
     let config = Config {
         app_id: 1,
         client_id: "Iv1.x".into(),
+        slug: "x".into(),
+        callback_url: None,
         client_secret: "s".into(),
         private_key_pem: "not a key".into(),
         api: "https://api.github.com".into(),

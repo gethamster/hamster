@@ -55,7 +55,7 @@ pub(super) async fn list(
     if repositories.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let results = stream::iter(repositories)
         .map(|repository| async move {
             let result = list_repository(app, &repository).await;
@@ -156,7 +156,7 @@ async fn thread_repository_changes(
     checked_out: bool,
     mut numbers: std::collections::BTreeSet<u64>,
 ) -> AppResult<Vec<AppResult<Change>>> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let write = app
         .can_review_and_merge(repository.binder.installation_id as u64)
@@ -297,7 +297,7 @@ pub(crate) async fn thread_merge(
         return Ok(None);
     };
     let repository = selected(state, org, project, id).await?;
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let pull = read_pr(app, &repository, number, &token).await?;
     if pull["number"].as_u64() != Some(number)
@@ -330,7 +330,7 @@ pub(super) async fn detail(
     details: bool,
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let row = read_pr(app, &repository, number, &token).await?;
     let write = app
@@ -354,7 +354,7 @@ pub(super) async fn accepted(
         .parse()
         .map_err(|_| AppError::NotFound)?;
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let value = app
         .review_request(
@@ -500,7 +500,7 @@ pub(super) async fn approve(
     input: ApprovalInput,
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, true).await?;
     approve_with(
         Review {

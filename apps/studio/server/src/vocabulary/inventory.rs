@@ -275,7 +275,7 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
                 full_name,
                 branch,
             } => {
-                let app = crate::github::GitHubApp::configured()?;
+                let app = crate::github::GitHubApp::configured().await?;
                 // A repository waiting for its binder is skipped; the others are scanned.
                 let Some((grant, commit)) = github_head(
                     &state.pool,

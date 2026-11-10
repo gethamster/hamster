@@ -246,7 +246,7 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
     let hosted = options.hosted(&local_origin);
     if !hosted.is_empty() {
         println!(
-            "GitHub App {slug} also serves {}.\nFor a key-mode Studio that owns this App (Standalone), put these settings in its private configuration:\n  {}\nFor a platform App shared by hosted Studios, the private key and client secret go only to sandbox access's `github_app` setting, and each Studio gets STUDIO_GITHUB_AUTHORITY=access, the App's ID, slug and client ID, and STUDIO_GITHUB_CALLBACK_URL (distribution/cloud/README.md).\nShare the App with other developers through your secret store, never the repository.",
+            "GitHub App {slug} also serves {}.\nFor a key-mode Studio that owns this App (Standalone), put these settings in its private configuration:\n  {}\nFor a platform App shared by hosted Studios, sandbox access's `github_app` setting holds the private key and client secret with the App's ID, client ID, slug and shared callback, and each Studio gets no GitHub setting: it learns the App from sandbox access (distribution/cloud/README.md).\nShare the App with other developers through your secret store, never the repository.",
             hosted.join(", "),
             dir.join("studio.env").display()
         );

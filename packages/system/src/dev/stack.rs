@@ -267,18 +267,20 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
         "SYSTEM_CLAUDE_BINARY",
         "SYSTEM_CODEX_BINARY",
-        "STUDIO_GITHUB_AUTHORITY",
-        "STUDIO_GITHUB_APP_ID",
-        "STUDIO_GITHUB_APP_SLUG",
-        "STUDIO_GITHUB_CLIENT_ID",
+        // `hosted` makes a loopback stack use the paste-code sign-in hosted members get.
+        "STUDIO_PROVIDER_SIGNIN",
     ]) {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
         }
     }
-    // In access mode sandbox access holds the App's secrets (`access.rs`).
+    // With the App in sandbox access, Studio gets none of its settings and learns
+    // it from access (`access.rs`); some of them would stop Studio's startup.
     if !access::github_access_mode() {
         for name in [
+            "STUDIO_GITHUB_APP_ID",
+            "STUDIO_GITHUB_APP_SLUG",
+            "STUDIO_GITHUB_CLIENT_ID",
             "STUDIO_GITHUB_CLIENT_SECRET",
             "STUDIO_GITHUB_CLIENT_SECRET_FILE",
             "STUDIO_GITHUB_PRIVATE_KEY_FILE",

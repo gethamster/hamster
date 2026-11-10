@@ -26,13 +26,13 @@ pub(super) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    execute_with(state, GitHubApp::get(), grant, operation, args).await
+    execute_with(state, GitHubApp::configured().await, grant, operation, args).await
 }
 
-/// [`execute`] against `app`, the App configured for this Studio.
+/// [`execute`] against `app`, the App configured for this Studio, or why there is none.
 async fn execute_with(
     state: &AppState,
-    app: Option<&GitHubApp>,
+    app: AppResult<&GitHubApp>,
     grant: &Grant,
     operation: &str,
     args: &Value,
@@ -48,7 +48,7 @@ async fn execute_with(
         all: available,
         unreachable,
         must_link,
-    } = granted(state, app, grant).await?;
+    } = granted(state, &app, grant).await?;
     if operation == SELECT_OPERATION {
         // GitHub only: choosing GitHub repositories here would silently switch a project off
         // its Our Git source, so that switch stays a deliberate step in Studio.
@@ -119,7 +119,7 @@ async fn execute_with(
     // Why a selected repository waits, the same for whoever asks.
     let answer = crate::github::repositories::selected(
         &state.pool,
-        app,
+        app.as_ref().ok().copied(),
         grant.org_id,
         Some(grant.project_id),
     )
@@ -243,9 +243,16 @@ async fn readiness_as(state: &AppState, grant: &Grant, admin: bool) -> AppResult
 /// The repositories the member may choose in the organization's connected
 /// GitHub installations: what GitHub listed them able to push to when they last
 /// connected GitHub.
-async fn granted(state: &AppState, app: Option<&GitHubApp>, grant: &Grant) -> AppResult<Reachable> {
-    if let Some(app) = app {
-        return reachable(&state.pool, app, grant.org_id, grant.actor_id).await;
+async fn granted(
+    state: &AppState,
+    app: &AppResult<&GitHubApp>,
+    grant: &Grant,
+) -> AppResult<Reachable> {
+    match app {
+        Ok(app) => return reachable(&state.pool, app, grant.org_id, grant.actor_id).await,
+        Err(AppError::NotConfigured(_)) => {}
+        // Sandbox access can't say which App it holds yet: not "no App".
+        Err(_) => return Err(crate::github::app::unavailable()),
     }
     let connected: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
@@ -498,11 +505,22 @@ mod tests {
             for reached in [&[][..], &[2, 3, 10, 11, 12, 13, 14, 15][..]] {
                 stand_in.link_reaching(admin, "writer", reached);
                 let read =
-                    execute_with(&state, Some(&app), &grant, LIST_OPERATION, &Value::Null).await?;
+                    execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
                 assert_eq!(read["sourceReady"], false, "{read}");
                 answers.push(read["waiting"].clone());
             }
             assert_eq!(answers[0], answers[1]);
+            // A sandbox access that can't say which App it holds is unavailable,
+            // never "this installation has no GitHub App".
+            let unanswered = execute_with(
+                &state,
+                Err(crate::github::app::unavailable()),
+                &grant,
+                LIST_OPERATION,
+                &Value::Null,
+            )
+            .await;
+            assert!(matches!(unanswered, Err(AppError::Unavailable(_))));
             assert_eq!(
                 answers[0]
                     .as_array()

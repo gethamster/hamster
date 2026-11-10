@@ -182,6 +182,12 @@ fn default_recheck() -> u64 {
 pub struct GitHubAppConfig {
     pub app_id: u64,
     pub client_id: String,
+    /// The App's URL name, which Studios link to for installing it.
+    pub slug: String,
+    /// The one `https://<host>/api/v1/github/callback` every Studio's GitHub
+    /// authorization returns through. Absent, each Studio uses its own.
+    #[serde(default)]
+    pub callback_url: Option<String>,
     /// Absolute path of an owner-only file holding the App's RSA private key PEM.
     pub private_key_file: PathBuf,
     /// Absolute path of an owner-only file holding the App's OAuth client secret.
@@ -199,6 +205,14 @@ fn default_github_web() -> String {
 }
 impl GitHubAppConfig {
     pub fn load(&self) -> anyhow::Result<system_github_authority::App> {
+        ensure!(
+            system_github_authority::valid_slug(&self.slug),
+            "GitHub App slug must be the App's URL name"
+        );
+        if let Some(callback) = &self.callback_url {
+            system_github_authority::check_shared_callback(callback)
+                .map_err(|why| anyhow::anyhow!("GitHub App callback URL {why}"))?;
+        }
         let private = |path: &std::path::Path, name: &str| -> anyhow::Result<String> {
             ensure!(
                 path.is_absolute(),
@@ -221,6 +235,8 @@ impl GitHubAppConfig {
         system_github_authority::App::new(system_github_authority::Config {
             app_id: self.app_id,
             client_id: self.client_id.clone(),
+            slug: self.slug.clone(),
+            callback_url: self.callback_url.clone(),
             client_secret: private(&self.client_secret_file, "client secret")?,
             private_key_pem: private(&self.private_key_file, "private key")?,
             api: self.api_url.clone(),
@@ -911,6 +927,65 @@ mod tests {
             serde_json::from_value::<super::Config>(value).is_err(),
             "the loaded capability cannot be supplied as raw request/config data"
         );
+    }
+}
+
+#[cfg(test)]
+mod github_app_tests {
+    use super::GitHubAppConfig;
+
+    fn config(slug: &str, callback_url: Option<&str>) -> GitHubAppConfig {
+        serde_json::from_value(serde_json::json!({
+            "app_id": 7,
+            "client_id": "Iv1.hamster",
+            "slug": slug,
+            "callback_url": callback_url,
+            "private_key_file": "/nonexistent/github/private-key",
+            "client_secret_file": "/nonexistent/github/client-secret",
+        }))
+        .expect("github_app")
+    }
+
+    fn refusal(config: &GitHubAppConfig) -> String {
+        match config.load() {
+            Ok(_) => panic!("loaded an App from missing files"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_slug_is_required_and_must_be_a_url_name() {
+        let missing = serde_json::from_value::<GitHubAppConfig>(serde_json::json!({
+            "app_id": 7,
+            "client_id": "Iv1.hamster",
+            "private_key_file": "/k",
+            "client_secret_file": "/s",
+        }));
+        assert!(missing.is_err());
+        for slug in ["", "hamster app", "hamster/app", "hamster?"] {
+            assert!(refusal(&config(slug, None)).contains("slug"), "{slug:?}");
+        }
+        // A valid slug and no callback pass on to the App's private files.
+        assert!(refusal(&config("hamster-system-dev", None)).starts_with("read GitHub App"));
+    }
+
+    #[test]
+    fn the_callback_is_an_exact_https_github_callback() {
+        let shared = "https://tryhamster.dev/api/v1/github/callback";
+        assert!(refusal(&config("hamster", Some(shared))).starts_with("read GitHub App"));
+        for callback in [
+            "tryhamster.dev/api/v1/github/callback",
+            "http://tryhamster.dev/api/v1/github/callback",
+            "https://tryhamster.dev/api/v1/github/other",
+            "https://tryhamster.dev/api/v1/github/callback?next=x",
+            "https://tryhamster.dev/api/v1/github/callback#x",
+            "https://user@tryhamster.dev/api/v1/github/callback",
+        ] {
+            assert!(
+                refusal(&config("hamster", Some(callback))).contains("callback URL"),
+                "{callback}"
+            );
+        }
     }
 }
 

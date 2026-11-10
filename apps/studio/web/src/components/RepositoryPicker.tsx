@@ -3,7 +3,7 @@ import { Field, formClass } from '../admin/AdminControls';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
-/** `locked`: selected, but not one this person may change; it can still be removed. Says why. */
+/** `locked`: selected and bound to someone else, so this person cannot choose it again; its base branch can still change and it can still be removed. Says why. */
 export type PickerRepository = { key: string; fullName: string; defaultBranch: string; locked?: string };
 export type PickedRepository = { key: string; branch: string };
 
@@ -47,7 +47,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
           {repository.locked && <span className="text-xs text-muted-foreground">{repository.locked}</span>}
         </label>
         {chosen.includes(repository.key) && <Field label="Base branch">
-          <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy || !!repository.locked}
+          <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy}
             value={branch(repository)}
             onChange={event => setBranches(current => ({ ...current, [repository.key]: event.target.value }))} />
         </Field>}

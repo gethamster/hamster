@@ -61,7 +61,7 @@ async fn start(
     org: Option<Uuid>,
     installation: Option<i64>,
 ) -> AppResult<String> {
-    let flow = app.flow_state(&state.config.public_origin, &random_state()?)?;
+    let flow = app.flow_state(&random_state()?)?;
     record_flow(&state.pool, &flow, member, org, installation).await?;
     Ok(flow)
 }
@@ -118,8 +118,10 @@ pub(super) async fn account(
     // held (after a switch to access mode): nothing they bound is minted. Linked
     // before Studio recorded what they reach: nothing is listed for them to
     // choose, while what they already bound keeps minting.
-    let relink_to_mint = match (GitHubApp::get(), &row) {
-        (Some(app), Some(_)) => match app.authority.links().await {
+    let app = GitHubApp::configured().await;
+    let unusable = super::app::unusable(&app);
+    let relink_to_mint = match (&app, &row) {
+        (Ok(app), Some(_)) => match app.authority.links().await {
             Ok(links) => links.is_some_and(|links| !links.linked(user.user_id)),
             Err(error) => {
                 tracing::warn!(%error, "sandbox access GitHub links unavailable");
@@ -131,9 +133,8 @@ pub(super) async fn account(
     let relink_to_list = row
         .as_ref()
         .is_some_and(|row| !row.get::<bool, _>("reached"));
-    let unusable = GitHubApp::get().and_then(|app| app.callback_problem(state.config.origin()));
     Ok(no_store(json!({
-        "configured": GitHubApp::get().is_some() && unusable.is_none(),
+        "configured": app.is_ok() && unusable.is_none(),
         "unusable": unusable,
         "account": row.map(|row| json!({
             "login": row.get::<String, _>("login"),
@@ -145,10 +146,10 @@ pub(super) async fn account(
 }
 
 pub(super) async fn link(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let flow = start(&state, app, user.user_id, None, None).await?;
     Ok(no_store(
-        json!({"redirectUrl": app.authorize_url(&flow, &app.redirect_uri(&state.config.public_origin))}),
+        json!({"redirectUrl": app.authorize_url(&flow, app.redirect_uri()?)}),
     ))
 }
 
@@ -156,7 +157,7 @@ pub(super) async fn unlink(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<StatusCode> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let organization = member_organization(&state, user.user_id).await?;
     // The row identifies this link. A reconnect updates `linked_at`, and this
     // handler must not delete that replacement or the credential it stored.
@@ -252,12 +253,12 @@ pub(super) async fn install(
 /// `installUrl` is GitHub's install page, which does not call Studio back.
 /// `redirectUrl` is the connect flow, which does.
 pub(crate) async fn begin_install(state: &AppState, member: Uuid, org: Uuid) -> AppResult<Value> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     state.authz.check(member, org, org, "manage_org").await?;
     let flow = start(state, app, member, Some(org), None).await?;
     Ok(json!({
         "installUrl": app.install_url(),
-        "redirectUrl": app.authorize_url(&flow, &app.redirect_uri(&state.config.public_origin)),
+        "redirectUrl": app.authorize_url(&flow, app.redirect_uri()?),
         "expiresInMinutes": FLOW_MINUTES,
     }))
 }
@@ -276,11 +277,22 @@ pub(super) async fn callback(
 ) -> Response {
     // Return to the settings page that started the flow: an organization's
     // installations, or the member's own account link.
-    let scope = match organization_flow(&state, &user, input.state.as_deref()).await {
+    let mut scope = match organization_flow(&state, &user, input.state.as_deref()).await {
         Ok(true) => "&githubScope=organization",
         _ => "",
     };
-    let location = match complete(&state, &user, input).await {
+    let result = match complete(&state, &user, input).await {
+        // The flow is single use, so a reload, a prefetch or a second tab after
+        // a successful connect finds it gone. Report the finished connection.
+        Err(AppError::LoginExpired)
+            if matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
+        {
+            scope = "&githubScope=organization";
+            Ok(Next::Done)
+        }
+        result => result,
+    };
+    let location = match result {
         Ok(Next::Done) => format!("/?githubConnected=1{scope}"),
         Ok(Next::Authorize(url)) => url,
         Err(AppError::Conflict(_)) => format!("/?githubConnectionError=conflict{scope}"),
@@ -315,12 +327,26 @@ pub(super) async fn callback(
 /// What the person's agent tells them after a failed connect: the next step, not a code.
 fn failure_detail(code: &str) -> String {
     match code {
-        "not-installed" => "This GitHub user has write access to no repository the App is installed on. Install it with installUrl on an account where they can push, or give them write access to one of its repositories, then open a new redirectUrl from update github/installations.",
+        "not-installed" => "This GitHub user has write access to no repository the App is installed on. Install it with installUrl on an account where they can push, or give them write access to one of its repositories, then open a new redirectUrl from update github/installations. If they asked an organization owner to install it, open a new redirectUrl from update github/installations once the owner approves.",
         "expired" => "The connect link was already used or expired (it works once, for 10 minutes). Get a new one with update github/installations.",
         "forbidden" => "This GitHub user needs write access to at least one repository in that installation, or the member is not an organization admin.",
         _ => "GitHub did not finish connecting. Get a new link with update github/installations and try again.",
     }
     .to_owned()
+}
+
+/// Whether this member finished connecting an organization's installation
+/// within the last flow window: they linked GitHub then, and an installation
+/// they connected is still there.
+async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM member_github_accounts a JOIN github_installations i ON i.connected_by=a.user_id
+         WHERE a.user_id=$1 AND a.linked_at>now()-make_interval(mins=>$2))",
+    )
+    .bind(member)
+    .bind(FLOW_MINUTES as i32)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Whether the callback's flow belongs to an organization's installations.
@@ -346,7 +372,7 @@ enum Next {
 }
 
 async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppResult<Next> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let flow = input.state.ok_or(AppError::LoginExpired)?;
     // One use, bound to the signed-in member who started it.
     let (org, stored_installation) = take_flow(&state.pool, &flow, user.user_id).await?;
@@ -357,10 +383,9 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
             return Err(AppError::LoginExpired);
         };
         let flow = start(state, app, user.user_id, Some(org), installation).await?;
-        return Ok(Next::Authorize(app.authorize_url(
-            &flow,
-            &app.redirect_uri(&state.config.public_origin),
-        )));
+        return Ok(Next::Authorize(
+            app.authorize_url(&flow, app.redirect_uri()?),
+        ));
     };
     let organization = match org {
         Some(org) => org,
@@ -375,7 +400,7 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
         .link(
             wire::LinkRequest {
                 code,
-                redirect_uri: app.redirect_uri(&state.config.public_origin),
+                redirect_uri: app.redirect_uri()?.to_owned(),
                 member: user.user_id,
                 installation: named,
             },

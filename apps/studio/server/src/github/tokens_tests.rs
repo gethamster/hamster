@@ -172,6 +172,36 @@ async fn postgres_a_binder_who_never_linked_or_whose_user_is_gone_waits() -> any
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_an_installation_github_refuses_waits_and_keeps_its_bindings() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("github_rotation_refused", |pool| async move {
+        let (github, api) = GitHub::serve().await?;
+        let app = GitHubApp::fixture(&api);
+        let (org, project, _) = seed(&pool, Some("writer"), Some("writer")).await?;
+        // The fake refuses every mint in installation 4 (403).
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,4,'owner-4','Organization')")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE project_repositories SET installation_id=4 WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        assert!(matches!(
+            rotate(&pool, &app, org, project).await,
+            Ok(Rotation::Waiting { unbound: false })
+        ));
+        // The mint, and the metadata mint that would list what is left: both refused.
+        assert_eq!(github.minted(), vec![vec![2, 3], vec![]]);
+        assert_eq!(bound(&pool, project).await?, vec![2, 3]);
+        assert!(revocations(&pool, project).await?.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_unlinking_github_unbinds_what_the_member_added_with_that_reason()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_unlink_unbinds", |pool| async move {
@@ -254,6 +284,45 @@ async fn postgres_switching_to_access_mode_waits_for_links_and_deletes_nothing()
         ));
         assert_eq!(stand_in.minted_for(), vec![2, 3]);
         assert!(revocations(&pool, project).await?.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_a_renamed_repository_takes_githubs_current_name_at_rotation() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("github_rotation_renamed", |pool| async move {
+        let (_, api) = GitHub::serve().await?;
+        let (org, project, members) = seed(&pool, Some("writer"), Some("writer")).await?;
+        let renamed = || async {
+            sqlx::query("UPDATE project_repositories SET full_name='acme/old-two' WHERE project_id=$1 AND repository_id=2")
+                .bind(project)
+                .execute(&pool)
+                .await
+        };
+        let name = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT full_name FROM project_repositories WHERE project_id=$1 AND repository_id=2",
+            )
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+        };
+        // Key mode, and through sandbox access, which carries the names over the wire.
+        let stand_in = SandboxAccessStandIn::serve(&api).await?;
+        stand_in.link(members[0]);
+        stand_in.link(members[1]);
+        for app in [GitHubApp::fixture(&api), stand_in.app(&api)] {
+            renamed().await?;
+            assert!(matches!(
+                rotate(&pool, &app, org, project).await?,
+                Rotation::Token { .. }
+            ));
+            assert_eq!(name().await?, "acme/two");
+        }
+        assert_eq!(bound(&pool, project).await?, vec![2, 3]);
         Ok(())
     })
     .await

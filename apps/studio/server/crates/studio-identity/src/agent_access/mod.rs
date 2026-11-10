@@ -352,13 +352,43 @@ pub async fn audit_operation(
     arguments: &serde_json::Value,
     succeeded: bool,
 ) -> AppResult<()> {
+    audit_operation_on(
+        state,
+        grant,
+        operation,
+        arguments,
+        serde_json::Map::new(),
+        succeeded,
+    )
+    .await
+}
+
+/// `audit_operation` for an operation on a record another table owns: `subject` is the
+/// identifiers that tie this connection to that record (a Source change's id, head and
+/// operation id), stored beside the provenance. Identifiers only, never contents.
+pub async fn audit_operation_on(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    arguments: &serde_json::Value,
+    mut subject: serde_json::Map<String, serde_json::Value>,
+    succeeded: bool,
+) -> AppResult<()> {
     let key = ["operationId", "idempotencyKey"]
         .into_iter()
         .find_map(|name| arguments[name].as_str())
         .filter(|id| studio_core::operation_ids::validate_operation(id).is_ok());
+    // The provenance fields win over a subject that names one of them.
+    subject.extend(serde_json::Map::from_iter([
+        ("grantId".to_owned(), serde_json::json!(grant.id)),
+        ("clientId".to_owned(), serde_json::json!(grant.client_id)),
+        ("operation".to_owned(), serde_json::json!(operation)),
+        ("operationId".to_owned(), serde_json::json!(key)),
+        ("succeeded".to_owned(), serde_json::json!(succeeded)),
+    ]));
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
         .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
-        .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":key,"succeeded":succeeded}))
+        .bind(serde_json::Value::Object(subject))
         .execute(&state.pool).await?;
     Ok(())
 }

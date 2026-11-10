@@ -126,7 +126,8 @@ the registered memberships before removing the two deterministic subjects from
 the retired local signer; unrelated members remain a conflict.
 
 Enrollment then imports the fixed provider profiles `github-user` and
-`github-installation` into the workspace. Studio writes providers of these types
+`github-installation` into the workspace, and linking a member's GitHub account
+imports any a workspace enrolled earlier still lacks. Studio writes providers of these types
 when a member links GitHub and when a project connects repositories, but it may
 neither read nor import their profiles. The profiles are the files in
 `apps/studio/server/examples/thread-minion/`, compiled into this service, so
@@ -374,23 +375,28 @@ ends. New placements accept only the configured thread and team templates.
 ## Platform GitHub App
 
 With `github_app` in the configuration, this service alone holds the platform
-GitHub App's private key and client secret for every tenant's Studio, which then
-runs with `STUDIO_GITHUB_AUTHORITY=access` and no App secret:
+GitHub App's private key and client secret for every tenant's Studio. A Studio
+with no GitHub setting of its own learns the App from `GET /v1/github/app`:
 
 ```json
 "github_app": {
   "app_id": 123456,
   "client_id": "Iv23liExample",
+  "slug": "hamster-system",
+  "callback_url": "https://tryhamster.dev/api/v1/github/callback",
   "private_key_file": "/run/github-app/private-key.pem",
   "client_secret_file": "/run/github-app/client-secret"
 }
 ```
 
-Both files must be absolute, owner-only regular files; the App loads once at
-startup, so a rotation replaces the files and restarts this service. `api_url`
-and `web_url` default to GitHub's, and must equal each tenant Studio's
-`STUDIO_GITHUB_API_URL` and `STUDIO_GITHUB_WEB_URL`: Studio checks only the App ID
-and client ID. The client secret also goes, as secret refresh material, into each
+`slug` is the App's URL name, which Studio links to for installing it.
+`callback_url` is optional: the one `https://<host>/api/v1/github/callback`
+every Studio's GitHub authorization returns through, for an App shared by Studios
+at `<label>.<host>`; without it each Studio uses its own callback. Both files must
+be absolute, owner-only regular files; the App loads once at startup, so a
+rotation replaces the files and restarts this service. `api_url` and `web_url`
+default to GitHub's, and must equal each tenant Studio's `STUDIO_GITHUB_API_URL`
+and `STUDIO_GITHUB_WEB_URL` (GitHub's when unset): Studio does not learn them. The client secret also goes, as secret refresh material, into each
 linked member's `github-user-<member>` provider in the Docker gateway, which
 refreshes their user token there; rotating the client secret needs each member
 to reconnect once.
@@ -400,7 +406,10 @@ its own tenant. Per tenant, this service records only what it saw first-hand, in
 `github-<sha256>.json` in the state directory, deleted with the tenant under the
 same lock: each linked member's GitHub account, and what GitHub listed that
 member reaching with their own token at linking (per installation of this App,
-the repositories they can push to). An installation is connected for a tenant
+the repositories they can push to). Access keeps its own record of each member's
+link and reach because one App serves every tenant and a tenant's Studio must not
+be able to name another tenant's member or installation; Studio's copy only
+drives its own listing. An installation is connected for a tenant
 only while one of its linked members reaches it, and a member lists only what
 they reach, so an unlink leaves nothing that member brought. Which repositories a
 project uses stays Studio's record; every request names the binders it stands on
@@ -427,13 +436,16 @@ tenant Studio write `github-user-<member>` through the proxy, because key mode a
 the normal-gateway mirror both write it; this service never takes that provider
 as proof of a link.
 
-- `GET /v1/github/app` names the App held here. Studio stops at startup only if
-  this answers with another App than its `STUDIO_GITHUB_APP_ID` and
-  `STUDIO_GITHUB_CLIENT_ID`. Otherwise it serves, and every GitHub call checks
-  this first until sandbox access answers with Studio's App.
+- `GET /v1/github/app` names the App held here: its ID, client ID, slug and
+  shared callback. A Studio with no GitHub setting of its own asks the first time
+  it needs GitHub and keeps the first App it learns until it restarts; while
+  this answers `github_not_configured` or can't answer, it keeps that answer for
+  30 seconds and then asks again on its next use of GitHub.
 - `POST /v1/github/link` exchanges a member's authorization code, reads what they
-  reach, writes their `github-user-<member>` provider with refresh into the Docker
-  gateway, and then records the member and their reach (a relink replaces it).
+  reach, imports the `github-user` and `github-installation` profiles into every
+  gateway whose workspace lacks them (as enrollment does), writes their
+  `github-user-<member>` provider with refresh into the Docker gateway, and then
+  records the member and their reach (a relink replaces it).
   The answer names the installations they can push in, for an organization flow
   to connect. An installation GitHub cannot answer for fails the link, so a
   relink never shrinks the stored reach on a passing error. Studio mirrors the
