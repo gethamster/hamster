@@ -840,7 +840,7 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
         && let Some(text) = result["content"][0]["text"].as_str()
     {
         result["content"][0]["text"] = json!(format!(
-            "{text}\n## Ask the person first\n\nThis connection does not receive Studio updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}\n## Ask the person first\n\nThis connection does not receive Supabuild updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
