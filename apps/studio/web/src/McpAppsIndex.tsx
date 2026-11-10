@@ -264,7 +264,7 @@ function Statement({ flow, platform, splices, headingId }: { flow: Flow; platfor
 function StepEvidence({ step }: { step?: FlowStep }) {
   if (!step?.evals?.length) return null;
   return <section className="journey-scenario-note" aria-label="Linked evaluations">
-    <p>Illustrated conversation. Evidence covers the live system behavior, not this host rendering.</p>
+    <p>{step.evals.some(id => EVALS.find(scenario => scenario.id === id)?.status === "NOT RUN") ? "Written conversation, not yet run." : "Illustrated conversation. Evidence covers the live system behavior, not this host rendering."}</p>
     {step.evals.map(id => {
       const scenario = EVALS.find(item => item.id === id)!;
       return <details key={id}><summary><EvalStatus status={scenario.status} /> {id}: {scenario.title}</summary>
