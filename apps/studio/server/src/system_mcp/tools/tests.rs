@@ -165,6 +165,7 @@ fn effect(operation: &str) -> Effect {
         | "memory.recall"
         | "memory.search"
         | "help.get"
+        | "invitations.help"
         | "source.get"
         | "source.repositories"
         | "changes.list"
@@ -403,6 +404,7 @@ fn read_root_is_the_ontology() {
         "discovery",
         "feedback",
         "threads",
+        "invitations",
         "knowledge",
         "Errors",
     ] {
@@ -468,8 +470,63 @@ fn the_ontology_and_the_routes_match_both_ways() {
 }
 
 #[test]
+fn invitations_only_offer_read_and_unknown_people_paths_teach_it() {
+    for verb in [
+        Verb::Create,
+        Verb::Update,
+        Verb::Delete,
+        Verb::Search,
+        Verb::Message,
+    ] {
+        let error = refused(
+            verb,
+            "/invitations/?key=invite-1",
+            Some("teammate@example.com"),
+        );
+        assert_eq!(error["code"], "method_not_allowed", "{error}");
+        assert_eq!(error["allow"], json!(["read"]));
+        assert_eq!(error["retryable"], false);
+        assert!(error["message"].as_str().unwrap().contains("takes read"));
+        assert!(
+            error["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("No invitation was sent")
+        );
+    }
+    for path in [
+        "people",
+        "members",
+        "people?q=teammate",
+        "members?q=teammate",
+    ] {
+        let error = refused(Verb::Search, path, None);
+        assert_eq!(error["code"], "not_found", "{error}");
+        assert!(
+            error["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("read invitations")
+        );
+        assert!(
+            error["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("not a people directory")
+        );
+    }
+}
+
+#[test]
 fn each_path_and_verb_runs_its_studio_operation() {
     let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
+        (
+            Verb::Read,
+            "invitations".into(),
+            None,
+            "invitations.help",
+            json!({}),
+        ),
         (
             Verb::Read,
             format!("features/{D}"),
@@ -984,7 +1041,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         assert_eq!(unknown["code"], "not_found", "{entity}");
         assert_eq!(unknown["ontology"], section("How to call"));
         assert!(unknown["message"].as_str().unwrap().ends_with(
-            "Paths start with discovery, threads, changes, features, decisions, knowledge or memory."
+            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory or invitations."
         ));
     }
 }

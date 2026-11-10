@@ -69,6 +69,45 @@ fn hold(fixed: Option<Duration>, progress: bool) -> Duration {
     })
 }
 
+pub(super) fn invitation_handoff(
+    config: &crate::config::Config,
+    hosted: bool,
+    account_origin: Option<&str>,
+) -> Value {
+    let origin = config.origin();
+    let steps = if hosted {
+        let account = account_origin
+            .unwrap_or("the account site")
+            .trim_end_matches('/');
+        vec![
+            format!("An organization administrator opens {account}, then Settings > Team > Invite, and sends an email invitation."),
+            "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.".into(),
+            "An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
+            format!("The teammate opens {origin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {origin}/#settings/access (Settings > Access)."),
+            "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
+        ]
+    } else {
+        vec![
+            format!("An installation administrator opens {origin}/#settings/people, then Invitations > Invite a member > Create a new identity account."),
+            "The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.".into(),
+            "Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.".into(),
+            "The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.".into(),
+            "Do not use Create an account on the login page to join this team. It creates a separate workspace.".into(),
+        ]
+    };
+    let mut handoff = serde_json::json!({
+        "mode": if hosted { "hosted" } else { "local" },
+        "message": "This connection cannot send invitations. No invitation was sent.",
+        "agentInstruction": "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.",
+        "steps": steps,
+    });
+    if hosted && account_origin.is_none() {
+        handoff["accountSiteNote"] =
+            serde_json::json!("This instance has not supplied the account site's address.");
+    }
+    handoff
+}
+
 impl SystemMcp {
     /// This request's connection's host, when it gets the MCP Apps cards.
     async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> Option<Host> {
@@ -263,6 +302,44 @@ impl SystemMcp {
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
         Ok(match tools::route(verb, arguments) {
+            Err(mut refused)
+                if refused["structuredContent"]["error"]["code"] == "method_not_allowed"
+                    && refused["structuredContent"]["error"]["ontology"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("## invitations\n")) =>
+            {
+                match self.invitations() {
+                    Ok(handoff) => {
+                        let mut structured = refused["structuredContent"].take();
+                        structured["error"]["message"] = handoff["message"].clone();
+                        let mut recovery = String::from("Read invitations.");
+                        for text in [&handoff["message"], &handoff["agentInstruction"]]
+                            .into_iter()
+                            .chain(handoff["steps"].as_array().into_iter().flatten())
+                            .chain(handoff.get("accountSiteNote"))
+                            .filter_map(Value::as_str)
+                        {
+                            recovery.push('\n');
+                            recovery.push_str(text);
+                        }
+                        structured["error"]["recovery"] = Value::String(recovery);
+                        structured["error"]["handoff"] = handoff;
+                        tools::result(structured, true)
+                    }
+                    Err(error) => {
+                        let (status, message) = tools::failure(error);
+                        tools::result(
+                            tools::error(
+                                tools::code(status),
+                                status,
+                                &message,
+                                "Ask the instance administrator to check the identity configuration.",
+                            ),
+                            true,
+                        )
+                    }
+                }
+            }
             Err(refused) => refused,
             Ok(tools::Resolved::Ontology) => {
                 // The ontology names no document types; the team's own come from what it has
@@ -296,6 +373,9 @@ impl SystemMcp {
                     }
                 }
                 result
+            }
+            Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
+                tools::outcome(&call, self.invitations())
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {
                 let outcome = self.decide_on_request(&call, access).await?;
@@ -374,6 +454,37 @@ impl SystemMcp {
                 self.with_walkthrough(&call, access, result).await
             }
         })
+    }
+
+    fn invitations(&self) -> Result<Value, AppError> {
+        let identity = crate::auth::identity::IdentityConfig::from_env()?;
+        let hosted = identity.as_ref().is_some_and(|identity| identity.hosted)
+            || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
+        let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
+        let environment_origin = if hosted && configured_origin.is_none() {
+            studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
+        } else {
+            None
+        };
+        let account_origin = configured_origin
+            .or(environment_origin.as_deref())
+            .filter(|origin| !origin.trim().is_empty());
+        if hosted && let Some(origin) = account_origin {
+            crate::auth::federation::config::origin(
+                origin,
+                self.state.config.federation.allow_loopback,
+            )
+            .map_err(|_| {
+                AppError::Unavailable(
+                    "The account site's public address is not configured correctly.".into(),
+                )
+            })?;
+        }
+        Ok(invitation_handoff(
+            &self.state.config,
+            hosted,
+            account_origin,
+        ))
     }
 
     /// `update knowledge/<documentId>/decision`: the decision the person asked their agent
