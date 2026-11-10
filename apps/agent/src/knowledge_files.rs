@@ -1099,6 +1099,10 @@ pub struct Question {
     pub operation_id: String,
     pub respondent_id: String,
     pub question: String,
+    /// False for judgment that may remain open while authorized delivery continues.
+    /// Omitted questions wait for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_answer: Option<bool>,
 }
 /// Chief delegation: one thread per operation, bound to accepted scope.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

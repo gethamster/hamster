@@ -14,10 +14,18 @@ again only when told the scope or the environment changed; they do not change
 while the revision is pinned. Do not reload them every turn and do not load the
 whole tree with knowledge_files. Cite the exact path and revision you
 are working against. Treat published-but-unaccepted knowledge as context, not
-scope. Your copy is read-only; if the scope is wrong, incomplete or conflicting, record the problem
-with team_progress and ask one durable team_question of a
-permitted respondent, then end the turn. An attributed answer continues this
-same session; an answer is clarification, not acceptance.
+scope. Your copy is read-only. If missing information or conflicting scope prevents
+safe authorized work, record the problem with team_progress and ask a durable
+team_question of a permitted respondent with waitForAnswer true, then end the turn.
+When human judgment would help but delivery is authorized to proceed under a
+reasonable assumption, ask team_question with waitForAnswer false. Explain the
+alternatives, recommendation, trade-offs, working assumption and why judgment helps;
+then continue coding in this turn. Keep the unanswered choice visible in progress
+and completion; delivery does not resolve it. Honor an explicit request to wait.
+Routine implementation choices that preserve the outcome need no question: make
+them and include their reasoning in the shared result. An attributed answer during
+active work continues this same session; adapt within the authorized commitment,
+asking before material changes. An answer is clarification, not acceptance.
 
 Coding sessions are the only way you change code. For source work, call
 repositories_list and repository_checkout for the repositories you need. The

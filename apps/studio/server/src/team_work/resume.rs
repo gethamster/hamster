@@ -19,7 +19,7 @@ async fn resume(state: &AppState, member: Uuid, provider: &str) -> AppResult<()>
     let waiting = sqlx::query(&format!(
         "SELECT w.thread_id,w.org_id,w.grant_id,q.id AS question_id,q.question FROM team_work w \
          JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions \
-           WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON q.respondent_id=$1 \
+           WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON q.respondent_id=$1 \
          WHERE w.actor_id=$1 AND w.state NOT IN {ENDED}"
     ))
     .bind(member)

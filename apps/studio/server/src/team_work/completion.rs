@@ -90,11 +90,11 @@ pub(super) async fn complete(
     let scope: Value = row
         .get::<Option<Value>, _>("scope_binding")
         .ok_or_else(|| AppError::Conflict("Completion requires a bound accepted scope.".into()))?;
-    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL AND wait_for_answer) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
         .bind(binding.thread).fetch_one(&mut **tx).await?;
     if busy {
         return Err(AppError::Conflict(
-            "Resolve outstanding questions, messages and coding attempts before completing.".into(),
+            "Resolve blocking questions, messages and coding attempts before completing.".into(),
         ));
     }
     let new_terms = new_terms(args)?;

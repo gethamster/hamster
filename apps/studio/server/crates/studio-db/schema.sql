@@ -2708,7 +2708,8 @@ CREATE TABLE public.team_questions (
     answer text,
     answered_by uuid,
     answer_operation text,
-    answered_at timestamp with time zone
+    answered_at timestamp with time zone,
+    wait_for_answer boolean DEFAULT true NOT NULL
 );
 
 --

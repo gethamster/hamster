@@ -109,10 +109,10 @@ pub(crate) async fn pending_questions_native(
 }
 
 async fn read_pending_questions(state: &AppState, thread: Uuid) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT q.id,q.question,q.respondent_id FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id WHERE q.thread_id=$1 AND q.answer IS NULL AND w.state<>'stopped' ORDER BY q.id")
+    let rows = sqlx::query("SELECT q.id,q.question,q.respondent_id,q.wait_for_answer FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id WHERE q.thread_id=$1 AND q.answer IS NULL AND w.state<>'stopped' ORDER BY q.id")
         .bind(thread).fetch_all(&state.pool).await?;
     Ok(
-        json!({"questions": rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id")})).collect::<Vec<_>>()}),
+        json!({"questions": rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer")})).collect::<Vec<_>>()}),
     )
 }
 
@@ -157,7 +157,7 @@ pub(crate) async fn status_with(
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
-    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at FROM team_questions WHERE thread_id=$1 ORDER BY id")
+    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
         .bind(thread).fetch_all(&state.pool).await?.iter().map(|r| json!({
@@ -247,7 +247,7 @@ pub(crate) async fn status_with(
         .as_ref()
         .is_some_and(|r| r.get::<String, _>("state") == "stopped");
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
@@ -538,6 +538,11 @@ pub(crate) async fn external(
         authorize(state, &owner, thread, "execute").await?;
         let question = id(args, "questionId")?;
         let answer = text(args, "answer", 10000)?;
+        let lifecycle: String =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+                .bind(thread)
+                .fetch_one(&mut *tx)
+                .await?;
         let row =
             sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
                 .bind(question)
@@ -558,7 +563,23 @@ pub(crate) async fn external(
                 ));
             }
         } else {
+            let record_only = lifecycle == "completed" && !row.get::<bool, _>("wait_for_answer");
+            if ended(&lifecycle) && !record_only {
+                return Err(AppError::Conflict(
+                    "Finished work cannot take an answer.".into(),
+                ));
+            }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
+            if record_only {
+                // Keep the completed artifact truthful. The client can request linked
+                // follow-up work after assessing this late answer against delivered behavior.
+                sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+                    .bind(thread)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return status(state, grant.actor_id, grant.org_id, thread).await;
+            }
             // The question text travels with the answer: a replacement generation
             // may not hold the turn that asked it. Members read this text in the
             // conversation, so it quotes the question, as its card shows it; the id
@@ -1120,6 +1141,11 @@ pub(crate) async fn native(
         crate::integrations::operations::validate_operation(op)?;
         let respondent = id(&args, "respondentId")?;
         let question = text(&args, "question", 10000)?;
+        let wait_for_answer = match args.get("waitForAnswer") {
+            None => true,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(AppError::Invalid("waitForAnswer must be a boolean.".into())),
+        };
         if !current.audience.contains(&respondent) {
             return Err(AppError::Forbidden);
         }
@@ -1133,17 +1159,17 @@ pub(crate) async fn native(
                 "comment",
             )
             .await?;
-        if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
-            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
+        if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
+            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("Question identity changed.".into())); }
         } else {
             if ended(&lifecycle) {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
-            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).execute(&mut *tx).await?;
         }
-        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)")).bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")

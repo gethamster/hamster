@@ -311,6 +311,51 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         conversation_id: Some(conversation),
         ..chief.clone()
     };
+    // Useful judgment can remain open during delivery and after completion.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let judgment = json!({"operationId":"nonblocking-judgment","respondentId":owner,
+        "question":"Merge or replace? Proceeding with merge provisionally.","waitForAnswer":false});
+    native(&state, &delivery, "team.question", judgment.clone()).await?;
+    native(&state, &delivery, "team.question", judgment.clone()).await?;
+    let snapshot = status(&state, owner, org, thread).await?;
+    assert_eq!(snapshot["state"], "running");
+    assert_eq!(snapshot["questions"][0]["waitForAnswer"], false);
+    let judgment_id = snapshot["questions"][0]["id"].clone();
+    let mut changed_judgment = judgment;
+    changed_judgment["waitForAnswer"] = json!(true);
+    assert!(matches!(
+        native(&state, &delivery, "team.question", changed_judgment).await,
+        Err(AppError::Conflict(_))
+    ));
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let owner_grant = agent_access::active_grant(&state, grant).await?;
+    let late = json!({"threadId":thread,"questionId":judgment_id,"operationId":"late-judgment","answer":"Replace"});
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    let answered = external(&state, &owner_grant, "team.answer", &late).await?;
+    assert_eq!(answered["state"], "completed");
+    assert_eq!(answered["questions"][0]["answer"], "Replace");
+    external(&state, &owner_grant, "team.answer", &late).await?;
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(
+        before, after,
+        "Late answer and retry do not reopen completed work"
+    );
+    sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     for (operation, respondent, question) in [
         ("product-question", owner, "CSV or JSON?"),
         ("integration-question", commenter, "Which filename prefix?"),
