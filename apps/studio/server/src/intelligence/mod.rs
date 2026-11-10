@@ -336,14 +336,20 @@ async fn native_context(
         .authz
         .check(claims.actor_id, claims.organization_id, id, "comment")
         .await?;
-    let mut context = browser_context(
-        state,
-        claims.actor_id,
-        claims.organization_id,
-        row.get::<Option<Uuid>, _>("thread_id")
-            .or(row.get::<Option<Uuid>, _>("project_id")),
-    )
-    .await?;
+    let resource = row
+        .get::<Option<Uuid>, _>("thread_id")
+        .or(row.get::<Option<Uuid>, _>("project_id"));
+    if let Some(resource) = resource {
+        state
+            .authz
+            .check(claims.actor_id, claims.organization_id, resource, "read")
+            .await?;
+    }
+    // Context is disclosed to this conversation's readers, not everyone who
+    // can read its project. Keep the project/thread as the work scope.
+    let mut context =
+        browser_context(state, claims.actor_id, claims.organization_id, Some(id)).await?;
+    context.resource_id = resource;
     context.conversation_id = Some(id);
     context.project_id = row.get("project_id");
     context.initiating_actor_id = row.get("creator_id");

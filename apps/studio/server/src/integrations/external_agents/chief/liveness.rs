@@ -72,6 +72,15 @@ impl Deliveries {
         if received.contains(&delivery.eve.as_str()) {
             return Some(delivery.eve.clone());
         }
+        // Native input replies also start turns, without an agent_message row.
+        // Once the transcript carries stable operation identities, its ordinal
+        // positions cannot stand in for a missing message receipt.
+        if received
+            .iter()
+            .any(|id| id.starts_with("eve:browser:eve:op:"))
+        {
+            return None;
+        }
         let oldest_first = self
             .accepted
             .iter()

@@ -72,7 +72,8 @@ own, named by its `invocationId`.
 | read | `discovery/<invocationId>` | none | The ask's state. Reads stored state; call it as often as you need. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
 | read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it when the person asks what waits for them. |
-| update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. |
+| read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
+| update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. For routed teammate questions, the first recorded answer wins. A competing answer returns `alreadyAnswered` with the committed `answeredRequests`, without replacing it or resuming work again. Exact retries recover the original result. |
 | delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Studio record, returned as the tool result's content:
@@ -83,7 +84,17 @@ and you continue with another call. The ask's `status` is one of:
 - `completed`: `result` is the answer.
 - `failed`: `error.recovery` says what to do.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
-  `options`. Show them to the person, get their answers, and `update` each request.
+  `options`. Questions routed to a teammate also give the asker `outreach` with
+  `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`, and `guidance`.
+  Show that guidance: a saved question or configured subscription does not establish
+  callback delivery, that the teammate saw it, or an answer. Without notifications,
+  ask the teammate to check their questions in their client or contact them directly.
+  Questions without teammate outreach are for the initiating person; get their
+  answers and `update` each request.
+  An ordinary Discovery session can also return a `session-limit` request when its
+  token budget is exhausted. Present its exact `continue` or `stop` options and
+  submit the person's choice through the same request update. This renews or stops
+  the session budget; it does not approve product changes or broaden permissions.
 - `working`: the turn outlasted the call (about 50 seconds). Wait `pollAfterMs`, then
   `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
   `lastActivityAt`; `progress.stalled` explains a long silence.
@@ -120,7 +131,7 @@ doing the work.
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. |
 | update | `threads/<threadId>/questions/<questionId>?key=<key>` | required: your answer | Answers a question the thread's agent asked you; the work then continues. Only the asked respondent can answer. A question with `waitForAnswer: false` remains open through completion; its late answer is recorded without reopening the completed thread. Assess the answer against delivered behavior and explicitly request linked follow-up when needed. |
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
-| delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, its sandbox is deleted (work not pushed is lost), and it takes no more messages, answers or retries. Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
+| delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its environment is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
 To start a thread, `create discovery` with the delivery request in the body.
 
@@ -246,6 +257,18 @@ Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the per
 to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 
+If the host supports neither, explain that background updates are unavailable.
+The person can still ask for current state: `read decisions` returns outstanding
+choices and requests for input, with references for detail. Reading status never
+starts or steers work. Claim active monitoring only after setup succeeds, and do
+not promise scheduled polling unless the host actually provides it.
+
+When an outcome says `awaited: true`, explain the committed choice, who decided it,
+and the recorded reason (or its absence), and invite the person to flag a concern.
+This is an update, not another approval: do not hold delivery for acknowledgement,
+reopen the decision, or start work merely because an outcome arrived. Present text
+and references first; open an available decision card only on request.
+
 ## github
 
 Connecting the GitHub App is an organization admin's step. When nothing is installed yet,
@@ -276,12 +299,6 @@ need not tell you; `read webhook` shows it as the latest delivery. An API key do
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 
-When an outcome says `awaited: true`, explain the committed choice, who decided it,
-and the recorded reason (or its absence), and invite the person to flag a concern.
-This is an update, not another approval: do not hold delivery for acknowledgement,
-reopen the decision, or start work merely because an outcome arrived. Present text
-and references first; open an available decision card only on request.
-
 ## webhook
 
 This connection's own event webhook: the same one Settings > Agents shows. You can change
@@ -309,6 +326,3 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |
-
-
-[You have received this identical output 3 times. Re-reading '/Users/edwin/orca/workspaces/oss-system/manta/apps/studio/server/src/system_mcp/ontology.md:raw' will not change it — use a narrower selector (path:A-B), or proceed with the edit.]

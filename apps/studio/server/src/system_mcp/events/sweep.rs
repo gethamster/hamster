@@ -254,14 +254,16 @@ pub(super) async fn observe<K: Observed>(
         && mcp_apps::enabled(state, grant)
             .await
             .is_some_and(|host| mcp_apps::cards(&host));
-
     let mut complete = true;
     for (resource, at, read) in changed {
         let mut status = match read {
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
             None => {
-                let args = json!({ offer.args_key: resource });
+                let mut args = json!({ offer.args_key: resource });
+                if offer.name == DISCOVERY_UPDATED {
+                    args["questionOutcomes"] = json!(true);
+                }
                 match external_agents::execute(state, grant, offer.operation, &args).await {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,

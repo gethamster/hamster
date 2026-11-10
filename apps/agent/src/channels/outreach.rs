@@ -39,6 +39,6 @@ pub fn ask_question_definition() -> adam::ToolDefinition {
         .and_then(Value::as_object_mut)
         .expect("Native question properties");
     properties.insert("teammateRouteId".into(),json!({"type":"string","format":"uuid","description":"Optional verified route returned by teammate_prepare. The same native question waits for that authorized teammate; do not invent or reuse a route from another work/session."}));
-    tool.description.push_str(" For an existing teammate, first use teammate_prepare, then include its verified teammateRouteId. The original session waits for the exact question; approvals stay on authenticated Studio surfaces.");
+    tool.description.push_str(" To ask the initiating member for outreach approval, omit teammateRouteId and explain the proposed recipient, issue and shared context. Before contacting a teammate, obtain that approval or use their existing explicit request to ask this person about this issue; then use teammate_prepare and include its verified teammateRouteId. The original session waits for the exact question, so do not suspend authorized delivery-now work to wait for outreach. Knowledge and Source approvals remain separate from permission to ask a question.");
     tool
 }

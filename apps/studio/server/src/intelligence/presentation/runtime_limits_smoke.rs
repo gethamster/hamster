@@ -220,6 +220,47 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
                 .await?
         );
     }
+    let project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Budget review','budget-review')",
+    )
+    .bind(project)
+    .bind(org)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE resources SET project_id=$1 WHERE id=ANY($2)")
+        .bind(project)
+        .bind(vec![id, source, work, target])
+        .execute(&mut *tx)
+        .await?;
+    let mcp = AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(org, project, Uuid::new_v4())),
+        ..state.clone()
+    };
+    assert!(
+        runtime_limits::valid(&mcp, &mut tx, &context, &conversation, &request, &snapshot).await?,
+        "A project-scoped MCP client can review its ordinary Discovery budget"
+    );
+    let other_project = AppState {
+        authz: std::sync::Arc::new(
+            state
+                .authz
+                .within_project(org, Uuid::new_v4(), Uuid::new_v4()),
+        ),
+        ..state.clone()
+    };
+    assert!(
+        !runtime_limits::valid(
+            &other_project,
+            &mut tx,
+            &context,
+            &conversation,
+            &request,
+            &snapshot
+        )
+        .await?,
+        "Budget review cannot escape the connector's project"
+    );
     let mut external = context.clone();
     external.external_grant_id = Some(Uuid::new_v4());
     assert!(
@@ -330,10 +371,13 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     let later = inputs_for(state, actor, id).await?;
     assert_eq!(later.len(), 1);
     assert_eq!(
-        later[0]["canReply"], false,
-        "A captured review never auto-refreshes its policy"
+        later[0]["canReply"], true,
+        "An unchanged budget prompt remains answerable under freshly checked authority"
     );
-    assert_eq!(later[0]["policyRevision"], context.policy_revision);
+    assert_eq!(
+        later[0]["policyRevision"], context.policy_revision,
+        "The original captured authority remains an immutable witness"
+    );
     let mut current = browser_context(state, actor, org, Some(target)).await?;
     current.conversation_id = Some(id);
     let mut tx = state.pool.begin().await?;

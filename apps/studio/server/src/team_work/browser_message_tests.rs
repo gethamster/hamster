@@ -246,9 +246,38 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(grant)
         .execute(pool)
         .await?;
+    let outside_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outside this project')")
+        .bind(outside_project)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(outside_project)
+        .execute(pool)
+        .await?;
     let mut chief = crate::intelligence::browser_context(&state, owner, org, Some(project)).await?;
     chief.conversation_id = Some(Uuid::new_v4());
     chief.external_grant_id = Some(grant);
+    let scoped = AppState {
+        authz: Arc::new(state.authz.within_project(org, project, grant)),
+        ..state.clone()
+    };
+    let people =
+        crate::intelligence::guidance::execute(&scoped, &chief, "people.list", json!({})).await?;
+    let people = people["items"].as_array().unwrap();
+    assert!(people.iter().any(|person| person["id"] == json!(executor)));
+    assert!(
+        !people
+            .iter()
+            .any(|person| person["id"] == json!(outside_project))
+    );
+    let mut unscoped = chief.clone();
+    unscoped.project_id = None;
+    assert!(matches!(
+        crate::intelligence::guidance::execute(&scoped, &unscoped, "people.list", json!({})).await,
+        Err(AppError::Forbidden)
+    ));
     let adjustment = json!({"threadId":thread,"operationId":"late-answer","message":"Ben answered: use thirty days instead of provisional seven."});
     let receipt = message_native(&state, &chief, &adjustment).await?;
     assert_eq!(receipt["threadId"], json!(thread));
@@ -384,7 +413,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let steer = json!({"threadId":thread,"operationId":"question-access-update","message":"The integration respondent can now read this thread. Keep both questions pending until their own answers arrive."});
     message_native(&state, &chief, &steer).await?;
     message_native(&state, &chief, &steer).await?;
-    assert_eq!(read_pending_questions(&state, thread).await?, pending);
+    assert_eq!(
+        read_pending_questions(&state, thread).await?,
+        pending,
+        "Authorized steering neither answers nor withdraws pending questions"
+    );
     let owner_grant = agent_access::active_grant(&state, grant).await?;
     let answer =
         json!({"threadId":thread,"questionId":first,"operationId":"answer-product","answer":"CSV"});
@@ -424,7 +457,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             Err(AppError::Forbidden)
         ));
     }
-    let stopped = stop_native(&state, &chief, &stop).await?;
+    let stopped = stop_native(&scoped, &chief, &stop).await?;
     assert_eq!(stopped["state"], "stopped");
     let withdrawn = stopped["questions"]
         .as_array()
@@ -439,7 +472,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         json!([])
     );
     assert_eq!(
-        stop_native(&state, &chief, &stop).await?["progress"],
+        stop_native(&scoped, &chief, &stop).await?["progress"],
         stopped["progress"]
     );
     Ok(())

@@ -352,7 +352,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
     };
     let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>). Studio sends a signed test event first, so the receiver must answer it with 2xx.";
     let studio = "Or, in Studio, open Settings > Agents, choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save.";
-    let steps: Vec<String> = match provider {
+    let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
             "Nothing to set up: this client subscribed itself (events/subscribe) to {}.",
             subscribed.join(", ")
@@ -371,6 +371,9 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             studio.into(),
         ],
     };
+    if webhooks.is_empty() {
+        steps.push("If this host supports neither MCP Events nor a webhook receiver, explain that it cannot receive background updates. You can still read decisions for outstanding choices and requests for input, and follow the returned read references for detail. Read current state when the person asks; polling does not start or steer work. Do not claim monitoring is active until a subscription or webhook setup succeeds, or promise scheduled polling unless this host actually provides it.".into());
+    }
     let mut help = json!({
         "connectionId": grant.id,
         "client": provider,

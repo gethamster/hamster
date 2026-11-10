@@ -106,9 +106,14 @@ pub(super) async fn prepare(
 }
 
 /// Whether the teammate's bot is alerted to the question: one of their live connections in
-/// the project has a `discovery.updated` webhook or subscription that covers every ask.
-async fn notified(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND s.arguments->>'invocationId' IS NULL AND (s.expires_at IS NULL OR s.expires_at>now()))")
+/// the project has a `discovery.updated` webhook or subscription covering this ask.
+pub(super) async fn notified(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND (s.arguments->>'invocationId' IS NULL OR s.arguments->>'invocationId'=$4) AND (s.expires_at IS NULL OR s.expires_at>now()))")
+        .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).bind(route.conversation_id.to_string()).fetch_one(&mut *conn).await?)
+}
+
+pub(super) async fn connected(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
         .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).fetch_one(&mut *conn).await?)
 }
 
@@ -143,7 +148,6 @@ pub(super) async fn authorized(
     let ctx = &route.context;
     let org = ctx.organization_id;
     if route.expires_at <= Utc::now()
-        || !ctx.audience.contains(&route.respondent_id)
         || observation(conn, org, id, "teammate.cancelled")
             .await?
             .is_some()
@@ -163,8 +167,7 @@ pub(super) async fn authorized(
         .authz
         .check_in_tx(conn, route.respondent_id, org, route.project_id, "read")
         .await?;
-    let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
-        .bind(route.respondent_id).bind(org).bind(route.project_id).fetch_one(&mut *conn).await?;
+    let connected = connected(conn, route).await?;
     if !connected {
         return Err(AppError::Unavailable(
             "Your teammate has no bot connected to this project, so they cannot receive this question. Ask them to connect one (such as Grok) to the project, or ask them directly.".into(),

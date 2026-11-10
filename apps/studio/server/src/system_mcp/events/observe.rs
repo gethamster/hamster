@@ -70,8 +70,9 @@ impl InvocationKey {
                     .map(|requests| requests.keys().collect())
                     .unwrap_or_default();
                 ids.sort();
-                digest(&json!(ids))
+                digest(&json!({"pending":ids,"answered":status["answeredRequests"]}))
             }
+            "answered" => digest(&status["answeredRequests"]),
             "completed" => digest(&status["result"]),
             "failed" => digest(&status["error"]),
             _ => String::new(),
@@ -94,6 +95,7 @@ impl InvocationKey {
             return Vec::new();
         }
         match now.status.as_str() {
+            "answered" => vec!["answered"],
             "completed" => vec!["completed"],
             "input_required" => vec!["input_required"],
             "failed" => vec!["failed"],
@@ -153,6 +155,17 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     {
         for request in requests.values_mut() {
             truncate_field(request, "prompt");
+        }
+    }
+    if let Some(outcomes) = object
+        .get_mut("answeredRequests")
+        .and_then(Value::as_array_mut)
+    {
+        for outcome in outcomes {
+            truncate_field(outcome, "prompt");
+            if let Some(answer) = outcome.get_mut("answer") {
+                truncate_field(answer, "text");
+            }
         }
     }
     let carried: Vec<&str> = DISCOVERY_UNTRUSTED
@@ -654,6 +667,17 @@ fn calls(
                     )
                 }),
             ),
+            "answered" => (
+                data["answeredRequests"]
+                    .as_array()
+                    .and_then(|items| items.last())
+                    .and_then(|item| item["requestId"].as_str())
+                    .map_or_else(
+                        || "discovery/requests".into(),
+                        |request| format!("discovery/{ask}/requests/{request}"),
+                    ),
+                None,
+            ),
             "failed" => (
                 read,
                 Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
@@ -810,6 +834,27 @@ fn proposal_outcome(past: &str, fallback: &str, data: &Value) -> (String, bool) 
 
 fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
     match change {
+        "answered" => {
+            let lines: Vec<String> = data["answeredRequests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|question| {
+                    let prompt = words(&question["prompt"])?;
+                    let answer = words(&question["answer"]["text"])
+                        .or_else(|| words(&question["answer"]["optionId"]))?;
+                    Some(format!("{}: {}", quoted(&prompt), quoted(&answer)))
+                })
+                .collect();
+            if lines.is_empty() {
+                ("Your shared question has been answered.".into(), false)
+            } else {
+                (
+                    punctuate(format!("Shared question answered: {}", lines.join("; "))),
+                    true,
+                )
+            }
+        }
         "input_required" => {
             let lines = ask_lines(data);
             if lines.is_empty() {
@@ -885,8 +930,8 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
         "completed" => completed_notice(title.as_deref(), data),
         "stopped" => named(
             title.as_deref(),
-            "was stopped. Its sandbox is deleted, and it takes no more messages",
-            "A member stopped a delivery thread. Its sandbox is deleted, and it takes no more messages.",
+            "was stopped and takes no more messages",
+            "A member stopped a delivery thread. It takes no more messages.",
         ),
         "submitted" | "approved" | "merged" | "held" => {
             change_notice(change, data, title.as_deref())

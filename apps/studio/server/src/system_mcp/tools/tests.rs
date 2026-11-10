@@ -1452,7 +1452,7 @@ fn every_contract_says_who_decides_alike() {
     );
     for sentence in ontology
         .split(['.', ';'])
-        .filter(|s| s.contains("card") && s.contains("Accept"))
+        .filter(|s| s.contains("card") && s.to_ascii_lowercase().contains("accept"))
     {
         assert!(
             sentence.contains("where the host offers Accept"),

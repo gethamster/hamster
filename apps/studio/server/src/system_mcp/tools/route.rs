@@ -166,7 +166,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 46] = [
+pub(super) static ROUTES: [Route; 47] = [
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
@@ -226,7 +226,7 @@ pub(super) static ROUTES: [Route; 46] = [
             "team.retry",
         )
     },
-    // Ending a thread's work: its sandbox is deleted and it takes no more messages.
+    // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
         verb: Verb::Delete,
         key: Some("operationId"),
@@ -275,6 +275,18 @@ pub(super) static ROUTES: [Route; 46] = [
             "chief.get",
         )
     },
+    base(
+        &[
+            Seg::Lit("discovery"),
+            INVOCATION,
+            Seg::Lit("requests"),
+            Seg::Name {
+                name: "requestId",
+                arg: "requestId",
+            },
+        ],
+        "chief.get",
+    ),
     Route {
         verb: Verb::Update,
         body: Body::Optional("text"),

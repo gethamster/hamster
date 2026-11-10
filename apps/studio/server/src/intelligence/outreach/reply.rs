@@ -1,4 +1,30 @@
 use super::*;
+
+/// Recover the execution identity of a recorded reply, not new permission to send it.
+/// A private route may have expired since the answer resumed the asker's session.
+pub(crate) async fn recorded_reply_actor(
+    conn: &mut PgConnection,
+    row: &sqlx::postgres::PgRow,
+) -> AppResult<Uuid> {
+    let respondent: Uuid = row.get("respondent_id");
+    let request: Value = row.get("native_request");
+    let Some(id) = route_id(&request)? else {
+        return Ok(respondent);
+    };
+    let route = mcp::load(conn, id).await?.ok_or(AppError::NotFound)?;
+    let link = attached_in(conn, id, row.get("org_id")).await?;
+    if route.context.organization_id != row.get::<Uuid, _>("org_id")
+        || route.conversation_id != row.get::<Uuid, _>("conversation_id")
+        || route.session_id != row.get::<String, _>("session_id")
+        || route.respondent_id != respondent
+        || link.input_id != row.get::<Uuid, _>("id")
+        || link.question_digest != c::digest(&request)?
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(route.context.actor_id)
+}
+
 /// Transport reply authorship remains on the input receipt. These attributes authorize execution.
 #[derive(Clone, Debug)]
 pub struct ResumeIdentity {

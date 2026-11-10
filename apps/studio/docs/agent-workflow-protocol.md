@@ -146,6 +146,12 @@ running. Reusing the key with the same body returns the same ask and, once finis
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
 
+For a question routed to a teammate, the asker's `inputRequests` entry includes
+`outreach`: `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`,
+and `guidance`. These describe the current route and fallback, not callback
+success, readership or an answer. Missing notifications leave the question
+available for polling; an unavailable route does not resolve the question.
+
 `message discovery/<invocationId>?key=<key>` sends a follow-up into a finished
 ask's conversation so the agent keeps its context; the result keeps that
 `invocationId` and reports the follow-up's turn, and `read discovery/<invocationId>`
@@ -388,3 +394,15 @@ instructions a Studio-configured routine is given.
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
   the change is stored.
+
+
+A `discovery.updated` event may report `answered` for a routed teammate question.
+Its `answeredRequests` contains only that recipient's previously shared questions,
+committed answers and attribution, never the initiating private conversation's
+result or progress. Its `readWith` points to
+`read discovery/<invocationId>/requests/<requestId>` for authorized outcome
+readback after the question closes. A competing response returns
+`alreadyAnswered: true` and the committed outcome; it neither replaces that answer
+nor resumes the work again. A saved answer's `deliveryState` distinguishes its
+commitment from delivery to the waiting agent. Current route and source permissions
+still apply to reads, retries and event delivery.

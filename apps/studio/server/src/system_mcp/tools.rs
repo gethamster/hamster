@@ -68,7 +68,7 @@ impl Verb {
                 ". Returns the result as JSON, with a Studio link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; its sandbox is deleted and it takes no more messages), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
             }
             Verb::Message => {
                 "Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -253,7 +253,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "chief.get",
-            object(json!({"invocationId":uuid()}), &["invocationId"]),
+            object(
+                json!({"invocationId":uuid(),"requestId":text(),"questionOutcomes":{"type":"boolean"}}),
+                &["invocationId"],
+            ),
         ),
         ("chief.waiting", object(json!({}), &[])),
         (
@@ -717,7 +720,13 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
-pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
+pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
+    "result",
+    "error",
+    "inputRequests",
+    "answeredRequests",
+    "question",
+];
 pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
     "title",
     "results",
