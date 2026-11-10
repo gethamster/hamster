@@ -430,6 +430,35 @@ async fn postgres_disconnecting_github_for_everyone_says_what_remains_and_is_ask
         assert_eq!(studio.stand_in.changes(), Vec::<&str>::new());
         studio.stand_in.answers(wire::route::LINKS, true);
 
+        // The member connects again after sandbox access forgot them and
+        // before Studio removes its row: the new row stays, with the link
+        // sandbox access now holds, and the answer says so.
+        let (again, reconnect) = (studio.stand_in.clone(), pool.clone());
+        let hook = move |unlinked| -> futures::future::BoxFuture<'static, ()> {
+            let (again, reconnect) = (again.clone(), reconnect.clone());
+            Box::pin(async move {
+                if unlinked != member {
+                    return;
+                }
+                again.link(member);
+                sqlx::query("UPDATE member_github_accounts SET linked_at=now()+interval '1 second' WHERE user_id=$1")
+                    .bind(member)
+                    .execute(&reconnect)
+                    .await
+                    .expect("reconnected");
+            })
+        };
+        studio.stand_in.after_unlink(Some(Arc::new(hook)));
+        let left = all().await?.0;
+        assert_eq!(
+            left["remains"],
+            "A member connected GitHub again. Select Disconnect GitHub for everyone again."
+        );
+        assert_eq!(left["connected"], json!({"installations": 0, "members": 1}));
+        assert_eq!(linked_rows(&pool).await?, vec![member]);
+        assert_eq!(studio.stand_in.linked(), vec![member]);
+        studio.stand_in.after_unlink(None);
+
         // Asked again: no one remains, in Studio or in sandbox access, and
         // the App can change.
         let done = all().await?.0;
@@ -480,24 +509,37 @@ async fn postgres_a_change_is_settled_by_sandbox_access_own_answer() -> anyhow::
         // Sandbox access takes the App, answers, and then cannot say which
         // App it holds: its answer to the change is enough, and Studio holds
         // that App from then on.
-        studio.stand_in.silent_after_change(true);
-        assert_eq!(change().await?.0["app"], tenants);
+        // Nor can it list its links then: what was connected was read
+        // before the change, and a change that was made is never an error.
+        let silent: &[&str] = &[wire::route::APP, wire::route::LINKS];
+        studio.stand_in.silent_after_change(silent);
+        let changed = change().await?.0;
+        assert_eq!(changed["app"], tenants);
+        assert_eq!(
+            changed["connected"],
+            json!({"installations": 0, "members": 0})
+        );
         assert_eq!(studio.github.app().await?.slug, "app-2");
-        studio.stand_in.silent_after_change(false);
+        // A return to the platform App answers no App, so it is asked for;
+        // the links are not.
+        studio.stand_in.silent_after_change(&[wire::route::LINKS]);
+        studio.stand_in.answers(wire::route::APP, true);
+        studio.stand_in.answers(wire::route::LINKS, true);
         assert_eq!(
             delete(studio.state(), admin, studio.host()).await?.0["app"],
             platform
         );
+        studio.stand_in.silent_after_change(&[]);
         // The same on GitHub's return with a created App: created, never the
         // page for a setup that could not be confirmed.
         let flow = studio.starts(admin).await?;
         let other = studio.starts(admin).await?;
-        studio.stand_in.silent_after_change(true);
+        studio.stand_in.silent_after_change(silent);
         assert_eq!(studio.lands(admin, &flow).await, "/?githubApp=created");
         assert_eq!(studio.github.app().await?.slug, "app-2");
         // A reload of that address finds the flow spent and the tenant's own
         // App in use: created still.
-        studio.stand_in.silent_after_change(false);
+        studio.stand_in.silent_after_change(&[]);
         assert_eq!(studio.lands(admin, &flow).await, "/?githubApp=created");
 
         // GitHub's return is refused when someone connected since the

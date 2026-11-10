@@ -40,14 +40,19 @@ struct Inner {
     changes: Mutex<Vec<&'static str>>,
     /// The routes whose `GET` it cannot answer.
     failing: Mutex<Vec<&'static str>>,
-    /// Once it made a change of App, it cannot answer which App it holds.
-    silent_after_change: Mutex<bool>,
+    /// Once it made a change of App, it cannot answer a `GET` of these routes.
+    silent_after_change: Mutex<&'static [&'static str]>,
+    /// Runs when it forgot a member, as a member who connects again then.
+    after_unlink: Mutex<Option<Hook>>,
     /// Refuse every unlink with this, as while a credential cannot be removed.
     unlinking: Mutex<Option<Refusal>>,
     /// Answer one outcome fewer than the binders named.
     truncate: Mutex<bool>,
     minted_for: Mutex<Vec<u64>>,
 }
+
+/// What a test has the stand-in do after it forgot a member.
+pub(crate) type Hook = Arc<dyn Fn(Uuid) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 /// A refusal as sandbox access words it.
 fn refused(refusal: Refusal) -> Response {
@@ -101,13 +106,8 @@ fn change(stand_in: &Inner, method: &'static str, to: wire::AppIdentity) -> Resp
         }
         *held = Some(to.clone());
     }
-    if *stand_in.silent_after_change.lock().expect("silent") {
-        stand_in
-            .failing
-            .lock()
-            .expect("failing")
-            .push(wire::route::APP);
-    }
+    let silent = *stand_in.silent_after_change.lock().expect("silent");
+    stand_in.failing.lock().expect("failing").extend(silent);
     match (status, method) {
         (Some((status, _)), _) => instead(status, None),
         (None, "DELETE") => StatusCode::NO_CONTENT.into_response(),
@@ -137,6 +137,10 @@ async fn unlink(State(stand_in): State<Arc<Inner>>, Path(member): Path<Uuid>) ->
         .expect("tenant")
         .links
         .remove(&member);
+    let hook = stand_in.after_unlink.lock().expect("hook").clone();
+    if let Some(hook) = hook {
+        hook(member).await;
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -207,6 +211,7 @@ impl SandboxAccessStandIn {
             changes: Mutex::default(),
             failing: Mutex::default(),
             silent_after_change: Mutex::default(),
+            after_unlink: Mutex::default(),
             unlinking: Mutex::default(),
             truncate: Mutex::default(),
             minted_for: Mutex::default(),
@@ -338,13 +343,18 @@ impl SandboxAccessStandIn {
         }
     }
 
-    /// Whether, once it made a change of App, the stand-in cannot answer
-    /// which App it holds.
-    pub(crate) fn silent_after_change(&self, silent: bool) {
-        *self.inner.silent_after_change.lock().expect("silent") = silent;
-        if !silent {
-            self.answers(wire::route::APP, true);
+    /// Once it made a change of App, the stand-in cannot answer a `GET` of
+    /// `routes`; with none, it answers every route again.
+    pub(crate) fn silent_after_change(&self, routes: &'static [&'static str]) {
+        *self.inner.silent_after_change.lock().expect("silent") = routes;
+        if routes.is_empty() {
+            self.inner.failing.lock().expect("failing").clear();
         }
+    }
+
+    /// Run `hook` each time the stand-in forgot a member; none to stop.
+    pub(crate) fn after_unlink(&self, hook: Option<Hook>) {
+        *self.inner.after_unlink.lock().expect("hook") = hook;
     }
 
     /// Refuse every unlink with `refusal`; none to unlink again.

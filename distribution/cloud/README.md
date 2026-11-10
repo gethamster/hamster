@@ -120,8 +120,9 @@ again, with a new key or client secret, while GitHub is connected. If someone
 connects GitHub while the administrator creates an App on GitHub, the App in
 use does not change: the administrator disconnects GitHub for everyone and
 creates the App again. GitHub makes an App only when its code is exchanged,
-which is not done for a change that is refused. In the rare case that an App
-was made, it is unused and can be deleted on GitHub. Studio refuses all of
+and a change refused before that exchanges nothing. In the rare case that a
+member connected during the exchange, GitHub made an App: it is unused and
+can be deleted on GitHub. Studio refuses all of
 this while its sandbox access is older and cannot hold a tenant's own App.
 
 Create the shared App once with

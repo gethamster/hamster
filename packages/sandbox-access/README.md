@@ -467,10 +467,12 @@ as proof of a link.
   nothing changes. The App changes only while the tenant's record holds no
   member's link: another App than the one held, or `DELETE` from the tenant's
   own App, answers 409 `github_app_connected` while one is linked, decided and
-  written under the store's lock. A manifest code is not spent for a change
-  that would be refused. The same App with a new key or client secret is
-  always taken and keeps the record. `DELETE` returns the tenant to the
-  platform App.
+  written under the store's lock. A manifest code is not spent while a link
+  is already recorded. A link that is recorded while GitHub converts the code
+  still refuses the change, and that code is spent: GitHub then has an App
+  that this service does not hold. The same App with a new key or client
+  secret is always taken and keeps the record. `DELETE` returns the tenant
+  to the platform App.
 - `POST /v1/github/link` exchanges a member's authorization code, reads what they
   reach, and imports the `github-user` and `github-installation` profiles into every
   gateway whose workspace lacks them (as enrollment does). Then, under the

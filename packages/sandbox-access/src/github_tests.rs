@@ -963,7 +963,8 @@ impl Broker {
         writes.iter().map(|(method, ..)| method.clone()).collect()
     }
 
-    /// Answer the operator's `method` provider calls with this gRPC status; none to answer them again.
+    /// Answer the operator's `method` provider calls with this gRPC status;
+    /// none to answer them again. `{gateway}/{method}` names one gateway.
     fn refuse_provider(&self, method: &'static str, status: Option<u32>) {
         let mut refusals = self
             .fixture
@@ -972,7 +973,7 @@ impl Broker {
             .lock()
             .expect("refusals");
         match status {
-            Some(status) => refusals.insert(method, status),
+            Some(status) => refusals.insert(method.to_owned(), status),
             None => refusals.remove(method),
         };
     }
@@ -1092,6 +1093,34 @@ async fn unlinking_removes_the_members_credential_and_then_the_link() {
     assert!(broker.record("tenant-a").links.is_empty());
     // A member with no credential and no link is unlinked already.
     assert_eq!(broker.unlink(STRANGER).await.0, StatusCode::NO_CONTENT);
+
+    // The normal gateway's reference goes and the primary's credential does
+    // not: the member stays linked, the App does not change, and asking
+    // again removes both, the reference first.
+    let removed_from = || {
+        let writes = broker.fixture.state.provider_writes.lock().expect("writes");
+        let deletes = writes
+            .iter()
+            .filter(|(method, ..)| method == "DeleteProvider");
+        deletes
+            .map(|(.., at)| at["gateway"].clone())
+            .collect::<Vec<_>>()
+    };
+    broker.linked().await;
+    let before = removed_from().len();
+    broker.refuse_provider("docker/DeleteProvider", Some(tonic::Code::Internal as u32));
+    let (refused, body) = broker.unlink(MEMBER).await;
+    assert_eq!(refused, Refusal::CredentialStoreFailed.status(), "{body}");
+    assert_eq!(removed_from()[before..], ["standard"]);
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    let own = broker.app(Method::PUT, credentials(fake::TENANT_APP_ID, &key));
+    assert!(connected(&own.await));
+    broker.refuse_provider("docker/DeleteProvider", None);
+    assert_eq!(broker.unlink(MEMBER).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(removed_from()[before + 1..], ["standard", "docker"]);
+    assert!(broker.record("tenant-a").links.is_empty());
 }
 
 #[tokio::test]

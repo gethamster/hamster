@@ -145,10 +145,10 @@ pub(crate) struct ServerState {
     #[allow(dead_code)]
     pub(crate) provider_writes: ProviderWrites,
     /// Answers the operator's calls of a provider method with this gRPC status
-    /// and stores nothing.
+    /// and stores nothing: on every gateway by the method's name, or on one
+    /// by `{gateway}/{method}`.
     #[allow(dead_code)]
-    pub(crate) provider_refusals:
-        Arc<std::sync::Mutex<std::collections::HashMap<&'static str, u32>>>,
+    pub(crate) provider_refusals: Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>,
 }
 pub(crate) struct Fixture {
     pub(crate) app: App,
@@ -612,12 +612,16 @@ async fn upstream(
             "admin RPC must authenticate with a client certificate"
         );
         assert!(no_bearer, "operator mTLS must not carry Authorization");
-        let refused = state
-            .provider_refusals
-            .lock()
-            .expect("fixture provider refusals")
-            .get(method.as_str())
-            .copied();
+        let refused = {
+            let refusals = state
+                .provider_refusals
+                .lock()
+                .expect("fixture provider refusals");
+            refusals
+                .get(method.as_str())
+                .or_else(|| refusals.get(&format!("{}/{method}", gateway.0)))
+                .copied()
+        };
         if let Some(status) = refused {
             return grpc(Vec::new(), status);
         }
@@ -1038,7 +1042,11 @@ async fn upstream(
                     .provider_writes
                     .lock()
                     .expect("fixture provider writes")
-                    .push((method.clone(), request.name, Default::default()));
+                    .push((
+                        method.clone(),
+                        request.name,
+                        [("gateway".to_owned(), gateway.0.to_owned())].into(),
+                    ));
                 grpc(Vec::new(), 0)
             }
             "ConfigureProviderRefresh" => {

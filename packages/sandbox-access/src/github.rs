@@ -224,7 +224,9 @@ fn changeable(app: &App, tenant: &str, to: Option<u64>) -> Result<(), ApiError> 
 /// App's credentials. GitHub must accept the App's key and client secret
 /// before anything changes. The App changes only while no member is linked;
 /// the same App again, with a new key or client secret, is always taken. A
-/// manifest code is not spent for a change that would be refused.
+/// manifest code is not spent while a link is already recorded. A link that
+/// is recorded while GitHub converts the code still refuses the change, and
+/// that code is spent.
 pub async fn set_app(
     State(app): State<App>,
     headers: HeaderMap,
