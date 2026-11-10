@@ -101,6 +101,9 @@ connect, and the Claude or Codex sign-in code.
 
 1. Start a fresh slot (nothing connected) with a GitHub App: `cargo dev github-app`, then
    `SUPABUILD_DEV_SLOT=N cargo dev up --no-open`.
+   Put `STUDIO_PROVIDER_SIGNIN=hosted` in `.env` first, so the Claude sign-in is the one
+   hosted members get (a code to paste back), not a loopback listener only a local
+   browser can reach.
 2. In oss-dashboard, build `cargo build -p dashboard-dev` and start
    `dashboard-dev up --state-dir <dir> --tenant-origin http://localhost:<slot web port>`.
    Wait for `Ready: http://localhost:<port>`; that Vite origin also serves `/mcp` and OAuth.
