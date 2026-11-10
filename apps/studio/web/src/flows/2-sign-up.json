@@ -16,6 +16,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Website",
+            "source": "oss-website/templates/index.html",
             "title": "Hamster OSS",
             "elements": [
               "Claude, ChatGPT and Cursor marks · Prompt copied ✓",
@@ -115,6 +117,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/auth.tsx",
             "title": "Create your account",
             "elements": [
               "Name",
@@ -144,6 +148,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/auth.tsx",
             "title": "Verify your email",
             "elements": [
               "Enter the verification code from your email.",
@@ -174,6 +180,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev/connect-agent",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/AgentConsent.tsx",
             "title": "Connect Cursor to Hamster",
             "pill": "Unverified app",
             "elements": [
@@ -244,6 +252,7 @@
         {
           "wireframe": {
             "page": "checkout.stripe.com",
+            "by": "Stripe",
             "title": "",
             "elements": [
               "Apple Pay",

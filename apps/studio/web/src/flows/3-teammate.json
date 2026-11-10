@@ -79,6 +79,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/identity.tsx",
             "title": "Invite person",
             "elements": [
               "Email · marcus.rodriguez@tessera.dev",
@@ -94,6 +96,8 @@
         {
           "wireframe": {
             "page": "Email",
+            "by": "Dashboard",
+            "source": "oss-dashboard/cmd/dashboard/src/mail.rs",
             "title": "Your Dashboard invitation",
             "elements": [
               "Hamster Team · to marcus.rodriguez@tessera.dev",
@@ -122,6 +126,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/auth.tsx",
             "title": "Sign in",
             "elements": [
               "Email",
@@ -137,6 +143,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/settings.tsx",
             "title": "Organization invitation",
             "elements": [
               "Join the organization",
@@ -164,6 +172,8 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/identity.tsx",
             "title": "Access",
             "elements": [
               "Grant access · This grants instance management access. Resource permissions are managed in Studio.",

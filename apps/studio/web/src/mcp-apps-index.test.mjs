@@ -89,7 +89,15 @@ test("every step's screens resolve, as cast and as captured: a real card and the
           }
           if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
           if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
-          if (screen.wireframe) assert.ok(screen.wireframe.page && typeof screen.wireframe.title === "string" && screen.wireframe.elements.length && screen.wireframe.actions.length, where);
+          if (screen.wireframe) {
+            const { page, by, source, title, elements, actions } = screen.wireframe;
+            assert.ok(page && typeof title === "string" && elements.length && actions.length, where);
+            // A drawn page is another app's or a vendor's, and says whose; ours names the file it is drawn from.
+            assert.ok(by?.trim(), `${where}: say whose page ${page} is`);
+            if (["Dashboard", "Website"].includes(by)) assert.match(source ?? "", /^oss-(dashboard|website)\//, `${where}: name the ${by} file it is drawn from`);
+            // A Studio instance's page is Studio's own React: render it as a web screen, never draw it.
+            assert.doesNotMatch(page, /^[a-z0-9-]+\.tryhamster\.dev(\/|$)/, `${where}: render Studio's page with \`web\``);
+          }
           if ("missing" in screen) assert.match(screen.missing, /^[A-Z“].+\.$/, `${where}: say what must be true, in one sentence`);
           // A bot's own screens need the bot.
           if (screen.card || screen.chat) assert.ok(step.bot, `${where}: name the bot`);

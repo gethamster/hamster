@@ -18,7 +18,7 @@ A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?,
   - `{ "card": "surface/state", "data": { "dotted.path": value } }`, a real MCP card from `SURFACES` in `../mcp-apps-index.mjs`, with `data` put over its fixture;
   - `{ "web": "key", "data": {...} }`, a real Studio component from `WEB_SCREENS` in `../McpAppsIndexWeb.tsx`;
   - `{ "chat": [{ "from": "person" | "bot", "text": "..." }] }`, a bot's turns;
-  - `{ "wireframe": { "page", "title", "pill"?, "elements": [], "actions": [] } }`, a page outside Studio or not built yet;
+  - `{ "wireframe": { "page", "by", "source"?, "title", "pill"?, "elements": [], "actions": [] } }`, a page another app or vendor draws, with `by` and, for ours, `source` (the `oss-dashboard/` or `oss-website/` file it is drawn from); a Studio page is a `web` screen;
   - `{ "missing": "The one sentence that must be true." }`.
 - `given`, `when`, `then` and `falsifier` are the step's one scenario, one line each.
 - `friction` is one sentence naming a real gap in the journey and its fix. Leave it out otherwise. It is our note on the journey, shown under the scenario and never in the copied Gherkin.

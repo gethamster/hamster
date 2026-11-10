@@ -175,10 +175,14 @@ function PlatformSwitch({ value, set }: { value: string; set: SetView }) {
     })]} />;
 }
 
-/** Where a frame is: Studio, or the page a wireframe names. A bot's frame has its mark in the gutter instead. */
+/** Where a frame is: Studio, or the page a wireframe names and whose drawing it is. A bot's frame has its mark in the
+ * gutter instead. */
 function PageLabel({ screen }: { screen: StepScreen }) {
   if ("web" in screen) return <figcaption>Studio</figcaption>;
-  if ("wireframe" in screen) return <figcaption>{screen.wireframe.page}</figcaption>;
+  if ("wireframe" in screen) {
+    const { page, by, source } = screen.wireframe;
+    return <figcaption>{page} · {source ? `${by}, drawn from ${source}` : `${by}'s page, drawn`}</figcaption>;
+  }
   return null;
 }
 
