@@ -30,43 +30,7 @@
       "when": "she tells Grok Bot \"Ask Marcus whether EU-Frankfurt can go to 100% during Resolve week\"",
       "then": "Chief prepares one verified route to Marcus and asks him one question written for him alone, and Lena's ask waits for input",
       "falsifier": "Chief sends one question that names several people, or anyone other than Marcus can read the question",
-      "friction": "The ask stops here today: in a live run from Claude, Chief failed twice with \"Model request denied or unavailable.\", so nothing reached the teammate (his bot said nothing was waiting on him) and the bot had no other way to reach him; once routed, Lena's own ask also lists Marcus's question as input she owes, yet Studio refuses her answer to it.",
-      "captures": {
-        "claude": {
-          "model": "Fable 5.2 High",
-          "ranBy": "The instance owner standing in for Priya, asking Jordan",
-          "screens": [
-            {
-              "chat": [
-                {
-                  "from": "person",
-                  "text": "Use the Tessera connector. Plan a Frankfurt region label for the latency and crash views. I don't know which timezone the on-call team wants shown. Ask Jordan, and don't guess."
-                },
-                {
-                  "from": "bot",
-                  "text": "Jordan has not been asked yet: the connector’s agent (Chief), which is the only route to a teammate, failed both times I sent the request with “Model request denied or unavailable.” Nothing was published, and no timezone was assumed anywhere."
-                },
-                {
-                  "from": "bot",
-                  "text": "**What the request said**\n- Plan a Frankfurt region label for the latency and crash views, planning only, with no code changes.\n- Ask Jordan Kim which timezone the on-call team wants shown on the label.\n- Keep the timezone as an open question until Jordan answers, with no default."
-                },
-                {
-                  "from": "bot",
-                  "text": "**What the team’s records say that bears on the plan**\n- **Name:** the accepted decisions call the region “EU-Frankfurt”, so the label should probably use that name.\n- **Rollout hold:** there is an accepted decision to hold EU-Frankfurt at the 25% step through Resolve week. It doesn’t block a label.\n- **Gaps:** nothing accepted covers the latency or crash views, region labels, or timezones.\n- **Delivery:** the project can’t start code work yet, because Studio’s GitHub App isn’t configured. An operator has to fix that; you or an admin can’t from here."
-                },
-                {
-                  "from": "bot",
-                  "text": "**Next step**\nAsk me again in a few minutes and I’ll resend the same request. If Chief is still down, I can publish the plan as a proposed scope with the timezone marked as an open question for Jordan. That records the question but does not notify Jordan, so you would still need to reach them directly."
-                },
-                {
-                  "from": "bot",
-                  "text": "Studio can also send updates into this chat, such as Jordan’s answer arriving, if you want me to set that up."
-                }
-              ]
-            }
-          ]
-        }
-      }
+      "friction": "The ask stops here today: in a live run from Claude, Chief failed twice with \"Model request denied or unavailable.\", so nothing reached the teammate (his bot said nothing was waiting on him) and the bot had no other way to reach him; once routed, Lena's own ask also lists Marcus's question as input she owes, yet Studio refuses her answer to it."
     },
     {
       "title": "Marcus's bot hears only his question",
