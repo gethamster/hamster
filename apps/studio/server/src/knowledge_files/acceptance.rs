@@ -336,6 +336,79 @@ pub(crate) async fn decide_as_member(
     decide_approved(&member, grant, operation, input, channel).await
 }
 
+/// Discovery records an explicit decision by its requesting member, using the
+/// same exact-revision and member-approval boundary as a client decision.
+pub(super) async fn decide_native(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    authority: &Authority<'_>,
+    args: &Value,
+) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Request {
+        operation_id: String,
+        id: Uuid,
+        revision: Uuid,
+        action: String,
+        rationale: String,
+    }
+    let request: Request = serde_json::from_value(args.clone())
+        .map_err(|_| invalid("Provide operationId, id, revision, action and rationale."))?;
+    if request.operation_id.trim().is_empty() || request.operation_id.len() > 200 {
+        return Err(invalid(
+            "Provide a stable operationId of at most 200 bytes.",
+        ));
+    }
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    if context.actor_id != context.initiating_actor_id
+        || !context.audience.contains(&context.actor_id)
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)",
+        )
+        .bind(conversation)
+        .fetch_one(&state.pool)
+        .await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    // Keep the connection and whole-audience read boundaries before using the
+    // person's own approval authority. A connection never grants approval.
+    authorize(state, authority, "read").await?;
+    authorize_file(state, authority, request.id, "read").await?;
+    let member = crate::member_state(state).await?;
+    let mut tx = member.pool.begin().await?;
+    crate::intelligence::knowledge::guard(
+        &member,
+        &mut tx,
+        context,
+        authority.project_id,
+        "approve",
+        true,
+    )
+    .await?;
+    let operation = format!("native-decision:{conversation}:{}", request.operation_id);
+    let result = decide_tx(
+        &member,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        authority.project_id,
+        None,
+        &operation,
+        Decide {
+            file_id: request.id,
+            revision: request.revision,
+            action: request.action,
+            rationale: request.rationale,
+        },
+        Channel::Studio,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
 /// One decision in its own transaction by a member whose approve authority
 /// [`member_approval`] confirmed; `member` is the state it returned.
 pub(crate) async fn decide_approved(

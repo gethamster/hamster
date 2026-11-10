@@ -422,10 +422,17 @@ pub async fn native_tools(
         "knowledge_files",
         "knowledge.read",
         Artifacts,
-        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links, plus supabuild.deciders (teammate user IDs) when the member names who should decide; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List and reconcile return file metadata, not document contents. Read reconciled files from the working tree. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links, plus supabuild.deciders (teammate user IDs) when the member names who should decide; replace accepted guidance with a document whose supabuild.supersedes names it. If the requesting member explicitly chose the replacement, use decision_record after publication to record that existing decision instead of requesting approval again. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
     if !crate::minion::thread_minion() {
+        tool!(
+            crate::knowledge_files::Decision,
+            "decision_record",
+            "knowledge.decide",
+            Collaboration,
+            "Record an explicit accept, reject or retire decision made by the requesting member. Never infer approval from a teammate answer, an implementation choice or your own recommendation. Read the exact current document revision first; provide its id, revision, action, sourced rationale and a stable operationId. System checks the member's current approve authority, connection and audience, refuses stale revisions, records attribution, and applies supersession. For an explicitly authorized new standard, publish its precise replacement document then record the member's decision here; do not ask them to approve again. Retry identical arguments with the same operationId after uncertainty. This does not start, steer, merge or release work."
+        );
         tool!(
             Empty,
             "research_list",

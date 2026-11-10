@@ -472,6 +472,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         ctx.project_id = Some(project);
         conversations.push(ctx);
     }
+    native_decision(&w, &conversations[0], &conversations[2]).await?;
     let draft = |ctx: &crate::intelligence::ExecutionContext, args: Value| {
         let state = w.state.clone();
         let ctx = ctx.clone();
@@ -565,6 +566,66 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
     );
+    Ok(())
+}
+
+async fn native_decision(
+    w: &World,
+    owner: &crate::intelligence::ExecutionContext,
+    member: &crate::intelligence::ExecutionContext,
+) -> anyhow::Result<()> {
+    let old = Uuid::new_v4();
+    let replacement = Uuid::new_v4();
+    w.publish(&w.a, "native-old", vec![json!({"id":old,"path":"decisions/native-old.md","content":okf("decision","Old native standard","  status: proposed\n","Original integration.")})]).await?;
+    w.decide("native-old-accept", old, w.head().await?, "accept")
+        .await?;
+    w.publish(&w.a, "native-new", vec![json!({"id":replacement,"path":"decisions/native-new.md","content":okf("decision","New native standard",&format!("  status: proposed\n  supersedes: {old}\n"),"The member explicitly chose this replacement.")})]).await?;
+    let revision = w.head().await?;
+    let args = json!({"operationId":"native-standard","id":replacement,"revision":revision,"action":"accept","rationale":"Member explicitly selected the replacement in this conversation."});
+    assert!(matches!(
+        execute_native(&w.state, member, "knowledge.decide", &args).await,
+        Err(AppError::Forbidden)
+    ));
+    let mut stale_context = owner.clone();
+    stale_context.policy_revision -= 1;
+    assert!(matches!(
+        execute_native(&w.state, &stale_context, "knowledge.decide", &args).await,
+        Err(AppError::Forbidden)
+    ));
+    let mut no_conversation = owner.clone();
+    no_conversation.conversation_id = None;
+    assert!(matches!(
+        execute_native(&w.state, &no_conversation, "knowledge.decide", &args).await,
+        Err(AppError::Forbidden)
+    ));
+    let mut invalid_grant = owner.clone();
+    invalid_grant.external_grant_id = Some(Uuid::new_v4());
+    assert!(
+        execute_native(&w.state, &invalid_grant, "knowledge.decide", &args)
+            .await
+            .is_err()
+    );
+    let mut outsider = owner.clone();
+    outsider.audience.push(Uuid::new_v4());
+    assert!(
+        execute_native(&w.state, &outsider, "knowledge.decide", &args)
+            .await
+            .is_err()
+    );
+    let accepted = execute_native(&w.state, owner, "knowledge.decide", &args).await?;
+    assert_eq!(accepted["action"], "accept");
+    assert_eq!(accepted["reviewedRevision"], json!(revision));
+    assert_eq!(accepted["superseded"], json!([old]));
+    let replay = execute_native(&w.state, owner, "knowledge.decide", &args).await?;
+    assert_eq!(replay["revision"], accepted["revision"]);
+    assert_eq!(replay["replayed"], true);
+    let mut stale = args.clone();
+    stale["operationId"] = json!("native-stale");
+    stale["action"] = json!("reject");
+    assert!(matches!(
+        execute_native(&w.state, owner, "knowledge.decide", &stale).await,
+        Err(AppError::Conflict(_))
+    ));
     Ok(())
 }
 

@@ -23,6 +23,16 @@ const MAP: &str = "/workspace/knowledge/MAP.md";
 const MAX_FILES: usize = 2048;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Decision {
+    pub operation_id: String,
+    pub id: String,
+    pub revision: String,
+    pub action: String,
+    pub rationale: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
     Read {
@@ -715,7 +725,12 @@ pub async fn execute(
             copy.revision = latest["revision"].as_str().map(str::to_owned);
             copy.checkpoint = None;
             save(sandbox.as_ref(), &copy).await?;
-            Ok(json!({"baseRevision":copy.revision,"files":copy.files,"published":false}))
+            Ok(
+                json!({"baseRevision":copy.revision,"files":copy.files.iter().map(|f| json!({
+                "id":f.id,"path":f.path,"bytes":f.content.len(),"sha256":format!("{:x}",Sha256::digest(f.content.as_bytes()))
+            })).collect::<Vec<_>>(),"published":false,
+                "guidance":"Reconciled files are available in the working tree. Read only the paths needed for the current task."}),
+            )
         }
         Input::Accepted { .. } => {
             anyhow::bail!("Accepted read must resolve before working-copy mutation")

@@ -394,6 +394,9 @@ async fn native_context(
 }
 
 fn specialist_permits(name: &str, capability: &str) -> bool {
+    if capability == "knowledge.decide" {
+        return false;
+    }
     if name == "signals-investigator" {
         return capability == "signals.investigate";
     }
@@ -552,6 +555,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.screenshot",
         "terminology.check",
         "knowledge.draft",
+        "knowledge.decide",
         "team.delegate",
         "team.message",
         "team.stop",

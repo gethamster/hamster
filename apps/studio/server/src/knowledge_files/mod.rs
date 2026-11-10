@@ -591,6 +591,9 @@ pub async fn execute_native(
         native: Some(context),
     };
     let storage = Storage::configured()?;
+    if operation == "knowledge.decide" {
+        return acceptance::decide_native(state, context, &authority, args).await;
+    }
     if operation == "knowledge.draft" {
         return drafts::execute(state, context, args, &storage).await;
     }
