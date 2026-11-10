@@ -683,11 +683,30 @@ impl SystemMcp {
     ) -> Result<Result<Value, AppError>, ErrorData> {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let outcome = self.changes_now(call, access).await;
-        let recorded = agent_access::audit_operation(
+        // The row names the change, so "which connection moved this change" is answered by
+        // the record and not by matching the member and the time: the id and head the call
+        // named, the Source operation its key derives (a submission's or rejection's own id,
+        // a pull request's review operation) and, once it succeeded, the change it left (a
+        // thread's change becomes `submission:<id>`).
+        let mut subject = serde_json::Map::new();
+        for name in ["changeId", "headSha", "baseSha"] {
+            if let Some(value) = call.arguments[name].as_str() {
+                subject.insert(name.to_owned(), serde_json::json!(value));
+            }
+        }
+        if let Some(key) = call.arguments["operationId"].as_str() {
+            let operation = tools::change_operation(call.operation(), &access.grant, key);
+            subject.insert("sourceOperationId".to_owned(), serde_json::json!(operation));
+        }
+        if let Some(left) = outcome.as_ref().ok().and_then(|done| done.get("changeId")) {
+            subject.insert("resultChangeId".to_owned(), left.clone());
+        }
+        let recorded = agent_access::audit_operation_on(
             &self.state,
             &access.grant,
             call.operation(),
             &call.arguments,
+            subject,
             outcome.is_ok(),
         )
         .await;

@@ -777,6 +777,41 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(audited("changes.submit").await?, 2);
     assert_eq!(audited("changes.approve").await?, 1);
+    // The audit row ties the connection to the change it moved: the grant and its client,
+    // the change and head the call named, and the Source operation its key derives.
+    let trail = |label: &'static str, succeeded: bool| {
+        let (pool, grant) = (pool.clone(), full.id.to_string());
+        async move {
+            AppResult::Ok(sqlx::query_scalar::<_, Value>("SELECT data FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'grantId'=$2 AND (data->>'succeeded')::boolean=$3 ORDER BY created_at DESC, id DESC LIMIT 1")
+                .bind(label).bind(grant).bind(succeeded).fetch_one(&pool).await?)
+        }
+    };
+    let submit_trail = trail("changes.submit", true).await?;
+    assert_eq!(
+        submit_trail,
+        json!({
+            "grantId": full.id, "clientId": full.client_id, "operation": "changes.submit",
+            "operationId": "path-1", "succeeded": true, "changeId": live, "headSha": head,
+            "sourceOperationId": id, "resultChangeId": submission,
+        }),
+        "a submission's audit row names the thread's change and the submission it made"
+    );
+    assert_eq!(
+        trail("changes.approve", true).await?,
+        json!({
+            "grantId": full.id, "clientId": full.client_id, "operation": "changes.approve",
+            "operationId": "path-3", "succeeded": true, "changeId": submission, "headSha": head,
+            "sourceOperationId": tools::change_operation("changes.approve", &full, "path-3"),
+            "resultChangeId": submission,
+        }),
+        "an approval's audit row names the submission and the head it merged"
+    );
+    let refused_trail = trail("changes.approve", false).await?;
+    assert_eq!(
+        (&refused_trail["changeId"], &refused_trail["headSha"]),
+        (&json!(submission), &json!("b".repeat(40))),
+        "a refused approval is on record against its change too: {refused_trail}"
+    );
     let worker = tokio::spawn(crate::source::run(state.clone()));
     let merged = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -813,6 +848,22 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "the rejected branch is gone"
     );
     assert_eq!(audited("changes.reject").await?, 1);
+    let reject_trail = trail("changes.reject", true).await?;
+    assert_eq!(
+        (
+            &reject_trail["changeId"],
+            &reject_trail["headSha"],
+            &reject_trail["clientId"],
+            &reject_trail["sourceOperationId"]
+        ),
+        (
+            &json!(live),
+            &json!(head),
+            &json!(full.client_id),
+            &json!(tools::change_operation("changes.reject", &full, "path-4"))
+        ),
+        "{reject_trail}"
+    );
     daemon.kill().await?;
     Ok(())
 }

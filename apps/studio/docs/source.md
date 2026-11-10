@@ -220,7 +220,8 @@ tools, with no card and without opening Studio: `read changes` and
 `?key=<key>&head=<headSha>`) accept, approve and reject at the exact head. They
 run with that member's own Read Git, Write Git and Merge Git, under the same
 checks as the endpoints above, and are audited as agent operations naming the
-member and the agent client. There is no separate consent and no self-approval
+member, the agent connection and its client, the change and its head, and the
+Source operation ID. There is no separate consent and no self-approval
 restriction: an agent connected as a member with Merge Git can approve, and so
 merge into the base branch, a change that the same agent wrote. See
 [agent integrations](agent-integrations.md#source-changes-by-path).
