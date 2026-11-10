@@ -14,7 +14,7 @@ A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?,
 
 - `bot` is `Grok Bot`, `Claude` or `ChatGPT`. Leave it out when the person is in a browser.
 - `who` names the person taking the step; their chat turns carry it as their accessible name.
-- `screens` holds one screen, or two where the step shows both (a chat turn, then the card it returns). A screen is one of:
+- `screens` holds what the step shows, in order, as one or two frames: a conversation in the bot, its chat turns and the cards it returned as they came, or a page in a browser. A screen is one of:
   - `{ "card": "surface/state", "data": { "dotted.path": value } }`, a real MCP card from `SURFACES` in `../mcp-apps-index.mjs`, with `data` put over its fixture;
   - `{ "web": "key", "data": {...} }`, a real Studio component from `WEB_SCREENS` in `../McpAppsIndexWeb.tsx`;
   - `{ "chat": [{ "from": "person" | "bot", "text": "..." }] }`, a bot's turns;
@@ -22,8 +22,8 @@ A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?,
   - `{ "missing": "The one sentence that must be true." }`.
 - `given`, `when`, `then` and `falsifier` are the step's one scenario, one line each.
 - `friction` is one sentence naming a real gap in the journey and its fix. Leave it out otherwise. It is our note on the journey, shown under the scenario and never in the copied Gherkin.
-- `run` says which live run the step's own screens are: `{ on?, model?, ranBy, blocked? }`. `on` is the platform `id` from `bots.json` (left out in a browser), `model` the model label the platform showed when the capture shows one, `ranBy` who ran it (the persona's own account, or the instance owner standing in), and `blocked` what stopped the run when it stopped short. Leave `run` out when the screens come from the code.
-- `captures` holds the step as run live on each other platform, keyed by platform `id`: `{ screens, model?, ranBy }`, by the same rules. Only a step a bot acts in has captures.
+- `run` says which live run the step's own screens are: `{ on?, model?, ranBy, blocked?, note? }`. `on` is the platform `id` from `bots.json` (left out in a browser), `model` the model label the platform showed when the capture shows one, `ranBy` who ran it (the persona's own account, or the instance owner standing in), `blocked` what stopped the run when it stopped short, and `note` one clause on what else sets the run apart (no notice arrived, so the ask was adapted). Leave `run` out when the screens come from the code.
+- `captures` holds the step as run live on each other platform, keyed by platform `id`: `{ screens, model?, ranBy, blocked?, note?, notComparable? }`, by the same rules. A run that answered something other than this step (another workspace) has no screens and says why in `notComparable`. Only a step a bot acts in has captures.
 
 Each step says where its screen comes from: seen live (where, and by whom), run live and blocked, or from the code. Each flow shows its step count, how many steps were seen live, the first blocked step, and who acts in it where. The page's platform switch shows the flows as cast, or each step a bot acts in as run on one platform: its run, or a note that it hasn't been run there. Steps in a browser or Studio stay as cast. A flow whose people use more than one bot says so beside its title. The copied Gherkin is always the flow as cast.
 

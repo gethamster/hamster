@@ -39,16 +39,19 @@ export type StepScreen = { card: string; data?: Record<string, unknown> } | { we
 /** A Gherkin scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
 /** The live run the step's own screens are: the platform it was on (none in a browser), the model label the platform
- * showed, who ran it, and what stopped it when it stopped short. */
-export type Run = { on?: string; model?: string; ranBy: string; blocked?: string };
-/** The step as run live on another platform: its screens as captured, the model label shown, and who ran it. */
-export type Capture = { screens: StepScreen[]; model?: string; ranBy: string };
+ * showed, who ran it, what stopped it when it stopped short, and, in one clause, what else sets the run apart (the ask
+ * adapted because no notice came). */
+export type Run = { on?: string; model?: string; ranBy: string; blocked?: string; note?: string };
+/** The step as run live on another platform: its screens as captured, the model label shown, who ran it, what stopped
+ * it or set it apart, and, when the run answered something other than this step (another workspace), why, with no
+ * screens. */
+export type Capture = { screens: StepScreen[]; model?: string; ranBy: string; blocked?: string; note?: string; notComparable?: string };
 export type FlowStep = Scenario & {
   title: string;
   who: string;
   /** The bot the person is in; absent when they're in a browser. */
   bot?: Bot;
-  /** One screen, or two stacked where the step shows both (a chat turn, then the card it returns). */
+  /** In order, one or two frames: a conversation in the bot (its chat turns and the cards it returned as they came), or a page in a browser. */
   screens: StepScreen[];
   /** A real gap, in one sentence: the problem and the fix. */
   friction?: string;
