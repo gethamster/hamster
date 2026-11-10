@@ -27,7 +27,7 @@ export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch }:
       <KnowledgeStanding item={item} />
     </Button>
   </li>)}</ul>;
-  return <Table className="knowledge-table" aria-label="Knowledge items">
+  return <Table surface="plain" className="knowledge-table" aria-label="Knowledge items">
     <TableHeader><TableRow><TableHead>Name</TableHead><TableHead className="knowledge-type-column">Type</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
     <TableBody>{items.map(item => <TableRow key={item.id} data-state={item.id === selectedId ? "selected" : undefined}>
       <TableCell><Button variant="ghost" className="knowledge-table-title" onClick={() => onOpen(item.id)}
