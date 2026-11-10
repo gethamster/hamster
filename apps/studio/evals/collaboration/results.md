@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**24 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-20, COL-27, COL-28, COL-29, COL-30, COL-31, COL-33 and COL-34.** Partial proof is identified explicitly;
+**25 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-18, COL-20, COL-27, COL-28, COL-29, COL-30, COL-31, COL-33 and COL-34.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -69,7 +69,7 @@ remaining requirements retain their original contract.
 | COL-15 | PARTIAL | Actual wishlist/Postgres implementation completed with six passing integration tests and reviewable Source; both members read the same result. Mid-delivery baseline-change reconciliation variant remains. |
 | COL-16 | PASS | Existing deliver-now implementation completed with unresolved input; paired explicit wait preserved Ben’s pending decision and started no implementation. Corrected outreach explanation and read-only continuation verified below. |
 | COL-17 | PASS | Direct MCP steering/replay and Discovery automatic same-thread steering both produced published, validated implementations. Material cost/isolation expansion was surfaced for owner judgment with only read-only tools; authorized delivery was preserved. |
-| COL-18 | PARTIAL | Real Discovery published an attributed reference note; another member retrieves it through read, search and feature context with no approval receipt. Publication replay preserves the revision; retained delivery is now published and validated after assisted recovery. Automatic same-thread adoption and old-assumption reconciliation remain unqualified. |
+| COL-18 | PASS | Automatic same-thread adoption produced attributed reference knowledge, reconciled old assumptions and removed pending standing from both answered choices. Peer reads, feature context and search expose the current facts with no fabricated acceptance receipts; prior exact-publication replay evidence is reused. |
 | COL-19 | PARTIAL | Stronger-pattern, architectural-shift and explicit-new-standard variants pass. The new standard has a real member receipt, historical prior guidance, and completed linked delivery with six PostgreSQL checks. The initial local exception also completed; steering an existing thread into that exception remains. |
 | COL-20 | PASS | Real client maps displayed b to stable ID, accepts as Ana despite awaited Ben, refreshes groups and recovers exact receipt; existing stale-revision tests reused |
 | COL-21 | PARTIAL | Named participant without approval receives a contextual accepted event and can open its read/card references; actual Claude text-first presentation passed. Delivery-progress proof remains |
@@ -3321,3 +3321,24 @@ work. The existing authorized activity delivery completed with isolation intact.
 Ten final readback assertions passed. The original publication of adopted shared
 knowledge was interrupted after draft preparation and is being reconciled;
 COL-18 remains partial until the reconciled documents are actually published.
+
+## 10 November 2026 — adopted knowledge reconciled and steering shipped
+
+**COL-18: PASS.** The original activity Discovery recovered its interrupted model
+call, reconciled the existing drafts and published the adopted fourteen-day/None
+choices. The same publication updates the old assumption note and converts both
+answered choice records from proposed to reference knowledge. It preserves the
+respondents, verified question routes, same delivery and actual validated Source
+revision without inventing acceptance receipts or requiring another product choice.
+Twelve peer-client assertions pass across the four records, feature context and
+knowledge search. The initial scratch assertion required the literal `14-day`,
+while the document correctly said `14 days`; that wording-specific assertion was
+corrected, preserving the first result. Existing exact-publication retry proof is
+reused for the unchanged publication operation semantics.
+
+Native Discovery steering and explicit steering while a clarification remains open
+are now on Foundry main in `cd435152` (evidence commit `f51275e2`). The isolated
+current-main slice passed the existing browser/native steering database regression;
+the real automatic/direct implementation evidence above is reused. This ship does
+not include the new nonblocking-question lifecycle change `f84f3459`, whose focused
+regression, migration snapshot and Squawk checks pass but live qualification remains.
