@@ -174,7 +174,8 @@ makes the build read it; an omitted path ships a stale artifact.
   it: build Studio through `studio.json`, never with `COMPONENT=studio` here.
 
 All three also name `.dagger`, `dagger.json` and `LICENSE`; the two that build a
-Dockerfile name the root `.dockerignore`, which filters their context.
+Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
+its context.
 
 ## Delivery thread environment images
 
