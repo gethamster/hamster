@@ -35,7 +35,19 @@ stack's startup/build. Compilation of this Python file only checks syntax; no
 behavioral PASS is inferred from it. This scenario neither qualifies hosted client
 UI nor proves Discovery/Delivery/model behavior.
 
-The results ledger records complete and partial evidence for all 34 contracts.
+## Handoff and code reads
+
+`handoff.py` covers COL-35. It publishes and accepts a decision, asks the real
+Chief to start delivery of it, and then reads that ask's stored transcript from the
+slot's PostgreSQL (`docker exec`): the tools Chief ran in order, its model calls,
+its input tokens and its largest tool result. It fails when Chief searches or reads
+the repository before the thread exists, when the ask needs a token-budget approval,
+or when a tool result is oversized. `--research` adds a code question, which needs
+a connected repository the eval member can read (`git_read` on the project);
+`--question "<text>"` asks about the repository under test, and `--no-handoff` runs
+that part alone. It calls real models and starts one delivery thread per run.
+
+The results ledger records complete and partial evidence for all 35 contracts.
 Direct aggregate reads and several collaboration loops now pass; late-answer
 steering, nonblocking outreach, and shelving/resumption variants still need work.
 Keep missing behavior visibly failing or not run; do not weaken the contracts to
