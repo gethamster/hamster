@@ -3399,3 +3399,39 @@ claiming a host supports UI it did not advertise. Later concern/override tests
 use a separate explicit temporary execute/approve grant and do not alter this
 eligibility proof. The combined feature’s final local-exception and override
 implementation checks remain pending; they are not included in this pass.
+
+## 10 November 2026 — verified recovery slices on main; final event qualification
+
+Foundry main now includes the retained-history/source recovery and local dependency
+fixes at `cb373f3a`, followed by the 30-scenario ledger at `3bceb768`. The isolated
+current-main candidate passed both retained-conversation PostgreSQL regressions,
+the minion-generation/checkpoint regression and five source-checkout tests. The
+first checkpoint invocation lacked `STUDIO_HARNESS_URL`; the configured isolated
+rerun passed. A `code_checkpoint::tests` filter matched zero tests and is not
+counted as evidence. The actual `thread_code_recovery` target subsequently passed
+all eleven tests; the integrated lifecycle checks passed all 137 tests.
+
+The direct outstanding-choice payload now includes `waitForAnswer`. Real MCP
+reads on `31721d06` preserved the CSV delivery's pending nonblocking question and
+exposed that flag without an agent turn. A scratch assertion initially assumed
+`mine` was an array; the real paginated shape is `mine.items`, and the corrected
+read-only assertions passed.
+
+The remaining late-answer event change is under live qualification. Twenty focused
+event-observation checks pass, including completed-question answers, exact replay,
+withdrawal, and clients joining after the pending question. A scratch webhook
+check expected a subscription to immediately replay unchanged thread status;
+thread subscriptions report changes, so that expectation failed. Inspection also
+identified the real missing-observation case for a subsequent answer. The fix
+recognizes newly recorded answers since the subscription's sweep while avoiding
+old answer history and duplicate events. No live late-answer callback pass is
+claimed yet. The final CSV delivery's existing model-output budget window ends at
+02:14:49 UTC; accounting is preserved, with an explicit same-thread retry planned
+after that time. Future local development windows use a finite 8 MiB output limit;
+the existing window retains its recorded 1 MiB limit.
+
+Cleanup removed only dangling Docker images unused by containers (Docker reported
+1.691 GB reclaimed); all volumes, retained workspace state and evidence remain.
+The owning project's delivery inventory contains no obsolete unfinished delivery:
+only the final CSV thread is unfinished. Older retained workspace recovery entries
+are preserved; no runtime records were deleted to silence recovery warnings.
