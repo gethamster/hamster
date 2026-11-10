@@ -15,7 +15,7 @@ const BOTS = flowFile("bots.json");
 test("Flows is the default and shows every flow; a link restores a flow's step, its platform or a Components canvas", () => {
   assert.deepEqual(parseIndexHash("#dev/components"), { tab: "flows", sub: "web", flow: "", step: 1, platform: "" });
   for (const hash of ["#dev/components", "#dev/components?flow=ship", "#dev/components?flow=ship&step=4", "#dev/components?platform=claude",
-    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?view=web", "#dev/components?view=mcp"]) {
+    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?view=web", "#dev/components?view=mcp", "#dev/components?view=brand", "#dev/components?view=evals", "#dev/components?view=evals&eval=COL-34", "#dev/components?artboard=ship", "#dev/components?artboard=decide&platform=claude"]) {
     assert.equal(indexHash(parseIndexHash(hash)), hash);
   }
   assert.deepEqual(parseIndexHash("#dev/components?view=mcp"), { tab: "components", sub: "mcp", flow: "", step: 1, platform: "" });

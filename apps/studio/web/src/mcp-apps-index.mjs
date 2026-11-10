@@ -125,19 +125,27 @@ export function parseIndexHash(hash) {
   const params = new URLSearchParams(query);
   const named = params.get("view");
   const step = Number(params.get("step"));
-  return { tab: named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
-    flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "" };
+  return { tab: named === "evals" ? "evals" : named === "brand" ? "brand" : named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
+    flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "",
+    ...(params.has("artboard") ? { artboard: params.get("artboard") } : {}),
+    ...(params.has("eval") ? { eval: params.get("eval") } : {}) };
 }
 
 /** The hash for a view, leaving out every default, so a shared link is as short as it can be. */
 export function indexHash(view) {
   const params = new URLSearchParams();
-  if (view.tab === "components") params.set("view", view.sub);
+  if (view.tab === "evals") {
+    params.set("view", "evals");
+    if (view.eval) params.set("eval", view.eval);
+  }
+  else if (view.tab === "brand") params.set("view", "brand");
+  else if (view.tab === "components") params.set("view", view.sub);
   else {
     if (view.flow) {
       params.set("flow", view.flow);
       if (view.step !== 1) params.set("step", String(view.step));
     }
+    if (view.artboard) params.set("artboard", view.artboard);
     if (view.platform) params.set("platform", view.platform);
   }
   const query = params.toString();

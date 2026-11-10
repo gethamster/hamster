@@ -16,7 +16,8 @@ context over new surfaces, and keep one step per screen.
 The user journeys are Gherkin (BDD) journeys, stored as JSON in [`../flows`](../flows/README.md), one file per
 flow: each step with the bot it's seen in, its screens (a real card, a Studio web screen, a chat, a wireframe or
 what's missing), its Given / When / Then with a `# Falsifier:` comment, and any friction. The page renders each flow
-as a Gherkin Feature and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`). Read the flow before
+as an artboard, with scenario details on each step; `gherkin` in `../mcp-apps-index.mjs`
+serializes a flow for tooling. Read the flow before
 changing a step.
 
 ## What each host actually gets
@@ -67,10 +68,10 @@ pins), then its configured provider, then its registered name (`registered_kind`
   shows two by default (`max = 2`), primary first; Capture's question options allow three (`MAX_OPTION_BUTTONS`),
   a known exception. All card copy comes from `CARD_WORDS` and `THREAD_WORDS` in
   [`../mcp-apps-cards.mjs`](../mcp-apps-cards.mjs); reuse a word there before adding one.
-- **The index shows our bare card and never imitates host chrome.** Host chrome (titles, expand, the fullscreen
-  frame) and fonts are drawn by ChatGPT and Claude, differ per host and change without us, so the index sends the
-  view no host styling and draws no host frame around a card (`../McpAppCard.tsx`); a flow step's bordered frame only
-  says where the person is. The real host look is checked in the hosts.
+- **Journey frames show the conversation in its agent.** The journey canvas surrounds captured text and the
+  real card with a reference agent frame. It uses the supplied visual references for conversation layout, while
+  the card itself keeps its own view bundle (`../McpAppCard.tsx`). Actual host chrome, fonts, and sandbox behavior
+  remain part of live-host verification. The real host look is checked in the hosts.
 - **The index is no host check.** It runs the view same-origin in Studio, not in a host's sandbox under the
   resource's CSP, so it can't catch a CSP or sandbox problem; the card harness and the live hosts do.
 
@@ -125,7 +126,7 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
 
 ## Keeping the flows true
 
-The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass ("Copy as Gherkin" on the page gives the whole `.feature`). Swap a wireframe or missing screen for the real one once it exists.
+The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass (`gherkin` serializes the whole `.feature` for tooling). Swap a wireframe or missing screen for the real one once it exists.
 `apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier. After a page change, run `npm --prefix apps/studio/web run test:dev-components`.
 
 Link to the flow files from docs and reviews; never copy their text, which goes stale.

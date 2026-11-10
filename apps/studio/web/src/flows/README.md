@@ -2,13 +2,13 @@
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots) and the capability table, one row per platform under the same name. The page reads every file here, so adding or editing a flow needs no code.
 
-Each flow is a Gherkin (BDD) journey, stored as JSON fields: a Feature (the flow's `title`, with its `story` as the description), then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false, which the copied `.feature` carries as a `# Falsifier:` comment. The page renders every flow as Gherkin and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`); `npm test` checks that each copies as valid Gherkin.
+Each flow is a Gherkin (BDD) journey, stored as JSON fields: a Feature (the flow's `title`, with its `story` as the description), then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false, which the copied `.feature` carries as a `# Falsifier:` comment. The page renders each flow as an artboard and exposes its scenarios in step details. Tooling can serialize it as a `.feature` with `gherkin` in `../mcp-apps-index.mjs`; `npm test` checks that each copies as valid Gherkin.
 
 A flow is `{ id, title, story, done, steps }`:
 
 - `title` names the real bot when the flow happens in one.
 - `story` is one line: who does what, and where.
-- `done` is the scenario the whole flow must make true, named "The whole journey". The canvas shows it above the flow's steps; the step-through pins its Then as "The whole journey ends when".
+- `done` is the scenario the whole flow must make true, named "The whole journey". The canvas shows it to the left of the flow's steps, with each step's scenario below its own screens; the step-through pins its Then as "The whole journey ends when".
 
 A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?, run?, captures? }`:
 

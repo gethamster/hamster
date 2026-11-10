@@ -44,15 +44,33 @@ validation in the owning API, while presenting pending, unavailable, and denied
 states accurately. A local UI test does not prove sign-in, tenant isolation,
 model execution, sandbox execution, or a completed release.
 
-## Flows and components (`#dev/components`)
+## User journeys (`#dev/components`)
 
-`#dev/components` shows the user journeys from `src/flows` (Gherkin journeys, one JSON file per flow) as lanes on
-one canvas, each under its Gherkin Feature with a "Copy as Gherkin" `.feature`, and steps through each screen by
-screen: real cards drawn by the real view bundle in an in-page MCP Apps host from the fixtures in
-`src/mcp-apps/fixtures` (the card harness serves the same files), real Studio components, chats, wireframes and
-missing screens. Components shows Studio's ready web components, what each bot can do, the cards' vocabulary and
-every card state. `?flow=…&step=…`, `?view=web` and `?view=mcp` link to a view. `src/mcp-apps-index.mjs` is the
-registry of surfaces, states and words; the house rules are in `src/mcp-apps/AGENTS.md`. The view must be built
-(`npm run build`) for Studio to serve it, and `npm run test:dev-components` renders every flow step in Chrome.
+`#dev/components` shows the selected journey from `src/flows` as one artboard on a pannable,
+zoomable canvas. The artboard index focuses a journey and preserves the selection
+in its URL; the client dropdown selects its captured platform. Journeys and evals
+share a title above the artboard and a scenario column on the left. Journey steps
+also show their own formatted Gherkin below each preview.
+Each journey step shows its captured conversation, real Studio screens,
+MCP cards, or drawn external pages. Select a step title to inspect it, move with
+the arrow keys, and expand its scenario details. Run-status icons carry the
+platform and evidence in their accessible labels and tooltips.
+
+The Brand tab shows the typography and surface tokens from
+[Hamster's brand guidelines](https://brand.tryhamster.com), with the spacing roles
+used by the journey canvas. The bundled Agrandir face is from the brand site's
+`assets/fonts/ag.woff2`. Components contains the Studio controls, bot capabilities,
+card vocabulary, and every MCP card state.
+
+`?flow=…&step=…`, `?platform=…`, `?view=web`, `?view=mcp`, and `?view=brand` link to a
+view. Flow JSON retains its Gherkin scenarios for tooling. The view must be built
+(`npm run build`) for Studio to serve it. `npm run test:dev-components` checks the
+canvas, step navigation, platform captures, and brand tab in Chrome.
+
+The Evals section reads the BDD scenarios from `../docs/collaboration-eval-contracts.md`
+and their recorded statuses from `../evals/collaboration/results.md`. Each scenario
+opens as an artboard, and `?view=evals&eval=COL-01` restores its selection. Its
+scenario includes the expected outcome and required evidence once, followed by
+the recorded result. Evidence is presented as text.
 
 Any signed-in person can open it by its link; no navigation leads to it.

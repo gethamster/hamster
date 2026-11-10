@@ -28,65 +28,97 @@ await page.route('**/auth/session', route => reply(route, {
 
 try {
   await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
-  await page.getByRole('heading', { name: 'Flows and components', exact: true }).waitFor();
-  assert.equal(await page.getByRole('tab', { name: 'Flows', exact: true }).getAttribute('aria-selected'), 'true');
+  await page.getByRole('heading', { name: 'User journeys', exact: true }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Journeys', exact: true }).getAttribute('aria-current'), 'page');
+  const index = page.getByRole('navigation', { name: 'Artboards' });
+  const journeyRowStyle = await index.locator('.nav-row').first().evaluate(row => {
+    const style = getComputedStyle(row);
+    return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
+  });
+  const search = page.getByRole('textbox', { name: 'Search artboards' });
+  await search.fill('DECIDE');
+  assert.equal(await index.locator('.nav-row').count(), 1);
+  await search.fill('no matching journey');
+  await index.getByRole('status').getByText('No matching artboards').waitFor();
+  await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+  assert.equal(await index.locator('.nav-row').count(), FLOWS.length);
   for (const flow of FLOWS) {
+    await index.getByRole('button', { name: new RegExp(flow.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
     const row = page.getByRole('region', { name: flow.title, exact: true });
     await row.getByText(flow.story, { exact: true }).waitFor();
-    await row.getByText(`# Falsifier: ${flow.done.falsifier}`, { exact: true }).waitFor();
-    await row.getByRole('button', { name: 'Copy as Gherkin', exact: true }).waitFor();
+    assert.equal(await row.locator('.journey-scenario').count(), flow.steps.length + 1);
+    assert.equal(await row.locator('.journey-scenario').first().locator('dd').first().textContent(), flow.done.given);
+    assert.equal(await row.locator('.journey-artboard-content .journey-artboard-heading').count(), 0);
+    const layout = await row.evaluate(board => {
+      const title = board.querySelector('.journey-artboard-heading').getBoundingClientRect();
+      const content = board.querySelector('.journey-artboard-content').getBoundingClientRect();
+      const overall = board.querySelector('.journey-overall').getBoundingClientRect();
+      const lane = board.querySelector('.mcp-index-lane').getBoundingClientRect();
+      const steps = [...board.querySelectorAll('.mcp-index-lane > li')];
+      return title.bottom <= content.top && overall.right < lane.left && steps.every(step => {
+        const preview = step.querySelector('.journey-step-preview').getBoundingClientRect();
+        const scenario = step.querySelector('.journey-scenario').getBoundingClientRect();
+        return scenario.top >= preview.bottom && Math.abs(scenario.left - preview.left) < 1;
+      });
+    });
+    assert.ok(layout, `${flow.id}: each scenario is below its own screens`);
     assert.equal(await row.getByRole('list', { name: `${flow.title} steps`, exact: true }).locator(':scope > li').count(), flow.steps.length, flow.title);
   }
-  console.log('PASS: the canvas shows every flow file as a lane, under its Gherkin Feature, with Copy as Gherkin');
+  assert.equal(await page.locator('.journey-artboard').count(), 1);
+  await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
+  console.log('PASS: every journey occupies one artboard, with its story and steps');
 
-  // The page never scrolls sideways; a lane scrolls inside itself, and a wide page scrolls inside its own frame.
-  for (const width of [1568, 1440, 1280, 1024]) {
+  for (const width of [1568, 1024, 600]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const hash of ['', '?flow=ship&step=4', '?flow=decide&step=3', '?flow=sign-up&step=2', '?view=web', '?view=mcp']) {
-      await page.goto(`${server.resolvedUrls.local[0]}#dev/components${hash}`);
-      await page.getByRole('heading', { name: 'Flows and components', exact: true }).waitFor();
-      await page.waitForTimeout(300);
-      const [scroll, inner] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
-      assert.ok(scroll <= inner, `${width}px ${hash || 'canvas'}: the page is ${scroll}px wide`);
-      if (!hash) {
-        const long = FLOWS.find(item => item.id === 'sign-up');
-        const [lane, box] = await page.getByRole('list', { name: `${long.title} steps`, exact: true }).evaluate(el => [el.scrollWidth, el.clientWidth]);
-        assert.ok(lane > box, `${width}px: the sign-up lane doesn't scroll (${lane} in ${box})`);
-        // Every lane reads as a shelf: each tile hugs its screens, every tile bottom on one line, captions under them,
-        // nothing clipped.
-        const problems = await page.evaluate(() => [...document.querySelectorAll('.mcp-index-lane')].flatMap(lane => {
-          const name = lane.getAttribute('aria-label');
-          const items = [...lane.children];
-          const tiles = items.map(li => li.querySelector('.mcp-index-tile').getBoundingClientRect());
-          const shelf = tiles[0].bottom;
-          return items.flatMap((li, index) => {
-            const tile = tiles[index];
-            const element = li.querySelector('.mcp-index-tile');
-            const style = getComputedStyle(element);
-            const content = li.querySelector('.mcp-index-thumb').getBoundingClientRect().height + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-            const caption = li.querySelector('.mcp-index-caption').getBoundingClientRect();
-            const where = `${name} ${index + 1}`;
-            return [
-              tiles.some(other => caption.top < other.bottom && caption.bottom > other.top && caption.left < other.right && caption.right > other.left) && `${where}: caption over a tile`,
-              Math.abs(tile.bottom - shelf) > 1 && `${where}: tile bottom off the shelf`,
-              tile.height > content + 1 && `${where}: tile ${tile.height}px for ${content}px of content`,
-              element.scrollWidth > element.clientWidth && `${where}: content clipped`,
-            ].filter(Boolean);
-          });
-        }));
-        assert.deepEqual(problems, [], `${width}px`);
-      }
-    }
+    const [scroll, inner] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+    assert.ok(scroll <= inner, `${width}px: the page is ${scroll}px wide`);
+    assert.equal(await page.locator('.journey-artboard').count(), 1);
   }
-  await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
-  console.log('PASS: no sideways page scroll at 1568, 1440, 1280 or 1024; lanes scroll inside themselves, evenly, unclipped');
+  await page.setViewportSize({ width: 1568, height: 900 });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
+  await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('70%', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
+  await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+  const fit = await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent();
+  assert.ok(parseInt(fit) < 100);
+  await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Pan canvas', exact: true }).getAttribute('aria-pressed'), 'true');
+  const bounds = await page.locator('.journey-canvas-viewport').boundingBox();
+  await page.mouse.move(bounds.x + 700, bounds.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 300, bounds.y + 100, { steps: 5 });
+  await page.mouse.up();
+  assert.ok(await page.locator('.journey-canvas-viewport').evaluate(el => el.scrollLeft > 0));
+  assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
+  await page.getByRole('button', { name: 'Pan canvas', exact: true }).click();
+  console.log('PASS: the canvas contains overflow, zooms, fits, and pans');
+
+  for (const journey of FLOWS) {
+    await index.getByRole('button', { name: new RegExp(journey.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
+    assert.equal(await page.locator('.journey-artboard').count(), 1);
+    await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('80%', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+    await page.waitForFunction(id => {
+      const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+      const board = [...document.querySelectorAll('.journey-artboard')].find(item => item.dataset.artboard === id).getBoundingClientRect();
+      return board.left >= viewport.left && board.right <= viewport.right && board.top >= viewport.top && board.bottom <= viewport.bottom
+        && Math.abs((board.top + board.bottom - viewport.top - viewport.bottom) / 2) < 3;
+    }, journey.id);
+  }
+  await page.reload();
+  await index.locator('button[aria-current="page"]').waitFor();
+  assert.match(page.url(), /artboard=ship$/);
+  await page.goto(`${server.resolvedUrls.local[0]}#dev/components?artboard=ship`);
+  console.log('PASS: each artboard opens at 80%, Fit centers it on demand, and reload restores the selection');
 
   const flow = FLOWS.find(item => item.id === 'ship');
   await page.getByRole('button', { name: `${flow.title}, step 3: ${flow.steps[2].title}`, exact: true }).click();
   const board = page.getByRole('region', { name: flow.title, exact: true });
   const at = async step => {
     await board.getByRole('article', { name: flow.steps[step - 1].title, exact: true }).waitFor();
-    assert.match(page.url(), step === 1 ? /\?flow=ship$/ : new RegExp(`flow=ship&step=${step}$`));
+    assert.match(page.url(), step === 1 ? /\?flow=ship(?:&artboard=ship)?$/ : new RegExp(`flow=ship&step=${step}(?:&artboard=ship)?$`));
   };
   await at(3);
   await board.getByRole('button', { name: 'Next step', exact: true }).click();
@@ -100,13 +132,11 @@ try {
   await board.getByText(`1 of ${flow.steps.length}`, { exact: true }).waitFor();
   console.log('PASS: a step on the canvas opens the step-through, which moves with the arrows and the keys');
 
-  // The story and done-when stay pinned, and each step's scenario shows in full.
   await board.getByText(flow.story, { exact: true }).waitFor();
-  await board.locator('.mcp-index-pinned').getByText(`The whole journey ends when: ${flow.done.then}`, { exact: true }).waitFor();
-  assert.equal(await board.locator('.mcp-index-scenario').count(), 1, 'one Given-When-Then on a step: its own');
-  for (const part of ['given', 'when', 'then']) await board.getByText(flow.steps[0][part], { exact: true }).waitFor();
-  await board.getByText(`# Falsifier: ${flow.steps[0].falsifier}`, { exact: true }).waitFor();
-  console.log('PASS: the step-through pins the story and done-when, and shows the step as a Gherkin scenario');
+  await board.getByText(flow.steps[0].then, { exact: true }).first().waitFor();
+  await board.getByText('Scenario details', { exact: true }).click();
+  for (const part of ['given', 'when', 'then', 'falsifier']) await board.locator('.journey-step-details').getByText(flow.steps[0][part], { exact: true }).waitFor();
+  console.log('PASS: the step shows its outcome, with the complete scenario in details');
 
   // Every step of every flow: its screens render in their frames, each kind as itself, and its friction when it has one.
   for (const each of FLOWS) {
@@ -121,10 +151,10 @@ try {
       const frames = step.screens.filter((screen, at) => !(at && inBot(screen) && inBot(step.screens[at - 1]))).length;
       assert.equal(await article.locator('figure').count(), frames, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
-      assert.equal(await article.locator('.mcp-index-scenario').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
-      await article.getByText(step.then, { exact: true }).waitFor();
+      assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
+      await article.getByText(step.then, { exact: true }).first().waitFor();
       // Where the screen comes from, on every step: a live run, a blocked one, or the code.
-      const origin = await article.locator('.mcp-index-capture').textContent();
+      const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
       if (!step.run) assert.equal(origin, 'From the code, not run yet', `${each.id}: ${step.title}`);
       else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
       for (const screen of step.screens) {
@@ -145,18 +175,13 @@ try {
   // step in a browser or Studio stays as cast, and the choice stays in the link as the steps move.
   const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
   const firstLine = screens => screens.find(screen => screen.chat)?.chat[0].text.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  for (const each of FLOWS) {
-    const bots = new Set(each.steps.map(step => step.bot).filter(Boolean));
-    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
-    const shared = page.getByRole('region', { name: each.title, exact: true }).locator('.mcp-index-shared');
-    assert.equal(await shared.count(), bots.size > 1 ? 1 : 0, `${each.id}: shared across bots`);
-  }
   for (const platform of BOTS.platforms) {
     const each = FLOWS.find(item => item.id === 'decide');
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
     const region = page.getByRole('region', { name: each.title, exact: true });
-    await region.getByRole('button', { name: platform.label, exact: true }).click();
-    assert.equal(await region.getByRole('button', { name: platform.label, exact: true }).getAttribute('aria-pressed'), 'true');
+    await page.getByRole('combobox', { name: 'Client', exact: true }).click();
+    await page.getByRole('option', { name: platform.label, exact: true }).click();
+    await page.getByRole('combobox', { name: 'Client', exact: true }).getByText(platform.label, { exact: true }).waitFor();
     for (const [index, step] of each.steps.entries()) {
       if (index) await page.keyboard.press('ArrowRight');
       assert.match(page.url(), new RegExp(`platform=${platform.id}$`), `${each.id} ${index + 1}: the platform stays`);
@@ -169,20 +194,21 @@ try {
       else {
         const line = firstLine(capture.screens);
         if (line) await article.getByText(line, { exact: true }).first().waitFor();
-        await article.locator('.mcp-index-capture').getByText(new RegExp(`^(Seen|Run) live on ${platform.label}`)).waitFor();
+        assert.match(await article.locator('.mcp-index-origin-mark').getAttribute('aria-label'), new RegExp(`^(Seen|Run) live on ${platform.label}`));
       }
     }
   }
-  await page.getByRole('button', { name: 'As cast', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Client', exact: true }).click();
+  await page.getByRole('option', { name: 'As cast', exact: true }).click();
   assert.doesNotMatch(page.url(), /platform=/);
   console.log('PASS: the platform switch shows each platform’s capture or that it wasn’t run there, and keeps the choice in the link');
 
-  await page.getByRole('button', { name: 'All flows', exact: true }).click();
-  await page.getByRole('region', { name: FLOWS[0].title, exact: true }).waitFor();
-  assert.match(page.url(), /#dev\/components$/);
+  await page.getByRole('button', { name: 'Back to canvas', exact: true }).click();
+  assert.equal(await page.locator('.journey-artboard').count(), 1);
+  assert.match(page.url(), /#dev\/components(?:\?artboard=\w+)?$/);
   console.log('PASS: All flows returns to the canvas');
 
-  await page.getByRole('tab', { name: 'Components', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Components', exact: true }).click();
   await page.locator('.mcp-web-canvas figcaption', { hasText: /^Button$/ }).waitFor();
   assert.match(page.url(), /view=web$/);
   console.log('PASS: Components opens on the web canvas');
@@ -193,6 +219,37 @@ try {
   await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
   assert.match(page.url(), /view=mcp$/);
   console.log('PASS: the MCP canvas shows the bots, the vocabulary and every card state');
+
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Brand', exact: true }).click();
+  await page.getByRole('heading', { name: 'Typography', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Spacing', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Surfaces', exact: true }).waitFor();
+  assert.match(page.url(), /view=brand$/);
+  await page.evaluate(() => document.fonts.ready);
+  assert.ok(await page.evaluate(() => document.fonts.check('500 56px Agrandir')));
+  console.log('PASS: Brand renders the loaded Agrandir face, UI type, spacing, and surface tokens');
+
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
+  const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
+  assert.equal(await evals.locator('.nav-row').count(), 34);
+  assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
+    const style = getComputedStyle(row);
+    return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
+  }), journeyRowStyle);
+  await page.getByRole('heading', { name: 'Bring your own client and recover context', exact: true }).waitFor();
+  await page.getByRole('textbox', { name: 'Search evals' }).fill('COL-34');
+  assert.equal(await evals.locator('.nav-row').count(), 1);
+  await evals.locator('.nav-row').click();
+  await page.getByRole('heading', { name: 'Resume against current knowledge without replaying old outreach', exact: true }).waitFor();
+  assert.equal(await page.locator('.journey-artboard[data-artboard^="COL-"]').count(), 1);
+  assert.equal(await page.locator('.journey-artboard-content .journey-artboard-heading').count(), 0);
+  assert.deepEqual(await page.locator('.journey-scenario dt').allTextContents(), ['Given', 'When', 'Then']);
+  assert.equal(await page.locator('.journey-artboard .journey-scenario').count(), 1);
+  assert.equal(await page.locator('.journey-artboard figure, .journey-artboard .mcp-index-lane').count(), 0);
+  assert.deepEqual(await page.locator('.journey-scenario-note h5').allTextContents(), ['Required evidence', 'Recorded evidence']);
+  assert.match(page.url(), /view=evals&eval=COL-34$/);
+  assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
+  console.log('PASS: Evals lists the 34 BDD scenarios with recorded status and opens a searched scenario as an artboard');
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
