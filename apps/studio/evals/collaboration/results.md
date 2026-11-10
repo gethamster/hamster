@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**30 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-18, COL-20, COL-21, COL-23, COL-24, COL-25, COL-27, COL-28, COL-29, COL-30, COL-31, COL-32, COL-33 and COL-34.** Partial proof is identified explicitly;
+**34 of 34 scenarios passed: COL-01–34.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -66,18 +66,18 @@ remaining requirements retain their original contract.
 | COL-12 | PASS | Four-actor live recipient matrix, outcomes, withdrawal privacy, backlog/recovery and actual Claude CLI text-first/explicit-card tool behavior verified. No hosted UI rendering qualification claimed. |
 | COL-13 | PASS | Signed callback retries retain identity/payload, forged/tampered callbacks are refused, and actual Claude CLI duplicate/delayed/hostile/payloadless runs read current state without mutations. |
 | COL-14 | PASS | Approval, project read, Source and connection revocations refuse/redact stale access; real routed-question attempts fail after revocation, other members continue, and original receipts remain attributed. |
-| COL-15 | PARTIAL | Actual wishlist/Postgres implementation completed with six passing integration tests and reviewable Source; both members read the same result. Mid-delivery baseline-change reconciliation variant remains. |
+| COL-15 | PASS | Actual wishlist/Postgres delivery and changed-baseline CSV delivery both completed with published Source and passing implementation checks; original baseline, adopted changes and remaining judgment stay visible. |
 | COL-16 | PASS | Existing deliver-now implementation completed with unresolved input; paired explicit wait preserved Ben’s pending decision and started no implementation. Corrected outreach explanation and read-only continuation verified below. |
 | COL-17 | PASS | Direct MCP steering/replay and Discovery automatic same-thread steering both produced published, validated implementations. Material cost/isolation expansion was surfaced for owner judgment with only read-only tools; authorized delivery was preserved. |
 | COL-18 | PASS | Automatic same-thread adoption produced attributed reference knowledge, reconciled old assumptions and removed pending standing from both answered choices. Peer reads, feature context and search expose the current facts with no fabricated acceptance receipts; prior exact-publication replay evidence is reused. |
-| COL-19 | PARTIAL | Stronger-pattern, architectural-shift and explicit-new-standard variants pass. The new standard has a real member receipt, historical prior guidance, and completed linked delivery with six PostgreSQL checks. The initial local exception also completed; steering an existing thread into that exception remains. |
+| COL-19 | PASS | All four variants pass: stronger guidance, surfaced architectural shift, explicit new standard, and a reasoned local exception steering the existing delivery while preserving the general rule. |
 | COL-20 | PASS | Real client maps displayed b to stable ID, accepts as Ana despite awaited Ben, refreshes groups and recovers exact receipt; existing stale-revision tests reused |
 | COL-21 | PASS | Awaited teammate without decision authority receives an attributed outcome and concern invitation; delivery implements the accepted choice without waiting for acknowledgement. Text-only and compatible MCP UI payloads retain references. |
-| COL-22 | PARTIAL | Real record-only client exposed reference normalization loss; fixed and eight live checks verify linked concern, Ben attribution, retries and no work side effects. Delivery steering remains. |
+| COL-22 | PASS | Attributed concern recording and exact retry have no hidden work effect; explicit native steering assessed the claim against the existing implementation and completed with relevant validation. |
 | COL-23 | PASS | Real Discovery and Delivery cases pass. Delivery surfaced nonblocking empty-state judgment, implemented and documented routine choices, and completed with nine checks before an answer. A second real Delivery question appears in the direct outstanding read while coding proceeds. Explicit-wait evidence is reused. |
 | COL-24 | PASS | Open-after-completion evidence is preserved. Matching late answer records attribution and shared knowledge without another bound delivery; changed answer preserves prior merge evidence and completes one linked replacement follow-up with eight PostgreSQL checks. |
 | COL-25 | PASS | Original Discovery automatically created the replacement follow-up, linking scope, decision/receipt and prior delivery. Recovery retained the same identity; replacement implementation passes eight PostgreSQL checks. Original late-answer replay creates no additional work. |
-| COL-26 | PARTIAL | Two-member races, informed overrides and original-receipt retries passed; delivery steering remains untested. |
+| COL-26 | PASS | Two-client races and receipt retries preserve the first answer; an informed override preserves both revisions, steers the same delivery once and produces a validated implementation. |
 | COL-27 | PASS | Approval requested privately, no contact before approval, refusal respected, approved contact scoped, explicit ask avoids repeated approval. New delivery-now run starts before outreach approval and remains running while both teammate questions are unanswered. |
 | COL-28 | PASS | Current-workspace real MCP/Discovery run verifies same-issue follow-up, new-person and expanded-topic approval/refusal, attributed answers and privacy. Earlier explicit-approval-origin evidence reused. The separately retained transfer-blocked attempt is not recovery-qualified. |
 | COL-29 | PASS | Real Discovery uses sourced shared facts without outreach; synthetic automatic-context and human-confirming clients both answer through real MCP without fabricated policy approval. |
@@ -3435,3 +3435,66 @@ Cleanup removed only dangling Docker images unused by containers (Docker reporte
 The owning project's delivery inventory contains no obsolete unfinished delivery:
 only the final CSV thread is unfinished. Older retained workspace recovery entries
 are preserved; no runtime records were deleted to silence recovery warnings.
+
+## 10 November 2026 — all 34 scenarios pass
+
+The final real-model CSV delivery completed on runtime `cc387b09` through OAuth,
+System MCP, native Delivery and the connected coding subscription. It retained
+thread `5e3ff91c-54c1-4952-b131-f69327bf3751`, scope
+`2b950f1e-aa9f-4c2e-a8c5-b9cd26b10c86` and original baseline
+`9d888a18-5f21-4395-a08a-140ac5e48da1`. Its published Source is
+`ed0069a5e7440adc4d775a1d0783f15b06c1a276`, with fifteen passing Python tests
+(`val-csv-final-caller-order-gen5-01`) and zero terminology findings.
+
+Ten final assertions in `collaboration-csv-final-proof.py` passed:
+
+- **COL-15:** The accepted width change was reconciled against the original
+  baseline and implemented with fourteen passing tests before the later override;
+  final delivery preserves that history instead of claiming the baseline never changed.
+- **COL-19:** Original Discovery published the caller-order exception as scoped
+  reference knowledge and steered the existing delivery. Final implementation
+  preserves caller order, while the shared SKU-order decision stays accepted
+  elsewhere. Prior stronger-pattern, architectural-shift and new-standard variant
+  evidence is reused explicitly.
+- **COL-22:** Ben’s linked concern remained an attributed claim. Native steering
+  checked actual CSV escaping and validated full multiline/quoted-label round trips.
+  Record-only and retry checks retain their independent no-side-effect proof.
+- **COL-26:** Ben’s stale conflicting answer was refused; his informed retirement
+  preserved Ana’s acceptance receipt. Native steering/replay changed the same
+  delivery to full labels and produced verified source without a duplicate thread.
+
+The explicit ordering-review checkpoint is answered, while the independent empty-
+export judgment remained open with `waitForAnswer: false` after completion and in
+the outstanding view. Source publication, knowledge resolution and software release
+remain distinct; this eval did not merge or release its synthetic feature.
+
+The existing output window expired naturally. Native MCP retry and steering
+resumed the same retained delivery; the newly allocated window records a finite
+8 MiB output limit while the old 1 MiB accounting remains unchanged.
+
+### Late answers reach newly joined clients
+
+Eight live assertions in `collaboration-csv-late-answer-event-proof.py` passed on
+`cc387b09`. Cleo subscribed after the CSV delivery completed; Ana then confirmed
+the provisional empty-export behavior. Cleo received one signature-verified
+`thread.updated` / `answered` event with the actual answer, answering member,
+question ID, nonblocking flag and direct read reference. Its summary explicitly
+distinguishes recorded judgment from an implementation change. Exact answer replay
+left the completed thread, delivery count and published results unchanged; the
+question disappeared from outstanding choices. The existing event-authorization
+and Studio-webhook PostgreSQL regressions also passed on the final implementation.
+
+### Workspace helper publication
+
+The user identified Foundry as the helper’s canonical publication route. The
+verified recovery changes were applied there and reconciled with the mirror’s
+newer published history, preserving both ancestries. Foundry main advanced to
+`4399b31a01457811076ae8fa5021945bb3c3be64`. The workspace implementation and its
+tests are identical to the earlier full 479-test candidate. The focused Linux
+workspace tests additionally passed 12 CLI, eight filesystem and three transfer
+checks; the final artifact passed all five isolated recovery checks (unsafe export
+refused, failure evidence retained, live strays refused, quiescent recovery, exact
+replay). The final helper SHA-256 is
+`4e8761d7c2968678c83015e801117d5981c3873ac71b993ecd24e42636962c27`.
+System’s image recipe now pins that published source revision; image packaging
+verification and the remaining System main push follow separately.
