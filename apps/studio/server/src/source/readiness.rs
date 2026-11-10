@@ -154,8 +154,12 @@ fn source_steps(readiness: &Value) -> String {
 
 /// Setup is finished: the project's repositories and this member's coding subscription.
 const DONE_STEP: &str = "Setup is finished. Start the work the person asked for with create discovery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and delete that fact only after create discovery accepted it; if it failed, keep the fact and tell the person.";
-/// A thread can be created before setup, so `ready` stays true, but it cannot do the work.
-const SETUP_FIRST: &str = "Finish setup before starting delivery: a thread started now waits at its coding session until the person who started it has a coding subscription, then continues on its own. If they already asked for work, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once setup is finished. Other requests do not wait for setup: answer them, and mention setup once.";
+/// A thread can start before setup, so `ready` stays true. Every thread needs the member's
+/// coding subscription to do work, and a thread checks out project repositories only when
+/// its work needs them, so repositories hold back only work that needs one.
+const SUBSCRIPTION_FIRST: &str = "Connect the person's coding subscription before starting delivery: a thread started without it waits at its coding session, then continues on its own once it connects.";
+const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until the project's repositories are set up; work that needs none can start without them.";
+const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
 /// A teammate joining a project that is already set up only lacks their own subscription.
 const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is already set up and only their own coding subscription is missing: each member connects their own.";
 
@@ -168,10 +172,18 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         readiness["nextStep"] = json!(DONE_STEP);
         return;
     }
-    let mut next = SETUP_FIRST.to_owned();
+    let mut parts = Vec::new();
     if readiness["sourceReady"] != false {
-        next = format!("{OWN_SUBSCRIPTION_ONLY} {next}");
+        parts.push(OWN_SUBSCRIPTION_ONLY);
     }
+    if readiness["codingSubscription"] == false {
+        parts.push(SUBSCRIPTION_FIRST);
+    }
+    if readiness["sourceReady"] == false {
+        parts.push(REPOSITORIES_WHEN_NEEDED);
+    }
+    parts.push(SAVE_WAITING);
+    let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
         next.push_str(" If the work needs a repository, ");
         next.push_str(&source_next(readiness, admin, url));
@@ -254,7 +266,8 @@ mod tests {
         for_member(&mut admin, true);
         let next = admin["nextStep"].as_str().unwrap();
         assert!(
-            next.starts_with(SETUP_FIRST)
+            next.starts_with(&format!("{REPOSITORIES_WHEN_NEEDED} {SAVE_WAITING}"))
+                && !next.contains("coding session")
                 && next.contains("tell the person what is missing (Connect GitHub")
                 && next.contains("update source/repositories")
                 && next.contains("Save without asking")
@@ -307,7 +320,7 @@ mod tests {
         for_member(&mut subscription, false);
         let next = subscription["nextStep"].as_str().unwrap();
         assert!(
-            next.starts_with(SETUP_FIRST)
+            next.starts_with(&format!("{SUBSCRIPTION_FIRST} {REPOSITORIES_WHEN_NEEDED}"))
                 && next.contains("coding session")
                 && next.contains("https://studio.test/#settings/providers"),
             "{next}"
@@ -325,8 +338,9 @@ mod tests {
         // A teammate in a project already set up hears that only their own subscription is left.
         let own = no_subscription["nextStep"].as_str().unwrap();
         assert!(
-            own.starts_with(&format!("{OWN_SUBSCRIPTION_ONLY} {SETUP_FIRST}"))
-                && own.contains("Waiting for setup:"),
+            own.starts_with(&format!(
+                "{OWN_SUBSCRIPTION_ONLY} {SUBSCRIPTION_FIRST} {SAVE_WAITING}"
+            )) && own.contains("Waiting for setup:"),
             "{own}"
         );
         // Without a known origin the step names the page and never a relative link.
