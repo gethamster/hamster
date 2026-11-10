@@ -297,6 +297,12 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     ));
     // An identical retry remains a receipt even when the original work has ended.
     assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    // Stopping has its own lifecycle route; an unanswered question is not a prerequisite.
+    let stop = json!({"threadId":thread,"operationId":"shelve-feature"});
+    assert!(matches!(
+        stop_native(&state, &chief, &stop).await,
+        Err(AppError::Conflict(_))
+    ));
     sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
         .bind(thread)
         .execute(pool)
@@ -317,5 +323,36 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     message_native(&state, &chief, &steer).await?;
     message_native(&state, &chief, &steer).await?;
     assert_eq!(read_pending_questions(&state, thread).await?, pending);
+    for invalid in [
+        ExecutionContext {
+            project_id: Some(Uuid::new_v4()),
+            ..chief.clone()
+        },
+        ExecutionContext {
+            actor_id: commenter,
+            ..chief.clone()
+        },
+        ExecutionContext {
+            conversation_id: Some(conversation),
+            ..chief.clone()
+        },
+    ] {
+        assert!(matches!(
+            stop_native(&state, &invalid, &stop).await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    let stopped = stop_native(&state, &chief, &stop).await?;
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped["questions"][0]["state"], "withdrawn");
+    assert!(stopped["questions"][0]["answer"].is_null());
+    assert_eq!(
+        read_pending_questions(&state, thread).await?["questions"],
+        json!([])
+    );
+    assert_eq!(
+        stop_native(&state, &chief, &stop).await?["progress"],
+        stopped["progress"]
+    );
     Ok(())
 }

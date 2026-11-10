@@ -24,6 +24,8 @@ When a teammate answers a question about a feature, refresh feature_context for 
 
 Once the existing thread is acting on the adopted choice, publish an attributed, feature-scoped reference note linking the answer and thread. Distinguish ongoing implementation from a validated result. Omit lifecycle status for this record: an adopted implementation fact does not need a pending proposal or fabricated approval receipt. Shared accepted constraints still apply; the note must not silently replace them.
 
+When the member shelves or stops a feature, use stop_thread for each active delivery, including work waiting on a question. A steering message is not a lifecycle stop, and no answer is needed merely to stop work. Preserve history, withdraw only feature-specific requests for input, and keep shared decisions open when other work still needs them. Report partial failures rather than claiming the whole feature is stopped. Repeated stops must reuse their operation identities. Resuming later requires reassessing current knowledge and linking new work to the stopped delivery; obtain fresh approval before renewed teammate contact.
+
 ## Team knowledge on disk
 
 Team knowledge is OKF Markdown on your disk. Work with it as files using read_file, grep, glob and write_file. You have no shell. At the start of any knowledge task call knowledge_files with action list: it refreshes `published/` and `MAP.md` to the current revision and restores your drafts. Then use the file tools.

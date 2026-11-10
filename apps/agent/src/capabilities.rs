@@ -462,6 +462,13 @@ pub async fn native_tools(
             "Steer an existing delivery thread within the already authorized scope and commitment. Refresh feature_context first; include the sourced answer, the assumption it replaces, and the requested adjustment. This queues a message on the same thread; it does not create work, accept a decision, expand the scope, merge, or release. Use a stable operationId and retry identical arguments after uncertainty. An open delivery question must be answered through its owning route first; ended work needs a linked follow-up rather than this operation."
         );
         tool!(
+            crate::knowledge_files::ThreadStop,
+            "stop_thread",
+            "team.stop",
+            Collaboration,
+            "Stop an existing delivery thread when the member asks to stop or shelve its work. This uses the owning lifecycle even while a question is unanswered; do not send a steering message or fabricate an answer to stop work. Stopping is permanent for this thread and preserves history; resumption needs linked new work. Use a stable operationId. Separately reconcile feature-specific decisions and preserve shared choices still needed by other work."
+        );
+        tool!(
             crate::knowledge_files::ContextRequest,
             "knowledge_context",
             "knowledge.context",

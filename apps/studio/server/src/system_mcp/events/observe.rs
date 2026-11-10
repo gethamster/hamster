@@ -261,7 +261,9 @@ fn open_questions(status: &Value) -> impl Iterator<Item = &Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|q| q["answer"].is_null())
+        .filter(|q| {
+            q["answer"].is_null() && q["state"] != "withdrawn" && status["state"] != "stopped"
+        })
 }
 
 /// The `thread.updated` payload: the change and the parts of `read threads/<threadId>` a client

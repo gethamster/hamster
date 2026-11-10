@@ -109,7 +109,7 @@ pub(crate) async fn pending_questions_native(
 }
 
 async fn read_pending_questions(state: &AppState, thread: Uuid) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT id,question,respondent_id FROM team_questions WHERE thread_id=$1 AND answer IS NULL ORDER BY id")
+    let rows = sqlx::query("SELECT q.id,q.question,q.respondent_id FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id WHERE q.thread_id=$1 AND q.answer IS NULL AND w.state<>'stopped' ORDER BY q.id")
         .bind(thread).fetch_all(&state.pool).await?;
     Ok(
         json!({"questions": rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id")})).collect::<Vec<_>>()}),
@@ -243,8 +243,11 @@ pub(crate) async fn status_with(
         }
     }
     let pull_request = (pull_requests.len() == 1).then(|| &pull_requests[0]);
+    let stopped = work
+        .as_ref()
+        .is_some_and(|r| r.get::<String, _>("state") == "stopped");
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
@@ -1198,6 +1201,59 @@ async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Va
 /// revision to an accepted scope, every applicable accepted decision and the
 /// accepted method (ADR 0007). Without scopeId the request becomes the scope.
 /// Replays return the same thread.
+/// Stop Chief's delegated work through the member's existing lifecycle command.
+pub(crate) async fn stop_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let thread = id(args, "threadId")?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = context.external_grant_id {
+        let grant = agent_access::active_grant(state, grant_id).await?;
+        if grant.actor_id != context.actor_id
+            || grant.org_id != context.organization_id
+            || Some(grant.project_id) != context.project_id
+        {
+            return Err(AppError::Forbidden);
+        }
+        authorize(state, &grant, thread, "execute").await?;
+    }
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "execute", true).await?;
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(context.organization_id).bind(context.project_id)
+        .fetch_one(&mut *tx).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    // Reuse the owning command's authorization, operation receipt and lifecycle.
+    crate::workspace::commands::execute_agent(
+        state,
+        context.actor_id,
+        thread,
+        crate::workspace::commands::Command {
+            operation_id: format!("chief:{conversation}:{op}"),
+            expected_version: None,
+            action: "stop".into(),
+            payload: json!({}),
+        },
+    )
+    .await?;
+    status(state, context.actor_id, context.organization_id, thread).await
+}
+
 /// Queue Chief's scoped adjustment through the same admission as a client message.
 pub(crate) async fn message_native(
     state: &AppState,

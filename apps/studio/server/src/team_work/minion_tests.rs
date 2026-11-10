@@ -2141,6 +2141,9 @@ async fn stopped_thread(
         project_id: project,
         client_id: "other".into(),
     };
+    let question = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'stop-question','Which format?',$3)")
+        .bind(question).bind(thread).bind(actor).execute(pool).await?;
     let stop = json!({"threadId":thread,"operationId":"stop-1"});
     // A dispatch holds the queued message while the member stops: the stop skips it,
     // and the dispatch withdraws it before it commits, however its attempt ended.
@@ -2159,6 +2162,17 @@ async fn stopped_thread(
     dispatch.commit().await?;
     assert_eq!(stopped["state"], "stopped");
     assert_eq!(stopped["attention"]["stage"], "Execution stopped");
+    assert_eq!(stopped["questions"][0]["state"], "withdrawn");
+    assert!(stopped["questions"][0]["answer"].is_null());
+    assert_eq!(
+        super::super::read_pending_questions(state, thread).await?["questions"],
+        json!([])
+    );
+    assert_eq!(
+        crate::system_mcp::events::observe::thread_payload("stopped", &stopped)["questions"],
+        json!([])
+    );
+
     // The progress names the member, never their id.
     assert!(
         stopped["progress"]
