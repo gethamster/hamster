@@ -249,7 +249,10 @@ pub(super) async fn configure(
 /// The Authorization header value from what a person pasted: `Authorization: Bearer k`,
 /// `Bearer k`, a quoted value, or a bare key, which receivers expect as `Bearer k`.
 fn authorization_value(pasted: &str) -> Option<String> {
-    let value = pasted.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim();
+    let value = pasted
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .trim();
     let value = match value.split_once(':') {
         Some((name, rest)) if name.trim().eq_ignore_ascii_case("authorization") => rest.trim(),
         _ => value,
@@ -447,9 +450,16 @@ mod authorization_tests {
             "\"Bearer k1\"",
             "`k1`",
         ] {
-            assert_eq!(authorization_value(pasted).as_deref(), Some("Bearer k1"), "{pasted}");
+            assert_eq!(
+                authorization_value(pasted).as_deref(),
+                Some("Bearer k1"),
+                "{pasted}"
+            );
         }
-        assert_eq!(authorization_value("Basic dXNlcg==").as_deref(), Some("Basic dXNlcg=="));
+        assert_eq!(
+            authorization_value("Basic dXNlcg==").as_deref(),
+            Some("Basic dXNlcg==")
+        );
         assert_eq!(authorization_value("  "), None);
         assert_eq!(authorization_value("Authorization:"), None);
     }

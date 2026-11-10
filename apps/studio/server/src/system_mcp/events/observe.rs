@@ -387,6 +387,9 @@ pub struct DecisionKey {
     /// asked to decide it by this flag alone.
     #[serde(default)]
     pub proposer: bool,
+    /// Explicitly awaited by name; receives outcomes without gaining approval rights.
+    #[serde(default)]
+    pub awaited: bool,
 }
 
 impl DecisionKey {
@@ -400,6 +403,7 @@ impl DecisionKey {
                 .to_owned(),
             decider: status["decider"] == true,
             proposer: status["proposer"] == true,
+            awaited: status["awaited"] == true,
         }
     }
 
@@ -409,7 +413,7 @@ impl DecisionKey {
 
     /// Waiting for this member's decision, or proposed by them: either way they hear how it ends.
     pub(super) fn involved(&self) -> bool {
-        self.standing == "proposed" && (self.decider || self.proposer)
+        self.standing == "proposed" && (self.decider || self.proposer || self.awaited)
     }
 
     /// `requested` when a proposal starts waiting for a member who may decide it; then, for
@@ -447,6 +451,7 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     }
     data["revision"] = status["revision"].clone();
     data["canDecide"] = json!(DecisionKey::of(status).waiting());
+    data["awaited"] = json!(status["awaited"] == true);
     let mut untrusted = Vec::new();
     if document["title"].is_string() {
         data["title"] = document["title"].clone();
@@ -460,7 +465,7 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     }
     // What the person is asked to decide, so the alert stands on its own: the proposal's
     // rationale, or the start of its text.
-    if standing == "proposed"
+    if matches!(standing, "proposed" | "accepted" | "historical")
         && let Some(excerpt) = excerpt(document)
     {
         data["excerpt"] = json!(excerpt);
@@ -471,6 +476,14 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
         && let Some(receipt) = status["receipts"].as_array().and_then(|r| r.first())
     {
         data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
+        data["receipt"] = json!({"id":receipt["id"],"action":receipt["action"],"reviewedRevision":receipt["reviewedRevision"],"revision":receipt["revision"]});
+        data["reason"] = Value::Null;
+        let mut choice = document.clone();
+        choice["rationale"] = Value::Null;
+        if let Some(text) = excerpt(&choice) {
+            data["choice"] = json!(text);
+            untrusted.push("choice");
+        }
         untrusted.push("decidedBy");
         if let Some(reason) = receipt["rationale"]
             .as_str()
@@ -545,6 +558,19 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     data["readWith"] = call("read", read);
     if let Some((field, act)) = act {
         data[field] = act;
+    }
+}
+
+/// Optional decision-card reference for a compatible client; text remains the default.
+pub fn with_card(event: &str, data: &mut Value) {
+    if event == super::DECISION_REQUESTED
+        && matches!(
+            data["standing"].as_str(),
+            Some("proposed" | "accepted" | "historical" | "reference")
+        )
+    {
+        data["mcpApp"] =
+            json!({"tool":"show_decision","arguments":{"document_id":data["documentId"]}});
     }
 }
 
@@ -1600,12 +1626,16 @@ mod tests {
     #[test]
     fn an_outcome_names_who_decided_and_why() {
         let status = json!({"document":{"id":"d","standing":"historical","title":"T"},"receipts":[
-            {"action":"reject","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now"},
+            {"id":"receipt-1","action":"reject","actorId":"member-1","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now","reviewedRevision":"reviewed","revision":"settled"},
             {"action":"accept","actor":"Earlier","at":"2026-11-01T00:00:00Z","rationale":"old"}]});
         let data = decision_payload("rejected", &status);
         assert_eq!(
             data["decidedBy"],
             json!({"actor":"Founder","at":"2026-11-06T05:37:00Z"})
+        );
+        assert_eq!(
+            data["receipt"],
+            json!({"id":"receipt-1","action":"reject","reviewedRevision":"reviewed","revision":"settled"})
         );
         assert_eq!(data["reason"], "not now");
         assert_eq!(data["untrusted"], json!(["title", "decidedBy", "reason"]));
@@ -1720,6 +1750,18 @@ mod tests {
             let now = decision(standing, false);
             assert!(DecisionKey::changes(Some(&theirs), &now).is_empty());
         }
+        // A named participant without approval is not asked to approve, but hears the outcome.
+        let awaited = DecisionKey::of(&json!({"document":{"standing":"proposed"},"awaited":true}));
+        assert!(!awaited.waiting());
+        assert!(DecisionKey::changes(None, &awaited).is_empty());
+        assert_eq!(
+            DecisionKey::changes(Some(&awaited), &decision("accepted", false)),
+            vec!["accepted"]
+        );
+        assert_eq!(
+            DecisionKey::changes(Some(&awaited), &decision(GONE, false)),
+            vec!["withdrawn"]
+        );
         // Gaining approve on a waiting proposal asks them; losing it stays quiet.
         let granted = decision("proposed", true);
         assert_eq!(

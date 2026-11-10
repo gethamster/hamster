@@ -635,7 +635,8 @@ impl Kind {
                     "decisions": {"type":"array","items":summary(&[]),"description":"Sorted for display"},
                     "studioUrl": page(),
                     "untrusted": strings(),
-                    "canDecide": {"type":"boolean","description":"Whether the person may decide proposals on their cards here"},
+                    "canDecide": {"type":"boolean","description":"Whether this connection can offer the person decision buttons on cards; false alone does not establish missing approval permission"},
+                    "decisionGuidance": string(),
                 }),
                 &[
                     "revision",
@@ -662,7 +663,8 @@ impl Kind {
                         &["outgoing", "backlinks"],
                     ),
                     "untrusted": strings(),
-                    "canDecide": {"type":"boolean","description":"Whether the person may accept or reject it on this card"},
+                    "canDecide": {"type":"boolean","description":"Whether this connection can offer the person decision buttons on this card; false alone does not establish missing approval permission"},
+                    "decisionGuidance": string(),
                     "receipts": {"type":"array","description":"The people's decisions on this document, newest first"},
                     "proposedBy": {"type":["object","null"],"description":"Who published a proposal's current content"},
                 }),
@@ -891,7 +893,7 @@ impl Card {
                 "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a Studio link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
             }
             Card::ShowDecision => {
-                "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Studio link. Use this when the person asks to open one decision or proposed scope; its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it."
+                "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Studio link. Use this only when the person asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and Studio link without claiming a card was displayed."
             }
             Card::Capture => {
                 "Saves a decision or intent from this conversation to your team's knowledge as a proposal: Chief, your team's agent, drafts it and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Card hosts show its progress as a card."
@@ -1110,7 +1112,7 @@ impl Translated {
     ) -> Value {
         let page = links::knowledge_page(origin, project);
         let kind = self.shape.kind();
-        let content = match self.shape {
+        let mut content = match self.shape {
             Shape::Open => {
                 let mut decisions = list(content["documents"].take());
                 decisions.sort_by_cached_key(|decision| {
@@ -1149,6 +1151,11 @@ impl Translated {
             }
             Shape::Thread => content,
         };
+        if content.get("canDecide").is_some() {
+            content["decisionGuidance"] = json!(
+                "canDecide describes whether this connection can offer decision buttons on cards. False can mean the host does not support trusted card actions, not that the person lacks approval permission or is not a named decider. Read decisions for the person's available choices. They may explicitly ask their client to record a decision through update knowledge/<documentId>/decision under their current permissions; never decide just because a notification arrived."
+            );
+        }
         let mut result = tools::result(content, false);
         result["_meta"] = json!({CARD_META: {"kind": kind.name(), "title": card.title()}});
         result

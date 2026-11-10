@@ -1320,6 +1320,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         fields,
         [
+            "awaited",
             "canDecide",
             "change",
             "decideWith",

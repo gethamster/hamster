@@ -188,6 +188,15 @@ existing document with `create discovery`. A person's accept, reject or retire d
 A decided record's `decided_revision` is the proposal revision the person reviewed;
 recording the decision published a newer revision.
 
+To record a concern without requesting work, create a reference note (`type: note`,
+with no `supabuild.status`). State who reported it and distinguish the report from
+verified facts. Link the existing decision using `supabuild.links` with
+`rel: references` and `target: <documentId>`; this gives both records a graph link.
+Use a stable create key. Recording the note does not reopen the decision or steer
+work. When the person's workflow also calls for action, separately message the
+existing thread with the concern and note reference. Do not start a new thread
+merely to record a concern.
+
 ## vocabulary
 
 Your team's own names for its product's concepts: each term's preferred name, other
@@ -266,6 +275,12 @@ need not tell you; `read webhook` shows it as the latest delivery. An API key do
 | update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl` and `codeEntry`. |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+
+When an outcome says `awaited: true`, explain the committed choice, who decided it,
+and the recorded reason (or its absence), and invite the person to flag a concern.
+This is an update, not another approval: do not hold delivery for acknowledgement,
+reopen the decision, or start work merely because an outcome arrived. Present text
+and references first; open an available decision card only on request.
 
 ## webhook
 

@@ -249,6 +249,12 @@ pub(super) async fn observe<K: Observed>(
         }
         _ => return Ok(()),
     };
+    let cards = offer.name == DECISION_REQUESTED
+        && !changed.is_empty()
+        && mcp_apps::enabled(state, grant)
+            .await
+            .is_some_and(|host| mcp_apps::cards(&host));
+
     let mut complete = true;
     for (resource, at, read) in changed {
         let mut status = match read {
@@ -411,6 +417,7 @@ async fn decision_statuses(
     }
     for status in statuses.values_mut() {
         status["decider"] = json!(decider && named(status, grant));
+        status["awaited"] = json!(asks_by_name(status, grant));
         status["proposer"] = json!(proposed_by(status, grant));
     }
     statuses.retain(|resource, status| {
@@ -540,8 +547,8 @@ fn proposed_by(status: &Value, grant: &Grant) -> bool {
 
 /// What a new `decision.requested` subscription starts from: a key for every proposal the
 /// grant can read now, recorded with the subscription and without delivery, so proposals
-/// already waiting do not arrive as a burst. A member who cannot decide starts from nothing:
-/// they are never asked.
+/// already waiting do not arrive as a burst. Named participants without approval are
+/// tracked for outcomes, but are never asked to approve.
 pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
@@ -555,11 +562,10 @@ pub(super) async fn seen(
     {
         return Ok(seen);
     }
-    if acceptance::member_approval(state, grant).await?.is_none() {
-        return Ok(seen);
-    }
+    let can_approve = acceptance::member_approval(state, grant).await?.is_some();
     for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
-        status["decider"] = json!(named(&status, grant));
+        status["decider"] = json!(can_approve && named(&status, grant));
+        status["awaited"] = json!(asks_by_name(&status, grant));
         status["proposer"] = json!(proposed_by(&status, grant));
         // Asked of this member by name: sent once the subscription exists, not recorded.
         if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
