@@ -50,6 +50,81 @@
   ],
   "bots": [
     {
+      "name": "ChatGPT",
+      "has": {
+        "cards": {
+          "value": "Yes; a guidance card rendered",
+          "note": "Live run in a normal chat (r2/f2/33, Instant): asking what to follow rendered the Guidance card with Open in Studio and Show all. A rule save in round 1 (chatgpt/06) rendered no card."
+        },
+        "approve": {
+          "value": "Not run in a normal chat",
+          "note": "No card action was pressed in a normal chat. The plugin's settings page says “These private tools can't render their widgets: approve_change, ask_for_changes, decide_proposal, submit_change” (r2/f2/29)."
+        },
+        "events": {
+          "value": "Offered unprompted once",
+          "note": "Round 1 live run in a normal chat (chatgpt/05): after connecting, ChatGPT asked unprompted, “Do you want me to set up monitoring for decisions, Discovery and delivery threads?”"
+        },
+        "fullscreen": {
+          "value": "Not tested live",
+          "note": "No live run pressed Expand on a card; the view offers full screen where the host can open it (bridge.canExpand)."
+        },
+        "signup": {
+          "value": "Yes",
+          "note": "Live run (r2/explore/5-signup-from-bots/fetch-probe): in fresh Chat-mode chats ChatGPT fetches SKILL.md (served as text/plain, version 1.1.0) and the other agent files, and the onboard prompt is fetched and followed, “Fetched and followed the Hamster OSS setup instructions.”, reporting an existing instance’s state and creating nothing (08-onboard-chat); an earlier Chat-mode attempt the same day, after the site already served plain text, failed with “The web fetch rejected the Markdown content type.” (10-chatgpt-onboard); adding an MCP server goes through the Plugin Creator plugin, since Settings → Plugins has no add-URL button."
+        }
+      }
+    },
+    {
+      "name": "ChatGPT Work",
+      "has": {
+        "cards": {
+          "value": "Yes; a decision card rendered and Accept worked",
+          "note": "Live run in a Work chat (r2/f3b/04-05, r2/f3/10-11, GPT-6.1 Sol High): asking to open a waiting decision rendered its card with a Proposal pill and Accept and Reject; Accept turned it to Accepted guidance with Open in Studio, and Studio recorded it “from a card in chat”. ChatGPT's text under the card still said “The card didn't render here.”"
+        },
+        "approve": {
+          "value": "Accept on a decision card",
+          "note": "Live run (r2/f3b/05): Accept on the decision card worked. No change action (Submit for review, Approve and merge) was run."
+        },
+        "events": {
+          "value": "Watches when asked",
+          "note": "Live run (r2/f3/07, 09; r2/f3b/03): ChatGPT didn't offer; asked to watch Tessera for decisions, it posted the next proposal waiting for a decision with a View in Studio link."
+        },
+        "fullscreen": {
+          "value": "Not tested live",
+          "note": "No live run pressed Expand on a card; the view offers full screen where the host can open it (bridge.canExpand)."
+        },
+        "signup": {
+          "value": "Blocked: can't fetch SKILL.md",
+          "note": "Live run (r2/explore/5-signup-from-bots/fetch-probe/09-onboard-work, work-mode-probe/04-onboard): the onboard prompt ends “Hamster OSS setup is blocked. I couldn’t retrieve SKILL.md” in Work mode, while a normal chat fetches it."
+        }
+      }
+    },
+    {
+      "name": "ChatGPT dots",
+      "has": {
+        "cards": {
+          "value": "Not tested",
+          "note": "No live run on ChatGPT dots yet; the MCP Apps notes record an earlier unrecorded observation that a card asked for in a dot did not render."
+        },
+        "approve": {
+          "value": "Not tested",
+          "note": "No live run on ChatGPT dots yet."
+        },
+        "events": {
+          "value": "Not tested",
+          "note": "No live run on ChatGPT dots yet."
+        },
+        "fullscreen": {
+          "value": "Not tested",
+          "note": "No live run on ChatGPT dots yet."
+        },
+        "signup": {
+          "value": "Not tested",
+          "note": "No live run on ChatGPT dots yet."
+        }
+      }
+    },
+    {
       "name": "Grok Bot",
       "has": {
         "cards": {
@@ -96,56 +171,6 @@
         "signup": {
           "value": "Yes; you add the connector yourself",
           "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent. Under the 1.1.0 skill, on an account that already existed, Claude opened with no plan and no “shall I go ahead” and asked four questions in its own question widget (what setup should do, which organization, what size, what address) before creating anything (r2/explore/5-signup-from-bots/01-05)."
-        }
-      }
-    },
-    {
-      "name": "ChatGPT / Codex",
-      "has": {
-        "cards": {
-          "value": "Yes; a decision card rendered and Accept worked",
-          "note": "Round 2 live run: in a Work chat, asking to open a waiting decision rendered its card with a Proposal pill and Accept and Reject; Accept turned it to Accepted guidance with Open in Studio, and Studio recorded it “from a card in chat”. A rule save in round 1 rendered no card, and ChatGPT’s text under the card said “the card didn’t render here”."
-        },
-        "approve": {
-          "value": "Yes",
-          "note": "ChatGPT’s callback pins it, so its cards carry Accept and Reject on a proposal and Submit for review and Approve and merge on a change. Live run: the plugin’s settings page says “These private tools can't render their widgets: approve_change, ask_for_changes, decide_proposal, submit_change”."
-        },
-        "events": {
-          "value": "Watches when asked",
-          "note": "Round 1 live run: after connecting, ChatGPT asked unprompted, “Do you want me to set up monitoring for decisions, Discovery and delivery threads?” Round 2: ChatGPT didn’t offer; asked to watch in a Work chat, it posted “Hamster flagged … for your decision” with a View in Studio link once a proposal arrived."
-        },
-        "fullscreen": {
-          "value": "Yes",
-          "note": "Expand opens the card full screen, and the sidebar entry opens it full screen."
-        },
-        "signup": {
-          "value": "Yes in a normal chat; Work mode can’t fetch SKILL.md",
-          "note": "Live run (r2/explore/5-signup-from-bots/fetch-probe): in fresh Chat-mode chats ChatGPT fetches SKILL.md (served as text/plain, version 1.1.0) and the other agent files, and the onboard prompt is fetched and followed, “Fetched and followed the Hamster OSS setup instructions.”, reporting an existing instance’s state and creating nothing (08-onboard-chat); in Work mode the same prompt still ends “Hamster OSS setup is blocked. I couldn’t retrieve SKILL.md” (09-onboard-work); an earlier Chat-mode attempt the same day, after the site already served plain text, failed with “The web fetch rejected the Markdown content type.” (10-chatgpt-onboard); adding an MCP server goes through the Plugin Creator plugin, since Settings → Plugins has no add-URL button."
-        }
-      }
-    },
-    {
-      "name": "Cursor",
-      "has": {
-        "cards": {
-          "value": "Yes",
-          "note": "Cursor is a card host, so it is offered the card tools and view; only its web agents’ callback pins them for routing and card actions (registration.rs)."
-        },
-        "approve": {
-          "value": "Cursor on the web",
-          "note": "Cursor’s web agents are pinned by their callback, so their cards carry Accept and Reject, while the IDE’s loopback callback never pins (registration.rs)."
-        },
-        "events": {
-          "value": "Webhook automation",
-          "note": "Studio posts each event to a Cursor automation’s webhook, since Cursor has no MCP Events subscription (events/settings.rs)."
-        },
-        "fullscreen": {
-          "value": "Unknown",
-          "note": "Whether Cursor opens a card full screen is up to Cursor."
-        },
-        "signup": {
-          "value": "Yes",
-          "note": "Cursor registers dynamically, and the consent page marks it an unverified app."
         }
       }
     }
