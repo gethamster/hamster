@@ -41,7 +41,7 @@ test("every flow file is a story, a done-when and its steps, named for its order
     for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);
     for (const step of flow.steps) {
       // A step is its screens and one scenario: Given, one When, Then and one falsifier.
-      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "captures"].includes(key));
+      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "run", "captures"].includes(key));
       assert.deepEqual(extra, [], `${flow.id}: ${step.title}`);
     }
   }
@@ -75,7 +75,7 @@ test("every step's screens resolve, as cast and as captured: a real card and the
   for (const flow of FLOWS) {
     for (const step of flow.steps) {
       const shows = [[`${flow.id}: ${step.title}`, step.screens],
-        ...Object.entries(step.captures ?? {}).filter(([, capture]) => capture.screens).map(([id, capture]) => [`${flow.id}: ${step.title} on ${id}`, capture.screens])];
+        ...Object.entries(step.captures ?? {}).map(([id, capture]) => [`${flow.id}: ${step.title} on ${id}`, capture.screens])];
       for (const [where, screens] of shows) {
         assert.ok(screens.length >= 1 && screens.length <= 2, `${where}: one screen, or two stacked`);
         for (const screen of screens) {
@@ -99,26 +99,33 @@ test("every step's screens resolve, as cast and as captured: a real card and the
   }
 });
 
-test("a step's captures are live runs on the platforms bots.json lists, each saying who ran it", () => {
+test("a step's live runs name their platform, who ran them and what stopped them, on the platforms bots.json lists", () => {
   const ids = BOTS.platforms.map(platform => platform.id);
   assert.equal(new Set(ids).size, ids.length, "one entry per platform");
   for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "ChatGPT"].includes(platform.bot), platform.id);
+  const said = (value, where) => assert.ok(value === undefined || (typeof value === "string" && value.trim()), where);
   for (const flow of FLOWS) {
     for (const step of flow.steps) {
-      if (!step.captures) continue;
       const where = `${flow.id}: ${step.title}`;
+      if (step.run) {
+        assert.deepEqual(Object.keys(step.run).filter(key => !["on", "model", "ranBy", "blocked"].includes(key)), [], `${where}: run`);
+        assert.ok(step.run.ranBy?.trim(), `${where}: say who ran it`);
+        for (const key of ["model", "blocked"]) said(step.run[key], `${where}: run ${key}`);
+        // A run in a bot names its platform, one of that bot's; a run in a browser names none.
+        if (step.bot) assert.equal(BOTS.platforms.find(item => item.id === step.run.on)?.bot, step.bot, `${where}: run on ${step.run.on}`);
+        else assert.equal(step.run.on, undefined, `${where}: a browser step runs on no platform`);
+      }
+      if (!step.captures) continue;
       // Only a step in a bot runs on a platform; a page in a browser or Studio is the same everywhere.
       assert.ok(step.bot, `${where}: captures on a step no bot acts in`);
       for (const [id, capture] of Object.entries(step.captures)) {
-        const platform = BOTS.platforms.find(item => item.id === id);
-        assert.ok(platform, `${where}: no platform ${id}`);
+        assert.ok(ids.includes(id), `${where}: no platform ${id}`);
+        assert.notEqual(id, step.run?.on, `${where}: the step's own screens are its ${id} run`);
         assert.deepEqual(Object.keys(capture).filter(key => !["screens", "model", "ranBy"].includes(key)), [], `${where} on ${id}`);
-        assert.ok(typeof capture.ranBy === "string" && capture.ranBy.trim(), `${where} on ${id}: say who ran it`);
-        assert.ok(capture.model === undefined || (typeof capture.model === "string" && capture.model.trim()), `${where} on ${id}: model`);
-        // A capture without screens is the step's own screens, so it can only be in the step's own bot.
-        if (!capture.screens) assert.equal(platform.bot, step.bot, `${where} on ${id}: its own screens are a ${step.bot} run`);
+        assert.ok(capture.ranBy?.trim() && Array.isArray(capture.screens), `${where} on ${id}: its screens and who ran it`);
+        said(capture.model, `${where} on ${id}: model`);
         // Not seen is the page's own note, never a capture.
-        assert.ok(!capture.screens?.some(screen => "missing" in screen), `${where} on ${id}: a capture holds what was seen`);
+        assert.ok(!capture.screens.some(screen => "missing" in screen), `${where} on ${id}: a capture holds what was seen`);
       }
     }
   }

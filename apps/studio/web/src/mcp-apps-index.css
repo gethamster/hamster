@@ -59,7 +59,8 @@
 }
 .mcp-index-done,
 .mcp-index-shared,
-.mcp-index-capture {
+.mcp-index-capture,
+.mcp-index-scenario .mcp-index-meta {
   margin: 0;
   color: var(--text-muted);
   font-size: var(--text-meta);
@@ -79,10 +80,18 @@
   font-variant-numeric: tabular-nums;
   font-weight: var(--weight-regular);
 }
-/* The bot a step happens in, between its number and its title. */
-.mcp-index-caption .mcp-index-bot-mark {
+/* Where a step's screen comes from, then the bot it happens in, between its number and its title. */
+.mcp-index-caption .mcp-index-bot-mark,
+.mcp-index-origin-mark {
   margin-inline-end: var(--space-1);
   vertical-align: -0.125em;
+}
+.mcp-index-origin-mark {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+.mcp-index-origin-mark[data-kind="live"] {
+  color: var(--text-primary);
 }
 
 /* The canvas: a lane per flow, its steps in one line at one shared scale, so a page reads wider than a card or a chat,

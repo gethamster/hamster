@@ -103,7 +103,7 @@ try {
 
   // The story and done-when stay pinned, and each step's scenario shows in full.
   await board.getByText(flow.story, { exact: true }).waitFor();
-  await board.locator('.mcp-index-pinned').getByText(`Done when: ${flow.done.then}`, { exact: true }).waitFor();
+  await board.locator('.mcp-index-pinned').getByText(`The whole journey ends when: ${flow.done.then}`, { exact: true }).waitFor();
   assert.equal(await board.locator('.mcp-index-scenario').count(), 1, 'one Given-When-Then on a step: its own');
   for (const part of ['given', 'when', 'then']) await board.getByText(flow.steps[0][part], { exact: true }).waitFor();
   await board.getByText(`# Falsifier: ${flow.steps[0].falsifier}`, { exact: true }).waitFor();
@@ -124,6 +124,10 @@ try {
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-scenario').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
       await article.getByText(step.then, { exact: true }).waitFor();
+      // Where the screen comes from, on every step: a live run, a blocked one, or the code.
+      const origin = await article.locator('.mcp-index-capture').textContent();
+      if (!step.run) assert.equal(origin, 'From the code, not run yet', `${each.id}: ${step.title}`);
+      else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
       for (const screen of step.screens) {
         // A chat line reads as rendered: bold, code and link markup gone, a link left as its words.
         if (screen.chat) await article.getByText(screen.chat[0].text.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).waitFor();
@@ -159,14 +163,14 @@ try {
       assert.match(page.url(), new RegExp(`platform=${platform.id}$`), `${each.id} ${index + 1}: the platform stays`);
       const article = region.getByRole('article', { name: step.title, exact: true });
       await article.waitFor();
-      const capture = step.captures?.[platform.id];
+      const capture = step.run?.on === platform.id ? { screens: step.screens } : step.captures?.[platform.id];
       const note = article.getByText(`This step hasn't been run on ${platform.label}.`, { exact: true });
       if (!step.bot) assert.equal(await note.count(), 0, `${each.id}: ${step.title} has no bot`);
       else if (!capture) await note.waitFor();
       else {
-        const line = firstLine(capture.screens ?? step.screens);
+        const line = firstLine(capture.screens);
         if (line) await article.getByText(line, { exact: true }).first().waitFor();
-        await article.getByText(new RegExp(`^Run on ${platform.label}`)).waitFor();
+        await article.locator('.mcp-index-capture').getByText(new RegExp(`^(Seen|Run) live on ${platform.label}`)).waitFor();
       }
     }
   }

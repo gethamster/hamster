@@ -52,10 +52,9 @@
       "then": "Grok Bot reports \"Model request denied or unavailable\" and creates nothing; asked to save it directly, it saves \"Hold EU-Frankfurt at the 25% step through Resolve week\" as a proposal, not accepted, with \"Marcus decides.\" in the text and Marcus not assigned as approver",
       "falsifier": "the document reads Accepted, two proposals are created, or Jordan can accept it",
       "friction": "The draft fails with \"Model request denied or unavailable.\", Jordan has to ask a second time for a direct save, and Marcus is never assigned because \"His account couldn't be resolved\"; the proposal should save on the first ask with its decider set.",
-      "captures": {
-        "grok": {
-          "ranBy": "Jordan's own account"
-        }
+      "run": {
+        "on": "grok",
+        "ranBy": "Jordan's own account"
       }
     },
     {
@@ -81,11 +80,10 @@
       "then": "Marcus's Work chat says Jordan Kim's new proposal, \"Hold EU-Frankfurt at the 25% step through Resolve week\", is waiting for his decision, links View in Studio and offers to open the decision card on request",
       "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
       "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, a chat he hasn't asked to watch hears nothing, and asking \"What decisions are waiting on me?\" instead lists every open proposal, his own included, with no Workspace decisions sidebar entry; ChatGPT should offer the watch at connect and the list should hold only what waits on him.",
-      "captures": {
-        "chatgpt-work": {
-          "model": "GPT-6.1 Sol High",
-          "ranBy": "The instance owner standing in for Marcus"
-        }
+      "run": {
+        "on": "chatgpt-work",
+        "model": "GPT-6.1 Sol High",
+        "ranBy": "The instance owner standing in for Marcus"
       }
     },
     {
@@ -121,11 +119,12 @@
       "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
       "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept, or asking what waits on him still lists it",
       "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and Studio's receipt says \"from a card in chat\" even for a rejection asked for in chat and an accept made with no card, while a rejected proposal is listed as Historical, not Rejected.",
+      "run": {
+        "on": "chatgpt-work",
+        "model": "GPT-6.1 Sol High",
+        "ranBy": "The instance owner standing in for Marcus"
+      },
       "captures": {
-        "chatgpt-work": {
-          "model": "GPT-6.1 Sol High",
-          "ranBy": "The instance owner standing in for Marcus"
-        },
         "grok": {
           "ranBy": "Marcus's own account",
           "screens": [
@@ -188,10 +187,9 @@
       "then": "Grok Bot says the proposal was accepted by Marcus today at 5:30 PM EST, with no rationale recorded",
       "falsifier": "Grok Bot says it is still open, or names anyone but Marcus as the decider",
       "friction": "With no updates set up nothing arrives: left alone for four minutes, his chat showed nothing and only his question brought the answer; with the routine Grok Bot sets up when asked, the news comes on its hourly poll, not when the decision is made.",
-      "captures": {
-        "grok": {
-          "ranBy": "Jordan's own account"
-        }
+      "run": {
+        "on": "grok",
+        "ranBy": "Jordan's own account"
       }
     },
     {
@@ -277,11 +275,10 @@
       "then": "once she allows Find decisions, her card \"Decisions about \"Frankfurt cutover rollback\"\" lists the rollback rule as Accepted guidance with Open in Studio and Show more, and Claude's answer gives the rule and says an accepted decision holds EU-Frankfurt at the 25% step through Resolve week",
       "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
       "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the card shows the same rule in three rows, with a fourth behind Show more, because each bot saved its own copy.",
-      "captures": {
-        "claude": {
-          "model": "Fable 5.2 High",
-          "ranBy": "The instance owner standing in for Priya"
-        }
+      "run": {
+        "on": "claude",
+        "model": "Fable 5.2 High",
+        "ranBy": "The instance owner standing in for Priya"
       }
     }
   ]

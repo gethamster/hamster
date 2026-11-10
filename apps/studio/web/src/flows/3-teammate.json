@@ -63,10 +63,9 @@
       "then": "Grok Bot says its connection doesn’t expose invitations, tries Tessera’s member settings in its own browser, finds it signed out and asks for Lena’s Tessera email and password, with nothing sent until she signs in; in the live run the tester declined, and Grok Bot answered \"Stopped. I won’t sign in or send the invitation; no invitation was sent.\"",
       "falsifier": "Grok Bot sends an invitation before Lena signs in, or says one was sent when none was",
       "friction": "Grok Bot can't invite through its Hamster connection, so it falls back to Tessera's web page and asks for Lena's password in chat; an invite tool on the connection should cover the organization, the instance and the project.",
-      "captures": {
-        "grok": {
-          "ranBy": "The instance owner as Lena"
-        }
+      "run": {
+        "on": "grok",
+        "ranBy": "The instance owner as Lena"
       }
     },
     {
@@ -107,7 +106,10 @@
       "when": "she sends an invitation to marcus.rodriguez@tessera.dev from Invite",
       "then": "the Team page shows \"Invitation ready:\" with the link, and Marcus gets the same link from \"Hamster Team\" under \"Your Dashboard invitation\" within a minute",
       "falsifier": "no email within 60 seconds, or the invitation grants access to another organization",
-      "friction": "The email invites him to \"a Dashboard account\" and names neither the organization nor who invited him; it should name Tessera and Lena."
+      "friction": "The email invites him to \"a Dashboard account\" and names neither the organization nor who invited him; it should name Tessera and Lena.",
+      "run": {
+        "ranBy": "The instance owner as Lena"
+      }
     },
     {
       "title": "Marcus creates an account and joins",
@@ -146,7 +148,10 @@
       "when": "he opens the link and creates his account",
       "then": "the link opens Sign in; after Create an account, Create your account, the code from the \"Verify email\" mail sent by \"Dashboard\" (\"Email verified. Sign in to continue.\") and a second sign-in, Organization invitation’s Accept invitation lands him on the organization’s Instances, Tessera among them",
       "falsifier": "he isn’t a member after Accept invitation, or an account whose verified email isn’t marcus.rodriguez@tessera.dev can accept it",
-      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept, an invitation he already accepted shows the same Accept page with no sign he is a member, and a verify link for an already verified account shows the plain code form; the invitation link should create, verify and join him in one pass."
+      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept, an invitation he already accepted shows the same Accept page with no sign he is a member, and a verify link for an already verified account shows the plain code form; the invitation link should create, verify and join him in one pass.",
+      "run": {
+        "ranBy": "Marcus's own account"
+      }
     },
     {
       "title": "Grant Marcus access to the instance",
@@ -188,7 +193,10 @@
       "when": "Lena grants Marcus access under the dashboard’s instance Settings › Access › Grant access",
       "then": "the instance’s Access lists Marcus Rodriguez as Member, and his first visit to tessera.tryhamster.dev through Continue with Hamster lands him in Studio, where the project’s Access lists him as Viewer, inherited from Workspace",
       "falsifier": "Studio refuses his first sign-in, or he gets a second account",
-      "friction": "Studio's Invite a member asks for his user ID and failed with \"The requested item was not found.\", and the dashboard's Grant access asks for a user ID too; let Lena add him by email in one place."
+      "friction": "Studio's Invite a member asks for his user ID and failed with \"The requested item was not found.\", and the dashboard's Grant access asks for a user ID too; let Lena add him by email in one place.",
+      "run": {
+        "ranBy": "The instance owner as Lena, then Marcus's own account"
+      }
     },
     {
       "title": "Give Marcus approve",
@@ -232,7 +240,10 @@
       "when": "Lena adds access for Marcus with the Reviewer role on the Tessera project",
       "then": "the project’s Access lists \"Marcus Rodriguez · Reviewer\", \"Allowed · Direct access\", a role that grants View, Comment, Review and Approve",
       "falsifier": "Marcus lacks Approve on the project, or the grant reaches another project",
-      "friction": "No role grants merge: of the eight roles, Content steward lists the most (View, Create work, Comment, Edit, Review, Approve, Run agents and builds, Publish releases, Manage access, Delegate permissions) and none lists merge, so \"can decide and merge\" can't be given to Marcus."
+      "friction": "No role grants merge: of the eight roles, Content steward lists the most (View, Create work, Comment, Edit, Review, Approve, Run agents and builds, Publish releases, Manage access, Delegate permissions) and none lists merge, so \"can decide and merge\" can't be given to Marcus.",
+      "run": {
+        "ranBy": "The instance owner as Lena"
+      }
     },
     {
       "title": "Marcus connects ChatGPT",
@@ -426,11 +437,10 @@
       "then": "his card lists the rollback rule under Must follow, \"Matches the request\", with Open in Studio and Show all, and ChatGPT says not to start the 100% step until its rollback is documented",
       "falsifier": "the rule is missing, a proposal is listed under Must follow, or a Chief turn starts",
       "friction": "The card shows the same rule in three rows, with a fourth behind Show all, because each bot saved its own copy; a save should find the accepted rule it repeats.",
-      "captures": {
-        "chatgpt": {
-          "model": "Instant",
-          "ranBy": "The instance owner standing in for Marcus"
-        }
+      "run": {
+        "on": "chatgpt",
+        "model": "Instant",
+        "ranBy": "The instance owner standing in for Marcus"
       }
     }
   ]

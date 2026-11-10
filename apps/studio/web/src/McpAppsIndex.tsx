@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import { Ban, ChevronLeft, ChevronRight, Code, Copy, Eye } from "lucide-react";
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
 import { MessageBubble } from "@/components/MessageBubble";
@@ -14,7 +14,7 @@ import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
   DONE_SCENARIO, SURFACES, VOCABULARY, gherkin,
-  indexHash, parseIndexHash, type Bot, type Bots, type Capture, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type Platform, type StepScreen, type Surface,
+  indexHash, parseIndexHash, type Bot, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type Platform, type Run, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
 
@@ -87,8 +87,9 @@ function ChatText({ turn }: { turn: ChatTurn }) {
 function ScreenBody({ step, screen, bot = step.bot }: { step: FlowStep; screen: StepScreen; bot?: Bot }) {
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-    <MessageBubble key={index} author={turn.from === "person" ? step.who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
-  if ("missing" in screen) return <p className="mcp-index-missing">{screen.missing}</p>;
+    <MessageBubble key={index} author={turn.from === "person" ? step.who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
+      showAuthor={screen.chat[index - 1]?.from !== turn.from}><ChatText turn={turn} /></MessageBubble>)}</div>;
+  if ("missing" in screen) return <p className="mcp-index-missing" title="Not seen in a live run: what must be true here">{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
     return <div className="mcp-index-page"><div className="mcp-index-wireframe">
@@ -117,12 +118,45 @@ function frames(screens: StepScreen[]) {
 }
 
 /** What a step shows on a platform: as cast, its own screens; on a platform, a step where a bot acts shows that
- * platform's capture, or says it hasn't been run there, and a step in a browser or Studio stays as it is. */
-function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bot?: Bot; capture?: Capture } {
-  if (!platform || !step.bot) return { screens: step.screens, bot: step.bot };
+ * platform's run, or says it hasn't been run there, and a step in a browser or Studio stays as it is. */
+function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bot?: Bot } {
+  if (!platform || !step.bot || step.run?.on === platform.id) return { screens: step.screens, bot: platform && step.bot ? platform.bot : step.bot };
   const capture = step.captures?.[platform.id];
-  if (!capture) return { screens: [{ missing: `This step hasn't been run on ${platform.label}.` }], bot: platform.bot };
-  return { screens: capture.screens ?? step.screens, bot: platform.bot, capture };
+  return { screens: capture?.screens ?? [{ missing: `This step hasn't been run on ${platform.label}.` }], bot: platform.bot };
+}
+
+/** Where a step's screen comes from, as shown: a live run (on which platform, with which model, by whom), a live run
+ * that stopped short and what stopped it, or the code, not run yet. */
+function origin(step: FlowStep, platform?: Platform): { kind: "live" | "blocked" | "code"; text: string } {
+  const run: Run | undefined = platform && step.bot && step.run?.on !== platform.id ? step.captures?.[platform.id] : step.run;
+  if (!run) return { kind: "code", text: platform && step.bot ? `Not run on ${platform.label}` : "From the code, not run yet" };
+  const on = PLATFORMS.find(item => item.id === (platform && step.bot ? platform.id : run.on));
+  const where = [on && `on ${on.label}`, run.model].filter(Boolean).join(" · ");
+  return run.blocked
+    ? { kind: "blocked", text: `Run live ${where ? `${where} ` : ""}· ${run.ranBy} · blocked: ${run.blocked}` }
+    : { kind: "live", text: `Seen live ${where ? `${where} ` : ""}· ${run.ranBy}` };
+}
+const ORIGIN_MARKS = { live: Eye, blocked: Ban, code: Code };
+
+/** A step's origin as a small mark, named by its line. */
+function OriginMark({ step, platform }: { step: FlowStep; platform?: Platform }) {
+  const { kind, text } = origin(step, platform);
+  const Mark = ORIGIN_MARKS[kind];
+  return <span className="mcp-index-origin-mark" data-kind={kind} role="img" aria-label={text} title={text}><Mark size={12} /></span>;
+}
+
+/** A flow at a glance: its step count, how many were seen live, and the first step a live run stopped at and why. */
+function flowStatus(flow: Flow) {
+  const live = flow.steps.filter(step => step.run && !step.run.blocked).length;
+  const blocked = flow.steps.findIndex(step => step.run?.blocked);
+  return [`${flow.steps.length} steps`, `${live} seen live`, blocked >= 0 && `blocked at step ${blocked + 1}: ${flow.steps[blocked].run!.blocked}`].filter(Boolean).join(" · ");
+}
+
+/** Who is in a flow and where each acts, in order of appearance. */
+function cast(flow: Flow) {
+  const places = new Map<string, Set<string>>();
+  for (const step of flow.steps) places.set(step.who, (places.get(step.who) ?? new Set()).add(step.bot ?? "a browser"));
+  return [...places].map(([who, where]) => `${who} in ${[...where].join(" and ")}`).join(" · ");
 }
 
 /** A quiet label on a flow whose people use different bots, naming them in step order. */
@@ -157,12 +191,14 @@ function Scenario({ name, scenario, feature, heading = false, compact = false }:
   return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
     {feature && <><dt>Feature:</dt>
       <dd className="mcp-index-flow-heading"><h2 id={feature.headingId}>{feature.flow.title}</h2><CopyGherkin flow={feature.flow} /><Shared flow={feature.flow} /></dd>
-      <dd className="mcp-index-description">{feature.flow.story}</dd></>}
+      <dd className="mcp-index-description">{feature.flow.story}</dd>
+      <dd className="mcp-index-description mcp-index-meta">{flowStatus(feature.flow)}</dd>
+      <dd className="mcp-index-description mcp-index-meta">{cast(feature.flow)}</dd></>}
     <dt>Scenario:</dt><dd>{heading ? <h3>{name}</h3> : name}</dd>
     <dt>Given</dt><dd>{scenario.given}</dd>
     <dt>When</dt><dd>{scenario.when}</dd>
     <dt>Then</dt><dd>{scenario.then}</dd>
-    <dd className="mcp-index-comment"># Falsifier: {scenario.falsifier}</dd>
+    <dd className="mcp-index-comment" title="What would prove this false"># Falsifier: {scenario.falsifier}</dd>
   </dl>;
 }
 
@@ -180,7 +216,8 @@ function Statement({ flow, headingId, brief = false }: { flow: Flow; headingId: 
   return <div className="mcp-index-statement">
     <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><CopyGherkin flow={flow} /><Shared flow={flow} /></div>
     <p className="mcp-index-story">{flow.story}</p>
-    <p className="mcp-index-done">Done when: {flow.done.then}</p>
+    <p className="mcp-index-done">{flowStatus(flow)} · {cast(flow)}</p>
+    <p className="mcp-index-done">The whole journey ends when: {flow.done.then}</p>
   </div>;
 }
 
@@ -197,7 +234,7 @@ function FlowsCanvas({ platform, set }: { platform?: Platform; set: SetView }) {
         return <li key={step.title}>
           <div className="mcp-index-tile"><div className="mcp-index-thumb" inert>{screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} bot={bot} />)}</div></div>
           <button type="button" className="mcp-index-thumb-open" aria-label={`${flow.title}, step ${index + 1}: ${step.title}`} onClick={() => set({ flow: flow.id, step: index + 1 })} />
-          <p className="mcp-index-caption"><span className="mcp-index-step-number">{index + 1}</span><BotMark bot={bot} />{step.title}</p>
+          <p className="mcp-index-caption"><span className="mcp-index-step-number">{index + 1}</span><OriginMark step={step} platform={platform} /><BotMark bot={bot} />{step.title}</p>
           {index < flow.steps.length - 1 && <ChevronRight className="mcp-index-arrow" size={14} aria-hidden />}
         </li>;
       })}</ol>
@@ -210,7 +247,7 @@ function FlowsCanvas({ platform, set }: { platform?: Platform; set: SetView }) {
 function StepThrough({ view, platform, set }: { view: IndexView; platform?: Platform; set: SetView }) {
   const flow = FLOWS.find(item => item.id === view.flow)!;
   const step = flow.steps[view.step - 1];
-  const { screens, bot, capture } = shown(step, platform);
+  const { screens, bot } = shown(step, platform);
   const go = (to: number) => { if (to >= 1 && to <= flow.steps.length) set({ step: to }); };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -241,8 +278,8 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
       })}</div>
       <div className="mcp-index-step-text">
         <Scenario name={step.title} scenario={step} heading />
-        {platform && capture && <p className="mcp-index-capture">Run on {platform.label}{capture.model && ` · ${capture.model}`} · {capture.ranBy}</p>}
-        {step.friction && <p className="mcp-index-friction"><span>Friction</span> {step.friction}</p>}
+        <p className="mcp-index-capture">{origin(step, platform).text}</p>
+        {step.friction && <p className="mcp-index-friction"><span title="A real gap in the journey today, and its fix">Friction</span> {step.friction}</p>}
       </div>
     </article>
   </section>;

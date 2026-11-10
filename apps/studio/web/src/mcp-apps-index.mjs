@@ -145,7 +145,7 @@ export function indexHash(view) {
 }
 
 /** The name of a flow's own scenario, the one the whole journey must make true. */
-export const DONE_SCENARIO = "Done";
+export const DONE_SCENARIO = "The whole journey";
 
 /** A flow as a Gherkin `.feature`: the Feature with its story, the flow's own scenario, then a scenario per step. Each
  * falsifier is a `# Falsifier:` comment under its scenario. This is what an agent is handed to make pass. */

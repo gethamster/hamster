@@ -37,9 +37,11 @@ export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[
 export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
 /** A Gherkin scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
-/** One live run of a step on one platform: its screens as captured (none when the step's own screens are that run),
- * the model label the platform showed, when the capture shows one, and who ran it. */
-export type Capture = { screens?: StepScreen[]; model?: string; ranBy: string };
+/** The live run the step's own screens are: the platform it was on (none in a browser), the model label the platform
+ * showed, who ran it, and what stopped it when it stopped short. */
+export type Run = { on?: string; model?: string; ranBy: string; blocked?: string };
+/** The step as run live on another platform: its screens as captured, the model label shown, and who ran it. */
+export type Capture = { screens: StepScreen[]; model?: string; ranBy: string };
 export type FlowStep = Scenario & {
   title: string;
   who: string;
@@ -49,7 +51,9 @@ export type FlowStep = Scenario & {
   screens: StepScreen[];
   /** A real gap, in one sentence: the problem and the fix. */
   friction?: string;
-  /** The step as run live on each platform, by platform id. */
+  /** The live run the step's own screens are; absent when they come from the code. */
+  run?: Run;
+  /** The step as run live on each other platform, by platform id. */
   captures?: Record<string, Capture>;
 };
 /** A flow as a Gherkin Feature: the story in one line, the scenario the whole flow must make true (`done`), then a

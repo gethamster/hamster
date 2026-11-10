@@ -40,11 +40,11 @@
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
       "friction": "On the hosted instance the build never starts, because \"its GitHub App isn't configured on this installation\" and no thread is created, after Claude asked for a permission answer twelve times for this one request; every hosted instance needs the platform GitHub App.",
-      "captures": {
-        "claude": {
-          "model": "Fable 5.2 High",
-          "ranBy": "The instance owner standing in for Priya"
-        }
+      "run": {
+        "on": "claude",
+        "model": "Fable 5.2 High",
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation"
       }
     },
     {
