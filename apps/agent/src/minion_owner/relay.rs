@@ -176,12 +176,31 @@ impl Callbacks {
         if !crate::system_relay::allowed_path(&request.path) {
             return refused("Unsupported callback");
         }
+        let started = std::time::Instant::now();
+        let path = request.path.clone();
         let outcome = match self.token().await {
-            Ok(token) => self
-                .ingress
-                .dispatch(request, &self.binding.to_string(), &token)
-                .await
-                .ok(),
+            Ok(token) => {
+                let credential_ms = started.elapsed().as_millis();
+                match self
+                    .ingress
+                    .dispatch(request, &self.binding.to_string(), &token)
+                    .await
+                {
+                    Ok(response) => Some(response),
+                    Err(error) => {
+                        // The caller only learns that nothing answered. This names the
+                        // step and its time, so a stall can be told from an outage.
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            path,
+                            credential_ms,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "forwarded sandbox callback got no answer"
+                        );
+                        None
+                    }
+                }
+            }
             // A revoked or stale binding stays refused: the caller fails now instead of
             // waiting for a Studio that is already up. A credential Studio did not issue
             // in an answer (no connection, its own 500, a timeout) is waited out below.
@@ -190,7 +209,15 @@ impl Callbacks {
                 *self.cached.lock().await = None;
                 return refused("System refused this sandbox binding");
             }
-            Err(_) => None,
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    path,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "sandbox callback credential got no answer"
+                );
+                None
+            }
         };
         // Studio's own answers, a refusal included, pass through as they are, as do the
         // vault callback's own 502 when System's authorize step fails, the ingress's 4xx

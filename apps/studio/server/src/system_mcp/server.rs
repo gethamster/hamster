@@ -393,8 +393,7 @@ impl SystemMcp {
                             // a conflict never grants access to additional knowledge.
                             if let Ok(guard) =
                                 agent_access::operation_guard(&self.state, access.grant.id).await
-                            {
-                                if let Ok(current) = external_agents::perform(
+                                && let Ok(current) = external_agents::perform(
                                     &self.state,
                                     guard,
                                     &access.grant,
@@ -402,10 +401,9 @@ impl SystemMcp {
                                     &serde_json::json!({"id": id}),
                                 )
                                 .await
-                                {
-                                    refused["error"]["current"] = current;
-                                    refused["error"]["untrusted"] = serde_json::json!(["current"]);
-                                }
+                            {
+                                refused["error"]["current"] = current;
+                                refused["error"]["untrusted"] = serde_json::json!(["current"]);
                             }
                         }
                         tools::result(refused, true)

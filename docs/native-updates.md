@@ -85,7 +85,26 @@ Guests read artifacts only from `gs://<artifact-bucket>/`. The stable envelope i
 
 The guest uses its attached service account's metadata credentials. It does not require a downloaded service-account key. HTTP requests have deadlines, reject redirects, encode GCS object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Image baking, new-artifact staging, and portable native installations verify archive checksums, contents, executable architecture, and per-file receipts. Host startup and reuse of prepared artifacts validate the protected root-owned receipt, artifact identity, exact file inventory, executable header, and nonwritable ownership chain without decompressing or rehashing each payload. Existing writable or untrusted prepared directories are rejected before any permission repair. The native preparer caps each actual decompressed stream and declared payload at 4 GiB, counts at most 100,000 filesystem entries and 100,000 metadata headers, with a combined raw-header cap of 100,000 on Linux and 200,000 on macOS, bounds extension metadata to 64 KiB per entry and 16 MiB in aggregate, and allows at most 16 MiB of trailing zero padding for legacy producers. A bounded raw-header preflight runs before extraction or automatic tar metadata allocation. The 512 MiB disk reserve is checked before copying, before extraction, and before each payload write. Signed cached release metadata and archives permit rollback while release storage is unavailable.
 
-The archive cache has a 3 GiB ceiling and requires an additional 512 MiB of free disk before each acquisition. Garbage collection retains the current selection, previous selection, local pins, and active journal references. It removes only updater-owned, unreferenced digest directories and files. If retained releases exceed the ceiling, the update stays held; the updater does not expand disks or change the VM tier.
+The updater admits new cache bytes within a 3 GiB logical-size budget. A missing
+archive or catalog also requires 512 MiB of free disk beyond its size. A verified
+cache hit bypasses that admission check. The updater reads an existing baked
+catalog directly after exact signed digest and length validation, without another
+cache copy.
+
+Mutating update and authorized retirement operations verify candidate manifests,
+then collect unreferenced updater-owned content before acquisition under the
+existing maintenance lease. Collection preserves current and previous selections,
+pins, readers, journals, signed provenance, and every active acquisition candidate.
+Composed staged catalogs remain protected through their retained artifact roots.
+Planning, status, and reader resolution do not collect.
+
+Healthy no-change application and ordinary successful rollback also collect.
+Cleanup refusal appears as `cleanup_held`; it does not change a healthy service
+result into failure. Unknown ownership or missing authenticated recovery inputs
+still prevent unsafe collection. Required retained content can exceed the ceiling,
+so collection cannot guarantee admission. Collection preserves retained content
+and does not raise the cache budget. This cache ceiling is not a bound on extracted
+prepared binaries or all other files on the installation filesystem.
 
 ## Durable state and recovery
 
