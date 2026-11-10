@@ -10,9 +10,10 @@
   },
   "steps": [
     {
+      "id": "steer-the-delivery-already-in-progress",
       "title": "Steer the delivery already in progress",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -44,9 +45,10 @@
       ]
     },
     {
+      "id": "adopt-two-late-answers-in-the-same-thread",
       "title": "Adopt two late answers in the same thread",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -90,9 +92,10 @@
       ]
     },
     {
+      "id": "steer-directly-through-mcp",
       "title": "Steer directly through MCP",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -156,9 +159,10 @@
       ]
     },
     {
+      "id": "surface-a-material-expansion",
       "title": "Surface a material expansion",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -210,9 +214,10 @@
       ]
     },
     {
+      "id": "save-what-is-already-being-acted-on",
       "title": "Save what is already being acted on",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -244,9 +249,10 @@
       ]
     },
     {
+      "id": "reconcile-the-provisional-notes",
       "title": "Reconcile the provisional notes",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -290,9 +296,10 @@
       ]
     },
     {
+      "id": "recover-the-same-knowledge-from-another-client",
       "title": "Recover the same knowledge from another client",
       "who": "Cleo",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -356,9 +363,10 @@
       ]
     },
     {
+      "id": "handle-conflicting-guidance-deliberately",
       "title": "Handle conflicting guidance deliberately",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -390,9 +398,10 @@
       ]
     },
     {
+      "id": "stronger-pattern-case-keep-the-accepted-guidance",
       "title": "Stronger-pattern case: keep the accepted guidance",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -444,9 +453,10 @@
       ]
     },
     {
+      "id": "architectural-shift-case-ask-for-direction",
       "title": "Architectural-shift case: ask for direction",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -518,9 +528,10 @@
       ]
     },
     {
+      "id": "local-exception-case-preserve-caller-order",
       "title": "Local-exception case: preserve caller order",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -620,9 +631,10 @@
       ]
     },
     {
+      "id": "new-standard-case-supersede-the-old-guidance",
       "title": "New-standard case: supersede the old guidance",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -742,9 +754,10 @@
       ]
     },
     {
+      "id": "finish-while-judgment-stays-open",
       "title": "Finish while judgment stays open",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -776,9 +789,10 @@
       ]
     },
     {
+      "id": "preserve-the-completed-provisional-behavior",
       "title": "Preserve the completed provisional behavior",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -822,9 +836,10 @@
       ]
     },
     {
+      "id": "matching-answer-case-keep-the-delivered-behavior",
       "title": "Matching-answer case: keep the delivered behavior",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -927,9 +942,10 @@
       ]
     },
     {
+      "id": "changed-answer-case-replace-the-delivered-behavior",
       "title": "Changed-answer case: replace the delivered behavior",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1021,9 +1037,10 @@
       ]
     },
     {
+      "id": "apply-a-late-answer-within-scope",
       "title": "Apply a late answer within scope",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1055,9 +1072,10 @@
       ]
     },
     {
+      "id": "follow-the-original-decision-into-new-work",
       "title": "Follow the original decision into new work",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1101,9 +1119,10 @@
       ]
     },
     {
+      "id": "check-actual-completion-and-answer-replay",
       "title": "Check actual completion and answer replay",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {

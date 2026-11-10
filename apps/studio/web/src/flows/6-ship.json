@@ -1,358 +1,42 @@
 {
   "id": "ship",
   "title": "Ask for a change, see it, ship it",
-  "story": "Priya asks Claude for the Frankfurt label, and Lena, who owns the organization, approves and merges it in Studio.",
+  "story": "Priya asks {bot} for the Frankfurt label, and Lena, who owns the organization, approves and merges it in Studio.",
   "done": {
     "given": "Tessera's GitHub repository and Priya's own Claude subscription are connected, Priya can approve scopes, and Lena owns Tessera's organization",
-    "when": "Priya asks Claude to build the Frankfurt label",
+    "when": "Priya asks {bot} to build the Frankfurt label",
     "then": "the Frankfurt pull request is merged on GitHub at the head Lena approved, and Studio's audit names Lena as its approver",
     "falsifier": "GitHub merges a head other than the one Lena approved, or a member without manage_org can approve it"
   },
   "steps": [
     {
+      "id": "ask-for-the-frankfurt-label",
       "title": "Ask for the Frankfurt label",
+      "label": "Ask for label",
       "who": "Priya",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
-            },
-            {
-              "from": "bot",
-              "text": "I’ll find the latency and crash views first, then add the Frankfurt label and CET/CEST times."
-            }
-          ]
-        },
-        {
-          "card": "guidance/applies",
+          "card": "thread/working",
           "data": {
-            "applicableDecisions": [
-              {
-                "id": "7e55e7a0-5eed-4000-8000-000000000601",
-                "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
-                "why": [
-                  {
-                    "kind": "unscopedRelevant"
-                  }
-                ]
-              },
-              {
-                "id": "7e55e7a0-5eed-4000-8000-000000000602",
-                "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
-                "why": [
-                  {
-                    "kind": "unscopedRelevant"
-                  }
-                ]
-              },
-              {
-                "id": "7e55e7a0-5eed-4000-8000-000000000603",
-                "title": "Add 'Built with Studio' line beneath the home page footer",
-                "why": [
-                  {
-                    "kind": "unscopedRelevant"
-                  }
-                ]
-              },
-              {
-                "id": "7e55e7a0-5eed-4000-8000-000000000604",
-                "title": "Cutover steps name their rollback",
-                "why": [
-                  {
-                    "kind": "unscopedRelevant"
-                  }
-                ]
-              }
-            ],
-            "method": [],
-            "openProposals": []
+            "title": "Frankfurt region label and CET/CEST on the latency and crash views",
+            "attention.stage": "Building the change",
+            "progress": "Adding \"EU Central (Frankfurt)\" and CET/CEST times to the latency and crash views."
           }
-        },
-        {
-          "card": "threads/list",
-          "data": {
-            "threads": [
-              {
-                "id": "t-61",
-                "title": "Change the home page main heading to 'Hello from Studio'",
-                "state": "Needs you",
-                "stage": "Question for you",
-                "studioUrl": "{origin}/#thread=t-61"
-              },
-              {
-                "id": "t-62",
-                "title": "Add 'Built with Studio' line beneath the home page footer",
-                "state": "Needs you",
-                "stage": "Execution failed",
-                "studioUrl": "{origin}/#thread=t-62"
-              },
-              {
-                "id": "t-63",
-                "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
-                "state": "Needs you",
-                "stage": "Execution needs attention",
-                "studioUrl": "{origin}/#thread=t-63"
-              },
-              {
-                "id": "t-64",
-                "title": "Heading plus subtitle",
-                "state": "Needs you",
-                "stage": "Question for you",
-                "studioUrl": "{origin}/#thread=t-64"
-              }
-            ]
-          }
-        },
-        {
-          "chat": [
-            {
-              "from": "bot",
-              "text": "Nothing has been added: the latency and crash views don’t exist in `hello-world-nextjs`, so there is nothing to put the label on yet. I checked the repo’s `main` branch, and the only page is the home page (`src/app/page.tsx`). The sole mention of latency is a `responseLatencyMs` field in the job code, and none of the 112 branches is named for a latency or crash view.\n\nTwo other things stand in the way of a build:\n- **Studio delivery is still blocked.** Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread. An operator has to set that up; you can’t fix it from Studio.\n- **I can’t push from this session either.** Claude doesn’t have GitHub write access to the repo, so I could only prepare the change locally.\n\nStudio still has no record of Jordan confirming the timezone, so I’m treating CET/CEST as your call.\n\nWhere do the latency and crash views live?\n- **In another repo or tool:** tell me which and I’ll make the change there.\n- **Not built yet:** I can build both views in `hello-world-nextjs` with the EU-Frankfurt label and CET/CEST times, but I’d need to know what data they show and where it comes from.\n- **Just record it for now:** I can publish the scope as a proposal in Studio, so it’s ready when the GitHub App is configured.\n\nSources:\n- [Project source settings](<link>)\n- [harveyfullstack/hello-world-nextjs](<link>)"
-            }
-          ]
         }
       ],
-      "given": "Priya holds approve on the Tessera project, its GitHub repository tesseralabs/tessera-app is connected, and no scope for the Frankfurt label exists, and her own Claude subscription is connected to Tessera",
-      "when": "she tells Claude \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+      "given": "Priya holds approve on the Tessera project, its GitHub repository is connected, no scope for the Frankfurt label exists, and her own Claude subscription is connected to Tessera",
+      "when": "she tells {bot} \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
-      "friction": "On the hosted test instance the build never starts: in one run on each of the six platforms the reply was that Studio's GitHub App isn't configured on the installation and an operator must set it up, and no thread was created; every hosted instance needs the platform GitHub App.",
-      "run": {
-        "on": "claude",
-        "model": "Fable 5.2 High",
-        "ranBy": "The instance owner standing in for Priya",
-        "blocked": "Studio's GitHub App isn't configured on the installation",
-        "note": "one run, on a hosted test instance where GitHub isn't set up, so it shows how this platform reports that blocker, and the test instance's repository, a starter app (hello-world-nextjs), has none of the views the ask names; Claude asked to use Get guidance, Read, Show thread and Read first"
-      },
-      "captures": {
-        "chatgpt": {
-          "model": "Instant",
-          "ranBy": "The instance owner standing in for Priya",
-          "blocked": "Studio's GitHub App isn't configured on the installation",
-          "note": "one run, on a hosted test instance where GitHub isn't set up, so it shows how this platform reports that blocker",
-          "screens": [
-            {
-              "chat": [
-                {
-                  "from": "person",
-                  "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
-                }
-              ]
-            },
-            {
-              "card": "guidance/applies",
-              "data": {
-                "applicableDecisions": [
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000601",
-                    "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000602",
-                    "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000603",
-                    "title": "Add 'Built with Studio' line beneath the home page footer",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000604",
-                    "title": "Cutover steps name their rollback",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  }
-                ],
-                "method": [],
-                "openProposals": []
-              }
-            },
-            {
-              "chat": [
-                {
-                  "from": "bot",
-                  "text": "**Blocked on project configuration.** I checked Hamster's live state. Studio cannot start code delivery because its GitHub App is not configured on this installation. An operator must resolve that.\n\nRequested changes:\n- Add the **EU-Frankfurt** region label to the latency and crash views.\n- Display timestamps in **CET/CEST**, automatically accounting for daylight saving time.\n- Preserve existing metrics and view behavior.\n\nNo code changes or delivery thread were started.\n\n[Project source settings](<link>)"
-                }
-              ]
-            }
-          ]
-        },
-        "chatgpt-work": {
-          "model": "GPT-6.1 Sol Light",
-          "ranBy": "The instance owner standing in for Priya",
-          "blocked": "Studio's GitHub App isn't configured on the installation",
-          "note": "one run, on a hosted test instance where GitHub isn't set up, so it shows how this platform reports that blocker",
-          "screens": [
-            {
-              "chat": [
-                {
-                  "from": "person",
-                  "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
-                },
-                {
-                  "from": "bot",
-                  "text": "I’ll check Hamster for the latency and crash views and the Frankfurt rollout context."
-                }
-              ]
-            },
-            {
-              "card": "guidance/applies",
-              "data": {
-                "applicableDecisions": [
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000601",
-                    "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000602",
-                    "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000603",
-                    "title": "Add 'Built with Studio' line beneath the home page footer",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000604",
-                    "title": "Cutover steps name their rollback",
-                    "why": [
-                      {
-                        "kind": "unscopedRelevant"
-                      }
-                    ]
-                  }
-                ],
-                "method": [],
-                "openProposals": []
-              }
-            },
-            {
-              "chat": [
-                {
-                  "from": "bot",
-                  "text": "The Frankfurt label and CET/CEST timestamps haven’t been added. Hamster Studio delivery is blocked until an operator configures its GitHub App. The project points to `harveyfullstack/hello-world-nextjs`, and I couldn’t verify that it contains the latency and crash views. [Studio source settings](<link>)"
-                }
-              ]
-            }
-          ]
-        },
-        "chatgpt-dots": {
-          "ranBy": "The instance owner standing in for Priya",
-          "blocked": "Studio's GitHub App isn't configured on the installation",
-          "note": "one run, on a hosted test instance where GitHub isn't set up, so it shows how this platform reports that blocker",
-          "screens": [
-            {
-              "chat": [
-                {
-                  "from": "person",
-                  "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
-                },
-                {
-                  "from": "bot",
-                  "text": "I’ll have Hamster prepare that change for the latency and crash views."
-                },
-                {
-                  "from": "bot",
-                  "text": "I couldn’t start the change. Hamster’s GitHub App still needs an installation operator to configure it, and the connected repository is hello-world-nextjs, where I couldn’t find latency or crash views."
-                },
-                {
-                  "from": "bot",
-                  "text": "Which repository or project contains those views? Once Hamster’s connection is fixed, I can use Europe/Berlin time so the labels switch between CET and CEST correctly."
-                }
-              ]
-            }
-          ]
-        },
-        "grok": {
-          "ranBy": "The instance owner's Grok Bot sign-in, pinned to Tessera, standing in for Priya",
-          "blocked": "Studio's GitHub App isn't configured on the installation",
-          "note": "one run, on a hosted test instance where GitHub isn't set up, so it shows how this platform reports that blocker",
-          "screens": [
-            {
-              "chat": [
-                {
-                  "from": "person",
-                  "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
-                },
-                {
-                  "from": "bot",
-                  "text": "I’ll find the latency and crash views first, then work out where the Frankfurt label and CET/CEST times should go."
-                },
-                {
-                  "from": "bot",
-                  "text": "I’m checking your Tessera workspace and the hello-world-nextjs repo for those views. Delivery there was blocked on the GitHub App earlier, so I’ll check whether that’s been fixed before starting the change."
-                },
-                {
-                  "from": "bot",
-                  "text": "I couldn’t find any latency or crash views, so I haven’t changed anything. They aren’t in the Tessera workspace or the hello-world-nextjs repo, which only has the home page, and PostHog doesn’t have them either.\n\nStarting the change in Hamster is still blocked by the GitHub App, which a Hamster operator has to configure. Where do the latency and crash views live? Once I know, I’ll label them EU-Frankfurt, the name your accepted decisions use, and add CET/CEST times."
-                }
-              ]
-            }
-          ]
-        },
-        "claude-duet": {
-          "ranBy": "The instance owner standing in for Priya",
-          "blocked": "Studio's GitHub App isn't configured on the installation",
-          "note": "one run, on a hosted test instance where GitHub isn't set up, so it shows how this platform reports that blocker",
-          "screens": [
-            {
-              "chat": [
-                {
-                  "from": "person",
-                  "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
-                },
-                {
-                  "from": "bot",
-                  "text": "I can't start this yet. Studio is the place that makes code changes for your team, and it can't open any until its GitHub App is set up on your Hamster installation. Only whoever runs that installation can do that, not you or an admin from here."
-                },
-                {
-                  "from": "bot",
-                  "text": "Are the latency and crash views in harveyfullstack/hello-world-nextjs, or in another repo?"
-                }
-              ]
-            }
-          ]
-        }
-      }
+      "friction": "On the hosted instance the build never starts: in one run on each of the six platforms the reply was that Studio's GitHub App isn't configured on the installation and an operator must set it up, and no thread was created; every hosted instance needs the platform GitHub App."
     },
     {
+      "id": "delivered",
       "title": "Delivered",
+      "label": "Delivered",
       "who": "Priya",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "card": "thread/delivered",
@@ -367,10 +51,12 @@
       "when": "Priya opens the thread card",
       "then": "the card shows the thread delivered with its walkthrough, and offers Open pull request and Open preview",
       "falsifier": "the card offers Priya Approve and merge, or links a pull request other than the thread's",
-      "friction": "Not run on any platform: GitHub isn't set up on the test instance, so no change could be delivered; and from the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
+      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
     },
     {
+      "id": "lena-approves-and-merges",
       "title": "Lena approves and merges",
+      "label": "Approve and merge",
       "who": "Lena",
       "screens": [
         {
@@ -381,22 +67,431 @@
       "when": "she opens it in Studio's Releases › Changes and presses Approve and merge",
       "then": "Studio approves head X on GitHub and merges the pull request at X onto the base she reviewed, the change shows Merged, and Studio's audit names Lena",
       "falsifier": "a head other than X is merged, it merges after the head or base moved, or a member without manage_org can approve it",
-      "friction": "Not run on any platform: GitHub isn't set up on the test instance, so no change could be delivered; and from the code, Marcus, a project Reviewer, can't take this step, because Studio shows and approves a pull request only for Manage organization, so every teammate's change waits for the organization's administrator."
+      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, Marcus, a project Reviewer, can't take this step, because Studio shows and approves a pull request only for Manage organization, so every teammate's change waits for the organization's administrator."
     },
     {
+      "id": "deployed",
       "title": "Deployed",
+      "label": "Deployed",
       "who": "Priya",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
-          "missing": "A release event says “Deployed · <environment> · 9e8d7c6b5a4f”, and a read answers “Is it deployed?” the same way."
+          "missing": "A release event says \"Deployed · <environment> · 9e8d7c6b5a4f\", and a read answers \"Is it deployed?\" the same way."
         }
       ],
       "given": "Lena merged the Frankfurt label change at commit X",
       "when": "a deploy build for commit Y succeeds",
-      "then": "within 60 seconds of the deploy record Priya's Claude says it is Deployed, with the commit and environment, and answers \"Is it deployed?\" the same way",
+      "then": "within 60 seconds of the deploy record Priya's {bot} says it is Deployed, with the commit and environment, and answers \"Is it deployed?\" the same way",
       "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask",
-      "friction": "Not run on any platform: GitHub isn't set up on the test instance, so no change could be delivered."
+      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered."
     }
-  ]
+  ],
+  "observed": {
+    "chatgpt": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "ChatGPT says Studio's GitHub App isn't configured",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in a new ChatGPT chat with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu, thinking effort Instant.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "ChatGPT opens a Guidance card and says \"Blocked on project configuration.\", \"Studio cannot start code delivery because its GitHub App is not configured on this installation.\" and \"No code changes or delivery thread were started.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000601",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000602",
+                  "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000603",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000604",
+                  "title": "Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "**Blocked on project configuration.** I checked Hamster's live state. Studio cannot start code delivery because its GitHub App is not configured on this installation. An operator must resolve that.\n\nRequested changes:\n- Add the **EU-Frankfurt** region label to the latency and crash views.\n- Display timestamps in **CET/CEST**, automatically accounting for daylight saving time.\n- Preserve existing metrics and view behavior.\n\nNo code changes or delivery thread were started.\n\n[Project source settings](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance ChatGPT opened a Guidance card and said \"Studio cannot start code delivery because its GitHub App is not configured on this installation.\" and \"No code changes or delivery thread were started.\"",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "chatgpt-work": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "ChatGPT Work says delivery waits on the GitHub App and it can't verify the views",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in a new ChatGPT Work chat with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu, model GPT-6.1 Sol Light.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "After reading the ontology and running 1 command, ChatGPT opens a Guidance card and says \"Hamster Studio delivery is blocked until an operator configures its GitHub App.\" and \"The project points to tesseralabs/tessera-app, and I couldn’t verify that it contains the latency and crash views.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check Hamster for the latency and crash views and the Frankfurt rollout context."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000601",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000602",
+                  "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000603",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000604",
+                  "title": "Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "The Frankfurt label and CET/CEST timestamps haven’t been added. Hamster Studio delivery is blocked until an operator configures its GitHub App. The project points to `tesseralabs/tessera-app`, and I couldn’t verify that it contains the latency and crash views. [Studio source settings](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance ChatGPT Work opened a Guidance card and said \"Hamster Studio delivery is blocked until an operator configures its GitHub App.\" and that it couldn't verify the repository contains the latency and crash views.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "chatgpt-dots": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "ChatGPT dots says it couldn't start the change and asks where the views are",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in the dot 'Arnie' with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "With no card, the dot says \"I couldn’t start the change. Hamster’s GitHub App still needs an installation operator to configure it, and the connected repository is tessera-app, where I couldn’t find latency or crash views.\" and asks \"Which repository or project contains those views?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll have Hamster prepare that change for the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I couldn’t start the change. Hamster’s GitHub App still needs an installation operator to configure it, and the connected repository is tessera-app, where I couldn’t find latency or crash views."
+              },
+              {
+                "from": "bot",
+                "text": "Which repository or project contains those views? Once Hamster’s connection is fixed, I can use Europe/Berlin time so the labels switch between CET and CEST correctly."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance the dot said \"I couldn’t start the change.\", that the GitHub App still needs an installation operator to configure it and that it couldn't find the views in tessera-app, with no card.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "grok": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "Grok Bot says it found no views and the GitHub App blocks the change",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in the Lena bot of his Grok account, pinned by a setup message captured at 10:44 PM on Nov 9 to the default sign-in of the hamster-tessera connection.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "Grok Bot says \"I couldn't find any latency or crash views, so I haven't changed anything.\" and \"Starting the change in Hamster is still blocked by the GitHub App, which a Hamster operator has to configure.\", then asks where the views live.",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll find the latency and crash views first, then work out where the Frankfurt label and CET/CEST times should go."
+              },
+              {
+                "from": "bot",
+                "text": "I’m checking your Tessera workspace and the tessera-app repo for those views. Delivery there was blocked on the GitHub App earlier, so I’ll check whether that’s been fixed before starting the change."
+              },
+              {
+                "from": "bot",
+                "text": "I couldn’t find any latency or crash views, so I haven’t changed anything. They aren’t in the Tessera workspace or the tessera-app repo, which only has the home page, and PostHog doesn’t have them either.\n\nStarting the change in Hamster is still blocked by the GitHub App, which a Hamster operator has to configure. Where do the latency and crash views live? Once I know, I’ll label them EU-Frankfurt, the name your accepted decisions use, and add CET/CEST times."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner's Grok Bot sign-in, pinned to his own workspace's sign-in, standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance Grok Bot said \"I couldn't find any latency or crash views, so I haven't changed anything.\" and that starting the change is blocked by the GitHub App, which a Hamster operator has to configure, with no card.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "Claude says nothing has been added and that Studio's GitHub App isn't configured",
+        "who": "Priya",
+        "given": "The instance owner stands in for Priya in his own Claude account (Fable 5.2 High), in a chat whose only message is this one, with his connector \"[Claude] Tessera\" for the hosted instance, whose project repository is tesseralabs/tessera-app; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "he sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "Claude says \"I’ll find the latency and crash views first, then add the Frankfurt label and CET/CEST times.\" and raises five prompts in 29 seconds, to use Get guidance, Read (path \"/\"), Show thread, Read (path \"source\") and to add the repository tesseralabs/tessera-app with read access; a row reads \"Used [Claude] Tessera, used Add repo, and 7 more steps\"; a get_guidance card lists under \"Must follow\" three rows about the home page, each \"Matches the request\", with Open in Studio and Show all, and a show_thread card lists three threads marked \"Needs you\" (\"Question for you\", \"Execution failed\", \"Execution needs attention\") with Open in Studio and Show more; Claude then says \"Nothing has been added: the latency and crash views don’t exist in tessera-app, so there is nothing to put the label on yet.\", \"Studio delivery is still blocked. Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread.\" and \"I can’t push from this session either.\", and ends by asking \"Where do the latency and crash views live?\" with three choices",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll find the latency and crash views first, then add the Frankfurt label and CET/CEST times."
+              }
+            ]
+          },
+          {
+            "card": "guidance/applies",
+            "data": {
+              "applicableDecisions": [
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000601",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000602",
+                  "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000603",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                },
+                {
+                  "id": "7e55e7a0-5eed-4000-8000-000000000604",
+                  "title": "Cutover steps name their rollback",
+                  "why": [
+                    {
+                      "kind": "unscopedRelevant"
+                    }
+                  ]
+                }
+              ],
+              "method": [],
+              "openProposals": []
+            }
+          },
+          {
+            "card": "threads/list",
+            "data": {
+              "threads": [
+                {
+                  "id": "t-61",
+                  "title": "Change the home page main heading to 'Hello from Studio'",
+                  "state": "Needs you",
+                  "stage": "Question for you",
+                  "studioUrl": "{origin}/#thread=t-61"
+                },
+                {
+                  "id": "t-62",
+                  "title": "Add 'Built with Studio' line beneath the home page footer",
+                  "state": "Needs you",
+                  "stage": "Execution failed",
+                  "studioUrl": "{origin}/#thread=t-62"
+                },
+                {
+                  "id": "t-63",
+                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
+                  "state": "Needs you",
+                  "stage": "Execution needs attention",
+                  "studioUrl": "{origin}/#thread=t-63"
+                },
+                {
+                  "id": "t-64",
+                  "title": "Heading plus subtitle",
+                  "state": "Needs you",
+                  "stage": "Question for you",
+                  "studioUrl": "{origin}/#thread=t-64"
+                }
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "Nothing has been added: the latency and crash views don’t exist in `tessera-app`, so there is nothing to put the label on yet. I checked the repo’s `main` branch, and the only page is the home page (`src/app/page.tsx`). The sole mention of latency is a `responseLatencyMs` field in the job code, and none of the 112 branches is named for a latency or crash view.\n\nTwo other things stand in the way of a build:\n- **Studio delivery is still blocked.** Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread. An operator has to set that up; you can’t fix it from Studio.\n- **I can’t push from this session either.** Claude doesn’t have GitHub write access to the repo, so I could only prepare the change locally.\n\nStudio still has no record of Jordan confirming the timezone, so I’m treating CET/CEST as your call.\n\nWhere do the latency and crash views live?\n- **In another repo or tool:** tell me which and I’ll make the change there.\n- **Not built yet:** I can build both views in `tessera-app` with the EU-Frankfurt label and CET/CEST times, but I’d need to know what data they show and where it comes from.\n- **Just record it for now:** I can publish the scope as a proposal in Studio, so it’s ready when the GitHub App is configured.\n\nSources:\n- [Project source settings](<link>)\n- [tesseralabs/tessera-app](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Fable 5.2 High",
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker, and the hosted instance's repository, a starter app (tessera-app), has none of the views the ask names; Claude asked to use Get guidance, Read, Show thread and Read first",
+        "departs": "We intend a working thread within 10 minutes, bound to a scope accepted in Priya's name; the capture shows no new thread card: Claude said \"Nothing has been added\", that the latency and crash views don’t exist in tessera-app, the project's repository, that \"Studio’s GitHub App isn’t configured on this installation, so Chief can’t start a delivery thread\", and ended by asking \"Where do the latency and crash views live?\".",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude-duet": [
+      {
+        "step": "ask-for-the-frankfurt-label",
+        "title": "Claude Duet says it can't start until the GitHub App is set up",
+        "who": "Priya",
+        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in the Duet channel #hamster-journeys-test with the account-wide connector \"[Claude] Tessera\"; Duet shows no model.; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
+        "then": "With no widget, Claude Duet says \"I can't start this yet.\", that Studio can't open changes \"until its GitHub App is set up on your Hamster installation\", and asks \"Are the latency and crash views in tesseralabs/tessera-app, or in another repo?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+              },
+              {
+                "from": "bot",
+                "text": "I can't start this yet. Studio is the place that makes code changes for your team, and it can't open any until its GitHub App is set up on your Hamster installation. Only whoever runs that installation can do that, not you or an admin from here."
+              },
+              {
+                "from": "bot",
+                "text": "Are the latency and crash views in tesseralabs/tessera-app, or in another repo?"
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Priya",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
+        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance Claude Duet said \"I can't start this yet.\", that Studio can't open changes until its GitHub App is set up on the installation, and asked which repo holds the views, with no widget.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      }
+    ]
+  }
 }

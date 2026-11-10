@@ -10,9 +10,10 @@
   },
   "steps": [
     {
+      "id": "create-a-reviewable-proposal",
       "title": "Create a reviewable proposal",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -44,9 +45,10 @@
       ]
     },
     {
+      "id": "inspect-the-proposed-record",
       "title": "Inspect the proposed record",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -98,9 +100,10 @@
       ]
     },
     {
+      "id": "repeat-the-save-safely",
       "title": "Repeat the save safely",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -164,9 +167,10 @@
       ]
     },
     {
+      "id": "read-outstanding-choices-directly",
       "title": "Read outstanding choices directly",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -198,9 +202,10 @@
       ]
     },
     {
+      "id": "resolve-an-item-and-refresh",
       "title": "Resolve an item and refresh",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -244,9 +249,10 @@
       ]
     },
     {
+      "id": "agent-workflow-case-use-the-direct-overview",
       "title": "Agent-workflow case: use the direct overview",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -318,9 +324,10 @@
       ]
     },
     {
+      "id": "resolve-a-choice-waiting-on-someone-else",
       "title": "Resolve a choice waiting on someone else",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -352,9 +359,10 @@
       ]
     },
     {
+      "id": "resolve-the-displayed-stable-identity",
       "title": "Resolve the displayed stable identity",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -402,9 +410,10 @@
       ]
     },
     {
+      "id": "check-attribution-and-untouched-choices",
       "title": "Check attribution and untouched choices",
       "who": "Ben",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -456,9 +465,10 @@
       ]
     },
     {
+      "id": "confirm-actual-authority",
       "title": "Confirm actual authority",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -490,9 +500,10 @@
       ]
     },
     {
+      "id": "review-and-accept-with-permission",
       "title": "Review and accept with permission",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -536,9 +547,10 @@
       ]
     },
     {
+      "id": "recover-the-same-receipt-on-retry",
       "title": "Recover the same receipt on retry",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -602,9 +614,10 @@
       ]
     },
     {
+      "id": "do-not-accept-a-stale-revision",
       "title": "Do not accept a stale revision",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -636,9 +649,10 @@
       ]
     },
     {
+      "id": "review-the-new-recommendation",
       "title": "Review the new recommendation",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -682,9 +696,10 @@
       ]
     },
     {
+      "id": "accept-the-revision-actually-reviewed",
       "title": "Accept the revision actually reviewed",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -740,9 +755,10 @@
       ]
     },
     {
+      "id": "tell-the-awaited-teammate-what-changed",
       "title": "Tell the awaited teammate what changed",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -817,9 +833,10 @@
       ]
     },
     {
+      "id": "read-the-actual-outcome-payload",
       "title": "Read the actual outcome payload",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -906,9 +923,10 @@
       ]
     },
     {
+      "id": "continue-without-an-acknowledgement",
       "title": "Continue without an acknowledgement",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1007,9 +1025,10 @@
       ]
     },
     {
+      "id": "record-a-concern-before-steering",
       "title": "Record a concern before steering",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1041,9 +1060,10 @@
       ]
     },
     {
+      "id": "record-an-attributed-claim-without-work",
       "title": "Record an attributed claim without work",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1083,9 +1103,10 @@
       ]
     },
     {
+      "id": "explicitly-ask-the-active-delivery-to-assess-it",
       "title": "Explicitly ask the active delivery to assess it",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1161,9 +1182,10 @@
       ]
     },
     {
+      "id": "read-the-first-recorded-answer",
       "title": "Read the first recorded answer",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1223,9 +1245,10 @@
       ]
     },
     {
+      "id": "reject-the-stale-competing-answer",
       "title": "Reject the stale competing answer",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1293,9 +1316,10 @@
       ]
     },
     {
+      "id": "apply-an-informed-override-once",
       "title": "Apply an informed override once",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {

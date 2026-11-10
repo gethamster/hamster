@@ -4,8 +4,8 @@ import { EvaluationEvidence } from "./EvaluationEvidence";
 
 type Scenario = { given: string; when: string; then: string; falsifier?: string; evidence?: string; note?: string; records?: { title: string; content: string }[] };
 
-function JourneyScenario({ scenario }: { scenario: Scenario }) {
-  return <section className="journey-scenario" aria-label="Gherkin">
+export function JourneyScenario({ scenario }: { scenario: Scenario }) {
+  return <section className="journey-scenario" aria-label="Given/When/Then scenario">
     {scenario.note && <EvaluationEvidence note={scenario.note} records={scenario.records} />}
     <dl>
       {([['Given', scenario.given], ['When', scenario.when], ['Then', scenario.then]] as const).map(([keyword, value]) => <div key={keyword}>
@@ -40,12 +40,14 @@ export function JourneyArtboard({ id, title, story, overall, status, children }:
   </section>;
 }
 
-export function JourneyStep({ index, title, mark, onOpen, scenario, children }: {
+export function JourneyStep({ index, title, mark, onOpen, scenario, after, children }: {
   index: number;
   title: string;
   mark?: ReactNode;
   onOpen?: { label: string; run: () => void };
   scenario?: Scenario;
+  /** What follows the step's own scenario: with our journey laid over a recording, how it departs and ours. */
+  after?: ReactNode;
   children: ReactNode;
 }) {
   const heading = <><span className="mcp-index-step-number">{String(index + 1).padStart(2, "0")}</span><span>{title}</span>{mark}</>;
@@ -55,6 +57,7 @@ export function JourneyStep({ index, title, mark, onOpen, scenario, children }: 
       : <h3 className="journey-step-title">{heading}</h3>}
     {children}
     {scenario && <JourneyScenario scenario={scenario} />}
+    {after}
   </li>;
 }
 

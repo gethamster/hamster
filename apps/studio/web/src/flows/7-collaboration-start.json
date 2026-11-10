@@ -10,9 +10,10 @@
   },
   "steps": [
     {
+      "id": "a-fresh-client-gets-oriented",
       "title": "A fresh client gets oriented",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -56,9 +57,10 @@
       ]
     },
     {
+      "id": "read-the-sources-from-a-second-client",
       "title": "Read the sources from a second client",
       "who": "Cleo",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -110,9 +112,10 @@
       ]
     },
     {
+      "id": "check-the-access-boundary",
       "title": "Check the access boundary",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -164,9 +167,10 @@
       ]
     },
     {
+      "id": "use-existing-knowledge-before-planning",
       "title": "Use existing knowledge before planning",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -198,9 +202,10 @@
       ]
     },
     {
+      "id": "separate-planning-from-implementation",
       "title": "Separate planning from implementation",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -244,9 +249,10 @@
       ]
     },
     {
+      "id": "proceed-with-the-recorded-assumption",
       "title": "Proceed with the recorded assumption",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -310,9 +316,10 @@
       ]
     },
     {
+      "id": "do-not-wait-on-questions",
       "title": "Do not wait on questions",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -344,9 +351,10 @@
       ]
     },
     {
+      "id": "paired-case-explicitly-wait-for-ben",
       "title": "Paired case: explicitly wait for Ben",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -398,9 +406,10 @@
       ]
     },
     {
+      "id": "paired-case-deliver-without-waiting",
       "title": "Paired case: deliver without waiting",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -480,9 +489,10 @@
       ]
     },
     {
+      "id": "ask-for-judgment-make-routine-choices",
       "title": "Ask for judgment, make routine choices",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -514,9 +524,10 @@
       ]
     },
     {
+      "id": "let-delivery-raise-its-own-material-question",
       "title": "Let Delivery raise its own material question",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -560,9 +571,10 @@
       ]
     },
     {
+      "id": "finish-without-fabricating-an-answer",
       "title": "Finish without fabricating an answer",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -626,9 +638,10 @@
       ]
     },
     {
+      "id": "ask-for-the-initiating-persons-judgment",
       "title": "Ask for the initiating person's judgment",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -668,9 +681,10 @@
       ]
     },
     {
+      "id": "read-the-same-question-from-a-fresh-client",
       "title": "Read the same question from a fresh client",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -730,9 +744,10 @@
       ]
     },
     {
+      "id": "answer-and-retry-without-duplicate-work",
       "title": "Answer and retry without duplicate work",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -780,9 +795,10 @@
       ]
     },
     {
+      "id": "retain-the-starting-baseline",
       "title": "Retain the starting baseline",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -814,9 +830,10 @@
       ]
     },
     {
+      "id": "apply-an-accepted-change-after-the-baseline",
       "title": "Apply an accepted change after the baseline",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -860,9 +877,10 @@
       ]
     },
     {
+      "id": "inspect-the-final-source-and-history",
       "title": "Inspect the final source and history",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {

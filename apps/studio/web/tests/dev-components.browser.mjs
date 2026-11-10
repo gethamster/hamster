@@ -3,13 +3,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { SURFACES } from '../src/mcp-apps-index.mjs';
+import { BROWSER, SURFACES, fillBot, flowCast, lane, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 
-// The flow files, in the page's order.
+// The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
 const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && name !== 'bots.json')
   .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
+const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
+const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -45,10 +47,10 @@ try {
   assert.equal(await index.locator('.nav-row').count(), FLOWS.length);
   for (const flow of FLOWS) {
     await index.locator(`button[title="${flow.id}"]`).click();
-    const row = page.getByRole('region', { name: flow.title, exact: true });
-    await row.getByText(flow.story, { exact: true }).waitFor();
+    const row = page.getByRole('region', { name: ours(flow, flow.title), exact: true });
+    await row.getByText(ours(flow, flow.story), { exact: true }).waitFor();
     assert.equal(await row.locator('.journey-scenario').count(), flow.steps.length + 1);
-    assert.equal(await row.locator('.journey-scenario').first().locator('dd').first().textContent(), flow.done.given);
+    assert.equal(await row.locator('.journey-scenario').first().locator('dd').first().textContent(), ours(flow, flow.done.given));
     assert.equal(await row.locator('.journey-artboard-content .journey-artboard-heading').count(), 0);
     const layout = await row.evaluate(board => {
       const title = board.querySelector('.journey-artboard-heading').getBoundingClientRect();
@@ -63,7 +65,7 @@ try {
       });
     });
     assert.ok(layout, `${flow.id}: each scenario is below its own screens`);
-    assert.equal(await row.getByRole('list', { name: `${flow.title} steps`, exact: true }).locator(':scope > li').count(), flow.steps.length, flow.title);
+    assert.equal(await row.getByRole('list', { name: `${ours(flow, flow.title)} steps`, exact: true }).locator(':scope > li').count(), flow.steps.length, flow.title);
   }
   assert.equal(await page.locator('.journey-artboard').count(), 1);
   await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
@@ -115,10 +117,11 @@ try {
   console.log('PASS: each artboard opens at 80%, Fit centers it on demand, and reload restores the selection');
 
   const flow = FLOWS.find(item => item.id === 'ship');
-  await page.getByRole('button', { name: `${flow.title}, step 3: ${flow.steps[2].title}`, exact: true }).click();
-  const board = page.getByRole('region', { name: flow.title, exact: true });
+  const title = step => ours(flow, flow.steps[step - 1].title, flow.steps[step - 1]);
+  await page.getByRole('button', { name: `${ours(flow, flow.title)}, step 3: ${title(3)}`, exact: true }).click();
+  const board = page.getByRole('region', { name: ours(flow, flow.title), exact: true });
   const at = async step => {
-    await board.getByRole('article', { name: flow.steps[step - 1].title, exact: true }).waitFor();
+    await board.getByRole('article', { name: title(step), exact: true }).waitFor();
     assert.match(page.url(), step === 1 ? /\?flow=ship(?:&artboard=ship)?$/ : new RegExp(`flow=ship&step=${step}(?:&artboard=ship)?$`));
   };
   await at(3);
@@ -133,77 +136,101 @@ try {
   await board.getByText(`1 of ${flow.steps.length}`, { exact: true }).waitFor();
   console.log('PASS: a step on the canvas opens the step-through, which moves with the arrows and the keys');
 
-  await board.getByText(flow.story, { exact: true }).waitFor();
-  await board.getByText(flow.steps[0].then, { exact: true }).first().waitFor();
+  await board.getByText(ours(flow, flow.story), { exact: true }).waitFor();
+  await board.getByText(ours(flow, flow.steps[0].then, flow.steps[0]), { exact: true }).first().waitFor();
   await board.getByText('Scenario details', { exact: true }).click();
-  for (const part of ['given', 'when', 'then', 'falsifier']) await board.locator('.journey-step-details').getByText(flow.steps[0][part], { exact: true }).waitFor();
+  for (const part of ['given', 'when', 'then', 'falsifier']) await board.locator('.journey-step-details').getByText(ours(flow, flow.steps[0][part], flow.steps[0]), { exact: true }).waitFor();
   console.log('PASS: the step shows its outcome, with the complete scenario in details');
 
-  // Every step of every flow: its screens render in their frames, each kind as itself, and its friction when it has one.
+  // Every step of every flow as our journey: its screens render in their frames, each kind as itself, it says in words
+  // that it is ours, and it shows its friction when it has one.
+  const shownLine = text => text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g, '$1');
+  const renders = async (article, screens) => {
+    for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
+      // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
+      // paragraphs render in one block, so the first line is found within it.
+      if (screen.chat) await article.getByText(shownLine(screen.chat[0].text)).first().waitFor();
+      if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
+      if (screen.wireframe) await (screen.wireframe.title
+        ? article.locator('strong', { hasText: screen.wireframe.title })
+        : article.getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
+      if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
+      if (screen.card) await article.locator('iframe').first().waitFor();
+    }
+  };
+  const inBot = screen => !screen.web && !screen.wireframe;
+  const frameCount = screens => screens.filter((screen, at) => !(at && !screen.conversation && !screens[at - 1].conversation && inBot(screen) && inBot(screens[at - 1]))).length;
   for (const each of FLOWS) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
-    const region = page.getByRole('region', { name: each.title, exact: true });
+    const region = page.getByRole('region', { name: ours(each, each.title), exact: true });
     for (const [index, step] of each.steps.entries()) {
       if (index) await page.keyboard.press('ArrowRight');
-      const article = region.getByRole('article', { name: step.title, exact: true });
+      const article = region.getByRole('article', { name: ours(each, step.title, step), exact: true });
       await article.waitFor();
       // One frame per place the person is: a bot's chat and cards share one, a page has its own.
-      const inBot = screen => !screen.web && !screen.wireframe;
-      const frames = step.screens.filter((screen, at) => !(at && !screen.conversation && !step.screens[at - 1].conversation && inBot(screen) && inBot(step.screens[at - 1]))).length;
-      assert.equal(await article.locator('figure').count(), frames, `${each.id}: ${step.title}`);
+      assert.equal(await article.locator('figure').count(), frameCount(step.screens), `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
-      assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
-      await article.getByText(step.then, { exact: true }).first().waitFor();
-      // Where the screen comes from, on every step: a live run, a blocked one, or the code.
+      assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
+      await article.getByText(ours(each, step.then, step), { exact: true }).first().waitFor();
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
-      if (!step.run) assert.equal(origin, step.evals ? 'Illustrated conversation · linked live system evidence, not a host capture' : 'From the code, not run yet', `${each.id}: ${step.title}`);
-      else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
-      for (const screen of step.screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
-        // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
-        // paragraphs render in one block, so the first line is found within it.
-        if (screen.chat) await article.getByText(screen.chat[0].text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')).first().waitFor();
-        if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
-        if (screen.wireframe) await (screen.wireframe.title
-          ? article.locator('strong', { hasText: screen.wireframe.title })
-          : article.getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
-        if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
-        if (screen.card) await article.locator('iframe').first().waitFor();
-      }
-    }
-  }
-  console.log('PASS: every step’s screens render: cards, Studio web screens, chats, wireframes and missing screens');
-
-  // The platform switch: every step a bot acts in shows that platform's capture or says it hasn't been run there, a
-  // step in a browser or Studio stays as cast, and the choice stays in the link as the steps move.
-  const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
-  const firstLine = screens => screens.find(screen => screen.chat)?.chat[0].text.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  for (const platform of BOTS.platforms) {
-    const each = FLOWS.find(item => item.id === 'decide');
-    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
-    const region = page.getByRole('region', { name: each.title, exact: true });
-    await page.getByRole('combobox', { name: 'Client', exact: true }).click();
-    await page.getByRole('option', { name: platform.label, exact: true }).click();
-    await page.getByRole('combobox', { name: 'Client', exact: true }).getByText(platform.label, { exact: true }).waitFor();
-    for (const [index, step] of each.steps.entries()) {
-      if (index) await page.keyboard.press('ArrowRight');
-      assert.match(page.url(), new RegExp(`platform=${platform.id}$`), `${each.id} ${index + 1}: the platform stays`);
-      const article = region.getByRole('article', { name: step.title, exact: true });
-      await article.waitFor();
-      const capture = step.run?.on === platform.id ? { screens: step.screens } : step.captures?.[platform.id];
-      const note = article.getByText(`This step hasn't been run on ${platform.label}.`, { exact: true });
-      if (!step.bot) assert.equal(await note.count(), 0, `${each.id}: ${step.title} has no bot`);
-      else if (!capture) await note.waitFor();
+      if (step.evals) assert.equal(origin, 'Illustrated conversation · linked live system evidence, not a host capture', `${each.id}: ${step.title}`);
       else {
-        const line = firstLine(capture.screens);
-        if (line) await article.getByText(line, { exact: true }).first().waitFor();
-        assert.match(await article.locator('.mcp-index-origin-mark').getAttribute('aria-label'), new RegExp(`^(Seen|Run) live on ${platform.label}`));
+        assert.equal(origin, 'Our journey: what we want to be true, from the code, not a recording', `${each.id}: ${step.title}`);
+        await article.locator('.status-pill', { hasText: /^Our journey$/ }).waitFor();
+      }
+      await renders(article, JSON.parse(ours(each, JSON.stringify(step.screens), step)));
+    }
+  }
+  console.log('PASS: our journey renders every step from the code, says so in words, with cards, Studio screens, wireframes and missing screens');
+
+  // A platform's ground truth: every place in its lane in order, each recording in its own words with when and where
+  // it was recorded, each gap with nothing of ours, and our journey laid over it only when asked.
+  for (const platform of BOTS.platforms) {
+    for (const each of FLOWS.filter(item => item.observed)) {
+      await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}&platform=${platform.id}`);
+      const region = page.getByRole('region', { name: ours(each, each.title, undefined, platform), exact: true });
+      const count = seen(each, platform.id);
+      await region.getByText(`Seen on ${platform.label}: ${count.seen} of ${count.of} bot steps`, { exact: true }).waitFor();
+      for (const [index, item] of lane(each, platform.id).entries()) {
+        if (index) await page.keyboard.press('ArrowRight');
+        assert.match(page.url(), new RegExp(`platform=${platform.id}$`), `${each.id} ${index + 1}: the platform stays`);
+        const where = item.on === BROWSER ? 'in a browser or Studio' : `on ${platform.label}`;
+        const article = region.getByRole('article', { name: item.kind === 'gap' ? `Not recorded ${where}` : item.entry.title, exact: true });
+        await article.waitFor();
+        // Friction is our note on the journey: a platform's ground truth shows none of it.
+        assert.equal(await article.locator('.mcp-index-friction').count(), 0, `${each.id} ${index + 1}: friction in ground truth`);
+        if (item.kind === 'gap') {
+          await article.getByText(`This step hasn't been recorded ${where}.`, { exact: true }).waitFor();
+          assert.equal(await article.getByText(ours(each, item.step.then, item.step, platform), { exact: true }).count(), 0, `${each.id} ${index + 1}: no words of ours in a gap`);
+          continue;
+        }
+        await renders(article, item.entry.screens);
+        const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
+        assert.ok(origin.startsWith(item.entry.blocked ? 'Run live' : 'Seen live') && origin.includes(item.entry.ranBy) && origin.includes(`recorded ${item.entry.recorded.at}`), `${each.id} ${index + 1}: ${origin}`);
+        if (item.on === BROWSER) assert.ok(origin.includes(`recorded in a browser or Studio, not on ${platform.label}`), `${each.id} ${index + 1}: a browser recording says so`);
+        await article.locator('.status-pill', { hasText: `Recorded ${where}, ${item.entry.recorded.at}` }).waitFor();
       }
     }
   }
+  console.log('PASS: each platform shows its own recordings, when and where they were recorded, and its gaps with nothing of ours');
+
+  // Our journey laid over one platform: each splice says which decision it is, a departure shows ours beside it.
+  const decide = FLOWS.find(item => item.id === 'decide');
+  const duet = BOTS.platforms.find(item => item.id === 'claude-duet');
+  await page.goto(`${server.resolvedUrls.local[0]}#dev/components?artboard=decide&platform=${duet.id}`);
+  await page.getByRole('combobox', { name: 'Layers', exact: true }).click();
+  await page.getByRole('option', { name: 'With our journey', exact: true }).click();
+  assert.match(page.url(), /platform=claude-duet&splices=1$/);
+  const spliced = page.getByRole('region', { name: ours(decide, decide.title, undefined, duet), exact: true });
+  await spliced.getByText(ours(decide, decide.story, undefined, duet), { exact: true }).waitFor();
+  const marks = lane(decide, duet.id).map(splice);
+  const pills = await spliced.locator('.mcp-index-lane > li .journey-step-title .status-pill').allTextContents();
+  assert.deepEqual(pills.filter(text => ['Expected, not observed', 'Not in our journey', 'Not a fair run', 'Differs from ours'].includes(text)), marks.filter(Boolean));
+  assert.equal(await spliced.locator('section[aria-label="Ours"]').count(), marks.filter(mark => mark === 'Differs from ours' || mark === 'Not a fair run').length);
   await page.getByRole('combobox', { name: 'Client', exact: true }).click();
-  await page.getByRole('option', { name: 'As cast', exact: true }).click();
-  assert.doesNotMatch(page.url(), /platform=/);
-  console.log('PASS: the platform switch shows each platform’s capture or that it wasn’t run there, and keeps the choice in the link');
+  await page.getByRole('option', { name: 'Our journey', exact: true }).click();
+  assert.doesNotMatch(page.url(), /platform=|splices=/);
+  console.log('PASS: with our journey laid over a platform, every splice is named and every departure shows ours');
 
   for (const platform of BOTS.platforms) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=collaboration-start&platform=${platform.id}`);
@@ -211,7 +238,7 @@ try {
     await article.getByText('What is happening with saved carts?', { exact: true }).waitFor();
     assert.equal(await article.locator('figure').getAttribute('data-agent'), platform.bot);
     assert.equal(await article.locator('.mcp-index-origin-mark').getAttribute('aria-label'), 'Illustrated conversation · linked live system evidence, not a host capture');
-    assert.equal(await article.getByText(`This step hasn't been run on ${platform.label}.`, { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('combobox', { name: 'Layers', exact: true }).count(), 0);
   }
   await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=ship`);
   await page.getByRole('button', { name: 'Back to canvas', exact: true }).waitFor();

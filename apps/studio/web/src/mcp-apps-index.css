@@ -665,6 +665,25 @@ button.journey-step-title:hover, button.journey-step-title:focus-visible {
   font-weight: 500;
 }
 
+/* Which layer a place is, and its splice, in words: a line of its own under the title. */
+.mcp-index-step-text h3,
+.journey-step-title {
+  flex-wrap: wrap;
+}
+
+.journey-step-layers {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  order: 1;
+  gap: var(--space-2);
+  font-size: var(--brand-label);
+}
+
+.mcp-index-step-text h3 > span:first-child {
+  flex: 1;
+}
+
 .mcp-index-step-text > p {
   margin: 0 0 var(--space-6);
 }

@@ -10,9 +10,10 @@
   },
   "steps": [
     {
+      "id": "set-up-a-receiving-connection",
       "title": "Set up a receiving connection",
       "who": "Ben",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -44,9 +45,10 @@
       ]
     },
     {
+      "id": "configure-the-receiving-route",
       "title": "Configure the receiving route",
       "who": "Ben",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -109,9 +111,10 @@
       ]
     },
     {
+      "id": "be-honest-in-a-polling-only-client",
       "title": "Be honest in a polling-only client",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -175,9 +178,10 @@
       ]
     },
     {
+      "id": "receive-only-the-context-you-can-access",
       "title": "Receive only the context you can access",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -209,9 +213,10 @@
       ]
     },
     {
+      "id": "deliver-to-the-eligible-recipient",
       "title": "Deliver to the eligible recipient",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -270,9 +275,10 @@
       ]
     },
     {
+      "id": "open-a-card-only-when-asked",
       "title": "Open a card only when asked",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -336,9 +342,10 @@
       ]
     },
     {
+      "id": "recover-backlog-and-withdrawn-state",
       "title": "Recover backlog and withdrawn state",
       "who": "Ben",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -390,9 +397,10 @@
       ]
     },
     {
+      "id": "one-question-across-two-clients",
       "title": "One question across two clients",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -490,9 +498,10 @@
       ]
     },
     {
+      "id": "let-one-connection-answer-first",
       "title": "Let one connection answer first",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -621,9 +630,10 @@
       ]
     },
     {
+      "id": "reversed-race-chatgpt-answers-first",
       "title": "Reversed race: ChatGPT answers first",
       "who": "Ben",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -710,9 +720,10 @@
       ]
     },
     {
+      "id": "revoke-only-the-disconnected-connection",
       "title": "Revoke only the disconnected connection",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -764,9 +775,10 @@
       ]
     },
     {
+      "id": "recover-safely-from-repeated-or-delayed-updates",
       "title": "Recover safely from repeated or delayed updates",
       "who": "Ben",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -798,9 +810,10 @@
       ]
     },
     {
+      "id": "retry-a-failed-webhook-delivery",
       "title": "Retry a failed webhook delivery",
       "who": "Ben",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -863,9 +876,10 @@
       ]
     },
     {
+      "id": "treat-delayed-hostile-content-as-data",
       "title": "Treat delayed hostile content as data",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -929,9 +943,10 @@
       ]
     },
     {
+      "id": "recover-from-a-wake-without-a-payload",
       "title": "Recover from a wake without a payload",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1007,9 +1022,10 @@
       ]
     },
     {
+      "id": "close-access-after-revocation",
       "title": "Close access after revocation",
       "who": "Ben",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1060,9 +1076,10 @@
       ]
     },
     {
+      "id": "approval-revocation-case-refuse-the-old-action",
       "title": "Approval-revocation case: refuse the old action",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1122,9 +1139,10 @@
       ]
     },
     {
+      "id": "source-revocation-case-redact-the-old-link",
       "title": "Source-revocation case: redact the old link",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1192,9 +1210,10 @@
       ]
     },
     {
+      "id": "connection-revocation-case-close-question-access",
       "title": "Connection-revocation case: close question access",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {

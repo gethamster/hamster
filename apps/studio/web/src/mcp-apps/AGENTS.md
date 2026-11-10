@@ -13,11 +13,11 @@ capture to a merged change. A task here is usually "update this flow". Judge it 
 and valuable where the person meets it, in their host, at that moment. Prefer small, real, key screens shown in
 context over new surfaces, and keep one step per screen.
 
-The user journeys are Gherkin (BDD) journeys, stored as JSON in [`../flows`](../flows/README.md), one file per
-flow: each step with the bot it's seen in, its screens (a real card, a Studio web screen, a chat, a wireframe or
-what's missing), its Given / When / Then with a `# Falsifier:` comment, and any friction. The page renders each flow
-as an artboard, with scenario details on each step; `gherkin` in `../mcp-apps-index.mjs`
-serializes a flow for tooling. Read the flow before
+The user journeys are Given/When/Then scenarios, each with a falsifier, stored as JSON in [`../flows`](../flows/README.md),
+one file per flow; they are not Gherkin files and nothing parses or runs them. Each step of ours carries the platform it
+is cast on, its screens from the code (a real card, a Studio web screen, our own page drawn from its source, or what
+must be true), its Given / When / Then and falsifier, and any friction; under `observed` sits what each platform
+recorded. The page renders each flow as an artboard, with scenario details on each step. Read the flow before
 changing a step.
 
 ## What each host actually gets
@@ -126,7 +126,7 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
 
 ## Keeping the flows true
 
-The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass (`gherkin` serializes the whole `.feature` for tooling). Swap a wireframe or missing screen for the real one once it exists.
+The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Given/When/Then and falsifier say what must become true; read them before changing what the step covers. Swap a wireframe or missing screen for the real one once it exists.
 `apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier. After a page change, run `npm --prefix apps/studio/web run test:dev-components`.
 
 Link to the flow files from docs and reviews; never copy their text, which goes stale.

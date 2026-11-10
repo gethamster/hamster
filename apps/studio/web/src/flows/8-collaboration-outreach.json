@@ -10,9 +10,10 @@
   },
   "steps": [
     {
+      "id": "explain-whom-to-ask-and-why",
       "title": "Explain whom to ask and why",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -44,9 +45,10 @@
       ]
     },
     {
+      "id": "decline-the-proposed-contact",
       "title": "Decline the proposed contact",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -90,9 +92,10 @@
       ]
     },
     {
+      "id": "approve-the-specific-request",
       "title": "Approve the specific request",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -179,9 +182,10 @@
       ]
     },
     {
+      "id": "let-delivery-proceed-during-approval",
       "title": "Let delivery proceed during approval",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -257,9 +261,10 @@
       ]
     },
     {
+      "id": "send-only-the-approved-question",
       "title": "Send only the approved question",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -326,9 +331,10 @@
       ]
     },
     {
+      "id": "keep-each-recipient-inside-their-question",
       "title": "Keep each recipient inside their question",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -427,9 +433,10 @@
       ]
     },
     {
+      "id": "wait-for-both-answers-when-requested",
       "title": "Wait for both answers when requested",
       "who": "Cleo",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -520,9 +527,10 @@
       ]
     },
     {
+      "id": "paired-case-deliver-while-questions-stay-open",
       "title": "Paired case: deliver while questions stay open",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -597,9 +605,10 @@
       ]
     },
     {
+      "id": "use-a-sourced-answer-that-already-exists",
       "title": "Use a sourced answer that already exists",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -631,9 +640,10 @@
       ]
     },
     {
+      "id": "let-the-recipient-client-own-its-answer-policy",
       "title": "Let the recipient client own its answer policy",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -685,9 +695,10 @@
       ]
     },
     {
+      "id": "reuse-the-fact-after-publication",
       "title": "Reuse the fact after publication",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -751,9 +762,10 @@
       ]
     },
     {
+      "id": "keep-follow-ups-inside-the-approval",
       "title": "Keep follow-ups inside the approval",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -785,9 +797,10 @@
       ]
     },
     {
+      "id": "ask-the-same-person-a-relevant-follow-up",
       "title": "Ask the same person a relevant follow-up",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -831,9 +844,10 @@
       ]
     },
     {
+      "id": "ask-before-involving-cleo",
       "title": "Ask before involving Cleo",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -928,9 +942,10 @@
       ]
     },
     {
+      "id": "ask-again-for-an-expanded-topic",
       "title": "Ask again for an expanded topic",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1013,9 +1028,10 @@
       ]
     },
     {
+      "id": "clarify-the-actual-ambiguous-identity",
       "title": "Clarify the actual ambiguous identity",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1047,9 +1063,10 @@
       ]
     },
     {
+      "id": "do-not-pretend-an-expired-connection-is-reachable",
       "title": "Do not pretend an expired connection is reachable",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1093,9 +1110,10 @@
       ]
     },
     {
+      "id": "continue-authorized-work-without-an-alert",
       "title": "Continue authorized work without an alert",
       "who": "Ana",
-      "bot": "Grok Bot",
+      "cast": "grok",
       "screens": [
         {
           "conversation": {
@@ -1159,9 +1177,10 @@
       ]
     },
     {
+      "id": "receive-only-your-own-answer-action",
       "title": "Receive only your own answer action",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -1239,9 +1258,10 @@
       ]
     },
     {
+      "id": "answer-independently-across-clients",
       "title": "Answer independently across clients",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -1339,9 +1359,10 @@
       ]
     },
     {
+      "id": "continue-with-both-actual-answers",
       "title": "Continue with both actual answers",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {

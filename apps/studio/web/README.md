@@ -48,13 +48,14 @@ model execution, sandbox execution, or a completed release.
 
 `#dev/components` shows the selected journey from `src/flows` as one artboard on a pannable,
 zoomable canvas. The artboard index focuses a journey and preserves the selection
-in its URL; the client dropdown selects its captured platform. Journeys and evals
-share a title above the artboard and a scenario column on the left. Journey steps
-also show their own formatted Gherkin below each preview.
-Each journey step shows its captured conversation, real Studio screens,
-MCP cards, or drawn external pages. Select a step title to inspect it, move with
-the arrow keys, and expand its scenario details. Run-status icons carry the
-platform and evidence in their accessible labels and tooltips.
+in its URL; the client dropdown shows our journey or one platform's recordings, and
+the layer switch lays our journey over them. Journeys and evals share a title above
+the artboard and a scenario column on the left. Journey steps also show their own
+Given/When/Then scenario below each preview.
+Each journey step shows real Studio screens, MCP cards, our own pages drawn from
+their source, or what must be true; a platform shows what was recorded there.
+Select a step title to inspect it, move with the arrow keys, and expand its scenario
+details. Each step's mark carries where it comes from in its accessible label and tooltip.
 
 The Brand tab shows the typography and surface tokens from
 [Hamster's brand guidelines](https://brand.tryhamster.com), with the spacing roles
@@ -62,10 +63,10 @@ used by the journey canvas. The bundled Agrandir face is from the brand site's
 `assets/fonts/ag.woff2`. Components contains the Studio controls, bot capabilities,
 card vocabulary, and every MCP card state.
 
-`?flow=…&step=…`, `?platform=…`, `?view=web`, `?view=mcp`, and `?view=brand` link to a
-view. Flow JSON retains its Gherkin scenarios for tooling. The view must be built
+`?flow=…&step=…`, `?platform=…`, `?splices=1`, `?view=web`, `?view=mcp`, and `?view=brand` link to a
+view. Flow JSON holds our journey's Given/When/Then scenarios beside their screens. The view must be built
 (`npm run build`) for Studio to serve it. `npm run test:dev-components` checks the
-canvas, step navigation, platform captures, and brand tab in Chrome.
+canvas, step navigation, each platform's recordings, and brand tab in Chrome.
 
 The Evals section reads the BDD scenarios from `../docs/collaboration-eval-contracts.md`
 and their recorded statuses from `../evals/collaboration/results.md`. Each scenario

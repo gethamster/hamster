@@ -10,10 +10,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
-  SURFACES, VOCABULARY,
-  indexHash, parseIndexHash, type Bot, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type Platform, type Run, type StepScreen, type Surface,
+  BROWSER, SURFACES, VOCABULARY, fillBot, flowCast, illustrated, indexHash, lane, parseIndexHash, seen, splice,
+  type Bot, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type LaneItem, type Platform, type Scenario, type Splice, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
-import { JourneyArtboard, JourneyStep, JourneyFrame } from "./JourneyArtboard";
+import { JourneyArtboard, JourneyStep, JourneyFrame, JourneyScenario } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
 import { JourneyBrand } from "./JourneyBrand";
@@ -33,8 +33,10 @@ const FULL_HEIGHT = 640;
 const CARD_WIDTH = 360;
 // Claude Duet shows no mark of its own (only its "Claude Duet" wordmark), so it carries Claude's.
 const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, "Claude Duet": ClaudeGlyph, ChatGPT: OpenAIGlyph };
-/** Where a bot is used, in bots.json's order: the switch offers each after "As cast". */
+/** Where a bot is used, in bots.json's order: the switch offers each after "Our journey". */
 const PLATFORMS = BOTS.platforms;
+/** The bot a platform id names. */
+const botOf = (id?: string) => PLATFORMS.find(item => item.id === id)?.bot;
 type SetView = (patch: Partial<IndexView>) => void;
 
 /** The page's own appearance (Studio's `.dark` on <html>), handed to the cards as a host hands them its theme. */
@@ -54,17 +56,18 @@ function Card({ surface, state, set, branded = false }: { surface: Surface; stat
 }
 
 /** The bot's mark, named for screen readers. */
-function BotMark({ bot }: { bot: FlowStep["bot"] }) {
+function BotMark({ bot }: { bot?: Bot }) {
   if (!bot) return null;
   const Glyph = BOT_GLYPHS[bot];
   return <span className="mcp-index-bot-mark" role="img" aria-label={bot} title={bot}><Glyph size={16} /></span>;
 }
 
-/** `**…**` as bold, `` `…` `` as code and `[…](…)` as a link's words, as the bot wrote them. */
-const inline = (text: string) => text.split(/(\*\*.+?\*\*|`[^`]+`|\[[^\]]+\]\([^)]*\))/).map((part, index) =>
+/** `**…**` as bold, `` `…` `` as code and `[…](…)` as a link's words, as the bot wrote them; a link's words may hold one
+ * level of brackets, as a record title's tag does ("[[Claude] Cutover steps …](…)"). */
+const inline = (text: string) => text.split(/(\*\*.+?\*\*|`[^`]+`|\[(?:[^[\]]|\[[^\]]*\])+\]\([^)]*\))/).map((part, index) =>
   part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={index}>{part.slice(2, -2)}</strong>
   : /^`[^`]+`$/.test(part) ? <code key={index}>{part.slice(1, -1)}</code>
-  : /^\[[^\]]+\]\([^)]*\)$/.test(part) ? <u key={index}>{part.slice(1, part.indexOf("]"))}</u>
+  : /^\[(?:[^[\]]|\[[^\]]*\])+\]\([^)]*\)$/.test(part) ? <u key={index}>{part.slice(1, part.lastIndexOf("]("))}</u>
   : part);
 
 /** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list and "- " as a
@@ -90,14 +93,14 @@ function ChatText({ turn }: { turn: ChatTurn }) {
 
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
-function ScreenBody({ step, screen, bot = step.bot }: { step: FlowStep; screen: StepScreen; bot?: Bot }) {
+function ScreenBody({ who, screen, bot, gap = false }: { who: string; screen: StepScreen; bot?: Bot; gap?: boolean }) {
   if ("notification" in screen) return <JourneyNotification notification={screen.notification} />;
-  if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} step={{ ...step, who: screen.conversation.who }} bot={screen.conversation.bot} />;
+  if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} who={screen.conversation.who} bot={screen.conversation.bot} />;
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-    <MessageBubble key={index} author={turn.from === "person" ? step.who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
+    <MessageBubble key={index} author={turn.from === "person" ? who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
       showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
-  if ("missing" in screen) return <p className="mcp-index-missing" title="Not seen in a live run: what must be true here">{screen.missing}</p>;
+  if ("missing" in screen) return <p className="mcp-index-missing" title={gap ? undefined : "What must be true here"}>{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
     return <div className="mcp-index-page"><div className="mcp-index-wireframe">
@@ -125,84 +128,139 @@ function frames(screens: StepScreen[]) {
   }, []);
 }
 
-/** What a step shows on a platform: as cast, its own screens; on a platform, a step where a bot acts shows that
- * platform's run, or says it hasn't been run there or that its run answered something else, and a step in a browser
- * or Studio stays as it is. Illustrated eval steps reuse their conversation in the selected client frame. */
-function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bot?: Bot } {
-  if (!platform || !step.bot || step.evals?.length || step.run?.on === platform.id) return { screens: step.screens, bot: platform && step.bot ? platform.bot : step.bot };
-  const capture = step.captures?.[platform.id];
-  const screens = !capture ? [{ missing: `This step hasn't been run on ${platform.label}.` }]
-    : capture.notComparable ? [{ missing: `Run on ${platform.label}, but not comparable: ${capture.notComparable}.` }]
-    : capture.screens;
-  return { screens, bot: platform.bot };
-}
+/** One place in a flow as the page draws it: its title and scenario, its screens in the bot's frame, where it comes
+ * from (`origin`), which layer it is (`layer`: our journey or a recording, said in words), and, with our journey laid
+ * over a platform, the splice it is, why it departs and our step beside it. */
+type Shown = { title: string; who: string; scenario?: Omit<Scenario, "falsifier"> & { falsifier?: string }; screens: StepScreen[]; bot?: Bot; gap?: boolean;
+  origin: { kind: "live" | "blocked" | "code"; text: string }; layer?: string; splice?: Splice; departs?: string; ours?: { title: string; scenario: Scenario } };
 
-/** Where a step's screen comes from, as shown: a live run (on which platform, with which model, by whom, and what
- * set it apart), a live run that stopped short and what stopped it, or the code, not run yet. */
-function origin(step: FlowStep, platform?: Platform): { kind: "live" | "blocked" | "code"; text: string } {
-  const run: (Run & { notComparable?: string }) | undefined = platform && step.bot && step.run?.on !== platform.id ? step.captures?.[platform.id] : step.run;
-  if (!run && step.evals?.length) return { kind: "code", text: "Illustrated conversation · linked live system evidence, not a host capture" };
-  if (!run) return { kind: "code", text: platform && step.bot ? `Not run on ${platform.label}` : "From the code, not run yet" };
-  const on = PLATFORMS.find(item => item.id === (platform && step.bot ? platform.id : run.on));
-  const where = [on && `on ${on.label}`, run.model].filter(Boolean).join(" · ");
-  const note = run.note ? ` · ${run.note}` : "";
-  if (run.notComparable) return { kind: "blocked", text: `Run live ${where ? `${where} ` : ""}· ${run.ranBy} · not comparable: ${run.notComparable}` };
-  return run.blocked
-    ? { kind: "blocked", text: `Run live ${where ? `${where} ` : ""}· ${run.ranBy} · blocked: ${run.blocked}${note}` }
-    : { kind: "live", text: `Seen live ${where ? `${where} ` : ""}· ${run.ranBy}${note}` };
+const ILLUSTRATED = "Illustrated conversation · linked live system evidence, not a host capture";
+
+/** When and against what a recording was made, in one short line. */
+const recordedLine = ({ at, on, build }: { at: string; on: string; build?: string }) => `${at} on ${on === "hosted" ? "hosted Studio" : "a test instance"}${build ? ` at ${build}` : ""}`;
+
+function present(item: LaneItem, flow: Flow, platform?: Platform, splices = false): Shown {
+  const cast = flowCast(flow);
+  const fillFor = (step: FlowStep) => (text: string) => fillBot(text, PLATFORMS, { cast: step.cast ?? cast, selected: platform });
+  const ours = (step: FlowStep) => {
+    const fill = fillFor(step);
+    return { title: fill(step.title), scenario: { given: fill(step.given), when: fill(step.when), then: fill(step.then), falsifier: fill(step.falsifier) } };
+  };
+  if (item.kind === "intent") {
+    const { step } = item;
+    // Only our journey's own places show our screens.
+    return { ...ours(step), screens: JSON.parse(fillFor(step)(JSON.stringify(step.screens))) as StepScreen[], who: step.who, bot: botOf(step.cast),
+      origin: { kind: "code", text: step.evals?.length ? ILLUSTRATED : "Our journey: what we want to be true, from the code, not a recording" },
+      layer: step.evals?.length ? undefined : "Our journey" };
+  }
+  const where = item.on === BROWSER ? "in a browser or Studio" : `on ${platform!.label}`;
+  if (item.kind === "gap") {
+    const shown = { who: item.step.who, screens: [{ missing: `This step hasn't been recorded ${where}.` }], bot: item.on === BROWSER ? undefined : platform!.bot, gap: true,
+      origin: { kind: "code" as const, text: `Not recorded ${where}` } };
+    return splices ? { ...ours(item.step), ...shown, layer: "Our journey", splice: splice(item) } : { ...shown, title: `Not recorded ${where}` };
+  }
+  const { entry } = item;
+  const facts = [item.on === BROWSER ? `recorded in a browser or Studio, not on ${platform!.label}` : `on ${platform!.label}`, entry.model, entry.ranBy, `recorded ${recordedLine(entry.recorded)}`];
+  const text = `${entry.blocked ? "Run live" : "Seen live"} ${facts.filter(Boolean).join(" · ")}${entry.blocked ? ` · blocked: ${entry.blocked}` : ""}${entry.note ? ` · ${entry.note}` : ""}`;
+  const mark = splices ? splice(item) : undefined;
+  return { title: entry.title, who: entry.who, scenario: { given: entry.given, when: entry.when, then: entry.then }, screens: entry.screens, bot: item.on === BROWSER ? undefined : platform!.bot,
+    origin: { kind: entry.blocked ? "blocked" : "live", text },
+    layer: `Recorded ${where}, ${recordedLine(entry.recorded)}`,
+    splice: mark, departs: mark === "Differs from ours" ? entry.departs ?? (entry.blocked ? `Stopped short: ${entry.blocked}` : undefined) : mark === "Not a fair run" ? entry.setup : undefined,
+    ours: (mark === "Differs from ours" || mark === "Not a fair run") && item.step ? ours(item.step) : undefined };
 }
 const ORIGIN_MARKS = { live: Check, blocked: Ban, code: Code };
 
-/** A step's origin as a small mark, named by its line. */
-function OriginMark({ step, platform }: { step: FlowStep; platform?: Platform }) {
-  const { kind, text } = origin(step, platform);
-  const Mark = ORIGIN_MARKS[kind];
-  return <span className="mcp-index-origin-mark" data-kind={kind} role="img" aria-label={text} title={text}><Mark size={12} /></span>;
+/** Where a place comes from, as a small mark named by its line, then which layer it is and any splice, in words. */
+function Marks({ shown }: { shown: Shown }) {
+  const Mark = ORIGIN_MARKS[shown.origin.kind];
+  return <>
+    <span className="mcp-index-origin-mark" data-kind={shown.origin.kind} role="img" aria-label={shown.origin.text} title={shown.origin.text}><Mark size={12} /></span>
+    {(shown.layer || shown.splice) && <span className="journey-step-layers">
+      {shown.layer && <StatusPill>{shown.layer}</StatusPill>}
+      {shown.splice && <StatusPill>{shown.splice}</StatusPill>}
+    </span>}
+  </>;
 }
 
+/** With our journey laid over a recording that departs from it: how it departs, then our step as we intend it. */
+function Departure({ shown }: { shown: Shown }) {
+  // A recording that says nothing about how it compares is a difference too; it still shows ours beside it.
+  if (!shown.departs && !shown.ours) return null;
+  return <section className="journey-scenario-note" aria-label="Ours">
+    {shown.departs && <p>{shown.departs}</p>}
+    {shown.ours && <><h5>Ours: {shown.ours.title}</h5><JourneyScenario scenario={shown.ours.scenario} /></>}
+  </section>;
+}
+
+/** How much of a flow a place has: as our journey, the steps recorded on their own cast platform (or in a browser);
+ * on a platform, our bot steps recorded there. */
 function JourneyStatus({ flow, platform }: { flow: Flow; platform?: Platform }) {
-  const states = flow.steps.map(step => origin(step, platform).kind);
+  const states = platform && !illustrated(flow)
+    ? lane(flow, platform.id).filter(item => item.step?.cast).map(item => item.kind === "observed" ? item.entry.blocked ? "blocked" : "live" : "code")
+    : flow.steps.map(step => {
+      const entry = flow.observed?.[step.cast ?? BROWSER]?.find(item => item.step === step.id);
+      return !entry ? "code" : entry.blocked ? "blocked" : "live";
+    });
   const observed = states.filter(state => state === "live").length;
   const blocked = states.includes("blocked");
-  const Icon = blocked ? Ban : observed === states.length ? CircleCheck : observed ? CircleDashed : Clock;
-  const label = `${observed} of ${states.length} steps observed live${blocked ? ". A step is blocked" : ""}`;
+  const Icon = blocked ? Ban : states.length && observed === states.length ? CircleCheck : observed ? CircleDashed : Clock;
+  const label = `${observed} of ${states.length} steps recorded live${blocked ? ". A step is blocked" : ""}`;
   return <span className="artboard-status" role="img" aria-label={label} title={label}><Icon size={14} aria-hidden /></span>;
 }
 
-/** Flips every flow between its cast and each platform's live runs. */
-function PlatformSwitch({ value, set }: { value: string; set: SetView }) {
-  return <PillPicker ariaLabel="Client" value={value} onChange={platform => set({ platform })}
-    options={[{ value: "", label: "As cast" }, ...PLATFORMS.map(platform => {
+/** Flips every flow between our journey and each platform's recordings. */
+function PlatformSwitch({ value, set }: { value: string; set: (platform: string) => void }) {
+  return <PillPicker ariaLabel="Client" value={value} onChange={set}
+    options={[{ value: "", label: "Our journey" }, ...PLATFORMS.map(platform => {
       const Glyph = BOT_GLYPHS[platform.bot];
       return { value: platform.id, label: platform.label, icon: <Glyph size={14} aria-hidden /> };
     })]} />;
 }
 
-/** One place in the journey, with the captured conversation inside its agent frame. */
-function JourneyScreens({ screens, step, bot, clientOverride }: { screens: StepScreen[]; step: FlowStep; bot?: Bot; clientOverride?: Bot }) {
+/** Lays our journey over a platform's recordings, or takes it off; only where something was recorded. */
+function LayerSwitch({ flow, platform, splices, set }: { flow: Flow; platform?: Platform; splices: boolean; set: SetView }) {
+  if (!platform || illustrated(flow)) return null;
+  return <PillPicker ariaLabel="Layers" value={splices ? "1" : ""} onChange={value => set({ splices: value === "1" })}
+    options={[{ value: "", label: "Ground truth" }, { value: "1", label: "With our journey" }]} />;
+}
+
+/** One place in the journey, with its conversation inside its agent frame. */
+function JourneyScreens({ screens, who, bot, clientOverride, gap = false }: { screens: StepScreen[]; who: string; bot?: Bot; clientOverride?: Bot; gap?: boolean }) {
   return <div className="mcp-index-screens" data-perspectives={screens.filter(screen => "conversation" in screen).length > 1 || undefined}>{frames(screens).map((group, index) => {
     const conversation = "conversation" in group[0] ? group[0].conversation : undefined;
     const contents = conversation?.screens ?? group;
     const client = clientOverride ?? conversation?.bot ?? bot;
-    const who = conversation?.who ?? step.who;
+    const person = conversation?.who ?? who;
     const agent = Boolean(client) && inBot(group[0]);
     const label = agent ? client ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
-    return <JourneyFrame key={`${step.title}:${who}:${index}`} agent={agent ? client : undefined}
+    return <JourneyFrame key={`${person}:${index}`} agent={agent ? client : undefined}
       heading={<>{agent && <BotMark bot={client} />}{label}</>}
-      trailing={agent ? <strong className="journey-frame-person">{who}</strong> : <span className="journey-browser-dots" aria-hidden><i /><i /><i /></span>}
+      trailing={agent ? <strong className="journey-frame-person">{person}</strong> : <span className="journey-browser-dots" aria-hidden><i /><i /><i /></span>}
       footer={agent && <div className="journey-frame-composer" aria-hidden><Plus size={18} /><span>Message {client}</span><Mic size={16} /><span className="journey-send"><ArrowUp size={16} /></span></div>}>
-      {contents.map((screen, at) => <ScreenBody key={at} step={{ ...step, who }} screen={screen} bot={client} />)}
+      {contents.map((screen, at) => <ScreenBody key={at} who={person} screen={screen} bot={client} gap={gap} />)}
     </JourneyFrame>;
   })}</div>;
 }
 
-function Statement({ flow, headingId }: { flow: Flow; headingId: string }) {
-  return <header className="journey-artboard-heading"><h2 id={headingId}>{flow.title}</h2><p>{flow.story}</p></header>;
+/** A flow's title and story as the page shows them: ours, with its bot named; on a platform with our journey off, the
+ * story gives way to how many of our bot steps were recorded there. */
+function heading(flow: Flow, platform?: Platform, splices = false) {
+  const fill = (text: string) => fillBot(text, PLATFORMS, { cast: flowCast(flow), selected: platform });
+  const ground = Boolean(platform) && !illustrated(flow) && !splices;
+  const count = platform ? seen(flow, platform.id) : undefined;
+  const done = { given: fill(flow.done.given), when: fill(flow.done.when), then: fill(flow.done.then), falsifier: fill(flow.done.falsifier) };
+  return { title: fill(flow.title), story: ground && count ? `Seen on ${platform!.label}: ${count.seen} of ${count.of} bot steps` : fill(flow.story), done, ground };
+}
+
+function Statement({ flow, platform, splices, headingId }: { flow: Flow; platform?: Platform; splices: boolean; headingId: string }) {
+  const { title, story } = heading(flow, platform, splices);
+  return <header className="journey-artboard-heading"><h2 id={headingId}>{title}</h2><p>{story}</p></header>;
 }
 
 /** Evidence stays in the owning ledger; journey JSON only names its contracts. */
-function StepEvidence({ step }: { step: FlowStep }) {
-  if (!step.evals?.length) return null;
+function StepEvidence({ step }: { step?: FlowStep }) {
+  if (!step?.evals?.length) return null;
   return <section className="journey-scenario-note" aria-label="Linked evaluations">
     <p>Illustrated conversation. Evidence covers the live system behavior, not this host rendering.</p>
     {step.evals.map(id => {
@@ -216,31 +274,33 @@ function StepEvidence({ step }: { step: FlowStep }) {
 }
 
 /** Every journey opens in the shared artboard canvas. */
-function FlowsCanvas({ platform, artboard, set }: { platform?: Platform; artboard?: string; set: SetView }) {
-  const activeArtboard = FLOWS.find(flow => flow.id === artboard)?.id ?? FLOWS[0].id;
-  return <ArtboardCanvas artboardId={activeArtboard} toolbar={<PlatformSwitch value={platform?.id ?? ""} set={set} />}>
-    {FLOWS.filter(flow => flow.id === activeArtboard).map(flow => <JourneyArtboard key={flow.id} id={flow.id} title={flow.title} story={flow.story} overall={flow.done} status={<JourneyStatus flow={flow} platform={platform} />}>
-      <ol className="mcp-index-lane" aria-label={`${flow.title} steps`}>
-      {flow.steps.map((step, index) => {
-        const { screens, bot } = shown(step, platform);
-        return <JourneyStep key={step.title} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} platform={platform} />}
-          onOpen={{ label: `${flow.title}, step ${index + 1}: ${step.title}`, run: () => set({ flow: flow.id, step: index + 1 }) }}>
-          <div className="journey-step-preview" inert={step.evals?.length ? undefined : true}><JourneyScreens screens={screens} step={step} bot={bot} clientOverride={platform?.bot} /></div>
-          <StepEvidence step={step} />
+function FlowsCanvas({ platform, splices, artboard, set }: { platform?: Platform; splices: boolean; artboard?: string; set: SetView }) {
+  const flow = FLOWS.find(item => item.id === artboard) ?? FLOWS[0];
+  const { title, story, done, ground } = heading(flow, platform, splices);
+  return <ArtboardCanvas artboardId={flow.id} toolbar={<><PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} /><LayerSwitch flow={flow} platform={platform} splices={splices} set={set} /></>}>
+    <JourneyArtboard key={flow.id} id={flow.id} title={title} story={story} overall={ground ? undefined : done} status={<JourneyStatus flow={flow} platform={platform} />}>
+      <ol className="mcp-index-lane" aria-label={`${title} steps`}>
+      {lane(flow, platform?.id).map((item, index) => {
+        const shown = present(item, flow, platform, splices);
+        return <JourneyStep key={index} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />} after={<Departure shown={shown} />}
+          onOpen={{ label: `${title}, step ${index + 1}: ${shown.title}`, run: () => set({ flow: flow.id, step: index + 1 }) }}>
+          <div className="journey-step-preview" inert={item.step?.evals?.length ? undefined : true}><JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} /></div>
+          <StepEvidence step={item.step} />
         </JourneyStep>;
       })}
       </ol>
-    </JourneyArtboard>)}
+    </JourneyArtboard>
   </ArtboardCanvas>;
 }
 
-/** One flow, one step at a time, with the flow's statement and the step arrows pinned above: each step's screens at
- * their real size beside its title and scenario. The arrows or the arrow keys move between steps. */
+/** One flow, one place at a time, with the flow's statement and the step arrows pinned above: each place's screens at
+ * their real size beside its title and scenario. The arrows or the arrow keys move between places. */
 function StepThrough({ view, platform, set }: { view: IndexView; platform?: Platform; set: SetView }) {
   const flow = FLOWS.find(item => item.id === view.flow)!;
-  const step = flow.steps[view.step - 1];
-  const { screens, bot } = shown(step, platform);
-  const go = (to: number) => { if (to >= 1 && to <= flow.steps.length) set({ step: to }); };
+  const items = lane(flow, platform?.id);
+  const item = items[view.step - 1];
+  const shown = present(item, flow, platform, view.splices);
+  const go = (to: number) => { if (to >= 1 && to <= items.length) set({ step: to }); };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey || (event.target as HTMLElement).closest("input, textarea, [contenteditable]")) return;
@@ -259,24 +319,27 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
   return <section className="mcp-index-flow" aria-labelledby="mcp-index-flow-title">
     <Button variant="ghost" size="sm" onClick={() => set({ flow: "", step: 1 })}><ChevronLeft />Back to canvas</Button>
     <div className="mcp-index-pinned">
-      <Statement flow={flow} headingId="mcp-index-flow-title" />
+      <Statement flow={flow} platform={platform} splices={view.splices} headingId="mcp-index-flow-title" />
       <div className="mcp-index-stepper">
         <Button variant="ghost" size="icon-sm" aria-label="Previous step" disabled={view.step === 1} onClick={() => go(view.step - 1)}><ChevronLeft /></Button>
-        <span>{view.step} of {flow.steps.length}</span>
-        <Button variant="ghost" size="icon-sm" aria-label="Next step" disabled={view.step === flow.steps.length} onClick={() => go(view.step + 1)}><ChevronRight /></Button>
+        <span>{view.step} of {items.length}</span>
+        <Button variant="ghost" size="icon-sm" aria-label="Next step" disabled={view.step >= items.length} onClick={() => go(view.step + 1)}><ChevronRight /></Button>
       </div>
     </div>
-    <article className="mcp-index-step" aria-label={step.title}>
-      <JourneyScreens screens={screens} step={step} bot={bot} clientOverride={platform?.bot} />
+    <article className="mcp-index-step" aria-label={shown.title}>
+      <JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} gap={shown.gap} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} />
       <div className="mcp-index-step-text">
-        <h3><OriginMark step={step} platform={platform} />{step.title}</h3>
-        <p>{step.then}</p>
-        <details className="journey-step-details"><summary>Scenario details</summary><dl>
-          <dt>Given</dt><dd>{step.given}</dd><dt>When</dt><dd>{step.when}</dd><dt>Then</dt><dd>{step.then}</dd>
-          <dt>Falsifier</dt><dd>{step.falsifier}</dd>
-        </dl><p>{origin(step, platform).text}</p></details>
-        <StepEvidence step={step} />
-        {step.friction && <p className="mcp-index-friction"><span title="A real gap in the journey today, and its fix">Friction</span> {step.friction}</p>}
+        <h3><span>{shown.title}</span><Marks shown={shown} /></h3>
+        {shown.scenario && <>
+          <p>{shown.scenario.then}</p>
+          <details className="journey-step-details"><summary>Scenario details</summary><dl>
+            <dt>Given</dt><dd>{shown.scenario.given}</dd><dt>When</dt><dd>{shown.scenario.when}</dd><dt>Then</dt><dd>{shown.scenario.then}</dd>
+            {shown.scenario.falsifier && <><dt>Falsifier</dt><dd>{shown.scenario.falsifier}</dd></>}
+          </dl><p>{shown.origin.text}</p></details>
+        </>}
+        <Departure shown={shown} />
+        <StepEvidence step={item.step} />
+        {item.step?.friction && (item.kind === "intent" || view.splices) && <p className="mcp-index-friction"><span title="A real gap between our journey and what was recorded, and its fix">Friction</span> {item.step.friction}</p>}
       </div>
     </article>
   </section>;
@@ -348,11 +411,21 @@ export function McpAppsIndex() {
   const activeArtboard = flow?.id ?? view.artboard ?? FLOWS[0].id;
   const scenario = EVALS.find(item => item.id === view.eval) ?? EVALS[0];
   const matchingEvals = EVALS.filter(item => `${item.id} ${item.title}`.toLocaleLowerCase().includes(evalSearch.trim().toLocaleLowerCase()));
-  const matchingFlows = FLOWS.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const titled = FLOWS.map(item => ({ flow: item, title: heading(item, platform, view.splices).title }));
+  const matchingFlows = titled.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const set: SetView = patch => {
     const next = { ...view, ...patch };
     setView(next);
     history.replaceState(history.state, "", indexHash(next));
+  };
+  // The step counts places in the view's lane; past the last it falls back to the first.
+  const stepView = flow && view.step > lane(flow, platform?.id).length ? { ...view, step: 1 } : view;
+  // Changing platform in the step-through keeps the same step of ours, or the nearest one before a platform's own step.
+  const setPlatform = (next: string) => {
+    if (!flow) return set({ platform: next });
+    const id = lane(flow, platform?.id).slice(0, stepView.step).reverse().find(item => item.step)?.step?.id;
+    const at = lane(flow, PLATFORMS.some(item => item.id === next) ? next : undefined).findIndex(item => item.step?.id === id);
+    set({ platform: next, step: at >= 0 ? at + 1 : 1 });
   };
   return <div className="app-shell mcp-index-workspace">
     <aside className="journey-sidebar">
@@ -363,7 +436,7 @@ export function McpAppsIndex() {
       </nav>
       {view.tab === "flows" && <>
         <div className="journey-index-search"><SearchInput value={search} onChange={setSearch} label="Search artboards" placeholder="Search artboards" /></div>
-        <ArtboardIndex label="Artboards" items={matchingFlows.map(item => ({ id: item.id, title: item.title, status: <JourneyStatus flow={item} platform={platform} /> }))} selected={activeArtboard} onSelect={id => set({ artboard: id, flow: "", step: 1 })} empty="No matching artboards" />
+        <ArtboardIndex label="Artboards" items={matchingFlows.map(item => ({ id: item.flow.id, title: item.title, status: <JourneyStatus flow={item.flow} platform={platform} /> }))} selected={activeArtboard} onSelect={id => set({ artboard: id, flow: "", step: 1 })} empty="No matching artboards" />
       </>}
       {view.tab === "evals" && <>
         <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" placeholder="Search artboards" /></div>
@@ -377,17 +450,17 @@ export function McpAppsIndex() {
     </aside>
     <main ref={content} className="journey-main">
       {view.tab === "flows" ? flow ? <>
-        <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={set} /></div>
-        <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} platform={platform} set={set} />
-      </> : <FlowsCanvas platform={platform} artboard={view.artboard} set={set} />
-        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={set} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
+        <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={setPlatform} /><LayerSwitch flow={flow} platform={platform} splices={view.splices} set={set} /></div>
+        <StepThrough view={stepView} platform={platform} set={set} />
+      </> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
+        : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
           ? [{ title: `${flow.title}: ${step.title}`, href: indexHash({ ...view, tab: "flows", flow: flow.id, step: index + 1 }) }] : []))}>
           <ol className="mcp-index-lane" aria-label={`${scenario.id} interactions`}>
             {FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)).map((step, index) => {
-              const { screens, bot } = shown(step, platform);
-              return <JourneyStep key={`${flow.id}:${step.title}`} index={index} title={step.title} scenario={step} mark={<OriginMark step={step} platform={platform} />}
-                onOpen={{ label: `${scenario.id}: ${step.title}`, run: () => set({ tab: "flows", flow: flow.id, step: flow.steps.indexOf(step) + 1 }) }}>
-                <div className="journey-step-preview" inert={step.evals?.length ? undefined : true}><JourneyScreens screens={screens} step={step} bot={bot} clientOverride={platform?.bot} /></div>
+              const shown = present({ kind: "intent", step }, flow, platform);
+              return <JourneyStep key={`${flow.id}:${step.id}`} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />}
+                onOpen={{ label: `${scenario.id}: ${shown.title}`, run: () => set({ tab: "flows", flow: flow.id, step: flow.steps.indexOf(step) + 1 }) }}>
+                <div className="journey-step-preview"><JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} clientOverride={platform?.bot} /></div>
               </JourneyStep>;
             }))}
           </ol>

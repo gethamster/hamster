@@ -10,9 +10,10 @@
   },
   "steps": [
     {
+      "id": "catch-up-in-one-read",
       "title": "Catch up in one read",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -44,9 +45,10 @@
       ]
     },
     {
+      "id": "explain-completed-work-without-claiming-release",
       "title": "Explain completed work without claiming release",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -90,9 +92,10 @@
       ]
     },
     {
+      "id": "missing-evidence-case-leave-facts-unknown",
       "title": "Missing-evidence case: leave facts unknown",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -164,9 +167,10 @@
       ]
     },
     {
+      "id": "reading-status-does-not-change-work",
       "title": "Reading status does not change work",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -198,9 +202,10 @@
       ]
     },
     {
+      "id": "report-the-decision-and-implementation-mismatch",
       "title": "Report the decision and implementation mismatch",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -244,9 +249,10 @@
       ]
     },
     {
+      "id": "continue-only-after-an-explicit-instruction",
       "title": "Continue only after an explicit instruction",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -302,9 +308,10 @@
       ]
     },
     {
+      "id": "shelf-the-feature-and-withdraw-requests",
       "title": "Shelf the feature and withdraw requests",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -336,9 +343,10 @@
       ]
     },
     {
+      "id": "notify-affected-people-of-the-stop",
       "title": "Notify affected people of the stop",
       "who": "Ben",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -409,9 +417,10 @@
       ]
     },
     {
+      "id": "refuse-a-late-answer-to-withdrawn-input",
       "title": "Refuse a late answer to withdrawn input",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -494,9 +503,10 @@
       ]
     },
     {
+      "id": "resume-against-current-knowledge",
       "title": "Resume against current knowledge",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
@@ -528,9 +538,10 @@
       ]
     },
     {
+      "id": "reassess-instead-of-reopening-everything",
       "title": "Reassess instead of reopening everything",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -582,9 +593,10 @@
       ]
     },
     {
+      "id": "renew-the-contact-approval",
       "title": "Renew the contact approval",
       "who": "Ana",
-      "bot": "ChatGPT",
+      "cast": "chatgpt",
       "screens": [
         {
           "conversation": {
@@ -679,9 +691,10 @@
       ]
     },
     {
+      "id": "verify-the-resumed-work-and-old-reply-boundary",
       "title": "Verify the resumed work and old reply boundary",
       "who": "Ana",
-      "bot": "Claude",
+      "cast": "claude",
       "screens": [
         {
           "conversation": {
