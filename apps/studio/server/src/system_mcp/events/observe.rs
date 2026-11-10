@@ -693,6 +693,9 @@ pub fn finish_summary(data: &mut Value) {
 type Facts = (String, bool, String, Option<(&'static str, Value)>);
 
 fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
+    if event == super::MESSAGE_UPDATED {
+        return super::message::facts(change, data);
+    }
     let (summary, written) = spoken(event, change, data, actor);
     let (read, act) = calls(event, change, data, actor);
     (summary, written, read, act)
@@ -2203,6 +2206,7 @@ mod tests {
                 super::super::DISCOVERY_UPDATED,
                 super::super::THREAD_UPDATED,
                 super::super::DECISION_REQUESTED,
+                super::super::MESSAGE_UPDATED,
                 super::super::SETUP_UPDATED
             ]
         );

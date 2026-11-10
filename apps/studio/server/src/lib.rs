@@ -256,4 +256,5 @@ mod health_tests {
     }
 }
 
+pub mod team_messages;
 pub mod team_work;

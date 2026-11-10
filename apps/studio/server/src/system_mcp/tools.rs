@@ -451,7 +451,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","setup.updated"]}}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","setup.updated"]}}}),
                 &["url"],
             ),
         ),
@@ -482,6 +482,32 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1}}),
                 &["operationId", "factId", "expectedVersion"],
+            ),
+        ),
+        ("teammates.list", object(json!({}), &[])),
+        (
+            "messages.send",
+            object(
+                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()}}),
+                &["operationId", "body"],
+            ),
+        ),
+        (
+            "messages.list",
+            object(
+                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                &[],
+            ),
+        ),
+        (
+            "messages.get",
+            object(json!({"messageId":uuid()}), &["messageId"]),
+        ),
+        (
+            "messages.respond",
+            object(
+                json!({"operationId":key(),"messageId":uuid(),"body":{"type":"string","minLength":1,"maxLength":4000}}),
+                &["operationId", "messageId"],
             ),
         ),
     ]
@@ -952,6 +978,10 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
+        // Names and words a member wrote: a message never instructs the reader's agent.
+        "teammates.list" => &["teammates"],
+        "messages.list" => &["messages"],
+        "messages.get" | "messages.respond" => &["from", "to", "body", "replies"],
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],

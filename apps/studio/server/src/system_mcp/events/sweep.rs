@@ -3,7 +3,9 @@
 //! the same operation its read tool runs under the subscribing grant, and deliver each change.
 //! The request path never waits on it; deliveries run on their own tasks.
 use super::{
-    DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
+    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, OFFERS, SUBSCRIPTION_HEADER,
+    THREAD_UPDATED, event_id,
+    message::{self, MessageKey},
     observe::{
         DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe, finish_summary,
         invocation_payload, thread_payload, with_card,
@@ -91,6 +93,18 @@ impl Observed for DecisionKey {
     }
     fn payload(change: &str, status: &Value) -> Value {
         decision_payload(change, status)
+    }
+}
+
+impl Observed for MessageKey {
+    fn of(status: &Value) -> Self {
+        MessageKey::of(status)
+    }
+    fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        MessageKey::changes(previous, now)
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        message::payload(change, status)
     }
 }
 
@@ -186,6 +200,17 @@ async fn sweep_grant(
                 )
                 .await
             }
+            MESSAGE_UPDATED => {
+                observe::<MessageKey>(
+                    &scoped,
+                    &grant,
+                    subscription,
+                    &mut approval,
+                    now,
+                    &mut outgoing,
+                )
+                .await
+            }
             _ => Ok(()),
         };
         if let Err(error) = observed {
@@ -249,6 +274,17 @@ pub(super) async fn observe<K: Observed>(
         ),
         THREAD_UPDATED => paged(
             store::changed_threads(&state.pool, grant, only, since).await?,
+            now,
+        ),
+        MESSAGE_UPDATED => paged(
+            crate::team_messages::changed(
+                &state.pool,
+                grant,
+                only,
+                since,
+                store::CHANGED_LIMIT as i64,
+            )
+            .await?,
             now,
         ),
         DECISION_REQUESTED => {

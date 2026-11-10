@@ -3,7 +3,7 @@
 //! or by the connection's own agent with `update webhook`. The receiver proves nothing beyond answering a signed test event with 2xx;
 //! an optional `Authorization` value is sent with every event, as the receiver expects.
 //! Also serves `read help`: what this connection's client needs to receive events.
-use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, THREAD_UPDATED, store, sweep};
+use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_UPDATED, store, sweep};
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -116,6 +116,7 @@ pub(super) async fn execute_with(
                     THREAD_UPDATED.into(),
                     DISCOVERY_UPDATED.into(),
                     DECISION_REQUESTED.into(),
+                    MESSAGE_UPDATED.into(),
                 ]
             });
             let webhook = Webhook {
@@ -201,14 +202,15 @@ pub(super) async fn configure(
     let mut events: Vec<&str> = Vec::new();
     for event in &input.events {
         match event.as_str() {
-            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | "setup.updated")
+            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | MESSAGE_UPDATED
+            | "setup.updated")
                 if !events.contains(&name) =>
             {
                 events.push(name)
             }
             _ => {
                 return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated, decision.requested and setup.updated.",
+                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated and setup.updated.",
                 ));
             }
         }

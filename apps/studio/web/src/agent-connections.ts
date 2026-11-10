@@ -28,7 +28,7 @@ export const renameAgentConnection = (id: string, label: string) =>
 export const reconnectAgentAccess = (id: string) => post<AgentAccess>(`${base}/${encodeURIComponent(id)}/reconnect`, {});
 export const revokeAgentAccess = (id: string) => request<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
-export type WebhookEvent = 'thread.updated' | 'discovery.updated' | 'decision.requested';
+export type WebhookEvent = 'thread.updated' | 'discovery.updated' | 'decision.requested' | 'message.updated';
 export type AgentWebhook = { host: string; authorization: boolean; events: WebhookEvent[]; lastDeliveryAt?: string | null; lastDeliveryError?: string | null };
 const webhookPath = (id: string) => `${base}/${encodeURIComponent(id)}/webhook`;
 export const loadAgentWebhook = (id: string, signal?: AbortSignal) => request<{ webhook: AgentWebhook | null }>(webhookPath(id), { signal });
