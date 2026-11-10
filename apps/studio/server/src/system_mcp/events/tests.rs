@@ -720,7 +720,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(asked["threadId"], thread.to_string());
     assert_eq!(
         asked["questions"],
-        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id}])
+        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id, "waitForAnswer": true}])
     );
     assert_eq!(
         seen[1].0[SUBSCRIPTION_HEADER],

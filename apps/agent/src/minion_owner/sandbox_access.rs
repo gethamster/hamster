@@ -633,7 +633,7 @@ impl Placement for SandboxAccess {
     }
 
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
-        let current = self
+        let mut current = self
             .sandbox(authority, name)
             .await?
             .context("sandbox is missing")?;
@@ -641,15 +641,23 @@ impl Placement for SandboxAccess {
             current.id == id,
             "sandbox identity changed; explicit recovery is required"
         );
-        if current.phase != Phase::Ready {
-            if matches!(current.phase, Phase::Stopping) {
-                self.wait(authority, name, |s| s.phase != Phase::Stopping)
-                    .await?;
-            }
-            if current.phase != Phase::Starting {
-                self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
-                    .await?;
-            }
+        if current.phase == Phase::Stopping {
+            current = self
+                .wait(authority, name, |s| {
+                    s.id != id || s.phase != Phase::Stopping
+                })
+                .await?;
+        }
+        ensure!(current.id == id, "OpenShell sandbox identity changed");
+        if current.phase == Phase::Failed {
+            // A failed startup must be stopped before OpenShell accepts another start.
+            // Keep the same sandbox and storage while reconciling that generation.
+            current = self.stop(authority, name, id).await?;
+            ensure!(current.id == id, "OpenShell sandbox identity changed");
+        }
+        if !matches!(current.phase, Phase::Ready | Phase::Starting) {
+            self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
+                .await?;
         }
         self.wait_ready(authority, name, id).await
     }

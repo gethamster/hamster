@@ -2,6 +2,12 @@
 use super::{Owner, Record, placement::Authority, state::PendingDeletion};
 use anyhow::{Context, Result, bail, ensure};
 use std::time::Duration;
+use tokio::task::JoinHandle;
+
+pub(super) struct Pending {
+    attempt: PendingDeletion,
+    pub task: JoinHandle<Result<()>>,
+}
 
 /// Select the next physical allocation without changing the logical generation.
 pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
@@ -25,6 +31,39 @@ pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
 }
 
 impl Owner {
+    /// Reconcile cleanup of an earlier allocation without deleting the current one.
+    pub(super) async fn reconcile_prior_cleanup(&mut self, key: &str) -> Result<()> {
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return Ok(());
+        };
+        let Some(pending) = record.pending_deletion.as_ref() else {
+            return Ok(());
+        };
+        if record.promotion.is_some()
+            || (pending.name == record.name
+                && record.sandbox_id.as_deref() == Some(pending.sandbox_id.as_str()))
+        {
+            return Ok(());
+        }
+        // Only confirmed absence permits forgetting an old cleanup. An unavailable
+        // provider or a reused name must not clear the journal or delete anything.
+        ensure!(
+            self.placement
+                .sandbox(&self.authority(key)?, &pending.name)
+                .await?
+                .is_none(),
+            "prior allocation cleanup remains unresolved"
+        );
+        if let Some(pending) = self.deletions.remove(key) {
+            pending.task.abort();
+        }
+        self.store.update(key, |r| Record {
+            pending_deletion: None,
+            ..r
+        })?;
+        Ok(())
+    }
+
     pub(super) async fn delete_before_reallocation(
         &mut self,
         key: &str,
@@ -41,6 +80,9 @@ impl Owner {
         }
         match self.placement.sandbox(authority, name).await? {
             None => {
+                if let Some(pending) = self.deletions.remove(key) {
+                    pending.task.abort();
+                }
                 self.store.update(key, |r| Record {
                     pending_deletion: None,
                     ..r
@@ -62,10 +104,47 @@ impl Owner {
             pending_deletion: Some(attempt.clone()),
             ..r
         })?;
-        let result = self
-            .placement
-            .delete_with_request(authority, name, id, &attempt.request_id)
-            .await;
+        if let Some(pending) = self.deletions.get(key) {
+            ensure!(
+                pending.attempt == attempt,
+                "cleanup request identity changed"
+            );
+        } else {
+            let placement = self.placement.clone();
+            let authority = authority.clone();
+            let request = attempt.clone();
+            let task = tokio::spawn(async move {
+                placement
+                    .delete_with_request(
+                        &authority,
+                        &request.name,
+                        &request.sandbox_id,
+                        &request.request_id,
+                    )
+                    .await
+            });
+            self.deletions.insert(
+                key.into(),
+                Pending {
+                    attempt: attempt.clone(),
+                    task,
+                },
+            );
+        }
+        // Keep ordinary fast acknowledgements on this pass, but retain a slow RPC
+        // under its original journaled identity while other environments converge.
+        // Timing out this borrowed handle does not cancel the provider operation.
+        let pending = self
+            .deletions
+            .get_mut(key)
+            .context("cleanup task missing")?;
+        let result = match tokio::time::timeout(Duration::from_millis(100), &mut pending.task).await
+        {
+            Ok(result) => result,
+            Err(_) => bail!("recorded sandbox deletion is still in flight"),
+        };
+        self.deletions.remove(key);
+        let result = result.context("cleanup task failed")?;
         // Only explicit RPC rejections are acknowledged failures. Connection, TLS,
         // timeout and unavailable errors keep the same mutation identity.
         let acknowledged = result.is_ok()

@@ -39,6 +39,14 @@ const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 pub(super) trait Observed: Serialize + DeserializeOwned {
     fn of(status: &Value) -> Self;
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str>;
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        _status: &Value,
+        _since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        Self::changes(previous, now)
+    }
     fn payload(change: &str, status: &Value) -> Value;
 }
 
@@ -55,6 +63,14 @@ impl Observed for InvocationKey {
 }
 
 impl Observed for ThreadKey {
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        ThreadKey::recent_changes(previous, now, status, since)
+    }
     fn of(status: &Value) -> Self {
         ThreadKey::of(status)
     }
@@ -296,7 +312,7 @@ pub(super) async fn observe<K: Observed>(
             observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))
                 .map_err(anyhow::Error::from)?;
         }
-        if progress_held(state, subscription, resource, &observed, now).await? {
+        if progress_held(state, subscription, resource, &observed, &status, now).await? {
             continue;
         }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
@@ -306,7 +322,7 @@ pub(super) async fn observe<K: Observed>(
             continue;
         };
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
-        for change in K::changes(previous.as_ref(), &observed) {
+        for change in K::recent_changes(previous.as_ref(), &observed, &status, since) {
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
             describe(&subscription.event, change, &mut data, grant.actor_id);
@@ -598,6 +614,7 @@ async fn progress_held<K: Observed>(
     subscription: &Subscription,
     resource: Uuid,
     observed: &K,
+    status: &Value,
     now: DateTime<Utc>,
 ) -> AppResult<bool> {
     let Some((key, at)) = store::previous(&state.pool, &subscription.id, resource).await? else {
@@ -606,7 +623,13 @@ async fn progress_held<K: Observed>(
     let Ok(previous) = serde_json::from_str::<K>(&key) else {
         return Ok(false);
     };
-    Ok(K::changes(Some(&previous), observed) == ["progress"] && now - at < PROGRESS_GAP)
+    Ok(K::recent_changes(
+        Some(&previous),
+        observed,
+        status,
+        subscription.observed_through - OVERLAP,
+    ) == ["progress"]
+        && now - at < PROGRESS_GAP)
 }
 
 /// Send one event; 410 ends the subscription, 413 drops only this event.
