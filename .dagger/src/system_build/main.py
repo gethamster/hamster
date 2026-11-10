@@ -132,7 +132,8 @@ class SystemBuild:
                           artifact_inputs: dagger.Directory | None = None) -> str:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
-        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
+        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}',
+                                               source_commit=json.loads(source_identity)['commit_sha'])
 
     @function
     def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
@@ -140,7 +141,8 @@ class SystemBuild:
                      artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
-        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')
+        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}',
+                                            source_commit=json.loads(source_identity)['commit_sha'])
 
     @function
     async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
