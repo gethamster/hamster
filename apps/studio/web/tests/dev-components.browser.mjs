@@ -49,8 +49,9 @@ try {
       const [scroll, inner] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
       assert.ok(scroll <= inner, `${width}px ${hash || 'canvas'}: the page is ${scroll}px wide`);
       if (!hash) {
-        const [lane, box] = await page.getByRole('list', { name: `${FLOWS[0].title} steps`, exact: true }).evaluate(el => [el.scrollWidth, el.clientWidth]);
-        assert.ok(lane > box, `${width}px: the first lane doesn't scroll (${lane} in ${box})`);
+        const long = FLOWS.find(item => item.id === 'sign-up');
+        const [lane, box] = await page.getByRole('list', { name: `${long.title} steps`, exact: true }).evaluate(el => [el.scrollWidth, el.clientWidth]);
+        assert.ok(lane > box, `${width}px: the sign-up lane doesn't scroll (${lane} in ${box})`);
         // Every lane reads as a shelf: each tile hugs its screens, every tile bottom on one line, captions under them,
         // nothing clipped.
         const problems = await page.evaluate(() => [...document.querySelectorAll('.mcp-index-lane')].flatMap(lane => {
