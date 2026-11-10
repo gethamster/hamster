@@ -1257,9 +1257,15 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let decisions = call(&owner, "open_decisions", json!({})).await?;
     ok("open_decisions", &decisions);
+    // The words are mcp_apps.rs's alone; this pins that a list that can be decided carries them.
+    let guidance = &decisions["structuredContent"]["decisionGuidance"];
+    assert!(
+        guidance.as_str().is_some_and(|text| !text.is_empty()),
+        "{decisions}"
+    );
     assert_eq!(
         decisions["structuredContent"],
-        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true})
+        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true,"decisionGuidance":guidance})
     );
 
     // Published knowledge: one decision among better-matching goals.
