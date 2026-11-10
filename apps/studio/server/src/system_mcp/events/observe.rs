@@ -286,6 +286,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     let questions: Vec<Value> = open_questions(status)
         .map(|q| {
             let mut question = json!({"id": q["id"], "question": q["question"], "respondentId": q["respondentId"]});
+            if let Some(wait) = q.get("waitForAnswer") {
+                question["waitForAnswer"] = wait.clone();
+            }
             truncate_field(&mut question, "question");
             question
         })
