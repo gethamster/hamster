@@ -328,20 +328,19 @@
           ]
         },
         {
-          "wireframe": {
-            "page": "tessera.tryhamster.dev",
-            "title": "Connect Cursor",
-            "elements": [
-              "“Sign in to this Studio instance to continue.” · Email, Password, Sign in with a passkey, Continue with Hamster",
-              "Signed in as Lena.",
-              "Unverified agent. This app registered itself; this installation has not verified its name. After you connect, you return to www.cursor.com. Continue only if you started this connection there.",
-              "This agent will act with your current permissions in the selected project. It can read and update shared work, submit builds, and make decisions you are authorized to make. Selected project content will be sent to the agent’s provider.",
-              "The connection expires in 30 days. You can revoke it at any time in Settings → Agents.",
-              "You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.",
-              "Project name · Tessera"
-            ],
-            "actions": [
-              "Create project"
+          "web": "agent-consent",
+          "data": {
+            "client": {
+              "name": "Cursor",
+              "verified": false,
+              "redirectHost": "www.cursor.com"
+            },
+            "userName": "Lena",
+            "projects": [
+              {
+                "id": "tessera",
+                "name": "Tessera"
+              }
             ]
           }
         }

@@ -254,16 +254,19 @@
       "who": "Marcus",
       "screens": [
         {
-          "wireframe": {
-            "page": "tessera.tryhamster.dev",
-            "title": "Connect ChatGPT",
-            "elements": [
-              "Project · Tessera",
-              "Unverified agent. This app registered itself; this installation has not verified its name."
-            ],
-            "actions": [
-              "Connect agent",
-              "Cancel"
+          "web": "agent-consent",
+          "data": {
+            "client": {
+              "name": "ChatGPT",
+              "verified": false,
+              "redirectHost": "chatgpt.com"
+            },
+            "userName": "Marcus Rodriguez",
+            "projects": [
+              {
+                "id": "tessera",
+                "name": "Tessera"
+              }
             ]
           }
         },

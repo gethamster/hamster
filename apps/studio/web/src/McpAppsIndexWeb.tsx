@@ -32,6 +32,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { AgentWebhook } from "./AgentWebhook";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
@@ -48,6 +49,8 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
+  /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */
+  "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
 };
 
 const TABS = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }];

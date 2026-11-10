@@ -8,7 +8,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 
-type ConsentView = {
+export type ConsentView = {
   client: { name: string; verified: boolean; redirectHost: string };
   userName: string;
   projects: { id: string; name: string }[];
@@ -23,13 +23,10 @@ export function AgentConsent() {
   const query = new URLSearchParams(window.location.hash.slice(1)).get('request') ?? '';
   const authorizationUrl = `/oauth/authorize?${query}`;
   const [view, setView] = useState<ConsentView>();
-  const [project, setProject] = useState('');
   const [loading, setLoading] = useState(true);
   const [signedOut, setSignedOut] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [projectName, setProjectName] = useState('');
-  const [createOrg, setCreateOrg] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,11 +40,6 @@ export function AgentConsent() {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to load this connection request.');
         setView(data);
-        const org = data.createProjectIn?.[0];
-        if (!data.projects?.length && org) {
-          setCreateOrg(org.id);
-          setProjectName(org.name);
-        }
       } catch (failure) {
         if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Unable to load this connection request.');
       } finally { if (!controller.signal.aborted) setLoading(false); }
@@ -55,15 +47,15 @@ export function AgentConsent() {
     return () => controller.abort();
   }, [authorizationUrl]);
 
-  async function decide(approve: boolean) {
+  async function decide(approve: boolean, projectId: string) {
     if (busy || !view) return;
-    if (approve && !project) { setError('Choose a project.'); return; }
+    if (approve && !projectId) { setError('Choose a project.'); return; }
     setBusy(true); setError('');
     try {
       const response = await fetch('/oauth/authorize', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Studio-CSRF': view.csrfToken },
-        body: JSON.stringify({ request: view.request, projectId: project || null, approve }),
+        body: JSON.stringify({ request: view.request, projectId: projectId || null, approve }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to connect.');
@@ -72,60 +64,85 @@ export function AgentConsent() {
       setError(failure instanceof Error ? failure.message : 'Unable to connect.'); setBusy(false);
     }
   }
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); void decide(true); }
   // An organization admin with no project creates the one this agent connects to.
-  async function createProject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const org = view?.createProjectIn?.find(item => item.id === createOrg) ?? view?.createProjectIn?.[0];
-    if (busy || !view || !org || !projectName.trim()) return;
+  async function createProject(orgId: string, name: string) {
+    if (busy || !view) return '';
     setBusy(true); setError('');
     try {
-      const response = await fetch(`/api/v1/admin/organizations/${encodeURIComponent(org.id)}/projects`, {
+      const response = await fetch(`/api/v1/admin/organizations/${encodeURIComponent(orgId)}/projects`, {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Studio-CSRF': view.csrfToken },
-        body: JSON.stringify({ name: projectName.trim() }),
+        body: JSON.stringify({ name }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to create the project.');
-      setView({ ...view, projects: [{ id: result.id, name: projectName.trim() }] });
-      setProject(result.id);
+      setView({ ...view, projects: [{ id: result.id, name }] });
+      return result.id as string;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Unable to create the project.');
+      return '';
     } finally { setBusy(false); }
   }
 
   return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
-      <PageHeader title={view ? `Connect ${view.client.name}` : 'Connect your agent'} />
-      {loading && <LoadingPulse label="Loading connection request…" />}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {signedOut && <>
-        <p>Sign in to Studio to continue.</p>
-        <Button nativeButton={false} className="justify-self-start" render={<a href={authorizationUrl} />}>Sign in</Button>
-      </>}
-      {view && <>
-        <p>Signed in as {view.userName}.</p>
-        {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
-        <p>This agent will act with your current permissions in the selected project. It can read and update shared work, submit builds, and make decisions you are authorized to make. Selected project content will be sent to the agent’s provider.</p>
-        <p>The connection expires in 30 days. You can revoke it at any time in Settings → Agents.</p>
-        {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
-          <p>You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
-          {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
-            value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
-            options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
-          <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
-          <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Creating…' : 'Create project'}</Button>
-        </form>}
-        {!!view.projects.length && <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
-          <Field label="Project"><PillPicker variant="field" ariaLabel="Project" name="project" required value={project}
-            placeholder="Choose a project" disabled={busy} onChange={setProject}
-            options={view.projects.map(item => ({ value: item.id, label: item.name }))} /></Field>
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={busy || !project}>{busy ? 'Connecting…' : 'Connect agent'}</Button>
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => void decide(false)}>Cancel</Button>
-          </div>
-        </form>}
+      {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId) => void decide(approve, projectId)} onCreateProject={createProject} /> : <>
+        <PageHeader title="Connect your agent" />
+        {loading && <LoadingPulse label="Loading connection request…" />}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {signedOut && <>
+          <p>Sign in to Studio to continue.</p>
+          <Button nativeButton={false} className="justify-self-start" render={<a href={authorizationUrl} />}>Sign in</Button>
+        </>}
       </>}
     </div>
   </PageContent></PageShell>;
+}
+
+/** A loaded connection request: who is connecting, what it may do, and the project it works in. The loader sends the
+ * person's choice; the form holds only what they pick. `onCreateProject` resolves to the new project's id, or "" when
+ * it failed. */
+export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject }: {
+  view: ConsentView; busy: boolean; error: string;
+  onDecide: (approve: boolean, projectId: string) => void;
+  onCreateProject: (orgId: string, name: string) => Promise<string>;
+}) {
+  const [project, setProject] = useState('');
+  const [projectName, setProjectName] = useState(() => view.projects.length ? '' : view.createProjectIn?.[0]?.name ?? '');
+  const [createOrg, setCreateOrg] = useState(() => view.projects.length ? '' : view.createProjectIn?.[0]?.id ?? '');
+
+  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); onDecide(true, project); }
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const org = view.createProjectIn?.find(item => item.id === createOrg) ?? view.createProjectIn?.[0];
+    if (busy || !org || !projectName.trim()) return;
+    const id = await onCreateProject(org.id, projectName.trim());
+    if (id) setProject(id);
+  }
+
+  return <>
+    <PageHeader title={`Connect ${view.client.name}`} />
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <p>Signed in as {view.userName}.</p>
+    {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
+    <p>This agent will act with your current permissions in the selected project. It can read and update shared work, submit builds, and make decisions you are authorized to make. Selected project content will be sent to the agent’s provider.</p>
+    <p>The connection expires in 30 days. You can revoke it at any time in Settings → Agents.</p>
+    {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
+      <p>You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
+      {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
+        value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
+        options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
+      <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
+      <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Creating…' : 'Create project'}</Button>
+    </form>}
+    {!!view.projects.length && <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
+      <Field label="Project"><PillPicker variant="field" ariaLabel="Project" name="project" required value={project}
+        placeholder="Choose a project" disabled={busy} onChange={setProject}
+        options={view.projects.map(item => ({ value: item.id, label: item.name }))} /></Field>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={busy || !project}>{busy ? 'Connecting…' : 'Connect agent'}</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false, project)}>Cancel</Button>
+      </div>
+    </form>}
+  </>;
 }
