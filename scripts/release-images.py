@@ -50,7 +50,7 @@ def images(commit, models):
     # Environment images carry no agent (the owner delivers it), so no model profile.
     environment = ['--file=sandboxes/environments/Dockerfile', '--platform=linux/amd64', '--build-arg=SOURCE=bundles', *native]
     return {
-        'studio': ('platform-studio', 'repository', ['--file=apps/studio/Dockerfile']),
+        'studio': ('platform-studio', 'repository', ['--file=apps/studio/Dockerfile', *native]),
         'sandbox-access': ('sandbox-access', 'repository', ['--file=packages/sandbox-access/Dockerfile', *RUST_SERVICE_ARGS]),
         'sandbox-preview': ('sandbox-preview', 'repository', ['--file=packages/sandbox-preview/Dockerfile', '--build-arg=WEB_BUILD_IMAGE=' + WEB_IMAGE, *RUST_SERVICE_ARGS]),
         'model-broker': ('model-broker', 'repository', ['--file=packages/model-broker/Dockerfile', *RUST_SERVICE_ARGS]),

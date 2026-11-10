@@ -34,10 +34,11 @@ COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
 # Each architecture keeps its own caches, so AMD64 and ARM64 builds neither wait on
 # one another's lock nor evict one another's objects.
 ARG TARGETARCH
+ARG SYSTEM_SOURCE_COMMIT
 RUN --mount=type=cache,id=studio-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=studio-cargo-target-${TARGETARCH},target=/src/apps/studio/server/target,sharing=locked \
     test -n "$TARGETARCH" && find /src -path /src/apps/studio/server/target -prune -o -type f -exec touch {} + \
-    && cargo build --release --locked && cp target/release/studio /studio
+    && GIT_SHA="$SYSTEM_SOURCE_COMMIT" cargo build --release --locked && cp target/release/studio /studio
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \

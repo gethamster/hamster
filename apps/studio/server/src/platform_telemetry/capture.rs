@@ -177,7 +177,9 @@ pub(super) fn error_record(
         trace_id: trace
             .filter(|id| id.len() == 32 && id.bytes().all(|ch| ch.is_ascii_hexdigit()))
             .map(str::to_ascii_lowercase),
-        source_revision: option_env!("GIT_SHA").map(|value| identifier(value, 128)),
+        source_revision: option_env!("GIT_SHA")
+            .filter(|value| !value.is_empty())
+            .map(|value| identifier(value, 128)),
         release: None,
         track: None,
         count: 1,

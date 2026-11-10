@@ -132,7 +132,8 @@ class SystemBuild:
                           artifact_inputs: dagger.Directory | None = None) -> str:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
-        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
+        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}',
+                                               source_commit=json.loads(source_identity)['commit_sha'])
 
     @function
     def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
@@ -140,7 +141,8 @@ class SystemBuild:
                      artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
-        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')
+        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}',
+                                            source_commit=json.loads(source_identity)['commit_sha'])
 
     @function
     async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
@@ -174,12 +176,16 @@ class SystemBuild:
         return await services.publish_model_broker(platform, artifacts, execution, registry_token, secret_versions, variables)
 
     @function
-    async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
-        return await services.test_tenant_image(source, platform, variables)
+    async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')],
+                                  variables: str = '{}', source_identity: str = '{}') -> str:
+        return await services.test_tenant_image(source, platform, variables,
+                                               source_commit=json.loads(source_identity).get('commit_sha'))
 
     @function
-    def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
-        return services.tenant_image_output(source, platform, variables)
+    def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')],
+                             variables: str = '{}', source_identity: str = '{}') -> dagger.Directory:
+        return services.tenant_image_output(source, platform, variables,
+                                            source_commit=json.loads(source_identity).get('commit_sha'))
 
     @function
     async def publish_tenant_service(self, platform: str, artifacts: dagger.Directory, execution: str,
