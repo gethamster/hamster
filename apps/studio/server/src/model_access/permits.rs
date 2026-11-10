@@ -171,7 +171,14 @@ async fn reserve_owned(
         max_tokens
     };
     let max_tokens = max_tokens.min(64_000);
-    let output = reserve_output(output, max_tokens);
+    let output = if native_deadline.is_none() && provider == "openrouter.chat" {
+        // OpenRouter can include reasoning metadata in each SSE event. The broker
+        // meters that framing too; the Vertex allowance can cut off the reasoning
+        // stream before the model sends an answer or usage receipt.
+        reserve_framed_output(output, max_tokens, 1024)
+    } else {
+        reserve_output(output, max_tokens)
+    };
     let permit = random()?;
     let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
@@ -186,11 +193,13 @@ async fn reserve_owned(
 /// interrupted before completing) starve every concurrent or later call in the
 /// conversation of output budget.
 pub(crate) fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
-    /// The broker meters the provider's raw stream, so this covers text plus stream
-    /// framing: observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
-    const BYTES_PER_TOKEN: i64 = 64;
+    // Observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
+    reserve_framed_output(remaining, max_tokens, 64)
+}
+
+fn reserve_framed_output(remaining: i64, max_tokens: i64, bytes_per_token: i64) -> i64 {
     const FRAMING_BYTES: i64 = 16 * 1024;
-    remaining.min(FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(BYTES_PER_TOKEN)))
+    remaining.min(FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(bytes_per_token)))
 }
 
 /// How long an admitted model call may run.
