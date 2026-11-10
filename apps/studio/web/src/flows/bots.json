@@ -46,6 +46,11 @@
       "id": "claude",
       "label": "Claude",
       "bot": "Claude"
+    },
+    {
+      "id": "claude-duet",
+      "label": "Claude Duet",
+      "bot": "Claude Duet"
     }
   ],
   "bots": [
@@ -171,6 +176,31 @@
         "signup": {
           "value": "Yes; you add the connector yourself",
           "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent. Under the 1.1.0 skill, on an account that already existed, Claude opened with no plan and no “shall I go ahead” and asked four questions in its own question widget (what setup should do, which organization, what size, what address) before creating anything (r2/explore/5-signup-from-bots/01-05)."
+        }
+      }
+    },
+    {
+      "name": "Claude Duet",
+      "has": {
+        "cards": {
+          "value": "Yes; Find decisions and Capture failed widgets",
+          "note": "Live runs on claude.ai/duet (one thread, no model label shown): asking to propose and asking what was decided drew a Find decisions widget (r2/matrix/decide-1-propose/duet/1-propose, decide-5-find/duet/1-ask); a failed save drew a Capture failed widget while Duet's text said \"Filed.\" (r2/matrix/decide-1-propose/duet/3-typed-file-anyway-later.png). Each shows under \"Widget from [Claude] Tessera <tool>\". No tool asked permission first, and its connectors are account-wide with no per-chat toggle (r2/explore/10-claude-duet/04-connections-dialog). No decision card was drawn. One run each."
+        },
+        "approve": {
+          "value": "Blocked by its own safety check (one run)",
+          "note": "Live run (r2/matrix/decide-3-accept/duet/2-accept, 3-why-blocked): told \"Accept the Frankfurt one.\", Duet said \"I couldn't accept it, because the step was blocked on my side.\" and, asked how, \"A safety check on my side stopped the accept before it reached Studio, and it didn't say why.\" Nothing changed in Studio."
+        },
+        "events": {
+          "value": "A check every 3 hours when asked (one run)",
+          "note": "Live run (r2/matrix/decide-2-watch/duet): asked to say when a decision waits, it said it \"checks at set times rather than live\", offered Every 3 hours, Twice a day or Once each morning, and set a check every 3 hours from about 9:45 AM to 9:45 PM, first check the next morning; no notice was seen. In discovery it said it can't receive webhooks (r2/explore/10-claude-duet/01-first-screen)."
+        },
+        "fullscreen": {
+          "value": "Not tested",
+          "note": "No live run opened a Duet widget full screen."
+        },
+        "signup": {
+          "value": "Not tested",
+          "note": "Sign-up was not run from Claude Duet; it used the account-wide connector already connected in Claude."
         }
       }
     }

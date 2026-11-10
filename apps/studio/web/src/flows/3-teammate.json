@@ -476,6 +476,32 @@
               ]
             }
           ]
+        },
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run; asked after the account-wide connector was already connected",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "What can you do here?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I get things done for you by text, start to finish.\n- Keep track of your team's Studio decisions and threads, and flag what needs you.\n- Look up what the team already decided before you make a change.\n- Research a question, or write up a doc or a small page."
+                },
+                {
+                  "from": "bot",
+                  "text": "Connecting your mail and calendar would let me sort what's waiting on you there too.",
+                  "options": [
+                    "Connect Gmail",
+                    "Connect Google Calendar"
+                  ]
+                }
+              ]
+            }
+          ]
         }
       }
     },
@@ -559,6 +585,30 @@
         "on": "chatgpt",
         "model": "Instant",
         "ranBy": "The instance owner standing in for Marcus"
+      },
+      "captures": {
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run; no widget was drawn",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Anything I need to follow before we take Frankfurt to 100%?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, two things apply.\n1. **Wait out Resolve week:** Frankfurt stays at 25% until Resolve week is over. Marcus accepted that tonight.\n2. **Name each rollback first:** every cutover step has to name its rollback before it runs."
+                },
+                {
+                  "from": "bot",
+                  "text": "Studio doesn't say when Resolve week ends, so check that date before you plan the move to 100%."
+                }
+              ]
+            }
+          ]
+        }
       }
     }
   ]
