@@ -113,12 +113,17 @@ struct Owner {
     booting: HashMap<String, Booting>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
+    /// Journaled cleanup RPCs may wait on a driver without stalling other environments.
+    deletions: HashMap<String, cleanup::Pending>,
 }
 
 /// Readiness publication runs independently; local accounting and cleanup stay on
 /// the owner loop. Ending the owner cancels its pending publications.
 impl Drop for Owner {
     fn drop(&mut self) {
+        for pending in self.deletions.values() {
+            pending.task.abort();
+        }
         for pending in self.workspace_steps.values() {
             pending.task.abort();
         }
@@ -428,6 +433,7 @@ impl Owner {
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             workspace_steps: HashMap::new(),
+            deletions: HashMap::new(),
             config,
         })
     }
@@ -829,6 +835,7 @@ impl Owner {
                 ..r
             })?;
         }
+        self.reconcile_prior_cleanup(&key).await?;
         match (want(env)?, workspace, text(env, "phase")?) {
             (Want::Retire, false, _) => self.retire(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
@@ -1193,7 +1200,6 @@ impl Owner {
         let template = placement::THREAD_TEMPLATE.to_owned();
         let command = promotion::command(
             &record.name,
-            authority.runtime,
             &delivery::command(delivery::Role::Thread),
         )?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1616,9 +1622,9 @@ impl Owner {
     }
 
     /// After an in-place start or reboot of a workspace failed: replace it only when
-    /// the provider confirms its sandbox is gone, failed or stuck starting, as a thread
-    /// does. Any other answer, or none (as when the gateway refused the start), retries
-    /// in place.
+    /// the provider confirms its sandbox is gone or failed. A still-starting sandbox
+    /// may have an admitted driver operation whose effects are not settled; retain
+    /// its runtime state and reconcile that operation instead of replacing it.
     async fn replaceable(&mut self, key: &str, error: anyhow::Error) -> Result<()> {
         let record = self.store.get(key)?.clone();
         let presence = self.presence(&record).await;
@@ -1628,10 +1634,7 @@ impl Owner {
             "error": format!("{error:#}").chars().take(200).collect::<String>()}),
         );
         match presence {
-            Presence::Missing(_)
-            | Presence::Failed(_)
-            | Presence::Starting(_)
-            | Presence::Unschedulable => Ok(()),
+            Presence::Missing(_) | Presence::Failed(_) | Presence::Unschedulable => Ok(()),
             other => {
                 Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
             }
@@ -1840,7 +1843,6 @@ impl Owner {
             None => {
                 let command = promotion::command(
                     &record.name,
-                    authority.runtime,
                     &delivery::command(delivery::Role::Workspace),
                 )?;
                 let command = command.iter().map(String::as_str).collect::<Vec<_>>();
