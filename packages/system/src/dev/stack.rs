@@ -184,11 +184,13 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 /// Finite local budget. A Delivery thread spends one model call per tool step,
 /// so a coding task needs far more than a chat turn: 20 calls an hour ran out
 /// within about three minutes of real work. 100 is the most Studio accepts
-/// (`studio-core` `model_access_config`). Per-call limits stay unchanged.
+/// (`studio-core` `model_access_config`). Long collaboration histories also need
+/// room for repeated context: 4 MiB allowed only a few steps before an hour-long
+/// hold. Keep a finite 64 MiB input window; per-call and aggregate limits remain.
 // ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
-        "max_calls": 100, "max_input_bytes": 4_194_304,
+        "max_calls": 100, "max_input_bytes": 67_108_864,
         "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
         "duration_seconds": 3600,
         "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
