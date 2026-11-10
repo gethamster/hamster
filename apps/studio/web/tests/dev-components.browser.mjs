@@ -158,8 +158,8 @@ try {
       if (!step.run) assert.equal(origin, 'From the code, not run yet', `${each.id}: ${step.title}`);
       else assert.ok(origin.startsWith(step.run.blocked ? 'Run live' : 'Seen live') && origin.includes(step.run.ranBy), `${each.id}: ${step.title}: ${origin}`);
       for (const screen of step.screens) {
-        // A chat line reads as rendered: bold, code and link markup gone, a link left as its words.
-        if (screen.chat) await article.getByText(screen.chat[0].text.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).waitFor();
+        // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words.
+        if (screen.chat) await article.getByText(screen.chat[0].text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).waitFor();
         if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
         if (screen.wireframe) await (screen.wireframe.title
           ? article.locator('strong', { hasText: screen.wireframe.title })
