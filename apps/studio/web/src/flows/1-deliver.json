@@ -22,7 +22,52 @@
       "when": "she pastes the onboard prompt into Grok Bot and says what she wants built",
       "then": "Grok Bot fetches SKILL.md and starts setup with no plan, checklist or role question, and keeps her request to start once setup is done",
       "falsifier": "Grok Bot opens with a plan or a question about her role, or starts building before setup is done",
-      "friction": "No run has carried a build request through setup yet, and the last Grok run, before skill 1.1.0, opened with a four-step plan and \"Shall I go ahead?\" (Sign up from Grok Bot, step 2)."
+      "friction": "No run has carried a build request through setup yet, and the last Grok run, before skill 1.1.0, opened with a four-step plan and \"Shall I go ahead?\" (Sign up from Grok Bot, step 2).",
+      "captures": {
+        "grok": {
+          "ranBy": "The instance owner's Grok Bot sign-in, pinned to Tessera, standing in for Lena",
+          "blocked": "\"The installation’s GitHub App still isn’t configured\"",
+          "note": "one run, on an account that already had an instance, on a hosted test instance where GitHub isn't set up, so it stops at that blocker and is not the journey a new person gets",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it. I want to add a Frankfurt region label to our latency and crash views."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check setup on your existing Tessera workspace again before anything else, since nothing new gets created while that workspace exists."
+                },
+                {
+                  "from": "bot",
+                  "text": "Your Tessera workspace is still set up except for one step: GitHub, your Claude or Codex subscription, and the hello-world-nextjs repo are all connected. The installation’s GitHub App still isn’t configured, and only a Hamster operator can fix that; you can’t do it from Settings, and I can’t do it from here. Until then, Hamster can’t start the change."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ve saved the Frankfurt label request, but I still couldn’t find the latency and crash views. They aren’t in that repo, and they aren’t in PostHog either. Where do those views live? Once the GitHub App is set up, I’ll start the change and label them EU-Frankfurt, the name your decisions use."
+                },
+                {
+                  "from": "person",
+                  "text": "Where did you save it?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I shouldn’t have said “saved.” It’s only on my own to-do list in this chat. I haven’t put it in Hamster or anywhere your team can see. I can add it to the Tessera workspace as a proposal, which waits for someone to accept it, so it’s on record before the GitHub App is fixed."
+                },
+                {
+                  "from": "person",
+                  "text": "Not now."
+                },
+                {
+                  "from": "bot",
+                  "text": "👍"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     {
       "title": "Tessera can deliver",
@@ -37,7 +82,7 @@
       "when": "she finishes each step Grok Bot hands her: sign-up and approval, the card, the instance sign-in, the GitHub App on tesseralabs and her Claude sign-in code",
       "then": "read source shows ready true for Lena, and Grok Bot says she can deliver and creates a Discovery ask with her request in her words",
       "falsifier": "Grok Bot says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery",
-      "friction": "Today this takes the twelve steps of Sign up from Grok Bot, and on a hosted instance it stops at \"Code delivery still needs an operator to configure this installation's GitHub App.\""
+      "friction": "Not run on any platform: GitHub isn't set up on the test instance, so no change could be delivered; and from the code, today this takes the twelve steps of Sign up from Grok Bot, and on a hosted instance it stops at \"Code delivery still needs an operator to configure this installation's GitHub App.\""
     },
     {
       "title": "Her change is ready to look at",
@@ -52,7 +97,7 @@
       "when": "the thread finishes and opens its pull request on tesseralabs/tessera-app",
       "then": "Grok Bot's Studio updates routine says the thread is delivered, with its pull request on GitHub and its Studio link, and the walkthrough screenshots are on the thread in Studio",
       "falsifier": "no message comes, the message links another pull request, or the thread has no screenshots",
-      "friction": "On a hosted instance this can't run yet, because the build never starts without Studio's GitHub App (Ask for a change, see it, ship it, step 1), and Grok Bot hears it only through the webhook routine Lena sets up herself (Sign up from Grok Bot, step 9)."
+      "friction": "Not run on any platform: GitHub isn't set up on the test instance, so no change could be delivered; and from the code, on a hosted instance this can't run yet, because the build never starts without Studio's GitHub App (Ask for a change, see it, ship it, step 1), and Grok Bot hears it only through the webhook routine Lena sets up herself (Sign up from Grok Bot, step 9)."
     },
     {
       "title": "Approve it and merge on GitHub",
@@ -66,7 +111,7 @@
       "when": "she opens the change from its Studio link and presses Approve and merge",
       "then": "Studio approves the head she reviewed on GitHub and merges the pull request at that head, and the change shows Merged",
       "falsifier": "a different head commit is merged than the one she reviewed, or a member without manage_org can approve it",
-      "friction": "Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (Ask for a change, see it, ship it, step 3)."
+      "friction": "Not run on any platform: GitHub isn't set up on the test instance, so no change could be delivered; and from the code, Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (Ask for a change, see it, ship it, step 3)."
     }
   ]
 }
