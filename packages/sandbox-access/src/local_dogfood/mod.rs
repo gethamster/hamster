@@ -154,6 +154,8 @@ impl FixtureConfig {
             admin_client_cert_file: self.operator_certificate_file.clone(),
             admin_client_key_file: self.operator_key_file.clone(),
             authorization_recheck_seconds: 1,
+            github_app: None,
+            github: None,
         };
         if let (Some(endpoint), Some(image)) = (
             &self.standard_gateway_endpoint,

@@ -138,7 +138,12 @@ pub(crate) fn result<T>(
             ("rejected", "authorization")
         }
         Err(AppError::Invalid(_)) => ("rejected", "invalid_arguments"),
-        Err(AppError::Conflict(_) | AppError::LoginExpired) => ("rejected", "conflict"),
+        Err(
+            AppError::Conflict(_)
+            | AppError::BinderWaiting(_)
+            | AppError::MustLinkGitHub
+            | AppError::LoginExpired,
+        ) => ("rejected", "conflict"),
         Err(AppError::TooMany(_)) => ("rejected", "rate_limited"),
         Err(AppError::NotFound | AppError::AgentSessionEnded) => ("rejected", "not_found"),
         Err(AppError::Database(_)) => ("platform_error", "database"),

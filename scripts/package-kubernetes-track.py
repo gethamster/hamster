@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Generate Kubernetes metadata from root pins and read-only OCI/package proof.
 
-Images must already be available to Docker. This does not pull, build, start,
-sign, publish, or change a release track. Only owned stopped containers are used.
+With the default Docker reader, images must already be available to Docker and
+only owned stopped containers are used. `--reader registry` reads the pinned
+manifests, configs and Agent layers over HTTPS instead, with no Docker daemon.
+This never builds, starts, signs, publishes, or changes a release track.
 """
 import argparse
 import track_catalog
 import hashlib
 import importlib.util
+import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
+import urllib.request
 import uuid
 from urllib.parse import urlsplit
 
@@ -95,6 +101,33 @@ def run(arguments):
     return result.stdout
 
 
+def verified_agent(package, source_commit):
+    """The verified identity of the hosted Agent package copied out of its image.
+
+    agent_package.verify also requires a Linux package's sandbox agent bundle
+    (sandbox/agent.{tar.gz,json}) built from the same executable: the hosted owner
+    delivers it into slim sandboxes from beside /opt/system-native/bin."""
+    paths = list(package.rglob('*'))
+    require(package.is_dir() and not package.is_symlink() and len(paths) <= 8192
+            and all(not path.is_symlink() and (path.is_file() or path.is_dir()) for path in paths)
+            and sum(path.stat().st_size for path in paths if path.is_file()) <= 2 * 1024**3,
+            'Agent package exceeds bounds or contains unsafe files')
+    manifest = agent_package.verify(package)
+    require(manifest['source']['gitCommit'] == source_commit and manifest['source']['dirty'] is False
+            and manifest['platform']['os'] == 'Linux' and manifest['platform']['architecture'] == 'x86_64',
+            'Agent package source or platform differs from selected image')
+    execution = manifest['build']['execution']
+    require(execution['profile'] == 'studio' and execution.get('sandboxBackend') == 'openshell',
+            'Kubernetes Agent requires the studio profile and OpenShell backend')
+    require('sandbox/agent.tar.gz' in manifest['files'] and 'sandbox/agent.json' in manifest['files'],
+            'Kubernetes Agent image lacks the sandbox agent its owner delivers')
+    revision = manifest['application']['revision']
+    require(re.fullmatch('source:[0-9a-f]{64}', revision), 'Invalid verified Agent application revision')
+    deployment = manifest['artifacts']['nativeDeploymentId']
+    require(re.fullmatch('build:[0-9a-f]{32}', deployment), 'Invalid verified Agent deployment identity')
+    return dict(application_revision=revision, native_deployment_id=deployment)
+
+
 class DockerImages:
     """Read immutable images and remove only this inspection's stopped containers."""
     def __init__(self, runner=run):
@@ -160,23 +193,140 @@ class DockerImages:
         with tempfile.TemporaryDirectory(prefix='system-k8-agent-') as temporary:
             package = Path(temporary) / 'package'
             self.run(['docker', 'cp', container + ':/opt/system-native', str(package)])
-            paths = list(package.rglob('*'))
-            require(package.is_dir() and not package.is_symlink() and len(paths) <= 8192
-                    and all(not path.is_symlink() and (path.is_file() or path.is_dir()) for path in paths)
-                    and sum(path.stat().st_size for path in paths if path.is_file()) <= 2 * 1024**3,
-                    'Agent package exceeds bounds or contains unsafe files')
-            manifest = agent_package.verify(package)
-            require(manifest['source']['gitCommit'] == source_commit and manifest['source']['dirty'] is False
-                    and manifest['platform']['os'] == 'Linux' and manifest['platform']['architecture'] == 'x86_64',
-                    'Agent package source or platform differs from selected image')
-            execution = manifest['build']['execution']
-            require(execution['profile'] == 'studio' and execution.get('sandboxBackend') == 'openshell',
-                    'Kubernetes Agent requires the studio profile and OpenShell backend')
-            revision = manifest['application']['revision']
-            require(re.fullmatch('source:[0-9a-f]{64}', revision), 'Invalid verified Agent application revision')
-            deployment = manifest['artifacts']['nativeDeploymentId']
-            require(re.fullmatch('build:[0-9a-f]{32}', deployment), 'Invalid verified Agent deployment identity')
-            return dict(application_revision=revision, native_deployment_id=deployment)
+            return verified_agent(package, source_commit)
+
+
+MANIFEST_TYPES = ', '.join(('application/vnd.oci.image.index.v1+json', 'application/vnd.oci.image.manifest.v1+json',
+                            'application/vnd.docker.distribution.manifest.list.v2+json',
+                            'application/vnd.docker.distribution.manifest.v2+json'))
+LAYER_LIMIT = 2 * 1024**3
+AGENT_ROOT = 'opt/system-native'
+
+
+def gcloud_token():
+    result = subprocess.run(['gcloud', 'auth', 'print-access-token'], capture_output=True, text=True)
+    require(result.returncode == 0 and result.stdout.strip(), 'Artifact Registry token is unavailable')
+    return result.stdout.strip()
+
+
+class RegistryImages(DockerImages):
+    """Read pinned images straight from their registries: no Docker daemon, pull or container.
+
+    Artifact Registry uses the operator's gcloud identity; Docker Hub and GHCR use
+    anonymous pull tokens. Every manifest, config and layer is checked against its digest."""
+    def __init__(self, opener=None, artifact_token=gcloud_token):
+        super().__init__(runner=None)
+        self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.artifact_token = artifact_token
+        self.tokens = {}
+        self.layers = {}
+
+    def __exit__(self, kind, error, traceback):
+        return None
+
+    def location(self, reference):
+        name, digest = canonical_image(reference).rsplit('@', 1)
+        host, path = name.split('/', 1)
+        return ('registry-1.docker.io' if host == 'docker.io' else host), path, digest
+
+    def token(self, host, path):
+        if (host, path) not in self.tokens:
+            if host.endswith('-docker.pkg.dev'):
+                value = self.artifact_token()
+            else:
+                realm = {'registry-1.docker.io': 'https://auth.docker.io/token?service=registry.docker.io',
+                         'ghcr.io': 'https://ghcr.io/token?service=ghcr.io'}[host]
+                with self.opener.open(realm + '&scope=repository:' + path + ':pull', timeout=60) as response:
+                    body = json.loads(response.read(65536))
+                value = body.get('token') or body.get('access_token')
+            require(isinstance(value, str) and value, 'Registry pull token is unavailable')
+            self.tokens[(host, path)] = value
+        return self.tokens[(host, path)]
+
+    def fetch(self, reference, kind, digest, limit, accept=None):
+        host, path, _ = self.location(reference)
+        request = urllib.request.Request(f'https://{host}/v2/{path}/{kind}/{digest}')
+        request.add_header('Authorization', 'Bearer ' + self.token(host, path))
+        if accept:
+            request.add_header('Accept', accept)
+        try:
+            with self.opener.open(request, timeout=600) as response:
+                data = response.read(limit + 1)
+        except OSError as error:
+            raise ValueError('Registry read failed for ' + kind + ' ' + digest[:19]) from error
+        require(len(data) <= limit and 'sha256:' + sha(data) == digest, 'Registry object differs from its digest')
+        return data
+
+    def manifest(self, reference, digest, size):
+        data = self.fetch(reference, 'manifests', 'sha256:' + digest, LIMIT, MANIFEST_TYPES)
+        require(len(data) == size, 'OCI manifest checksum or byte length differs from root pin')
+        value = json.loads(data, object_pairs_hook=unique)
+        require(value.get('schemaVersion') == 2, 'Unsupported OCI manifest schema')
+        return value
+
+    def inspect(self, pin):
+        local_reference, value = self.resolve(pin)
+        config_digest = value['config']['digest']
+        config = json.loads(self.fetch(local_reference, 'blobs', config_digest, LIMIT), object_pairs_hook=unique)
+        require(config.get('os') == 'linux' and config.get('architecture') == 'amd64', 'Pinned image platform differs')
+        layers = value.get('layers')
+        require(isinstance(layers, list) and len(layers) <= 256
+                and all(isinstance(row.get('digest'), str) and re.fullmatch('sha256:[0-9a-f]{64}', row['digest'])
+                        for row in layers), 'Invalid OCI layer list')
+        self.layers[local_reference] = [row['digest'] for row in layers]
+        return dict(Id=config_digest, Os=config['os'], Architecture=config['architecture'],
+                    RepoDigests=[local_reference], Config=dict(Labels=(config.get('config') or {}).get('Labels') or {}))
+
+    def agent(self, image, source_commit):
+        reference = image['RepoDigests'][0]
+        layers = self.layers[reference]
+        with tempfile.TemporaryDirectory(prefix='system-k8-agent-') as temporary:
+            package = Path(temporary) / 'package'
+            for digest in layers:
+                apply_layer(self.fetch(reference, 'blobs', digest, LAYER_LIMIT), package)
+            require(package.is_dir(), 'Agent image lacks /opt/system-native')
+            return verified_agent(package, source_commit)
+
+
+def remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+
+
+def apply_layer(data, package):
+    """Apply one image layer's /opt/system-native entries (OCI whiteouts included) to PACKAGE."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as layer:
+        for member in layer.getmembers():
+            path = PurePosixPath(member.name.lstrip('./').lstrip('/'))
+            if path.parts[:2] != tuple(AGENT_ROOT.split('/')) and PurePosixPath(AGENT_ROOT) not in path.parents:
+                if ((path.name == '.wh..wh..opq' and path.parent in PurePosixPath(AGENT_ROOT).parents)
+                        or path == PurePosixPath('opt/.wh.system-native')):
+                    remove(package)
+                continue
+            relative = PurePosixPath(*path.parts[2:])
+            require('..' not in relative.parts, 'Unsafe image path')
+            if relative.name == '.wh..wh..opq':
+                directory = package / relative.parent
+                if directory.is_dir():
+                    for child in directory.iterdir():
+                        remove(child)
+                continue
+            if relative.name.startswith('.wh.'):
+                remove(package / relative.parent / relative.name[4:])
+                continue
+            target = package / relative if relative.parts else package
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                remove(target)
+                with layer.extractfile(member) as stream, target.open('wb') as output:
+                    shutil.copyfileobj(stream, output)
+                target.chmod(0o755 if member.mode & 0o111 else 0o644)
+            else:
+                raise ValueError('Agent package contains unsafe files')
 
 
 def generate(root, track, images):
@@ -213,12 +363,14 @@ def main():
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--track', choices=('general-release','early-release','developer-preview'), default='developer-preview')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--reader', choices=('docker', 'registry'), default='docker',
+                        help='registry reads pinned images over HTTPS with no Docker daemon')
     args = parser.parse_args()
     require(args.manifest.is_file() and not args.manifest.is_symlink() and args.manifest.stat().st_size <= LIMIT,
             'Root manifest must be a bounded regular file')
     root = track_catalog.resolve(json.loads(args.manifest.read_bytes(), object_pairs_hook=unique))
     require(not args.output.exists() and not args.output.is_symlink(), 'Refusing to overwrite target metadata')
-    with DockerImages() as images:
+    with (RegistryImages() if args.reader == 'registry' else DockerImages()) as images:
         result = generate(root, args.track, images)
     data = encoded(result)
     with args.output.open('xb') as output:

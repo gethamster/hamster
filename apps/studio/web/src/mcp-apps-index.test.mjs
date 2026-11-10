@@ -41,7 +41,7 @@ test("every flow file is a story, a done-when and its steps, named for its order
     for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);
     for (const step of flow.steps) {
       // A step is its screens and one scenario: Given, one When, Then and one falsifier.
-      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "run", "captures"].includes(key));
+      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "run", "captures", "evals"].includes(key));
       assert.deepEqual(extra, [], `${flow.id}: ${step.title}`);
     }
   }
@@ -79,10 +79,19 @@ test("every step's screens resolve, as cast and as captured: a real card and the
       for (const [where, screens] of shows) {
         // One or two frames: a conversation in the bot, its turns and cards as they came, or a page in a browser.
         const page = screen => "web" in screen || "wireframe" in screen;
-        const frames = screens.filter((screen, index) => index === 0 || page(screen) || page(screens[index - 1])).length;
+        const frames = screens.filter((screen, index) => index === 0 || page(screen) || page(screens[index - 1]) || screen.conversation || screens[index - 1].conversation).length;
         assert.ok(screens.length >= 1 && frames <= 2, `${where}: one or two frames`);
-        for (const screen of screens) {
-          assert.equal(["card", "web", "chat", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
+        for (const screen of screens) if (screen.conversation) {
+          assert.ok(screen.conversation.who && ["Grok Bot", "Claude", "ChatGPT"].includes(screen.conversation.bot), `${where}: label the person and client`);
+          assert.ok(screen.conversation.screens.length, `${where}: a conversation has content`);
+        }
+        for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
+          assert.equal(["card", "web", "chat", "notification", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
+          if (screen.notification) {
+            assert.ok(["discovery.updated", "thread.updated", "decision.requested"].includes(screen.notification.event));
+            for (const key of ["summary", "from", "to", "outcome"]) assert.ok(screen.notification[key], `${where}: notification ${key}`);
+            assert.ok(screen.notification.references.length, `${where}: notification read/context references`);
+          }
           if (screen.card) {
             const [surfaceId, stateId] = screen.card.split("/");
             const state = SURFACES.find(item => item.id === surfaceId)?.states.find(item => item.id === stateId);
@@ -113,7 +122,7 @@ test("every step's screens resolve, as cast and as captured: a real card and the
 test("a step's live runs name their platform, who ran them and what stopped them, on the platforms bots.json lists", () => {
   const ids = BOTS.platforms.map(platform => platform.id);
   assert.equal(new Set(ids).size, ids.length, "one entry per platform");
-  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "ChatGPT"].includes(platform.bot), platform.id);
+  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "Claude Duet", "ChatGPT"].includes(platform.bot), platform.id);
   // The bot table and the platform switch name the same things, in the same order.
   assert.deepEqual(BOTS.bots.map(bot => bot.name), BOTS.platforms.map(platform => platform.label), "one bot-table row per platform");
   const said = (value, where) => assert.ok(value === undefined || (typeof value === "string" && value.trim()), where);
@@ -174,7 +183,7 @@ test("each flow copies as a valid Gherkin feature: a Feature, then scenarios of 
 
 test("each step has who, one Given, one When, one Then and one falsifier, in plain words", () => {
   // A step's bot is one the page draws a mark for (BOT_GLYPHS in McpAppsIndex.tsx), each in the bots table.
-  const bots = ["Grok Bot", "Claude", "ChatGPT"];
+  const bots = ["Grok Bot", "Claude", "Claude Duet", "ChatGPT"];
   for (const bot of bots) assert.ok(BOTS.bots.some(row => row.name.split(" / ").includes(bot)), `${bot} is not in bots.json`);
   for (const flow of FLOWS) {
     for (const step of flow.steps) {
@@ -191,4 +200,34 @@ test("each step has who, one Given, one When, one Then and one falsifier, in pla
     }
   }
   for (const bot of BOTS.bots) for (const item of BOTS.capabilities) assert.ok(bot.has[item.id]?.value && bot.has[item.id].note, `${bot.name}: ${item.id}`);
+});
+
+// A broken mapping must not silently lose a demonstration or invent a passing run.
+test("illustrated collaboration journeys cover every contract with valid evidence links", () => {
+  const contracts = readFileSync(new URL("../../docs/collaboration-eval-contracts.md", import.meta.url), "utf8");
+  const ids = [...contracts.matchAll(/^### (COL-\d{2}) — /gm)].map(match => match[1]);
+  const linked = new Set();
+  for (const flow of FLOWS) for (const step of flow.steps) for (const id of step.evals ?? []) {
+    assert.ok(ids.includes(id), `${flow.id}: unknown contract ${id}`);
+    assert.ok(!step.run && !step.captures, `${flow.id}: illustrations are not host captures`);
+    linked.add(id);
+  }
+  assert.deepEqual([...linked].sort(), ids.sort());
+});
+
+test("collaboration handoffs show the people separately and notifications are incoming events", () => {
+  const stepsFor = number => FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(`COL-${String(number).padStart(2, '0')}`)));
+  for (const number of [8, 10, 17, 20, 21, 22, 26, 27, 28, 29, 33, 34]) {
+    const people = new Set(stepsFor(number).flatMap(step => step.screens.map(screen => screen.conversation?.who)).filter(Boolean));
+    assert.ok(people.size >= 2, `COL-${number}: requester and teammate perspectives`);
+  }
+  for (const number of [8, 10, 11, 12, 13, 14, 21, 24, 27, 28, 30, 33, 34]) {
+    const notices = stepsFor(number).flatMap(step => step.screens.flatMap(screen => screen.conversation?.screens ?? [])).filter(screen => screen.notification);
+    assert.ok(notices.length, `COL-${number}: visibly arriving notification`);
+  }
+  const fanoutClients = new Set(stepsFor(30).flatMap(step => step.screens.map(screen => screen.conversation?.bot)));
+  assert.ok(fanoutClients.has('Claude') && fanoutClients.has('ChatGPT'));
+  for (const step of stepsFor(8)) for (const screen of step.screens) {
+    if (screen.conversation?.who !== 'Ana') assert.ok(!JSON.stringify(screen).includes('Keep my internal planning notes private'), 'private owner dialogue is not copied into recipient views');
+  }
 });

@@ -21,7 +21,8 @@ export const VOCABULARY: { pills?: string[]; buttons?: string[]; outline?: boole
 export const SURFACES: Surface[];
 
 /** The shape of src/flows/*.json (one flow per file) and src/flows/bots.json; see src/flows/README.md. */
-export type Bot = "Grok Bot" | "Claude" | "ChatGPT";
+/** Claude Duet is Claude's messaging-style app (claude.ai/duet): its own thread, bubbles and widgets, so its own frame. */
+export type Bot = "Grok Bot" | "Claude" | "Claude Duet" | "ChatGPT";
 /** A place a bot is used: ChatGPT has three (a normal chat, Work, dots), the others one each. */
 export type Platform = { id: string; label: string; bot: Bot };
 /** One row per platform, named as the platform switch names it; `note` is the evidence. */
@@ -35,7 +36,9 @@ export type Wireframe = { page: string; by: string; source?: string; title: stri
 export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[] };
 /** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
-export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
+export type JourneyNotification = { event: "discovery.updated" | "thread.updated" | "decision.requested"; summary: string; from: string; to: string; outcome: string; references: { label: string; value: string }[] };
+export type ConversationContent = { chat: ChatTurn[] } | { notification: JourneyNotification };
+export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | ConversationContent | { conversation: { who: string; bot: Bot; screens: ConversationContent[] } } | { wireframe: Wireframe } | { missing: string };
 /** A Gherkin scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
 /** The live run the step's own screens are: the platform it was on (none in a browser), the model label the platform
@@ -59,6 +62,8 @@ export type FlowStep = Scenario & {
   run?: Run;
   /** The step as run live on each other platform, by platform id. */
   captures?: Record<string, Capture>;
+  /** Illustrated interaction linked to live system evals, not a captured host run. */
+  evals?: string[];
 };
 /** A flow as a Gherkin Feature: the story in one line, the scenario the whole flow must make true (`done`), then a
  * scenario per step. */

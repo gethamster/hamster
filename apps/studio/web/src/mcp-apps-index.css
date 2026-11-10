@@ -474,6 +474,43 @@ button.journey-step-title:hover, button.journey-step-title:focus-visible {
   background: var(--brand-info);
 }
 
+/* Claude Duet (claude.ai/duet): a messaging thread, the person's bubbles right in dark orange, Claude's left in grey,
+ * a short bubble each, and its one-tap reply chips in a row under the last one. */
+.mcp-index-surface[data-agent="Claude Duet"] .mcp-index-chat {
+  gap: var(--space-2);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-outgoing {
+  justify-self: end;
+  margin-block: var(--space-3);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-outgoing .chat-message-body {
+  color: rgb(240 226 220);
+  background: rgb(92 42 26);
+  border-radius: var(--space-4);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-assistant {
+  max-width: 85%;
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .chat-message-assistant .chat-message-body {
+  padding: var(--space-2) var(--space-3);
+  background: var(--brand-raised);
+  border-radius: var(--space-4);
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .mcp-index-chat-options {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.mcp-index-surface[data-agent="Claude Duet"] .mcp-index-chat-options .mcp-index-wireframe-button {
+  padding: var(--space-1) var(--space-3);
+  background: none;
+}
+
 .mcp-index-chat code {
   font-family: ui-monospace, monospace;
   font-size: 0.9em;
@@ -867,6 +904,43 @@ button.journey-step-title:hover, button.journey-step-title:focus-visible {
   gap: var(--space-1);
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.journey-notification {
+  margin-block: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--stroke-default, var(--border));
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  font-size: var(--text-sm);
+}
+.journey-notification header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.journey-notification p { margin-block: var(--space-2); }
+.journey-notification-route { color: var(--text-secondary); }
+.journey-notification summary { cursor: pointer; }
+.journey-notification dl { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.journey-notification dt { color: var(--text-muted); }
+.journey-notification dd { margin: 0; overflow-wrap: anywhere; }
+
+.mcp-index-screens[data-perspectives] {
+  display: grid;
+  grid-template-columns: repeat(2, 30rem);
+  align-items: start;
+  gap: var(--space-6);
+  width: max-content;
+  max-width: none;
+}
+.mcp-index-lane > li:has(.mcp-index-screens[data-perspectives]) { width: max-content; }
+.mcp-index-step .mcp-index-screens[data-perspectives] {
+  grid-template-columns: repeat(2, minmax(0, 30rem));
+  max-width: 100%;
+}
+@media (max-width: 700px) {
+  .mcp-index-step .mcp-index-screens[data-perspectives] { grid-template-columns: minmax(0, 30rem); }
 }
 
 .artboard-status[data-status="PASS"] {

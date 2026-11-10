@@ -804,6 +804,23 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // Every place that sends the person to Settings > Agents gives the absolute link.
+    let agents = "http://localhost/#settings/agents";
+    assert!(
+        help["suggestion"]["ifYouCannotCreateIt"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(agents),
+        "{help}"
+    );
+    assert!(
+        help["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|step| step.as_str().unwrap_or_default().contains(agents)),
+        "{help}"
+    );
     // The routine names which decision is waiting, who proposed it and what it asks, and
     // offers the decision in the chat.
     let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();

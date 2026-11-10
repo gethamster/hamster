@@ -385,98 +385,160 @@
           "chat": [
             {
               "from": "person",
-              "text": "Use the Hamster (tessera.tryhamster.dev) plugin. What can you do here?"
+              "text": "What can you do here?"
             },
             {
               "from": "bot",
-              "text": "I connected to **Hamster at tessera.tryhamster.dev** and read its live capabilities."
+              "text": "With the Hamster (tessera.tryhamster.dev) plugin, I can work directly with your team's decisions, knowledge, Discovery requests, and delivery threads.\n**Find decisions** · Search previous decisions, proposals, and their current standing\n**Manage decisions** · Propose, capture, accept, reject, or retire decisions\n**Check pending decisions** · List proposals awaiting decisions and open their cards\n**Get guidance** · Find accepted decisions, constraints, and rules a change must follow\n**Search knowledge** · Search and read your team's published knowledge\n**Start Discovery** · Request research, scope a feature, or initiate new delivery work\n**Track delivery** · Inspect delivery threads, agent progress, questions, and pull requests\n**Steer agents** · Send instructions to agents, answer questions, and request delivery retries\n**Manage records** · Create published knowledge, update supported resources, and manage private memory\n**Monitor events** · Set up notifications for decisions or delivery activity"
             },
             {
               "from": "bot",
-              "text": "I can operate your Studio project directly from this conversation."
+              "text": "**Examples you can ask me**\n- \"What decisions are waiting on me?\"\n- \"What did we decide about the Frankfurt rollback?\"\n- \"What must we follow before taking Frankfurt to 100%?\"\n- \"Propose holding Frankfurt at 25%. Marcus decides.\"\n- \"Accept the Frankfurt proposal.\"\n- \"Start Discovery for usage anomaly alerts.\"\n- \"Show my delivery threads.\"\n- \"Tell the delivery agent to address the review feedback.\""
             },
             {
               "from": "bot",
-              "text": "**What I can do**\n**Decisions** · Find decisions, show decision cards, capture new proposals, accept, reject or retire decisions\n**Knowledge** · Search and read scopes, decisions and terminology; identify applicable requirements\n**Discovery** · Ask Chief to research features, propose scopes, answer questions and initiate delivery\n**Delivery threads** · List threads, inspect progress, show screenshots and previews, message agents, answer questions and retry failures\n**Code delivery** · Request implementation through Chief, track coding and validation, inspect pull requests\n**Project configuration** · Inspect GitHub connections, repositories, branches and coding subscriptions\n**Memory** · Read, search, add, correct or forget private Studio facts\n**Notifications** · Monitor delivery progress, questions, failures and decisions awaiting approval\n**Feedback** · Report connector problems directly to the Hamster team"
-            },
-            {
-              "from": "bot",
-              "text": "**Current connection**\n**Studio knowledge** · Available · 3 Decisions · 4 Scopes · 5 Terms\n**Code delivery** · Blocked · Studio's GitHub App is not configured on this installation. An operator must configure it before code delivery can start.\n**Automatic updates** · Not configured · This connection isn't receiving Studio events yet."
-            },
-            {
-              "from": "bot",
-              "text": "**Try it**",
-              "options": [
-                "Show my open decisions →",
-                "Show delivery threads →",
-                "Explore project knowledge →"
-              ]
-            },
-            {
-              "from": "bot",
-              "text": "**One additional capability:** Hamster supports event-driven updates. I can arrange for you to hear about proposals, Discovery questions and delivery outcomes here without manually checking each thread, once monitoring is configured."
-            },
-            {
-              "from": "bot",
-              "text": "Do you want me to set up monitoring for decisions, Discovery and delivery threads?"
+              "text": "**How I operate:** I can investigate, draft proposals, and coordinate delivery without repeated confirmation. For externally consequential actions, such as accepting decisions or publishing changes, I'll require your explicit approval.\n\nThe plugin is scoped to your Tessera tenant. It does not provide general shell access to your Mac or unrestricted GitHub access."
             }
           ]
         }
       ],
       "given": "Marcus is a Studio member with approve",
       "when": "he adds tessera.tryhamster.dev/mcp in ChatGPT and presses Connect agent for Tessera",
-      "then": "his ChatGPT lists the Studio card tools and \"Workspace decisions\" in its sidebar",
+      "then": "Studio's consent page names ChatGPT, and asked \"What can you do here?\", his ChatGPT lists what it can do in Tessera, from finding and accepting decisions to steering delivery and setting up notifications",
       "falsifier": "the connection reaches another project, or the sidebar shortcut is missing",
-      "friction": "Marcus types the MCP URL into ChatGPT himself, so put it, with a copy button, in his invitation; and when a connection is revoked in Studio, Grok Bot showed only an Authorize card and \"This bot couldn't finish replying.\" without saying access was revoked, Authorize led back through the same consent page, and that page says the connection expires in 30 days while Settings › Agents shows no expiry date.",
+      "friction": "Asked what it can do, plain Claude describes only itself (it names Hamster once, as a connector that failed to connect), Claude Duet gives Studio one line, and only dots says that new code delivery is blocked by the installation's GitHub App setup.",
       "bot": "ChatGPT",
       "captures": {
-        "chatgpt": {
-          "model": "Instant",
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
           "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Use the Hamster (tessera.tryhamster.dev) plugin. What can you do here?"
+                  "text": "What can you do here?"
                 },
                 {
                   "from": "bot",
-                  "text": "I connected to **Hamster at tessera.tryhamster.dev** and read its live capabilities."
+                  "text": "I’ll check what this Hamster connection supports."
                 },
                 {
                   "from": "bot",
-                  "text": "I can operate your Studio project directly from this conversation."
+                  "text": "In Tessera, I can:\n- **Find decisions and guidance.** Look up what the team decided, list open proposals, or show what rules apply before a change. Try “What did we decide about Frankfurt rollback?”\n- **Record and resolve proposals.** Capture a decision or scope from chat, open its Studio card, or accept or reject it on your explicit instruction if you have permission.\n- **Check and steer delivery.** Show live thread status, blockers, open questions, and linked PRs. With your go-ahead, I can answer a question, steer a thread, or retry delivery.\n- **Run Discovery and set up alerts.** Ask Discovery to research a question or propose a change, and set up alerts here for decisions waiting on you, delivery updates, or Discovery results."
                 },
                 {
                   "from": "bot",
-                  "text": "**What I can do**\n**Decisions** · Find decisions, show decision cards, capture new proposals, accept, reject or retire decisions\n**Knowledge** · Search and read scopes, decisions and terminology; identify applicable requirements\n**Discovery** · Ask Chief to research features, propose scopes, answer questions and initiate delivery\n**Delivery threads** · List threads, inspect progress, show screenshots and previews, message agents, answer questions and retry failures\n**Code delivery** · Request implementation through Chief, track coding and validation, inspect pull requests\n**Project configuration** · Inspect GitHub connections, repositories, branches and coding subscriptions\n**Memory** · Read, search, add, correct or forget private Studio facts\n**Notifications** · Monitor delivery progress, questions, failures and decisions awaiting approval\n**Feedback** · Report connector problems directly to the Hamster team"
+                  "text": "This connection is scoped to the Tessera Studio project. It has no shell access to your Hamster Mac."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "What can you do here?"
                 },
                 {
                   "from": "bot",
-                  "text": "**Current connection**\n**Studio knowledge** · Available · 3 Decisions · 4 Scopes · 5 Terms\n**Code delivery** · Blocked · Studio's GitHub App is not configured on this installation. An operator must configure it before code delivery can start.\n**Automatic updates** · Not configured · This connection isn't receiving Studio events yet."
+                  "text": "I’ll check what this Hamster workspace supports."
                 },
                 {
                   "from": "bot",
-                  "text": "**Try it**",
+                  "text": "In this Hamster project, I can help you:\n- Find decisions, proposals and guidance, including what’s waiting for a decision.\n- Capture a decision or propose a change, and accept, reject or retire records when you ask.\n- Ask Discovery to research a question or prepare knowledge and delivery work.\n- Check and steer delivery threads, answer their questions, inspect PRs and previews, and retry failed deliveries.\n- Watch for decision, Discovery and delivery updates. Your decision watch is already enabled here."
+                },
+                {
+                  "from": "bot",
+                  "text": "One current limitation: new code delivery is blocked by this installation’s GitHub App configuration. The repo and coding subscription are connected, but an installation operator needs to fix the app setup. [Project source settings](<link>)."
+                }
+              ]
+            }
+          ]
+        },
+        "grok": {
+          "ranBy": "Marcus's own account",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "What can you do here?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Using only your `marcus` Hamster sign-in, I can:\n- Find decisions and explain what applies before a change.\n- Show pending proposals and delivery status.\n- Record proposals and accept or reject decisions when you ask.\n- Request research or new work, and steer existing work.\n- Notify you here when decisions need attention—your weekday checks are already set up."
+                },
+                {
+                  "from": "bot",
+                  "text": "For Frankfurt, I can help draft a replacement for the 25% hold, but I won’t change it without your instruction."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Fable 5.2 High",
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "What can you do here?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I can take on multi-step work and hand back finished results, not only chat. The main things:\n- **Research:** search the web, read pages, and pull findings together with sources.\n- **Documents and decks:** write docs, reports, slide decks, spreadsheets, and dashboards you can edit and share, or export as Word, PowerPoint, Excel, or PDF files.\n- **Design:** mock up app screens, landing pages, posters, diagrams, and whiteboards, plus small interactive tools and web pages.\n- **Data analysis:** work through spreadsheets or CSVs you attach, run the numbers in code, and chart the results.\n- **Code:** write, run, and debug code in a private cloud workspace, including work on GitHub repositories.\n- **Your files and apps:** read and edit files you attach. If this chat is linked to your computer through the Claude desktop app, I can also work with folders there and act on websites in a browser.\n- **Past chats:** look up earlier conversations so you don’t have to re-explain things."
+                },
+                {
+                  "from": "bot",
+                  "text": "Two of your connected tools, Hamster_local and Supabuild, failed to connect just now. They may work if you ask again in a minute.\n\nWhat are you working on?"
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run; asked after the account-wide connector was already connected",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "What can you do here?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I get things done for you by text, start to finish.\n- Keep track of your team's Studio decisions and threads, and flag what needs you.\n- Look up what the team already decided before you make a change.\n- Research a question, or write up a doc or a small page."
+                },
+                {
+                  "from": "bot",
+                  "text": "Connecting your mail and calendar would let me sort what's waiting on you there too.",
                   "options": [
-                    "Show my open decisions →",
-                    "Show delivery threads →",
-                    "Explore project knowledge →"
+                    "Connect Gmail",
+                    "Connect Google Calendar"
                   ]
-                },
-                {
-                  "from": "bot",
-                  "text": "**One additional capability:** Hamster supports event-driven updates. I can arrange for you to hear about proposals, Discovery questions and delivery outcomes here without manually checking each thread, once monitoring is configured."
-                },
-                {
-                  "from": "bot",
-                  "text": "Do you want me to set up monitoring for decisions, Discovery and delivery threads?"
                 }
               ]
             }
           ]
         }
+      },
+      "run": {
+        "on": "chatgpt",
+        "model": "Instant",
+        "ranBy": "The instance owner standing in for Marcus",
+        "note": "one run; the ask after connecting, the connect itself not repeated"
       }
     },
     {
@@ -485,11 +547,19 @@
       "bot": "ChatGPT",
       "screens": [
         {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Anything I need to follow before we take Frankfurt to 100%?"
+            }
+          ]
+        },
+        {
           "card": "guidance/applies",
           "data": {
             "applicableDecisions": [
               {
-                "id": "7e55e7a0-5eed-4000-8000-000000000101",
+                "id": "7e55e7a0-5eed-4000-8000-000000000301",
                 "title": "Cutover steps name their rollback",
                 "why": [
                   {
@@ -498,8 +568,8 @@
                 ]
               },
               {
-                "id": "7e55e7a0-5eed-4000-8000-000000000102",
-                "title": "Cutover steps name their rollback",
+                "id": "7e55e7a0-5eed-4000-8000-000000000302",
+                "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
                 "why": [
                   {
                     "kind": "unscopedRelevant"
@@ -507,8 +577,8 @@
                 ]
               },
               {
-                "id": "7e55e7a0-5eed-4000-8000-000000000103",
-                "title": "Cutover steps name their rollback",
+                "id": "7e55e7a0-5eed-4000-8000-000000000303",
+                "title": "Pause EU-Frankfurt rollout during Resolve week",
                 "why": [
                   {
                     "kind": "unscopedRelevant"
@@ -516,8 +586,8 @@
                 ]
               },
               {
-                "id": "7e55e7a0-5eed-4000-8000-000000000104",
-                "title": "Cutover steps name their rollback",
+                "id": "7e55e7a0-5eed-4000-8000-000000000304",
+                "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
                 "why": [
                   {
                     "kind": "unscopedRelevant"
@@ -533,32 +603,293 @@
           "chat": [
             {
               "from": "bot",
-              "text": "The Hamster guidance confirms one binding rule for the Frankfurt 100% cutover: **every cutover step must have an explicitly documented, identifiable rollback procedure before execution.**"
-            },
-            {
-              "from": "bot",
-              "text": "Your accepted decision, **Cutover steps name their rollback**, applies. Hamster returned no additional cutover-specific procedure, validation criteria, or go/no-go thresholds."
-            },
-            {
-              "from": "bot",
-              "text": "**Do not start the 100% step** until its rollback is documented and the execution team can identify it."
-            },
-            {
-              "from": "bot",
-              "text": "The full accepted guidance is in the card above."
+              "text": "**Do not take EU-Frankfurt to 100% yet.** Hamster's accepted guidance requires holding at 25% through Resolve week, with Marcus designated to make the call.\n\nBefore proceeding, every cutover step must also have a defined rollback plan.\n\nThe guidance shows multiple overlapping accepted hold records, but does not establish that Marcus personally approved lifting the hold. Confirm his authorization before increasing traffic.\n\nNo open Frankfurt proposals or additional rollout gates were identified in the current guidance."
             }
           ]
         }
       ],
-      "given": "Marcus’s ChatGPT is connected to Tessera and Lena’s rollback rule is accepted",
-      "when": "he asks \"Use the Hamster (tessera.tryhamster.dev) plugin. What should I follow to run the Frankfurt cutover 100% step?\"",
-      "then": "his card lists the rollback rule under Must follow, \"Matches the request\", with Open in Studio and Show all, and ChatGPT says not to start the 100% step until its rollback is documented",
+      "given": "Marcus's ChatGPT is connected to Tessera, and the rollback rule and the Frankfurt hold are accepted",
+      "when": "he asks ChatGPT \"Anything I need to follow before we take Frankfurt to 100%?\"",
+      "then": "his Guidance card lists the rollback rule and the Frankfurt hold under Must follow, each \"Matches the request\", with Open in Studio and Show all, and ChatGPT says not to take EU-Frankfurt to 100% yet and to name each step's rollback first",
       "falsifier": "the rule is missing, a proposal is listed under Must follow, or a Chief turn starts",
-      "friction": "The card shows the same rule in three rows, with a fourth behind Show all, because each bot saved its own copy; a save should find the accepted rule it repeats.",
+      "friction": "All six give the same two rules, the hold and the rollback, but ChatGPT and Work say they can't confirm Marcus signed the hold while dots and Claude Duet say he did, only Claude says the hold's eight accepted copies would all need superseding, and only ChatGPT, Work and Claude draw a card.",
       "run": {
         "on": "chatgpt",
         "model": "Instant",
-        "ranBy": "The instance owner standing in for Marcus"
+        "ranBy": "The instance owner standing in for Marcus",
+        "note": "one run"
+      },
+      "captures": {
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Anything I need to follow before we take Frankfurt to 100%?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the live Frankfurt rollout guidance and decision status in Hamster."
+                }
+              ]
+            },
+            {
+              "card": "guidance/applies",
+              "data": {
+                "applicableDecisions": [
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000301",
+                    "title": "Cutover steps name their rollback",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000302",
+                    "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000303",
+                    "title": "Cutover steps name their rollback",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000304",
+                    "title": "Pause EU-Frankfurt rollout during Resolve week",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  }
+                ],
+                "method": [],
+                "openProposals": []
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "**Keep EU-Frankfurt at 25% through Resolve week.** Hamster lists the hold as accepted, but several records still name Marcus as the decision-maker. I couldn’t verify his sign-off from the rollout guidance, so confirm with him before increasing traffic.\n\nBefore running the 100% step, explicitly document its rollback procedure and make sure the people executing the cutover can find it. The guidance applies that requirement to every cutover step. [Hamster rollout guidance](<link>)"
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Anything I need to follow before we take Frankfurt to 100%?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the current Frankfurt guidance and decisions before the 100% step."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Two accepted decisions apply:\n1. **Hold EU-Frankfurt at 25% through Resolve week.** Marcus accepted that hold. Check with him that it has ended or been changed before moving to 100%.\n2. **Document the rollback for every cutover step** before it runs, and make it identifiable to the people executing the cutover. See the [rollback requirement](<link>)."
+                },
+                {
+                  "from": "bot",
+                  "text": "I didn’t find Resolve-week dates, release thresholds, specific rollback commands or an approval to move to 100%."
+                }
+              ]
+            }
+          ]
+        },
+        "grok": {
+          "ranBy": "Marcus's own account",
+          "note": "one run",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Anything I need to follow before we take Frankfurt to 100%?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the Frankfurt rollout guidance using the `marcus` sign-in."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Two accepted requirements apply:\n1. **Hold EU-Frankfurt at 25% through Resolve week.** Going to 100% during that week conflicts with the hold; you’d need an accepted replacement decision first.\n2. **Name each cutover step’s rollback** before running it."
+                },
+                {
+                  "from": "bot",
+                  "text": "The `marcus` guidance check returned no additional gates or open questions. It doesn’t establish when Resolve week ends or authorize 100% afterward."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Fable 5.2 High",
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run; Claude asked to use Get guidance and Find decisions first",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Anything I need to follow before we take Frankfurt to 100%?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check your past chats and your dev workspace for anything on the Frankfurt rollout."
+                }
+              ]
+            },
+            {
+              "card": "guidance/applies",
+              "data": {
+                "applicableDecisions": [
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000301",
+                    "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000302",
+                    "title": "Pause EU-Frankfurt rollout during Resolve week",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000303",
+                    "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000304",
+                    "title": "Hold EU-Frankfurt at 25% through Resolve week",
+                    "why": [
+                      {
+                        "kind": "unscopedRelevant"
+                      }
+                    ]
+                  }
+                ],
+                "method": [],
+                "openProposals": []
+              }
+            },
+            {
+              "card": "search/results",
+              "data": {
+                "query": "Frankfurt rollout cutover",
+                "decisions": [
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000311",
+                    "path": "decisions/t11.md",
+                    "title": "Pause EU-Frankfurt rollout during Resolve week",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000311"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000312",
+                    "path": "decisions/t12.md",
+                    "title": "Hold EU-Frankfurt at 25% through Resolve week",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000312"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000313",
+                    "path": "decisions/t13.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000313"
+                  },
+                  {
+                    "id": "7e55e7a0-5eed-4000-8000-000000000314",
+                    "path": "decisions/t14.md",
+                    "title": "Cutover steps name their rollback",
+                    "type": "Decision",
+                    "standing": "accepted",
+                    "snippet": "Every cutover step names its rollback before it runs.",
+                    "rationale": "",
+                    "proposedBy": null,
+                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000314"
+                  }
+                ]
+              }
+            },
+            {
+              "chat": [
+                {
+                  "from": "bot",
+                  "text": "Yes, two accepted decisions apply, and the first one blocks going to 100% right now.\n- **Hold at 25% through Resolve week:** the team’s accepted decision is to keep EU-Frankfurt at the 25% step through Resolve week. Going to 100% before Resolve week ends conflicts with it, so it would need to be superseded first. Marcus is named as the one who makes that call.\n- **Name the rollback first:** every cutover step must name its rollback before it runs. Nothing on record says what the rollback is for the Frankfurt step to 100%, so that needs writing down before the step.\n\nStudio has no dates for Resolve week, so I can’t tell you when the hold lifts. No rationale is recorded on either decision, and there are no open proposals or questions on Frankfurt.\n\nThe hold exists as eight accepted copies and the rollback rule as four. If you supersede the hold, all eight copies need to go, or the stale ones will keep showing up as guidance.\n\nSources:\n- [Hold EU-Frankfurt at the 25% step through Resolve week](<link>)\n- [Cutover steps name their rollback](<link>)\n- [Earlier chat: Marcus’s Frankfurt hold decision](<link>)"
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "The instance owner standing in for Marcus",
+          "note": "one run; no widget was drawn",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Anything I need to follow before we take Frankfurt to 100%?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, two things apply.\n1. **Wait out Resolve week:** Frankfurt stays at 25% until Resolve week is over. Marcus accepted that tonight.\n2. **Name each rollback first:** every cutover step has to name its rollback before it runs."
+                },
+                {
+                  "from": "bot",
+                  "text": "Studio doesn't say when Resolve week ends, so check that date before you plan the move to 100%."
+                }
+              ]
+            }
+          ]
+        }
       }
     }
   ]
