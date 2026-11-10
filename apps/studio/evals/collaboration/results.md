@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**23 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-20, COL-27, COL-28, COL-29, COL-30, COL-31, COL-33 and COL-34.** Partial proof is identified explicitly;
+**24 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-20, COL-27, COL-28, COL-29, COL-30, COL-31, COL-33 and COL-34.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -68,7 +68,7 @@ remaining requirements retain their original contract.
 | COL-14 | PASS | Approval, project read, Source and connection revocations refuse/redact stale access; real routed-question attempts fail after revocation, other members continue, and original receipts remain attributed. |
 | COL-15 | PARTIAL | Actual wishlist/Postgres implementation completed with six passing integration tests and reviewable Source; both members read the same result. Mid-delivery baseline-change reconciliation variant remains. |
 | COL-16 | PASS | Existing deliver-now implementation completed with unresolved input; paired explicit wait preserved Ben’s pending decision and started no implementation. Corrected outreach explanation and read-only continuation verified below. |
-| COL-17 | PARTIAL | Retention variant exposed failure: attributed late answer reached Discovery during coding but was acknowledged without steering. Coordination instructions updated; live rerun and material-impact variant remain. |
+| COL-17 | PASS | Direct MCP steering/replay and Discovery automatic same-thread steering both produced published, validated implementations. Material cost/isolation expansion was surfaced for owner judgment with only read-only tools; authorized delivery was preserved. |
 | COL-18 | PARTIAL | Real Discovery published an attributed reference note; another member retrieves it through read, search and feature context with no approval receipt. Publication replay preserves the revision; retained delivery is now published and validated after assisted recovery. Automatic same-thread adoption and old-assumption reconciliation remain unqualified. |
 | COL-19 | PARTIAL | Stronger-pattern, architectural-shift and explicit-new-standard variants pass. The new standard has a real member receipt, historical prior guidance, and completed linked delivery with six PostgreSQL checks. The initial local exception also completed; steering an existing thread into that exception remains. |
 | COL-20 | PASS | Real client maps displayed b to stable ID, accepts as Ana despite awaited Ben, refreshes groups and recovers exact receipt; existing stale-revision tests reused |
@@ -3297,3 +3297,27 @@ The replacement-on-save follow-up has published code but is not qualified: valid
 failed because the sandbox PostgreSQL dependency was not running. The same thread
 was recovered through the supported MCP retry and steered to prepare its test
 service and rerun actual validation. No successful completion is claimed yet.
+
+## 10 November 2026 — late-answer steering qualified
+
+**COL-17: PASS** on the existing `af86240f` stack. The activity-summary delivery
+started at a five-day/zero assumption, received Ben's fourteen-day and Cleo's
+None answers through their separate authorized clients, and was automatically
+steered by the original Discovery session. The same thread and coding attempt
+changed the provisional implementation and published Source commit
+`43d690e764bd249387376af9152071878e6a961a`; eight real PostgreSQL tests passed in the
+recorded final validation. No new delivery or repeated product approval was needed.
+
+The independent direct-MCP variant reuses the original exact steering/replay
+receipts for the guest-retention thread. Fresh readback confirms that same thread
+completed the thirty-day behavior with published Source and passing real tests.
+This is explicitly separate from the original failed automatic-retention attempt.
+
+The paired material-impact ask assessed a recommendation to add $200/month spend
+and remove owner isolation. It surfaced both consequences and asked the owner to
+choose before commitment. Its persisted tool results contain only knowledge list,
+two file reads and feature context: no steering, acceptance, outreach or duplicate
+work. The existing authorized activity delivery completed with isolation intact.
+Ten final readback assertions passed. The original publication of adopted shared
+knowledge was interrupted after draft preparation and is being reconciled;
+COL-18 remains partial until the reconciled documents are actually published.
