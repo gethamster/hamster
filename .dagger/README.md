@@ -160,9 +160,19 @@ Cache-reuse smoke evidence remains a separate required acceptance step.
 `environments.json`, `model-broker.json` and `tenant-service.json` declare
 `source_paths`, like the Studio and Agent recipes: Releases queues a build only
 when one of those files or trees, the recipe, or the project's configuration or
-inputs changes, and otherwise keeps the retained build for the newer revision.
-Each list is every file its build reads, so add a path in the same change that
-makes the build read it; an omitted path ships a stale artifact.
+inputs changes, and otherwise reuses the build it already holds for that exact
+content. Each list is every file its build reads, so add a path in the same
+change that makes the build read it; an omitted path ships a stale artifact.
+
+A plain revert of a listed input does not ship the old artifact. Releases reuses
+the earlier build of the restored content and queues nothing, while every
+consumer takes the project's newest succeeded build, which is still the one
+being reverted. The same holds when the restored content's build was queued and
+then superseded: it never runs. To roll back, merge content Releases has not
+built for that project, such as the revert plus any change under a listed path,
+or raise the project's revision. Reverting the revert is not new content. Studio
+and Agent have the same limit until Releases queues a build whenever the
+matching one is not the project's newest.
 
 - `environments.json`: the environment Dockerfile, contract and launcher
   (`sandboxes/environments`) and the dependency restore the images carry.
@@ -171,7 +181,8 @@ makes the build read it; an omitted path ships a stale artifact.
 - `tenant-service.json`: the union of the `COPY` lines of
   `packages/sandbox-access/Dockerfile` and `packages/sandbox-preview/Dockerfile`,
   because both enrolled projects use this one recipe. Studio's inputs are not in
-  it: build Studio through `studio.json`, never with `COMPONENT=studio` here.
+  it, so `build-tenant-service` and `test-tenant-service` reject
+  `COMPONENT=studio`: build Studio through `studio.json`.
 
 All three also name `.dagger`, `dagger.json` and `LICENSE`; the two that build a
 Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
