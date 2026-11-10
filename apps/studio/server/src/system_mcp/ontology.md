@@ -50,16 +50,18 @@ person asks to share feedback with this project.
   for new research, a knowledge change or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
-- **Finish setup before delivery.** Setup is finished when `read source` shows `sourceReady`
-  and `codingSubscription` both true; until then `read /` ends with `## Setup still missing`
-  and its `nextStep`, which you follow. `ready` is true even before setup: a thread can be
-  created, but it waits at its coding session until the person who started it connects their
-  coding subscription, then continues on its own, and it checks out project repositories only
-  once they are chosen. When the person asks for work before setup is finished, save it with
-  `create memory` as `Waiting for setup: <their request in their words>` so it survives a
-  disconnect, finish setup, then `create discovery` with it. Delete that fact only after `create discovery`
-  accepted it; if it failed, keep the fact for the next try. When setup is
-  finished, `search memory?q=Waiting for setup` and start any request saved earlier. Setup gates
+- **Set up what the work needs before delivery.** Setup is finished when `read source` shows
+  `sourceReady` and `codingSubscription` both true; until then `read /` ends with
+  `## Setup still missing` and its `nextStep`, which you follow. `ready` is true even before
+  setup: a thread can start, but it waits at its coding session until the person who started
+  it connects their coding subscription, so connect that before any delivery. A thread checks
+  out project repositories only when its work needs them: work that needs a repository waits
+  until they are chosen, and work that needs none can start without them. When the person
+  asks for work that has to wait, save it with `create memory` as
+  `Waiting for setup: <their request in their words>` so it survives a disconnect, finish
+  what it needs, then `create discovery` with it. Delete that fact only after `create discovery`
+  accepted it; if it failed, keep the fact for the next try. When what a saved request needs
+  is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
   Coding subscriptions are per member: a teammate in a project that is already set up only
   connects their own. If `appConfigured` is

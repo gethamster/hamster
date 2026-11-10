@@ -148,9 +148,11 @@ function present(item: LaneItem, flow: Flow, platform?: Platform, splices = fals
   };
   if (item.kind === "intent") {
     const { step } = item;
+    const illustration = step.evals?.some(id => EVALS.find(scenario => scenario.id === id)?.status === "NOT RUN")
+      ? "Illustrated conversation · written, not yet run, not a host capture" : ILLUSTRATED;
     // Only our journey's own places show our screens.
     return { ...ours(step), screens: JSON.parse(fillFor(step)(JSON.stringify(step.screens))) as StepScreen[], who: step.who, bot: botOf(step.cast),
-      origin: { kind: "code", text: step.evals?.length ? ILLUSTRATED : "Our journey: what we want to be true, from the code, not a recording" },
+      origin: { kind: "code", text: step.evals?.length ? illustration : "Our journey: what we want to be true, from the code, not a recording" },
       layer: step.evals?.length ? undefined : "Our journey" };
   }
   const where = item.on === BROWSER ? "in a browser or Studio" : `on ${platform!.label}`;
@@ -262,7 +264,7 @@ function Statement({ flow, platform, splices, headingId }: { flow: Flow; platfor
 function StepEvidence({ step }: { step?: FlowStep }) {
   if (!step?.evals?.length) return null;
   return <section className="journey-scenario-note" aria-label="Linked evaluations">
-    <p>Illustrated conversation. Evidence covers the live system behavior, not this host rendering.</p>
+    <p>{step.evals.some(id => EVALS.find(scenario => scenario.id === id)?.status === "NOT RUN") ? "Written conversation, not yet run." : "Illustrated conversation. Evidence covers the live system behavior, not this host rendering."}</p>
     {step.evals.map(id => {
       const scenario = EVALS.find(item => item.id === id)!;
       return <details key={id}><summary><EvalStatus status={scenario.status} /> {id}: {scenario.title}</summary>

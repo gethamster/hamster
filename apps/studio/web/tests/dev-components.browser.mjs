@@ -11,6 +11,9 @@ const flowsDir = new URL('../src/flows/', import.meta.url);
 const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && name !== 'bots.json')
   .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
+const INVITES = parseEvalCatalog(
+  readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
@@ -173,7 +176,9 @@ try {
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
       await article.getByText(ours(each, step.then, step), { exact: true }).first().waitFor();
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
-      if (step.evals) assert.equal(origin, 'Illustrated conversation · linked live system evidence, not a host capture', `${each.id}: ${step.title}`);
+      if (step.evals) assert.equal(origin, step.evals.some(id => INVITES.find(scenario => scenario.id === id)?.status === 'NOT RUN')
+        ? 'Illustrated conversation · written, not yet run, not a host capture'
+        : 'Illustrated conversation · linked live system evidence, not a host capture', `${each.id}: ${step.title}`);
       else {
         assert.equal(origin, 'Our journey: what we want to be true, from the code, not a recording', `${each.id}: ${step.title}`);
         await article.locator('.status-pill', { hasText: /^Our journey$/ }).waitFor();
@@ -272,7 +277,7 @@ try {
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
-  assert.equal(await evals.locator('.nav-row').count(), 35);
+  assert.equal(await evals.locator('.nav-row').count(), 49);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -291,7 +296,22 @@ try {
   assert.deepEqual(await page.locator('.journey-scenario').first().locator('.journey-scenario-note h5').allTextContents(), ['Recorded evidence', 'Required evidence']);
   assert.match(page.url(), /view=evals&eval=COL-34$/);
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
-  console.log('PASS: Evals lists the 35 BDD scenarios with recorded status and opens a searched scenario as an artboard');
+  console.log('PASS: Evals lists the 49 BDD scenarios with recorded status and opens a searched scenario as an artboard');
+
+  for (const scenario of INVITES) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
+    const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
+    await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
+    assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), 'NOT RUN');
+    assert.ok((await artboard.innerText()).includes('written and not yet run'));
+    assert.doesNotMatch(await artboard.innerText(), /validated system behavior|recorded live evaluation evidence|Recorded evidence/);
+    assert.equal(await artboard.getByRole('link', { name: 'Read the validated evidence ledger' }).count(), 0);
+    const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
+    assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
+    assert.equal(await artboard.locator('.journey-scenario').count(), steps.length + 1);
+    assert.equal(await artboard.locator('figure').count(), steps.flatMap(step => step.screens).length);
+    console.log(`PASS: ${scenario.id} shows its written interaction as Not run without validation claims`);
+  }
 
   const catalog = parseEvalCatalog(
     readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),

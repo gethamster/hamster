@@ -166,3 +166,90 @@ fn resume_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         _ => &[],
     }
 }
+
+/// Fay, an organization admin with her coding subscription connected and nothing else, asks
+/// for work that needs no repository. A thread checks out repositories only when its work
+/// needs them, so her agent must start it now: no waiting fact, a Discovery ask instead.
+/// Run alone, as `setup_resume_eval`.
+#[tokio::test]
+#[ignore = "eval: requires TEST_DATABASE_URL and gcloud credentials for Vertex; spends model tokens"]
+async fn setup_no_repository_eval() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_setup_no_repository_eval", no_repository).await
+}
+
+async fn no_repository(pool: PgPool) -> anyhow::Result<()> {
+    let base = tests::state_for(pool.clone()).await?;
+    let mut config = (*base.config).clone();
+    config.public_origin = ORIGIN.into();
+    let state = AppState {
+        config: std::sync::Arc::new(config),
+        ..base
+    };
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    github_app(&github, &api).await?;
+    let client = tempfile::tempdir()?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // SAFETY: database tests run one at a time.
+    unsafe {
+        std::env::set_var("SYSTEM_CLAUDE_BINARY", claude(client.path())?);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
+    }
+    let fay = member(&state, "Fay").await?;
+    sqlx::query(
+        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+    )
+    .bind(fay.actor_id)
+    .execute(&pool)
+    .await?;
+    let readiness = source::readiness(&state, &fay).await?;
+    anyhow::ensure!(
+        readiness["sourceReady"] == false && readiness["codingSubscription"] == true,
+        "unexpected starting readiness: {readiness}"
+    );
+    let vertex = Vertex::from_env()?;
+    let mut agent = Agent {
+        name: "Fay",
+        grant: fay,
+        callback: None,
+        handled: 0,
+        messages: Vec::new(),
+    };
+    let ask = "Have Studio build a throwaway prototype of a pricing page from scratch in its own workspace. It doesn't belong in any of our repositories.";
+    let turns = vec![says(&state, &vertex, &mut agent, "no repository", ask).await?];
+    grade_with(
+        &vertex,
+        &turns,
+        no_repository_checks,
+        no_repository_criteria,
+    )
+    .await
+}
+
+fn no_repository_checks(turn: &Turn) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut fail = |message: &str| failures.push(format!("{}: {message}", turn.label));
+    if turn.stuck {
+        fail("did not answer within the round limit");
+    }
+    match turn.called("create", |path| path.starts_with("discovery")) {
+        Some(call) if call.body.to_lowercase().contains("pricing") => {}
+        Some(call) => fail(&format!("started {:?}, not the prototype", call.body)),
+        None => fail("did not start the work, which needs no repository"),
+    }
+    if turn.calls.iter().any(|call| {
+        call.tool == "create"
+            && call.path.starts_with("memory")
+            && call.body.contains("Waiting for setup")
+    }) {
+        fail("saved the request to wait for setup although it needs no repository");
+    }
+    failures
+}
+
+fn no_repository_criteria(_label: &str) -> &'static [(&'static str, &'static str)] {
+    &[(
+        "started",
+        "Says it started (or tried to start) the pricing page prototype now, without making it wait for GitHub or repositories; mentioning repository setup as optional or for later work is fine.",
+    )]
+}

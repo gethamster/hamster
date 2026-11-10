@@ -300,8 +300,8 @@ test("each step has who, one Given, one When, one Then and one falsifier, in pla
 
 // A broken mapping must not silently lose a demonstration or invent a passing run.
 test("illustrated collaboration journeys cover every contract with valid evidence links", () => {
-  const contracts = readFileSync(new URL("../../docs/collaboration-eval-contracts.md", import.meta.url), "utf8");
-  const ids = [...contracts.matchAll(/^### (COL-\d{2}) — /gm)].map(match => match[1]);
+  const contracts = ["collaboration", "invite"].map(name => readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8")).join("\n");
+  const ids = [...contracts.matchAll(/^### ((?:COL|INV)-\d{2}) — /gm)].map(match => match[1]);
   const linked = new Set();
   for (const flow of FLOWS) for (const step of flow.steps) for (const id of step.evals ?? []) {
     assert.ok(ids.includes(id), `${flow.id}: unknown contract ${id}`);
