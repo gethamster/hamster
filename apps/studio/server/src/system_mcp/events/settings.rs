@@ -182,11 +182,8 @@ pub(super) async fn configure(
     sender
         .check_url(url)
         .map_err(|error| AppError::Invalid(format!("Webhook URL: {error}.")))?;
-    let authorization = input
-        .authorization
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let authorization = input.authorization.as_deref().and_then(authorization_value);
+    let authorization = authorization.as_deref();
     if let Some(value) = authorization
         && (value.len() > MAX_HEADER || HeaderValue::from_str(value).is_err())
     {
@@ -240,6 +237,21 @@ pub(super) async fn configure(
         ));
     }
     Ok(())
+}
+
+/// The Authorization header value from what a person pasted: `Authorization: Bearer k`,
+/// `Bearer k`, a quoted value, or a bare key, which receivers expect as `Bearer k`.
+fn authorization_value(pasted: &str) -> Option<String> {
+    let value = pasted.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim();
+    let value = match value.split_once(':') {
+        Some((name, rest)) if name.trim().eq_ignore_ascii_case("authorization") => rest.trim(),
+        _ => value,
+    };
+    match value.split_once(char::is_whitespace) {
+        _ if value.is_empty() => None,
+        Some((scheme, key)) => Some(format!("{scheme} {}", key.trim())),
+        None => Some(format!("Bearer {value}")),
+    }
 }
 
 fn new_secret() -> AppResult<String> {
@@ -328,7 +340,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "cursor" => "Cursor automation",
         _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
     };
-    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its Authorization header value (for example Bearer <key>) as body. Studio sends a signed test event first, so the receiver must answer it with 2xx.";
+    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>). Studio sends a signed test event first, so the receiver must answer it with 2xx.";
     let studio = "Or, in Studio, open Settings > Agents, choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save.";
     let steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
@@ -372,25 +384,25 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
 }
 
 /// The product's name in what the agent says to the person.
-const PRODUCT: &str = "Studio";
+const PRODUCT: &str = "Supabuild";
 
 /// The default name of the routine an agent makes to hear events.
-const ROUTINE: &str = "Supabuild";
+const ROUTINE: &str = "Supabuild updates";
 
 /// The offer an agent makes once, when its connection cannot hear events yet.
 fn suggestion(receiver: &str) -> Value {
     let routine = ROUTINE;
     json!({
-        "ask": format!("Do you want {routine} updates in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
+        "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
         "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then, in the same message, tell the person that the routine exists but it is not connected yet, give them the platform's links to the routine's webhook URL and its webhook key so they can open each one, ask them to paste both here, and make the call with what they paste. Do not wait for the person to ask for the links.".to_string(),
-            format!("Only after update webhook succeeds, tell the person that {routine} updates now come to this chat, and name the host from the result."),
+            "Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Do not wait for the person to ask for the link. Send the key as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.".to_string(),
+            format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
         "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook."),
-        "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} updates at any time."),
+        "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
 }
 
@@ -412,4 +424,26 @@ fn watch_suggestion() -> Value {
         ],
         "onNo": format!("Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),
     })
+}
+
+#[cfg(test)]
+mod authorization_tests {
+    use super::authorization_value;
+
+    #[test]
+    fn pasted_keys_become_one_header_value() {
+        for pasted in [
+            "k1",
+            " Bearer k1 ",
+            "Authorization: Bearer k1",
+            "authorization:Bearer   k1",
+            "\"Bearer k1\"",
+            "`k1`",
+        ] {
+            assert_eq!(authorization_value(pasted).as_deref(), Some("Bearer k1"), "{pasted}");
+        }
+        assert_eq!(authorization_value("Basic dXNlcg==").as_deref(), Some("Basic dXNlcg=="));
+        assert_eq!(authorization_value("  "), None);
+        assert_eq!(authorization_value("Authorization:"), None);
+    }
 }
