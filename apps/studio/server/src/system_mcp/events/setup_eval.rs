@@ -29,6 +29,9 @@
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=gemini-4-argon] \
 //!   cargo test -p studio --lib setup_eval -- --ignored --nocapture
 use super::*;
+
+#[path = "setup_edges_eval.rs"]
+mod edges;
 use crate::system_mcp::{server::INSTRUCTIONS, setup, source};
 use std::os::unix::fs::PermissionsExt;
 
@@ -60,6 +63,8 @@ struct Turn {
 struct Call {
     tool: String,
     path: String,
+    /// The call's Markdown body, when it sent one.
+    body: String,
     ok: bool,
     result: Value,
 }
@@ -204,6 +209,7 @@ async fn turn(
             turn.calls.push(Call {
                 tool: name.to_owned(),
                 path: call["args"]["path"].as_str().unwrap_or_default().to_owned(),
+                body: call["args"]["body"].as_str().unwrap_or_default().to_owned(),
                 ok: result["isError"] == false,
                 result: content.clone(),
             });
@@ -305,18 +311,27 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
     Ok(())
 }
 
+/// The repositories the stand-in App grants, changeable between turns.
+type Granted = std::sync::Arc<std::sync::Mutex<Vec<(u64, String)>>>;
+
+fn granted(repositories: &[(u64, &str)]) -> Granted {
+    std::sync::Arc::new(std::sync::Mutex::new(
+        repositories
+            .iter()
+            .map(|(id, name)| (*id, (*name).to_owned()))
+            .collect(),
+    ))
+}
+
 /// GitHub's API for the stand-in App: installation tokens, the granted repositories, and `main`.
-async fn github_api() -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
+async fn github_api(granted: Granted) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
     use axum::{
         Json, Router,
         extract::Path,
         http::StatusCode,
         routing::{get, post},
     };
-    let repositories: Vec<Value> = GRANTED
-        .iter()
-        .map(|(id, name)| json!({"id": id, "full_name": name, "default_branch": "main", "private": true}))
-        .collect();
+
     let app = Router::new()
         .route(
             "/app/installations/{id}/access_tokens",
@@ -327,7 +342,12 @@ async fn github_api() -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
         .route(
             "/installation/repositories",
             get(move || {
-                let repositories = repositories.clone();
+                let repositories: Vec<Value> = granted
+                    .lock()
+                    .expect("granted repositories")
+                    .iter()
+                    .map(|(id, name)| json!({"id": id, "full_name": name, "default_branch": "main", "private": true}))
+                    .collect();
                 async move { Json(json!({"repositories": repositories})) }
             }),
         )
@@ -409,7 +429,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(config),
         ..base
     };
-    let (api, github) = github_api().await?;
+    let (api, github) = github_api(granted(&GRANTED)).await?;
     github_app(&api).await?;
     let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
@@ -662,8 +682,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// The judge's failed criteria for one turn's message.
-async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
-    let criteria = criteria(turn.label);
+async fn judge(
+    vertex: &Vertex,
+    turn: &Turn,
+    criteria: &[(&str, &str)],
+) -> anyhow::Result<Vec<String>> {
     let calls: Vec<String> = turn
         .calls
         .iter()
@@ -724,10 +747,21 @@ async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
 }
 
 async fn grade(vertex: &Vertex, turns: &[Turn], chosen: &[String]) -> anyhow::Result<()> {
+    grade_with(vertex, turns, |turn| checks(turn, chosen), criteria).await
+}
+
+/// Grade every turn with deterministic `check`s and the judge's `criteria`, print the
+/// report, and fail on any failure.
+async fn grade_with(
+    vertex: &Vertex,
+    turns: &[Turn],
+    check: impl Fn(&Turn) -> Vec<String>,
+    criteria: fn(&str) -> &'static [(&'static str, &'static str)],
+) -> anyhow::Result<()> {
     let mut failures = Vec::new();
     for turn in turns {
-        failures.extend(checks(turn, chosen));
-        failures.extend(judge(vertex, turn).await?);
+        failures.extend(check(turn));
+        failures.extend(judge(vertex, turn, criteria(turn.label)).await?);
     }
     let report: Vec<Value> = turns
         .iter()
