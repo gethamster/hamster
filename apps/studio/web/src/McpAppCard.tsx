@@ -7,6 +7,9 @@ import decidedText from "./mcp-apps-decide-fixtures.json?raw";
 /** The view's document as hosts receive it from `resources/read`, with Studio's own origin: the server's `shell`
  * output, pinned by `mcp_apps::tests`. It loads the same versioned bundle Studio serves to ChatGPT and Claude. */
 import shell from "./mcp-apps/view-shell.html?raw";
+import brandTokens from "./brand-tokens.css?raw";
+import componentTheme from "./component-theme.css?raw";
+import previewStyles from "./mcp-apps-preview.css?raw";
 
 const fixtures = import.meta.glob<string>("./mcp-apps/fixtures/*.json", { query: "?raw", import: "default", eager: true });
 /** decide_proposal's results, as the server test pins them (`mcp_apps::tests`). */
@@ -53,10 +56,11 @@ async function click(frame: HTMLIFrameElement, label: string, live: () => boolea
  * card's own tool calls. A state's `act` clicks the card's own button, so states like Accepting are the card's. The
  * card is bare: host chrome and fonts are ChatGPT's and Claude's to draw, not ours.
  */
-export function McpAppCard({ surface, state, mode, theme, width, fullHeight, set }: {
-  surface: Surface; state: IndexState; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number; fullHeight: number;
+export function McpAppCard({ surface, state, mode, theme, width, fullHeight, set, branded = false }: {
+  surface: Surface; state: IndexState; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number | "100%"; fullHeight: number;
   /** Copy put over the state's result fixture (see `fixture`). */
   set?: Record<string, unknown>;
+  branded?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const full = mode === "fullscreen";
@@ -88,10 +92,12 @@ export function McpAppCard({ surface, state, mode, theme, width, fullHeight, set
       }, closed);
     };
     bridge.connect(new PostMessageTransport(element.contentWindow, element.contentWindow)).then(() => {
-      if (live) element.srcdoc = shell;
+      if (live) element.srcdoc = branded
+        ? shell.replace("<html", `<html class="component-brand" data-card="${surface.id}"`).replace("</head>", `<style>${brandTokens}\n${componentTheme}\n${previewStyles}</style></head>`)
+        : shell;
     }, closed);
     return () => { live = false; void bridge.close(); };
-  }, [surface, state, mode, theme, set]);
+  }, [surface, state, mode, theme, set, branded]);
   return <iframe ref={frame} title={`${surface.name}: ${state.label}`} sandbox="allow-scripts allow-same-origin allow-forms"
     className="mcp-app-card-frame" style={{ width, height: full ? fullHeight : 120 }} />;
 }

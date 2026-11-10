@@ -1,0 +1,196 @@
+@import "./brand-tokens.css";
+
+.journey-artboard-heading h2,
+.journey-brand h2,
+.journey-brand h3 {
+  font-family: var(--brand-font-display);
+  font-weight: 500;
+  font-stretch: 80%;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
+
+
+.journey-brand {
+  max-width: 72rem;
+  width: 100%;
+  margin-inline: auto;
+  padding: var(--space-12) var(--space-8) var(--space-16);
+}
+
+.journey-brand-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  margin-bottom: var(--space-12);
+}
+
+.journey-brand-heading h2 {
+  margin: 0;
+  font-size: 3.5rem;
+}
+
+.journey-brand a {
+  font-size: var(--brand-label);
+  color: var(--brand-muted);
+}
+
+.journey-brand a:hover {
+  color: var(--brand-ink);
+}
+
+.journey-brand-section {
+  padding-block: var(--space-8);
+  border-top: 1px solid var(--brand-hairline);
+}
+
+.journey-brand-section h3 {
+  margin: 0 0 var(--space-8);
+  font-size: 2rem;
+}
+
+.journey-type-specimens {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-12);
+}
+
+.journey-token-label {
+  margin: 0 0 var(--space-6);
+  color: var(--brand-muted);
+  font-size: var(--brand-label);
+}
+
+.journey-type-display > p:nth-child(2) {
+  font: 500 3.5rem/1.2 var(--brand-font-display);
+  font-stretch: 80%;
+  margin: 0 0 var(--space-8);
+}
+
+.journey-type-specimens span {
+  font-size: var(--brand-label);
+  color: var(--brand-muted);
+}
+
+.journey-type-ui h4 {
+  font-size: var(--brand-title);
+  line-height: 1.4;
+  font-weight: 500;
+  margin: 0 0 var(--space-4);
+}
+
+.journey-type-ui > p:nth-of-type(2) {
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
+  margin: 0 0 var(--space-8);
+  max-width: 34ch;
+}
+
+.journey-spacing-scale {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
+.journey-spacing-scale > div {
+  text-align: center;
+  font-size: var(--brand-label);
+  color: var(--brand-muted);
+}
+
+.journey-spacing-measure {
+  height: var(--space-16);
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  margin-bottom: var(--space-4);
+  min-width: var(--space-6);
+}
+
+.journey-spacing-measure span {
+  display: block;
+  background: var(--brand-ink);
+  border-radius: 2px;
+}
+
+.journey-spacing-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  margin: var(--space-8) 0 0;
+  font-size: var(--brand-label);
+}
+
+.journey-spacing-roles dt {
+  color: var(--brand-muted);
+}
+
+.journey-spacing-roles dd {
+  margin: var(--space-2) 0 0;
+}
+
+.journey-brand-swatches {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.journey-brand-swatches > div > div {
+  height: var(--space-16);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  margin-bottom: var(--space-3);
+}
+
+.journey-brand-swatches span, .journey-brand-swatches code {
+  display: block;
+  font-size: var(--brand-label);
+}
+
+.journey-brand-swatches code {
+  color: var(--brand-muted);
+  font-size: var(--text-meta);
+  margin-top: var(--space-1);
+}
+
+.journey-brand-depth {
+  margin-top: var(--space-8);
+}
+
+.journey-brand-depth > div {
+  padding: var(--space-6);
+  border-radius: var(--brand-radius);
+  background: var(--brand-shell);
+  font-size: var(--brand-label);
+}
+
+.journey-brand-depth div div {
+  padding: var(--space-6);
+  margin-top: var(--space-4);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  background: var(--brand-panel);
+}
+
+.journey-brand-depth div div div {
+  background: var(--brand-raised);
+}
+
+.journey-brand-depth p {
+  color: var(--brand-muted);
+  font-size: var(--brand-label);
+}
+
+@media (max-width: 700px) {
+  .journey-brand {
+    padding: var(--space-6) var(--space-4);
+  }
+  .journey-type-specimens {
+    grid-template-columns: 1fr;
+  }
+  .journey-brand-swatches {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

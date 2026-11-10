@@ -63,13 +63,17 @@ export type Flow = { id: string; title: string; story: string; done: Scenario; s
 
 /** `flow` is "" for the canvas of every flow; `step` counts from 1. */
 export type IndexView = {
-  tab: "flows" | "components";
+  tab: "flows" | "components" | "evals" | "brand";
   /** The Components canvas. */
   sub: "web" | "mcp";
   flow: string;
   step: number;
   /** A platform id, or "" for the flows as cast. */
   platform: string;
+  /** The artboard focused on the canvas. */
+  artboard?: string;
+  /** The selected BDD collaboration scenario. */
+  eval?: string;
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;

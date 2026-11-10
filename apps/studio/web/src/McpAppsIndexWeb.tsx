@@ -162,7 +162,7 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <DetailRow icon={<FileText size={16} />} title="Walkthrough" meta="3 screenshots" />
   </DividedList>],
   ["ConfirmInline", <DividedList card><DetailRow icon={<KeyRound size={16} />} title="DEPLOY_KEY" meta="Secret"
-    panel={<ConfirmInline label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
+    panel={<ConfirmInline autoFocus={false} label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
   ["FileList", <div className="mcp-web-stack">
     <FileList view="list" files={FILES} onOpen={nothing} /><FileList view="grid" files={FILES} onOpen={nothing} /><FileList view="table" selectedId="plan" files={FILES} onOpen={nothing} />
   </div>],
@@ -192,7 +192,23 @@ const PIECES: [name: string, piece: ReactNode][] = [
   ["PersonAvatar", <div className="mcp-web-row"><PersonAvatar name="Lena Okafor" /><PersonAvatar name="Priya Sharma" /><PersonAvatar name="Marcus Rodriguez" /></div>],
 ];
 
-/** Components → Web: Studio's ready web components on one canvas, each with its name. */
+const GROUPS = [
+  { title: "Actions", names: ["Button", "PanelActions", "PanelAddAction", "BackButton", "ActionMenuContent"] },
+  { title: "Inputs and forms", names: ["Input", "SearchInput", "PillPicker", "SubmitField", "Settings"] },
+  { title: "Navigation", names: ["PageHeader", "PageTabs", "PanelContentHeader", "ListToolbar"] },
+  { title: "Lists and content", names: ["ListRow", "DividedList and DetailRow", "FileList", "Table", "MarkdownView", "EvidenceDisclosure"] },
+  { title: "Conversation", names: ["MessageBubble", "ChatComposer", "PersonAvatar"] },
+  { title: "Status and feedback", names: ["StatusPill", "ConfirmInline", "EmptyList", "LoadingPulse", "useActionFeedback"] },
+];
+const WIDE_PIECES = new Set(["ListToolbar", "FileList", "MarkdownView", "MessageBubble"]);
+
+/** Components grouped by purpose, with a consistent stage for each live example. */
 export function WebCanvas() {
-  return <div className="mcp-web-canvas">{PIECES.map(([name, piece]) => <figure key={name}><figcaption>{name}</figcaption>{piece}</figure>)}</div>;
+  return <div className="mcp-web-canvas">{GROUPS.map(group => <section className="component-section" key={group.title} aria-label={group.title}>
+    <h2>{group.title}</h2>
+    <div className="component-grid">{group.names.map(name => <figure className="component-specimen" data-wide={WIDE_PIECES.has(name) || undefined} key={name}>
+      <figcaption>{name}</figcaption>
+      <div className="component-stage">{PIECES.find(([pieceName]) => pieceName === name)?.[1]}</div>
+    </figure>)}</div>
+  </section>)}</div>;
 }
