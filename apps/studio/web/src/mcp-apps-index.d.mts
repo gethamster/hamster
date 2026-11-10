@@ -24,7 +24,7 @@ export const SURFACES: Surface[];
 export type Bot = "Grok Bot" | "Claude" | "ChatGPT";
 /** A place a bot is used: ChatGPT has three (a normal chat, Work, dots), the others one each. */
 export type Platform = { id: string; label: string; bot: Bot };
-/** `name` may cover more than one bot on the same layer ("ChatGPT / Codex"); `note` is the evidence. */
+/** One row per platform, named as the platform switch names it; `note` is the evidence. */
 export type Bots = { capabilities: { id: string; label: string }[]; platforms: Platform[]; bots: { name: string; has: Record<string, { value: string; note: string }> }[] };
 /** A page another app or vendor draws: where it lives, whose page it is (`by`) and, when we build it in another repo,
  * the file it is drawn from (`source`), its title ("" when it shows none), its fields and lines, and its buttons. A
