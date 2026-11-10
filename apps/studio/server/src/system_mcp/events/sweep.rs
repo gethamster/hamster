@@ -39,6 +39,14 @@ const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 pub(super) trait Observed: Serialize + DeserializeOwned {
     fn of(status: &Value) -> Self;
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str>;
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        _status: &Value,
+        _since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        Self::changes(previous, now)
+    }
     fn payload(change: &str, status: &Value) -> Value;
 }
 
@@ -55,6 +63,14 @@ impl Observed for InvocationKey {
 }
 
 impl Observed for ThreadKey {
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        ThreadKey::recent_changes(previous, now, status, since)
+    }
     fn of(status: &Value) -> Self {
         ThreadKey::of(status)
     }
@@ -306,7 +322,7 @@ pub(super) async fn observe<K: Observed>(
             continue;
         };
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
-        for change in K::changes(previous.as_ref(), &observed) {
+        for change in K::recent_changes(previous.as_ref(), &observed, &status, since) {
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
             describe(&subscription.event, change, &mut data, grant.actor_id);

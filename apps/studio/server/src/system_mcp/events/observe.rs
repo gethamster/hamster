@@ -199,6 +199,32 @@ pub struct ThreadKey {
 }
 
 impl ThreadKey {
+    /// Include answers committed since this subscription's last sweep even if it
+    /// never observed the question pending (for example, a client joined later).
+    pub fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<&'static str> {
+        let mut changes = Self::changes(previous, now);
+        if !changes.contains(&"answered")
+            && answered_questions(status).any(|q| {
+                let Some(id) = q["id"].as_str() else {
+                    return false;
+                };
+                !previous.is_some_and(|p| p.answered_questions.iter().any(|a| a == id))
+                    && q["answeredAt"]
+                        .as_str()
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .is_some_and(|at| at >= since)
+            })
+        {
+            changes.push("answered");
+        }
+        changes
+    }
+
     pub fn of(status: &Value) -> Self {
         let mut questions: Vec<String> = open_questions(status)
             .filter_map(|q| q["id"].as_str().map(str::to_owned))
@@ -1588,6 +1614,34 @@ mod tests {
         );
         assert!(payload.get("answerWith").is_none());
         assert!(payload.get("readWith").is_some());
+    }
+
+    #[test]
+    fn a_new_subscriber_hears_recent_answers_without_replaying_history() {
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-10T01:00:00Z")
+            .unwrap()
+            .to_utc();
+        let status = thread(
+            "completed",
+            json!([{"id":"q","answer":"Keep merge","answeredAt":"2026-11-10T01:00:01Z"}]),
+            1,
+        );
+        let key = ThreadKey::of(&status);
+        assert_eq!(
+            ThreadKey::recent_changes(None, &key, &status, since),
+            vec!["completed", "answered"]
+        );
+        assert!(ThreadKey::recent_changes(Some(&key), &key, &status, since).is_empty());
+        let old = since + chrono::Duration::minutes(1);
+        assert_eq!(
+            ThreadKey::recent_changes(None, &key, &status, old),
+            vec!["completed"]
+        );
+        let before_question = ThreadKey::of(&thread("completed", json!([]), 1));
+        assert_eq!(
+            ThreadKey::recent_changes(Some(&before_question), &key, &status, since),
+            vec!["answered"]
+        );
     }
 
     /// A delivered thread's change is news each time it moves once submitted: submitted,
