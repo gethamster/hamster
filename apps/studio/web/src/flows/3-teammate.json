@@ -163,22 +163,6 @@
       "screens": [
         {
           "wireframe": {
-            "page": "tessera.tryhamster.dev",
-            "title": "People",
-            "elements": [
-              "“The requested item was not found.”",
-              "Invitations · Invite a member",
-              "Name · Marcus Rodriguez",
-              "Identity user ID · his user ID",
-              "Pending invitations · No pending invitations"
-            ],
-            "actions": [
-              "Create"
-            ]
-          }
-        },
-        {
-          "wireframe": {
             "page": "tryhamster.dev",
             "title": "Access",
             "elements": [
@@ -207,36 +191,153 @@
       "who": "Lena",
       "screens": [
         {
-          "wireframe": {
-            "page": "tessera.tryhamster.dev",
-            "title": "Add access",
-            "elements": [
-              "Your permissions: View, Create work, Comment, Edit, Review, Approve, Run agents and builds, Publish releases, Manage access, Delegate permissions",
-              "Share with · Person",
-              "Person · Marcus Rodriguez",
-              "Role · Commenter, Content steward, Editor, Executor, Organization administrator, Release manager, Reviewer, Viewer",
-              "Reviewer · View, Comment, Review, Approve",
-              "Permissions · Allow this role",
-              "Allow further sharing of these permissions",
-              "Expires (optional)"
-            ],
-            "actions": [
-              "Save access",
-              "Cancel"
-            ]
-          }
-        },
-        {
-          "wireframe": {
-            "page": "tessera.tryhamster.dev",
-            "title": "Access",
-            "elements": [
-              "Marcus Rodriguez · Reviewer · Allowed · Direct access",
-              "Marcus Rodriguez · Viewer · Allowed · Inherited from Workspace"
-            ],
-            "actions": [
-              "Revoke"
-            ]
+          "web": "project-access",
+          "data": {
+            "admin": {
+              "units": [],
+              "groups": [],
+              "audit": [],
+              "actions": [],
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "email": "lena.okafor@tessera.dev",
+                  "active": true,
+                  "kind": "user"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus Rodriguez",
+                  "email": "marcus.rodriguez@tessera.dev",
+                  "active": true,
+                  "kind": "user"
+                }
+              ],
+              "projects": [
+                {
+                  "id": "tessera",
+                  "name": "Tessera"
+                }
+              ],
+              "roles": [],
+              "resources": [
+                {
+                  "id": "workspace",
+                  "name": "Workspace",
+                  "kind": "organization"
+                },
+                {
+                  "id": "tessera",
+                  "name": "Tessera",
+                  "kind": "project",
+                  "parentId": "workspace",
+                  "projectId": "tessera"
+                }
+              ]
+            },
+            "access": {
+              "resource": {
+                "id": "tessera",
+                "name": "Tessera",
+                "kind": "project",
+                "parentId": "workspace",
+                "projectId": "tessera",
+                "private": false
+              },
+              "effectiveActions": [
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "manage_access",
+                "delegate"
+              ],
+              "grants": [
+                {
+                  "id": "reviewer",
+                  "resource_id": "tessera",
+                  "subject_type": "user",
+                  "subject_id": "marcus",
+                  "subjectName": "Marcus Rodriguez",
+                  "roleName": "Reviewer",
+                  "scopeName": "Tessera",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 0,
+                  "delegable": false
+                },
+                {
+                  "id": "viewer",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "marcus",
+                  "subjectName": "Marcus Rodriguez",
+                  "roleName": "Viewer",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": false
+                },
+                {
+                  "id": "admin",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Organization administrator",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": false
+                },
+                {
+                  "id": "steward",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Content steward",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": false
+                },
+                {
+                  "id": "steward-share",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Content steward",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": true
+                },
+                {
+                  "id": "admin-share",
+                  "resource_id": "workspace",
+                  "subject_type": "user",
+                  "subject_id": "lena",
+                  "subjectName": "Lena",
+                  "roleName": "Organization administrator",
+                  "scopeName": "Workspace",
+                  "effect": "allow",
+                  "actions": [],
+                  "depth": 1,
+                  "delegable": true
+                }
+              ]
+            }
           }
         }
       ],
