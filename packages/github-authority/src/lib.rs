@@ -68,6 +68,14 @@ pub const DEFAULT_WEB: &str = "https://github.com";
 
 /// Most pages read from one GitHub listing.
 const MAX_PAGES: u32 = 20;
+/// GitHub's largest page.
+const PER_PAGE: usize = 100;
+
+/// What a paged listing read, and whether it read to the end within [`MAX_PAGES`].
+struct Listing<T> {
+    items: Vec<T>,
+    complete: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -89,6 +97,11 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Config {
     pub app_id: u64,
     pub client_id: String,
+    /// The App's URL name ([`valid_slug`]).
+    pub slug: String,
+    /// The one callback the Studios this App serves share, if any
+    /// ([`check_shared_callback`]).
+    pub callback_url: Option<String>,
     pub client_secret: String,
     pub private_key_pem: String,
     pub api: String,
@@ -100,6 +113,8 @@ pub struct Config {
 pub struct App {
     app_id: u64,
     client_id: String,
+    slug: String,
+    callback_url: Option<String>,
     client_secret: String,
     key: jsonwebtoken::EncodingKey,
     algorithm: jsonwebtoken::Algorithm,
@@ -140,6 +155,9 @@ pub struct Installation {
 pub struct InstallationToken {
     pub token: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// The repositories it covers, as GitHub names them now.
+    #[serde(default)]
+    pub repositories: Vec<Repository>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
@@ -214,7 +232,80 @@ impl GitHubTenant {
             .map(|(member, link)| (*member, link.account.clone()))
             .collect()
     }
+
+    /// The tenant's connected installations and linked members.
+    pub fn links(&self) -> wire::Links {
+        wire::Links {
+            installations: self.installations().into_iter().collect(),
+            members: self.links.keys().copied().collect(),
+        }
+    }
+
+    /// The live installation, only while a linked member reaches it;
+    /// [`App::installation`] answers only this App's own.
+    pub async fn installation(&self, app: &App, id: u64) -> Result<Installation, wire::Refusal> {
+        if !self.installations().contains(&id) {
+            return Err(wire::Refusal::InstallationNotConnected);
+        }
+        match app.installation(id).await {
+            Ok(found) => Ok(found),
+            Err(Error::NotFound) => Err(wire::Refusal::InstallationNotConnected),
+            Err(error) => Err(wire::Refusal::of(&error)),
+        }
+    }
+
+    /// The repositories of a connected installation that a linked `member` reaches.
+    pub async fn repositories(
+        &self,
+        app: &App,
+        member: Uuid,
+        id: u64,
+    ) -> Result<Vec<Repository>, wire::Refusal> {
+        self.installation(app, id).await?;
+        let link = self
+            .links
+            .get(&member)
+            .ok_or(wire::Refusal::MemberNotLinked)?;
+        let reach = link.reach.get(&id).cloned().unwrap_or_default();
+        app.repositories(id, &reach)
+            .await
+            .map_err(|error| wire::Refusal::of(&error))
+    }
+
+    /// Every named binder's outcome on a connected installation, and with
+    /// [`Ask::Mint`] a token, decided on the members this tenant linked.
+    pub async fn decide(
+        &self,
+        app: &App,
+        installation: u64,
+        binders: &[wire::Standing],
+        ask: Ask<'_>,
+    ) -> Result<wire::Decided, wire::Refusal> {
+        if binders.is_empty() || binders.len() > MAX_BINDERS {
+            return Err(wire::Refusal::InvalidRequest);
+        }
+        if !self.installations().contains(&installation) {
+            return Err(wire::Refusal::InstallationNotConnected);
+        }
+        // A key-mode Studio asks only for its own fixed sets; a tenant may ask
+        // anything. Only that check needs the live installation: GitHub refuses
+        // a mint for one that is gone itself.
+        if let Ask::Mint(Some(permissions)) = ask
+            && !within(
+                permissions,
+                &self.installation(app, installation).await?.permissions,
+            )
+        {
+            return Err(wire::Refusal::PermissionsExceedInstallation);
+        }
+        app.decide(installation, binders, &self.accounts(), ask)
+            .await
+            .map_err(|error| wire::Refusal::of(&error))
+    }
 }
+
+/// More binders than any one project names.
+pub const MAX_BINDERS: usize = 100;
 
 /// One binding to re-check before minting: a repository id and the account that
 /// bound it. Which repository the id is, GitHub says when the token is minted.
@@ -256,6 +347,17 @@ enum Access {
     Unknown,
 }
 
+/// A repository as an installation lists it, with whether GitHub still takes pushes to it.
+#[derive(Deserialize)]
+struct Listed {
+    #[serde(flatten)]
+    repository: Repository,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    disabled: bool,
+}
+
 /// A token as GitHub mints it: the repositories it covers, by id and current name.
 #[derive(Deserialize)]
 struct Minted {
@@ -290,6 +392,32 @@ pub fn within(requested: &Permissions, granted: &Permissions) -> bool {
             _ => false,
         }
     })
+}
+
+/// The App's URL name, as its install page uses it.
+pub fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The one callback many Studios share: exactly `https://<host>/api/v1/github/callback`,
+/// with no credentials, query or fragment, since GitHub sends the authorization
+/// code to it. `http` only on `localhost` or `127.0.0.1`, as GitHub allows for a
+/// callback served on the developer's own machine. Answers why not.
+pub fn check_shared_callback(callback: &str) -> std::result::Result<(), &'static str> {
+    let url = url::Url::parse(callback).map_err(|_| "must be a URL")?;
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1"));
+    if (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/api/v1/github/callback"
+        && url.query().is_none()
+        && url.fragment().is_none()
+    {
+        Ok(())
+    } else {
+        Err("must be https://<host>/api/v1/github/callback (http only on localhost or 127.0.0.1)")
+    }
 }
 
 /// `owner/repo` with GitHub's name characters, so it is safe in a URL path.
@@ -354,6 +482,8 @@ impl App {
         Ok(Self {
             app_id: config.app_id,
             client_id: config.client_id,
+            slug: config.slug,
+            callback_url: config.callback_url,
             client_secret: config.client_secret,
             key,
             algorithm: jsonwebtoken::Algorithm::RS256,
@@ -374,6 +504,8 @@ impl App {
         Self {
             app_id,
             client_id: fake::CLIENT_ID.into(),
+            slug: "fixture".into(),
+            callback_url: None,
             client_secret: fake::CLIENT_SECRET.into(),
             key: jsonwebtoken::EncodingKey::from_secret(b"fixture"),
             algorithm: jsonwebtoken::Algorithm::HS256,
@@ -383,11 +515,13 @@ impl App {
         }
     }
 
-    /// What identifies the App to someone who must agree on it.
+    /// What a Studio with none of its own settings learns of this App.
     pub fn identity(&self) -> wire::AppIdentity {
         wire::AppIdentity {
             app_id: self.app_id,
             client_id: self.client_id.clone(),
+            slug: self.slug.clone(),
+            callback_url: self.callback_url.clone(),
         }
     }
 
@@ -462,25 +596,35 @@ impl App {
         path: &str,
         key: &str,
         bearer: &str,
-    ) -> Result<Vec<T>> {
-        let mut all = Vec::new();
+    ) -> Result<Listing<T>> {
+        let mut items = Vec::new();
         for page in 1..=MAX_PAGES {
             let value: Value = self
                 .send(self.request(
                     reqwest::Method::GET,
-                    &format!("{path}?per_page=100&page={page}"),
+                    &format!("{path}?per_page={PER_PAGE}&page={page}"),
                     bearer,
                 ))
                 .await?;
             let batch: Vec<T> =
                 serde_json::from_value(value[key].clone()).map_err(|_| Error::Unavailable)?;
-            let done = batch.len() < 100;
-            all.extend(batch);
-            if done {
-                break;
+            let last = batch.len() < PER_PAGE;
+            items.extend(batch);
+            // GitHub counts the whole listing; a short page also ends it.
+            let counted = value["total_count"]
+                .as_u64()
+                .is_some_and(|total| items.len() as u64 >= total);
+            if last || counted {
+                return Ok(Listing {
+                    items,
+                    complete: true,
+                });
             }
         }
-        Ok(all)
+        Ok(Listing {
+            items,
+            complete: false,
+        })
     }
 
     /// The App's view of one of its own installations, including what it granted.
@@ -536,16 +680,16 @@ impl App {
     async fn covered(&self, minted: &Minted) -> Result<Vec<Repository>> {
         match &minted.repositories {
             Some(listed) => Ok(listed.clone()),
-            None => {
-                self.pages("/installation/repositories", "repositories", &minted.token)
-                    .await
-            }
+            None => Ok(self
+                .pages("/installation/repositories", "repositories", &minted.token)
+                .await?
+                .items),
         }
     }
 
     /// Every repository an installation grants, read with a metadata-only token
     /// that never leaves this function.
-    async fn granted(&self, installation: u64) -> Result<Vec<Repository>> {
+    async fn granted(&self, installation: u64) -> Result<Listing<Listed>> {
         let metadata = metadata();
         let minted = self.mint(installation, None, Some(&metadata)).await?;
         let listed = self
@@ -556,7 +700,8 @@ impl App {
     }
 
     /// The repositories of an installation that one member reaches: GitHub's
-    /// listing now, by current name, narrowed to that member's [`Reach`].
+    /// listing now, by current name, narrowed to that member's [`Reach`],
+    /// leaving out repositories GitHub has archived or disabled, which take no pushes.
     pub async fn repositories(
         &self,
         installation: u64,
@@ -565,9 +710,16 @@ impl App {
         if reach.is_empty() {
             return Ok(Vec::new());
         }
-        let mut listed = self.granted(installation).await?;
-        listed.retain(|repository| reach.contains(&repository.id));
-        Ok(listed)
+        Ok(self
+            .granted(installation)
+            .await?
+            .items
+            .into_iter()
+            .filter(|listed| {
+                !listed.archived && !listed.disabled && reach.contains(&listed.repository.id)
+            })
+            .map(|listed| listed.repository)
+            .collect())
     }
 
     /// A token naming `repositories`. GitHub refuses the whole request when one
@@ -585,11 +737,20 @@ impl App {
             .await
         {
             Err(Error::Refused) => {
-                let granted: BTreeSet<u64> = self
-                    .granted(installation)
-                    .await?
+                let listed = self.granted(installation).await?;
+                // GitHub does not say which named repository left, and a listing cut
+                // at MAX_PAGES cannot show it: refuse whole rather than drop bindings.
+                if !listed.complete {
+                    tracing::warn!(
+                        installation,
+                        "the installation lists more repositories than are read; refusing instead of unbinding"
+                    );
+                    return Err(Error::Refused);
+                }
+                let granted: BTreeSet<u64> = listed
+                    .items
                     .iter()
-                    .map(|repository| repository.id)
+                    .map(|listed| listed.repository.id)
                     .collect();
                 let still: Vec<u64> = repositories
                     .iter()
@@ -680,7 +841,8 @@ impl App {
         }
         let listed: Vec<Listed> = self
             .pages("/user/installations", "installations", user_token)
-            .await?;
+            .await?
+            .items;
         let mut reach = Reach::new();
         let mut installations = Vec::new();
         for id in listed.iter().map(|listed| listed.id) {
@@ -692,7 +854,7 @@ impl App {
                 )
                 .await
             {
-                Ok(reachable) => reachable,
+                Ok(reachable) => reachable.items,
                 Err(Error::NotFound) => continue,
                 Err(error) => return Err(error),
             };
@@ -869,6 +1031,7 @@ impl App {
             token: token.map(|minted| InstallationToken {
                 token: minted.token,
                 expires_at: minted.expires_at,
+                repositories: minted.repositories.unwrap_or_default(),
             }),
         })
     }

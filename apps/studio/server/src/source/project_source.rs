@@ -113,7 +113,7 @@ pub(crate) async fn project_sources_in(
 }
 
 impl ProjectSource {
-    fn github(
+    async fn github(
         &self,
     ) -> AppResult<(
         &'static crate::github::app::GitHubApp,
@@ -126,7 +126,7 @@ impl ProjectSource {
         })?;
         // Why a repository waits is known before any App is needed.
         let grant = row.grant()?;
-        Ok((crate::github::app::GitHubApp::configured()?, grant))
+        Ok((crate::github::app::GitHubApp::configured().await?, grant))
     }
 
     /// The commit at the tip of the base branch, or none while a GitHub
@@ -135,7 +135,7 @@ impl ProjectSource {
     pub(crate) async fn tip(&self) -> AppResult<Option<String>> {
         match self.binding.provider {
             Provider::Github => {
-                let (app, grant) = match self.github() {
+                let (app, grant) = match self.github().await {
                     Ok(github) => github,
                     Err(AppError::BinderWaiting(_)) => return Ok(None),
                     Err(error) => return Err(error),
@@ -188,7 +188,7 @@ impl ProjectSource {
     pub(crate) async fn read_only_origin(&self) -> AppResult<(String, String)> {
         match self.binding.provider {
             Provider::Github => {
-                let (app, grant) = self.github()?;
+                let (app, grant) = self.github().await?;
                 let token = app.contents_token(&grant).await?;
                 Ok((
                     format!("https://github.com/{}.git", self.binding.full_name),

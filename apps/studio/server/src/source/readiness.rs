@@ -1,5 +1,5 @@
 //! Source setup and coding subscription status for System MCP.
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -45,10 +45,14 @@ pub(crate) async fn delivery(
             "studioUrl": studio_url,
         }));
     }
-    let app = crate::github::GitHubApp::get();
-    // A shared callback that cannot return here makes the App unusable, not missing.
-    let unusable = app.and_then(|app| app.callback_problem(origin));
-    let app_configured = app.is_some() && unusable.is_none();
+    // A shared callback that cannot return here, or a sandbox access that can't
+    // answer yet, makes the App unusable, not missing.
+    let app = crate::github::GitHubApp::configured().await;
+    let unusable = crate::github::app::unusable(&app);
+    // Sandbox access can't say which App it holds yet: whether one is configured
+    // is unknown, and nothing needs setting up.
+    let unavailable = matches!(&app, Err(error) if !matches!(error, AppError::NotConfigured(_)));
+    let app_configured = app.is_ok() && unusable.is_none();
     let connected: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
             .bind(org)
@@ -75,7 +79,8 @@ pub(crate) async fn delivery(
         "sourceReady": missing.is_empty(),
         "provider": "github",
         "githubConnected": connected,
-        "appConfigured": app_configured,
+        "appConfigured": if unavailable { Value::Null } else { json!(app_configured) },
+        "githubUnavailable": unavailable,
         "repositories": repositories(linked),
         "missing": [],
         "sourceMissing": missing,
@@ -116,6 +121,8 @@ const SUBSCRIPTION_STEP: &str =
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
 pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
+/// Studio can't learn its GitHub App right now; it asks again by itself.
+const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
 const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Studio.";
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
@@ -172,7 +179,9 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 }
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
-    if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
+    if readiness["githubUnavailable"] == true {
+        format!("{GITHUB_UNAVAILABLE} Continue the coding subscription in this chat.")
+    } else if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
         format!(
             "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
         )
@@ -256,6 +265,14 @@ mod tests {
                 // No Our Git is configured here, so it is not offered.
                 && !blocked.contains("Our Git"),
             "{blocked}"
+        );
+        // While sandbox access can't answer, the step is to try again, not an operator.
+        let mut unavailable = json!({"ready": true, "sourceReady": false, "appConfigured": null, "githubUnavailable": true, "studioUrl": "u", "sourceMissing": ["GitHub is unavailable. Try again."]});
+        for_member(&mut unavailable, false);
+        let retry = unavailable["nextStep"].as_str().unwrap();
+        assert!(
+            retry.contains("try again") && !retry.contains("operator has to"),
+            "{retry}"
         );
         let mut our_git = json!({"ready": true, "sourceReady": false, "provider": "our_git", "studioUrl": "u", "sourceMissing": [OUR_GIT_UNAVAILABLE]});
         for_member(&mut our_git, true);

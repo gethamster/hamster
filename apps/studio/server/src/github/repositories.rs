@@ -241,7 +241,9 @@ pub(super) async fn overview(
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
-    let app = GitHubApp::get();
+    let configured = GitHubApp::configured().await;
+    let unusable = super::app::unusable(&configured);
+    let app = configured.ok();
     let connected = installations(&state, org).await?;
     let SelectedRepositories {
         repositories: selected,
@@ -276,7 +278,6 @@ pub(super) async fn overview(
             })
         })
         .collect();
-    let unusable = app.and_then(|app| app.callback_problem(state.config.origin()));
     let projects: Vec<(Uuid, String)> =
         sqlx::query_as("SELECT id,name FROM projects WHERE org_id=$1 ORDER BY name")
             .bind(org)
@@ -345,10 +346,15 @@ pub(super) async fn disconnect(
     )
     .await?;
     tx.commit().await?;
-    if let (Some(app), false) = (GitHubApp::get(), connected)
-        && let Err(error) = app.authority.disconnect(installation as u64).await
-    {
-        tracing::warn!(%installation, %error, "sandbox access still has a disconnected installation connected");
+    if !connected {
+        let disconnected = match GitHubApp::configured().await {
+            Ok(app) => app.authority.disconnect(installation as u64).await,
+            Err(AppError::NotConfigured(_)) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = disconnected {
+            tracing::warn!(%installation, %error, "sandbox access still has a disconnected installation connected");
+        }
     }
     for project in projects {
         if let Err(error) = tokens::rotate_project(&state, org, project).await {

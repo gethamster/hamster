@@ -204,8 +204,7 @@ async fn main() -> anyhow::Result<()> {
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
-    studio::github::require(state.config.origin())?;
-    studio::github::verify().await?;
+    studio::github::start(state.config.origin())?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // As `studio serve`: project snapshot rebuild triggers.
     tokio::spawn(studio::dependency_preparations::run(state.clone()));

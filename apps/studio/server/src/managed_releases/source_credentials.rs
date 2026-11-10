@@ -75,7 +75,8 @@ pub(super) async fn lease(
         return Err(AppError::Forbidden);
     }
     let grant = selected.binder.grant()?;
-    let token = crate::github::GitHubApp::configured()?
+    let token = crate::github::GitHubApp::configured()
+        .await?
         .source_token(&grant)
         .await?;
     let mut headers = HeaderMap::new();

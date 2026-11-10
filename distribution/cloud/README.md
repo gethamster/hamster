@@ -64,7 +64,7 @@ Optional GitHub App settings let organizations connect GitHub repositories to
 projects and members link their GitHub accounts. There are two setups, and
 which one applies depends on who owns the App.
 
-Key mode (`STUDIO_GITHUB_AUTHORITY` unset, the default) is for a local stack or
+Key mode is for a local stack or
 a Standalone installation that owns its own App: that Studio holds the App's
 private key and client secret itself. Create the App with
 `cargo dev github-app --origin https://<studio host> --org <github org>` (add
@@ -72,15 +72,20 @@ private key and client secret itself. Create the App with
 its `studio.env` into that Studio's Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
-as a mounted `*_FILE`). All five are set together or not at all.
+as a mounted `*_FILE`). All five are set together or not at all: with only some
+of them, Studio refuses to start.
 
 Hosted instances that share one platform App use access mode, never key mode:
-only sandbox access holds the App's private key and client secret (its
-`github_app` setting, `packages/sandbox-access/README.md`), and each Studio gets
-only `STUDIO_GITHUB_AUTHORITY=access`, the App's ID, slug and client ID, and the
-one shared callback (the access-mode steps are below). Because a Studio without
-`STUDIO_GITHUB_AUTHORITY` runs in key mode, never put the client secret or private
-key into a hosted Studio's Secret. Key mode stays because an existing
+only sandbox access holds the App, in its `github_app` setting with the App's
+ID, client ID, slug, shared callback, private key and client secret
+(`packages/sandbox-access/README.md`). A Studio with none of the five settings
+learns the App from sandbox access (`GET /v1/github/app`) the first time it needs
+GitHub and keeps it until it restarts. While sandbox access holds no App, GitHub
+settings say GitHub isn't set up; while sandbox access can't answer, they say
+GitHub is unavailable; either way Studio keeps that answer for 30 seconds and
+then asks again on its next use of GitHub, at least once a minute. Nothing about GitHub goes into a hosted Studio's
+Secret: a complete set of the five would put that Studio into key mode with the
+platform's key, and some of them would stop it from starting. Key mode stays because an existing
 self-hosted Studio cannot be moved to access mode without an outage: sandbox
 access has never seen its members, so every repository waits until its binder
 reconnects GitHub.
@@ -90,8 +95,9 @@ Create the shared App once with
 command registers `<origin>/api/v1/github/callback` for each `--origin`, so the
 App's one callback is `https://<domain>/api/v1/github/callback`, not any Studio's
 host, and its key and client secret go to sandbox access, not to any Studio.
-Set `STUDIO_GITHUB_CALLBACK_URL` to that exact callback in every Studio:
-Studio then sends it as `redirect_uri` (GitHub answers `redirect_uri_mismatch`
+Set that exact callback as `callback_url` in sandbox access's `github_app` (a
+key-mode Studio that shares a callback sets `STUDIO_GITHUB_CALLBACK_URL`
+instead). Studio then sends it as `redirect_uri` (GitHub answers `redirect_uri_mismatch`
 for an App created with the Studio hosts instead) and prefixes each flow's `state`
 with its host label. The platform dashboard (`oss-dashboard`,
 `cmd/dashboard/src/github_callback.rs`) answers that callback: it forwards only a
@@ -130,6 +136,17 @@ they reached is listed once they unlink. Reconnecting GitHub refreshes that list
 Only access mode derives which installations are connected from what linked
 members reach, because there the key holder sits outside the tenant; a key-mode
 Studio trusts its own connected installations, which an unlink leaves in place.
+Key mode follows the same rule because without it a Studio manager could have
+agents push to any repository the installation covers, whether or not anyone who
+chose it can push; a self-hosted Studio's first upgrade therefore runs the audit
+below.
+
+Upgrading a Studio that holds its own App (key mode): its
+`STUDIO_GITHUB_CALLBACK_URL`, when set, must now be exactly
+`https://<host>/api/v1/github/callback` (`http` only on `localhost` or
+`127.0.0.1`); with another path Studio stops at start-up with
+"STUDIO_GITHUB_CALLBACK_URL must be https://<host>/api/v1/github/callback (http
+only on localhost or 127.0.0.1)".
 
 Upgrading a Studio that already has GitHub repositories (key mode): earlier
 builds let an organization manager choose repositories without a linked GitHub
@@ -175,19 +192,19 @@ them to whoever saves, so that manager must be able to push to all of them, not
 only the row being fixed. Removing a repository, saving and choosing it again
 binds only that one, and only on the new build, after the upgrade.
 
-A hosted tenant instead sets `STUDIO_GITHUB_AUTHORITY=access` with only
-`STUDIO_GITHUB_APP_ID`, `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID` and
-`STUDIO_GITHUB_CALLBACK_URL`, which must name the App sandbox access holds. Studio
-stops at startup only if sandbox access answers with another App. Otherwise it
-serves, and every GitHub call checks again first: until sandbox access answers
-with Studio's App, GitHub settings show GitHub as unavailable. Sandbox access then holds the App's key and client
-secret, exchanges authorization codes and mints every token
-(`packages/sandbox-access/README.md`), and Studio refuses to start with either
-secret set. A Studio build that has access mode supports the release flag
-`studio.github-access`; a release owner enables it on a track once that track's
-Studio has this code, and the hosted tenant manager writes the access-mode
-settings into an instance only when its release enables the flag. The flag
-gates nothing inside Studio. To switch an existing Studio from key mode to access mode, nothing is
+Hosted instances get GitHub from platform steps alone: the App's private key and
+client secret reach sandbox access, and sandbox access, on an image that knows
+`slug` and `callback_url`, is configured with the App's ID, client ID, slug and
+callback. Nothing is done per track or per instance: each Studio learns the App
+on its next use of GitHub. This assumes no instance's environment holds any
+`STUDIO_GITHUB_*` setting when this Studio arrives. Sandbox access exchanges authorization codes and mints
+every token (`packages/sandbox-access/README.md`). Rotating the private key
+happens in sandbox access alone; rotating the client secret also means every
+member who linked GitHub reconnects once, because each member's gateway provider
+keeps the old secret as refresh material. A Studio that already learned the App
+keeps it until it restarts, so if the App is changed or removed in sandbox
+access, that Studio's GitHub actions fail with sandbox access's or GitHub's
+refusal until its next restart. To switch an existing Studio from key mode to access mode, nothing is
 re-selected and nothing is removed, but sandbox access has never seen its members
 or installations: each member who added a repository reconnects their GitHub
 account once (Settings, GitHub account, Reconnect). In access mode an installation
@@ -199,9 +216,9 @@ profiles from `apps/studio/server/examples/thread-minion/`. Sandbox access impor
 them when it enrolls the workspace, into every gateway it enrolls (both with normal
 sandboxes, `SYSTEM_SANDBOX_RUNTIME_MODE=dual`), and only when the workspace lacks
 them; Studio may write providers of these types but not read or import their
-profiles. A workspace enrolled by an earlier Access build gets them at its next
-enrollment (`PUT /v1/tenants/{id}/workspace`; for hosted tenants, a tenant-manager
-reconcile), so re-enroll it after upgrading Access.
+profiles. A workspace enrolled by an earlier Access build gets them when a member
+next links GitHub: sandbox access imports any it lacks into every gateway before
+it saves the member's credential.
 `claude-subscription` and the other profiles remain an operator import; with
 normal sandboxes, import `claude-subscription` into both gateways. Without a
 profile, saving such a provider writes the primary gateway and then fails on the

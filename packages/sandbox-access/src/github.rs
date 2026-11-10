@@ -35,16 +35,16 @@ use uuid::Uuid;
 #[path = "github_tests.rs"]
 mod tests;
 
-/// More binders than any one project names.
-const MAX_BINDERS: usize = 100;
-
 fn refused(refusal: Refusal) -> ApiError {
     ApiError(refusal.status(), refusal.code())
 }
 
 /// A refusal or an outage is logged here once; Studio sees only the fixed code.
 fn github_error(error: authority::Error) -> ApiError {
-    let refusal = Refusal::of(&error);
+    github_refusal(Refusal::of(&error))
+}
+
+fn github_refusal(refusal: Refusal) -> ApiError {
     if matches!(refusal, Refusal::GitHubRefused | Refusal::GitHubUnavailable) {
         tracing::warn!(
             code = refusal.code(),
@@ -91,7 +91,8 @@ async fn studio(app: &App, headers: &HeaderMap) -> Result<Studio, ApiError> {
     })
 }
 
-/// `GET /v1/github/app`: the App this service holds, for Studio to agree on.
+/// `GET /v1/github/app`: the App this service holds, which a Studio with no App
+/// settings of its own learns and uses.
 pub async fn identity(
     State(app): State<App>,
     headers: HeaderMap,
@@ -109,6 +110,15 @@ pub async fn link(
 ) -> Result<Json<wire::Linked>, ApiError> {
     let studio = studio(&app, &headers).await?;
     let tenant = &studio.binding.tenant_id;
+    // A workspace enrolled before enrollment imported the GitHub provider
+    // profiles gets them here, on every gateway, before the first provider of
+    // their types: the gateway refuses a provider whose profile is missing.
+    // Before the code exchange, so a gateway failure leaves the member's
+    // single-use code unspent.
+    for runtime in app.config.runtimes() {
+        let mut gateway = admin_client(&app.for_runtime(runtime)?).await?;
+        crate::fixed_profiles::ensure(&mut gateway, &studio.binding).await?;
+    }
     // Decided before anything is stored, so a GitHub failure here stores nothing.
     let (token, linked) = studio.github.link(&input).await.map_err(github_error)?;
     save_member(&app, &studio, input.member, &token).await?;
@@ -234,35 +244,14 @@ pub async fn links(
     headers: HeaderMap,
 ) -> Result<Json<wire::Links>, ApiError> {
     let studio = studio(&app, &headers).await?;
-    let record = app
-        .store
-        .github_tenant(&studio.binding.tenant_id)
-        .map_err(store_error)?;
-    Ok(Json(wire::Links {
-        installations: record.installations().into_iter().collect(),
-        members: record.links.into_keys().collect(),
-    }))
+    Ok(Json(tenant(&app, &studio)?.links()))
 }
 
-/// The tenant's record and the live installation, only while a linked member
-/// reaches it; [`authority::App::installation`] answers only this App's own.
-async fn connected_installation(
-    app: &App,
-    studio: &Studio,
-    id: u64,
-) -> Result<(store::GitHubTenant, authority::Installation), ApiError> {
-    let record = app
-        .store
+/// The calling tenant's GitHub record.
+fn tenant(app: &App, studio: &Studio) -> Result<store::GitHubTenant, ApiError> {
+    app.store
         .github_tenant(&studio.binding.tenant_id)
-        .map_err(store_error)?;
-    if !record.installations().contains(&id) {
-        return Err(refused(Refusal::InstallationNotConnected));
-    }
-    match studio.github.installation(id).await {
-        Ok(found) => Ok((record, found)),
-        Err(authority::Error::NotFound) => Err(refused(Refusal::InstallationNotConnected)),
-        Err(error) => Err(github_error(error)),
-    }
+        .map_err(store_error)
 }
 
 /// `GET /v1/github/installations/{id}`.
@@ -272,7 +261,11 @@ pub async fn installation(
     Path(id): Path<u64>,
 ) -> Result<Json<authority::Installation>, ApiError> {
     let studio = studio(&app, &headers).await?;
-    Ok(Json(connected_installation(&app, &studio, id).await?.1))
+    tenant(&app, &studio)?
+        .installation(&studio.github, id)
+        .await
+        .map(Json)
+        .map_err(github_refusal)
 }
 
 /// `GET /v1/github/links/{member}/installations/{id}/repositories`: the
@@ -283,17 +276,10 @@ pub async fn repositories(
     Path((member, id)): Path<(Uuid, u64)>,
 ) -> Result<Json<wire::Repositories>, ApiError> {
     let studio = studio(&app, &headers).await?;
-    let (record, _) = connected_installation(&app, &studio, id).await?;
-    let link = record
-        .links
-        .get(&member)
-        .ok_or(refused(Refusal::MemberNotLinked))?;
-    let reach = link.reach.get(&id).cloned().unwrap_or_default();
-    let repositories = studio
-        .github
-        .repositories(id, &reach)
+    let repositories = tenant(&app, &studio)?
+        .repositories(&studio.github, member, id)
         .await
-        .map_err(github_error)?;
+        .map_err(github_refusal)?;
     Ok(Json(wire::Repositories { repositories }))
 }
 
@@ -327,21 +313,10 @@ async fn decide(
     ask: authority::Ask<'_>,
 ) -> Result<wire::Decided, ApiError> {
     let studio = studio(app, headers).await?;
-    if binders.is_empty() || binders.len() > MAX_BINDERS {
-        return Err(refused(Refusal::InvalidRequest));
-    }
-    let (record, found) = connected_installation(app, &studio, installation).await?;
-    // Key-mode Studio asks only for its own fixed sets; a tenant may ask anything.
-    if let authority::Ask::Mint(Some(permissions)) = ask
-        && !authority::within(permissions, &found.permissions)
-    {
-        return Err(refused(Refusal::PermissionsExceedInstallation));
-    }
-    studio
-        .github
-        .decide(installation, binders, &record.accounts(), ask)
+    tenant(app, &studio)?
+        .decide(&studio.github, installation, binders, ask)
         .await
-        .map_err(github_error)
+        .map_err(github_refusal)
 }
 
 /// `POST /v1/github/tokens`: a one-hour token standing on the named binders.

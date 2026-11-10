@@ -18,8 +18,10 @@ pub(in crate::team_work) async fn publish(state: AppState, org: Uuid, thread: Uu
 }
 
 async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
-    let Some(app) = GitHubApp::get() else {
-        return Ok(());
+    let app = match GitHubApp::configured().await {
+        Ok(app) => app,
+        Err(AppError::NotConfigured(_)) => return Ok(()),
+        Err(error) => return Err(error),
     };
     let summary: Option<String> = sqlx::query_scalar(
         "SELECT progress FROM team_work WHERE thread_id=$1 AND org_id=$2 AND state='completed'",

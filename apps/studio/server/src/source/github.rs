@@ -79,7 +79,7 @@ pub(crate) async fn save(
     repositories: Vec<Selected>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, org, "manage_org").await?;
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     save_with(state, app, actor, org, project, repositories).await
 }
 

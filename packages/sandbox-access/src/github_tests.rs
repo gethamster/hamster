@@ -51,12 +51,18 @@ fn register(fixture: &Fixture, tenant: &str) {
 }
 
 async fn broker() -> Broker {
+    broker_with(|_, _| {}).await
+}
+
+/// [`broker`], with the configuration adjusted first.
+async fn broker_with(adjust: impl FnOnce(&mut crate::config::Config, &Fixture)) -> Broker {
     let fixture = fixture().await;
     register(&fixture, "tenant-a");
     register(&fixture, "tenant-b");
     let (github, url) = GitHub::serve().await.expect("fake GitHub");
     let mut config = (*fixture.app.config).clone();
     config.github = Some(Arc::new(authority::App::fixture(1, &url)));
+    adjust(&mut config, &fixture);
     let app = App {
         config: Arc::new(config),
         ..fixture.app.clone()
@@ -237,11 +243,62 @@ async fn link_connects_only_installations_the_member_can_push_to_and_stores_thei
         .studio("tenant-a", Method::GET, "/v1/github/app", Value::Null)
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(identity, json!({"appId": 1, "clientId": fake::CLIENT_ID}));
+    assert_eq!(
+        identity,
+        json!({"appId": 1, "clientId": fake::CLIENT_ID, "slug": "fixture", "callbackUrl": null})
+    );
     let (_, links) = broker
         .studio("tenant-a", Method::GET, "/v1/github/links", Value::Null)
         .await;
     assert_eq!(links, json!({"members": [MEMBER], "installations": [7]}));
+}
+
+/// A workspace enrolled before enrollment imported the GitHub provider profiles
+/// gets them at link, on both gateways in dual runtime, before the member's
+/// credential is saved; a later link imports nothing again.
+#[tokio::test]
+async fn linking_imports_the_github_profiles_a_workspace_lacks_on_every_gateway() {
+    let broker = broker_with(|config, fixture| {
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: fixture.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+    })
+    .await;
+    let imports = || {
+        let mut imports = broker
+            .fixture
+            .state
+            .profile_imports
+            .lock()
+            .expect("profile imports")
+            .clone();
+        imports.sort();
+        imports
+    };
+    assert!(imports().is_empty(), "registered without enrollment");
+    broker.linked().await;
+    let workspace = broker
+        .fixture
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("binding")
+        .expect("tenant-a")
+        .workspace_id;
+    let expected: Vec<String> = ["docker", "standard"]
+        .iter()
+        .flat_map(|gateway| {
+            [authority::REPO_PROVIDER_TYPE, authority::USER_PROVIDER_TYPE]
+                .map(|profile| format!("{gateway}/{workspace}/{profile}"))
+        })
+        .collect();
+    assert_eq!(imports(), expected);
+    broker.linked().await;
+    assert_eq!(imports(), expected);
 }
 
 #[tokio::test]
@@ -514,6 +571,52 @@ async fn requested_permissions_cannot_exceed_the_installations() {
         minted.last().expect("minted").body["permissions"],
         json!({"contents": "read"})
     );
+}
+
+/// Only a named permission set needs the live installation; without one the
+/// mint itself is the one App call, and GitHub refuses a gone installation.
+#[tokio::test]
+async fn a_token_without_named_permissions_skips_the_installation_lookup() {
+    let broker = broker().await;
+    broker.linked().await;
+    let lookups = || broker.github.calls("GET", "app/installations/7").len();
+    let before = lookups();
+    let (status, body) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            "/v1/github/tokens",
+            binders(&[(2, MEMBER)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(lookups(), before);
+    let mut named = binders(&[(2, MEMBER)]);
+    named["permissions"] = json!({"contents": "read"});
+    let (status, _) = broker
+        .studio("tenant-a", Method::POST, "/v1/github/tokens", named)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lookups(), before + 1);
+    // An installation the tenant's record holds but GitHub no longer has.
+    broker
+        .fixture
+        .app
+        .store
+        .update_github_tenant("tenant-a", |record| {
+            for link in record.links.values_mut() {
+                link.reach.insert(404, [2].into());
+            }
+        })
+        .await
+        .expect("record");
+    let mut gone = binders(&[(2, MEMBER)]);
+    gone["installation"] = json!(404);
+    let (status, body) = broker
+        .studio("tenant-a", Method::POST, "/v1/github/tokens", gone)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], Refusal::GitHubNotFound.code());
 }
 
 #[tokio::test]

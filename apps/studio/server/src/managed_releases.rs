@@ -490,8 +490,10 @@ async fn load_github_commit(
             Ok(None) | Err(crate::error::AppError::BinderWaiting(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-    let Some(app) = crate::github::GitHubApp::configured().ok() else {
-        return Ok(None);
+    let app = match crate::github::GitHubApp::configured().await {
+        Ok(app) => app,
+        Err(crate::error::AppError::NotConfigured(_)) => return Ok(None),
+        Err(error) => return Err(error),
     };
     let (message, files, author) = app.commit_change(&grant, full_name, sha).await?;
     let Some(title) = commit_subject(&message) else {
@@ -564,8 +566,10 @@ async fn load_notes(
                 Ok(None) | Err(crate::error::AppError::BinderWaiting(_)) => return Ok(notes),
                 Err(error) => return Err(error),
             };
-            let Some(app) = crate::github::GitHubApp::configured().ok() else {
-                return Ok(notes);
+            let app = match crate::github::GitHubApp::configured().await {
+                Ok(app) => app,
+                Err(crate::error::AppError::NotConfigured(_)) => return Ok(notes),
+                Err(error) => return Err(error),
             };
             for (sha, (message, author)) in app.commit_subjects(&grant, full_name, branch).await? {
                 if let Some(title) = commit_subject(&message) {

@@ -1,6 +1,6 @@
 import { request } from './api';
 
-/** `unusable`: why a configured App can never be connected from this Studio, for an operator to fix. `relinkToMint`: not linked where the App's key is held, so nothing they added is minted. `relinkToList`: linked before Studio recorded what they can push to, so nothing is listed for them to choose. */
+/** `unusable`: why GitHub cannot be connected from this Studio: an App whose shared callback can never return here, for an operator to fix, or a sandbox access that can't say which App it holds yet. `relinkToMint`: not linked where the App's key is held, so nothing they added is minted. `relinkToList`: linked before Studio recorded what they can push to, so nothing is listed for them to choose. */
 export type GitHubAccountData = { configured: boolean; unusable?: string | null; account: { login: string; linkedAt: string; relinkToMint?: boolean; relinkToList?: boolean } | null };
 export type GitHubInstallation = { id: number; account: string; accountType: string };
 export type GitHubRepository = { installationId: number; id: number; fullName: string; defaultBranch: string; private?: boolean };
@@ -56,5 +56,5 @@ export const gitHubErrorMessage = (code: string | null) => ({
   forbidden: 'Your GitHub account has no write access to a repository in that installation, or you can’t manage this organization. Check your access on GitHub, then connect again.',
   expired: 'That GitHub connection attempt expired. Start again.',
   conflict: 'That GitHub connection conflicts with an existing one.',
-  'not-installed': 'Your GitHub account needs write access to a repository the App is installed on. Install it where you can push, or get write access to one of its repositories, then connect.',
+  'not-installed': 'Your GitHub account needs write access to a repository the App is installed on. Install it where you can push, or get write access to one of its repositories, then connect. If you asked an organization owner to install it, connect again once they approve.',
 }[code ?? ''] ?? 'Connecting GitHub failed. Try again.');

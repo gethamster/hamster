@@ -278,8 +278,9 @@ pub(crate) enum Rotation {
         unbound: bool,
     },
     /// Repositories remain, but none can be minted for now: their binders have
-    /// not linked GitHub (where the key is held), or the installation is not
-    /// connected there or is gone from GitHub. `unbound` says this pass removed
+    /// not linked GitHub (where the key is held), the installation is not
+    /// connected there or is gone from GitHub, or GitHub refuses the
+    /// installation's mint. `unbound` says this pass removed
     /// repositories, which a stored token would still cover.
     Waiting { unbound: bool },
 }
@@ -312,8 +313,10 @@ const WAITING_RECHECK: chrono::Duration = chrono::Duration::minutes(60);
 /// Mint and store a project's installation token now; removes it when the
 /// project no longer has repositories.
 pub async fn rotate_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
-    let Some(app) = GitHubApp::get() else {
-        return Ok(());
+    let app = match GitHubApp::configured().await {
+        Ok(app) => app,
+        Err(AppError::NotConfigured(_)) => return Ok(()),
+        Err(error) => return Err(error),
     };
     store_rotation(&state.pool, app, &access()?, org, project, false).await
 }
@@ -445,11 +448,20 @@ pub(crate) async fn rotate(
     }
     let decided = match app.authority.mint(&grant, None).await {
         Ok(decided) => decided,
-        // Not connected where the key is held, or gone from GitHub; GitHub
-        // settings show which (`repositories::overview`).
-        Err(AppError::NotFound) => return Ok(Rotation::Waiting { unbound: false }),
+        // Not connected where the key is held, gone from GitHub, or refused by
+        // it (a suspended installation, a mint GitHub will not grant): checked
+        // again hourly, or sooner after a link or connect (`recheck_waiting`).
+        // GitHub settings show which (`repositories::overview`).
+        Err(AppError::NotFound | AppError::Forbidden) => {
+            return Ok(Rotation::Waiting { unbound: false });
+        }
         Err(error) => return Err(error),
     };
+    if let Some(token) = &decided.token
+        && let Err(error) = adopt_current_names(pool, org, project, &token.repositories).await
+    {
+        tracing::warn!(%project, %error, "GitHub's current repository names wait for the next rotation");
+    }
     let revoked: Vec<Revocation> = grant
         .binders
         .iter()
@@ -479,10 +491,47 @@ pub(crate) async fn rotate(
     }
 }
 
+/// GitHub's current name for each repository a token covers, where it differs
+/// from the stored one: a renamed or transferred repository keeps working under
+/// the name GitHub gives it now. An older sandbox access sends no names, and then
+/// nothing changes.
+async fn adopt_current_names(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    repositories: &[authority::Repository],
+) -> sqlx::Result<()> {
+    let (ids, names): (Vec<i64>, Vec<String>) = repositories
+        .iter()
+        .filter(|repository| authority::valid_full_name(&repository.full_name))
+        .map(|repository| (repository.id as i64, repository.full_name.clone()))
+        .unzip();
+    sqlx::query(
+        "UPDATE project_repositories p SET full_name=n.full_name
+         FROM UNNEST($3::bigint[], $4::text[]) AS n(repository_id, full_name)
+         WHERE p.org_id=$1 AND p.project_id=$2 AND p.repository_id=n.repository_id AND p.full_name<>n.full_name",
+    )
+    .bind(org)
+    .bind(project)
+    .bind(&ids)
+    .bind(&names)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Every repository `member` bound, removed because they unlinked GitHub, each
 /// with that reason in the audit record. Their projects' tokens follow.
 pub(super) async fn unbind_member(state: &AppState, member: Uuid) -> AppResult<()> {
-    let access = GitHubApp::get().zip(access().ok());
+    let app = match GitHubApp::configured().await {
+        Ok(app) => Some(app),
+        Err(AppError::NotConfigured(_)) => None,
+        Err(error) => {
+            tracing::warn!(%member, %error, "the unlinked member's project tokens follow on the next rotation");
+            None
+        }
+    };
+    let access = app.zip(access().ok());
     unbind_member_with(
         &state.pool,
         access.as_ref().map(|(app, access)| (*app, access)),
@@ -578,8 +627,10 @@ async fn unbind(
 
 /// Keep every project's installation token at least 20 minutes from expiry.
 pub async fn rotate_due(state: &AppState) -> AppResult<()> {
-    if GitHubApp::get().is_none() {
-        return Ok(());
+    match GitHubApp::configured().await {
+        Ok(_) => {}
+        Err(AppError::NotConfigured(_)) => return Ok(()),
+        Err(error) => return Err(error),
     }
     let projects: Vec<(Uuid, Uuid)> =
         sqlx::query_as("SELECT DISTINCT org_id,project_id FROM project_repositories")

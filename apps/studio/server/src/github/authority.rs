@@ -1,16 +1,13 @@
 //! Who holds the GitHub App's key: this Studio (key mode) or the platform's
-//! sandbox access (access mode). Each mode's behaviour lives here once, and both
+//! sandbox access, whose App this Studio learned. Each mode's behaviour lives here once, and both
 //! decide with the crate's one rule: a token covers only the repositories whose
 //! binder can still push to them, and a member lists only what they reach.
 //! Callers never ask which mode they are in.
 use super::{
-    access::{Client, Unverified, from_refusal},
+    access::{Client, from_refusal},
     tokens,
 };
-use crate::{
-    error::{AppError, AppResult, BinderWait},
-    sandbox_access::SandboxAccess,
-};
+use crate::error::{AppError, AppResult, BinderWait};
 use std::collections::BTreeMap;
 use system_github_authority::{
     self as authority, Ask, GitHubAccount, Outcome, Permissions,
@@ -193,18 +190,6 @@ pub(crate) fn github(error: authority::Error) -> AppError {
 }
 
 impl Authority {
-    pub(crate) fn access(access: SandboxAccess, expected: wire::AppIdentity) -> Self {
-        Self::Access(Client::new(access, expected))
-    }
-
-    /// Whether whoever holds the key holds this Studio's App. Key mode holds it here.
-    pub(crate) async fn verify(&self) -> Result<(), Unverified> {
-        match self {
-            Self::Key(_) => Ok(()),
-            Self::Access(client) => client.verify().await,
-        }
-    }
-
     pub(crate) async fn installation(&self, id: u64) -> AppResult<authority::Installation> {
         match self {
             Self::Key(key) => key.installation(id).await.map_err(github),

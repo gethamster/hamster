@@ -1,6 +1,7 @@
 use super::*;
 use crate::github::{
     GitHubApp,
+    app::{GitHub, Source, UNAVAILABLE, unusable},
     authority::{Authority, Binding, Grant},
 };
 use axum::{
@@ -17,8 +18,8 @@ use system_github_authority::{
 };
 
 /// A stand-in for sandbox access: what it saw first-hand, held as sandbox
-/// access holds it, and the crate's real rule against the fake GitHub for
-/// everything else.
+/// access holds it, and sandbox access's own decisions on that record
+/// ([`GitHubTenant`]) against the fake GitHub.
 #[derive(Clone)]
 pub(crate) struct SandboxAccessStandIn {
     inner: Arc<Inner>,
@@ -28,7 +29,8 @@ pub(crate) struct SandboxAccessStandIn {
 
 struct Inner {
     github: authority::App,
-    identity: Mutex<wire::AppIdentity>,
+    /// The App it holds, if any.
+    identity: Mutex<Option<wire::AppIdentity>>,
     /// Each member's account and reach as the stand-in saw them at linking.
     tenant: Mutex<GitHubTenant>,
     /// Answer every token request with this refusal, or this bare status, instead.
@@ -37,9 +39,6 @@ struct Inner {
     truncate: Mutex<bool>,
     minted_for: Mutex<Vec<u64>>,
 }
-
-/// More binders than any one project names, as sandbox access bounds them.
-const MAX_BINDERS: usize = 100;
 
 /// A refusal as sandbox access words it.
 fn refused(refusal: Refusal) -> Response {
@@ -50,38 +49,24 @@ fn refused(refusal: Refusal) -> Response {
         .into_response()
 }
 
-async fn identity(State(stand_in): State<Arc<Inner>>) -> Json<wire::AppIdentity> {
-    Json(stand_in.identity.lock().expect("identity").clone())
+async fn identity(State(stand_in): State<Arc<Inner>>) -> Response {
+    match stand_in.identity.lock().expect("identity").clone() {
+        Some(held) => Json(held).into_response(),
+        None => refused(Refusal::GitHubNotConfigured),
+    }
+}
+
+fn tenant(stand_in: &Inner) -> GitHubTenant {
+    stand_in.tenant.lock().expect("tenant").clone()
 }
 
 async fn links(State(stand_in): State<Arc<Inner>>) -> Json<wire::Links> {
-    let tenant = stand_in.tenant.lock().expect("tenant").clone();
-    Json(wire::Links {
-        installations: tenant.installations().into_iter().collect(),
-        members: tenant.links.into_keys().collect(),
-    })
-}
-
-/// The tenant's record and the live installation, only while a linked member
-/// reaches it, refused as sandbox access refuses it.
-async fn connected(
-    stand_in: &Inner,
-    id: u64,
-) -> Result<(GitHubTenant, authority::Installation), Refusal> {
-    let tenant = stand_in.tenant.lock().expect("tenant").clone();
-    if !tenant.installations().contains(&id) {
-        return Err(Refusal::InstallationNotConnected);
-    }
-    match stand_in.github.installation(id).await {
-        Ok(found) => Ok((tenant, found)),
-        Err(authority::Error::NotFound) => Err(Refusal::InstallationNotConnected),
-        Err(error) => Err(Refusal::of(&error)),
-    }
+    Json(tenant(&stand_in).links())
 }
 
 async fn installation(State(stand_in): State<Arc<Inner>>, Path(id): Path<u64>) -> Response {
-    match connected(&stand_in, id).await {
-        Ok((_, found)) => Json(found).into_response(),
+    match tenant(&stand_in).installation(&stand_in.github, id).await {
+        Ok(found) => Json(found).into_response(),
         Err(refusal) => refused(refusal),
     }
 }
@@ -90,17 +75,12 @@ async fn repositories(
     State(stand_in): State<Arc<Inner>>,
     Path((member, id)): Path<(Uuid, u64)>,
 ) -> Response {
-    let tenant = match connected(&stand_in, id).await {
-        Ok((tenant, _)) => tenant,
-        Err(refusal) => return refused(refusal),
-    };
-    let Some(link) = tenant.links.get(&member) else {
-        return refused(Refusal::MemberNotLinked);
-    };
-    let reach = link.reach.get(&id).cloned().unwrap_or_default();
-    match stand_in.github.repositories(id, &reach).await {
+    match tenant(&stand_in)
+        .repositories(&stand_in.github, member, id)
+        .await
+    {
         Ok(repositories) => Json(wire::Repositories { repositories }).into_response(),
-        Err(error) => refused(Refusal::of(&error)),
+        Err(refusal) => refused(refusal),
     }
 }
 
@@ -119,26 +99,13 @@ async fn decide(
             None => status.into_response(),
         };
     }
-    if binders.is_empty() || binders.len() > MAX_BINDERS {
-        return refused(Refusal::InvalidRequest);
-    }
-    let (tenant, found) = match connected(&stand_in, installation).await {
-        Ok(connected) => connected,
-        Err(refusal) => return refused(refusal),
-    };
-    if let Ask::Mint(Some(permissions)) = ask
-        && !authority::within(permissions, &found.permissions)
-    {
-        return refused(Refusal::PermissionsExceedInstallation);
-    }
-    // The crate's own rule, as sandbox access runs it.
-    let decided = match stand_in
-        .github
-        .decide(installation, binders, &tenant.accounts(), ask)
+    // Sandbox access's own decision.
+    let decided = match tenant(&stand_in)
+        .decide(&stand_in.github, installation, binders, ask)
         .await
     {
         Ok(decided) => decided,
-        Err(error) => return refused(Refusal::of(&error)),
+        Err(refusal) => return refused(refusal),
     };
     let (mut all, token) = (decided.outcomes, decided.token);
     if *stand_in.truncate.lock().expect("truncate") {
@@ -164,10 +131,7 @@ impl SandboxAccessStandIn {
     pub(crate) async fn serve(api: &str) -> anyhow::Result<Self> {
         let inner = Arc::new(Inner {
             github: authority::App::fixture(1, api),
-            identity: Mutex::new(wire::AppIdentity {
-                app_id: 1,
-                client_id: fake::CLIENT_ID.into(),
-            }),
+            identity: Mutex::new(Some(held(1))),
             tenant: Mutex::default(),
             status: Mutex::default(),
             truncate: Mutex::default(),
@@ -208,24 +172,18 @@ impl SandboxAccessStandIn {
         })
     }
 
-    /// A Studio in access mode, with App 1's settings, calling this stand-in.
-    pub(crate) fn app(&self, api: &str) -> GitHubApp {
-        let access = SandboxAccess::new(
+    fn access(&self) -> SandboxAccess {
+        SandboxAccess::new(
             self.endpoint.clone(),
             "tenant".into(),
             None,
             self._identity.path.clone(),
-        );
-        GitHubApp::with_authority(
-            api,
-            Authority::access(
-                access,
-                wire::AppIdentity {
-                    app_id: 1,
-                    client_id: fake::CLIENT_ID.into(),
-                },
-            ),
         )
+    }
+
+    /// A Studio with no App settings of its own, calling this stand-in.
+    pub(crate) fn app(&self, api: &str) -> GitHubApp {
+        GitHubApp::with_authority(api, Authority::Access(Client::new(self.access())))
     }
 
     /// The member links GitHub as `writer` through the stand-in.
@@ -277,7 +235,7 @@ impl SandboxAccessStandIn {
         *self.inner.truncate.lock().expect("truncate") = true;
     }
 
-    fn hold(&self, identity: wire::AppIdentity) {
+    fn hold(&self, identity: Option<wire::AppIdentity>) {
         *self.inner.identity.lock().expect("identity") = identity;
     }
 }
@@ -296,54 +254,135 @@ fn grant(member: Uuid, login: &str) -> Grant {
     }
 }
 
+/// The App the stand-in holds as `app_id`, with the shared callback.
+fn held(app_id: u64) -> wire::AppIdentity {
+    wire::AppIdentity {
+        app_id,
+        client_id: fake::CLIENT_ID.into(),
+        slug: format!("app-{app_id}"),
+        callback_url: Some(SHARED.into()),
+    }
+}
+
+const SHARED: &str = "https://tryhamster.dev/api/v1/github/callback";
+
+const ORIGIN: &str = "https://acme.tryhamster.dev";
+
+/// A Studio with none of its own settings, learning its App from `access`, as
+/// start-up sets it up.
+fn learning(access: SandboxAccess, api: &str) -> GitHub {
+    GitHub::new(
+        Source::Access {
+            access,
+            api: api.into(),
+            web: api.into(),
+        },
+        ORIGIN,
+    )
+}
+
 #[tokio::test]
-async fn a_mismatched_app_stops_startup_and_every_call() {
+async fn studio_learns_the_app_sandbox_access_holds_once_it_holds_one() {
     let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
     let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
-    let app = stand_in.app(&api);
-    assert!(crate::github::verified(&app).await.is_ok());
-    for held in [
-        wire::AppIdentity {
-            app_id: 2,
-            client_id: fake::CLIENT_ID.into(),
-        },
-        wire::AppIdentity {
-            app_id: 1,
-            client_id: "Iv1.other".into(),
-        },
-    ] {
-        stand_in.hold(held);
-        let app = stand_in.app(&api);
-        let refused = crate::github::verified(&app).await;
-        assert!(
-            refused
-                .err()
-                .is_some_and(|error| error.to_string().contains("another App")),
-        );
-        assert!(matches!(
-            app.authority.installation(7).await,
-            Err(AppError::NotConfigured(_))
-        ));
-    }
-    // An unreachable sandbox access only warns at startup; each call checks again.
-    let offline = GitHubApp::with_authority(
-        &api,
-        Authority::access(
-            SandboxAccess::new(
-                "http://127.0.0.1:9".into(),
-                "tenant".into(),
-                None,
-                stand_in._identity.path.clone(),
-            ),
-            wire::AppIdentity {
-                app_id: 1,
-                client_id: fake::CLIENT_ID.into(),
-            },
-        ),
+    // Holding no App: not configured, which settings show as such.
+    stand_in.hold(None);
+    let github = learning(stand_in.access(), &api);
+    let none = github.app().await;
+    assert!(matches!(none, Err(AppError::NotConfigured(_))));
+    assert_eq!(unusable(&none), None);
+
+    // Holding the App: learned with its slug, client ID and shared callback.
+    stand_in.hold(Some(held(1)));
+    let github = learning(stand_in.access(), &api);
+    let app = github.app().await.expect("learned");
+    assert_eq!(app.slug, "app-1");
+    assert_eq!(app.client_id, fake::CLIENT_ID);
+    assert_eq!(app.redirect_uri().expect("route"), SHARED);
+    assert_eq!(
+        app.install_url(),
+        format!("{api}/apps/app-1/installations/new")
     );
-    assert!(crate::github::verified(&offline).await.is_ok());
+    assert_eq!(app.callback_problem(), None);
+
+    // Kept until restart: a later change in sandbox access is not seen.
+    stand_in.hold(Some(held(2)));
+    assert_eq!(github.app().await.expect("kept").slug, "app-1");
+}
+
+#[tokio::test]
+async fn a_learned_callback_that_cannot_return_here_says_why() {
+    let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
+    let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
+    let github = GitHub::new(
+        Source::Access {
+            access: stand_in.access(),
+            api: api.clone(),
+            web: api.clone(),
+        },
+        "https://acme.example.dev",
+    );
+    let app = github.app().await;
+    assert!(
+        unusable(&app).is_some_and(|problem| problem.contains("cannot be connected")),
+        "{:?}",
+        unusable(&app)
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_or_unreadable_sandbox_access_leaves_github_unavailable() {
+    let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
+    let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
+    let offline = SandboxAccess::new(
+        "http://127.0.0.1:9".into(),
+        "tenant".into(),
+        None,
+        stand_in._identity.path.clone(),
+    );
+    let github = learning(offline, &api);
+    let unreachable = github.app().await;
+    assert!(matches!(unreachable, Err(AppError::Unavailable(_))));
+    assert_eq!(unusable(&unreachable).as_deref(), Some(UNAVAILABLE));
+    // An App this Studio cannot use is unavailable too, never half-learned.
+    stand_in.hold(Some(wire::AppIdentity {
+        slug: "not a slug".into(),
+        ..held(1)
+    }));
+    let github = learning(stand_in.access(), &api);
+    let unreadable = github.app().await;
+    assert!(matches!(unreadable, Err(AppError::Unavailable(_))));
+}
+
+/// What a sandbox access serving `router` answers Studio's lookup.
+async fn ask(router: Router) -> AppResult<()> {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let endpoint = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let access = SandboxAccess::new(endpoint, "tenant".into(), None, identity.path.clone());
+    learning(access, "http://127.0.0.1:9")
+        .app()
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn an_older_sandbox_access_is_no_app_or_unavailable_never_an_app() {
+    // Before its GitHub routes existed, sandbox access answered a bare 404.
     assert!(matches!(
-        offline.authority.installation(7).await,
+        ask(Router::new()).await,
+        Err(AppError::NotConfigured(_))
+    ));
+    // An identity without the slug Studio needs cannot be used.
+    let unsluggish = Router::new().route(
+        wire::route::APP,
+        get(|| async { Json(serde_json::json!({"appId": 1, "clientId": fake::CLIENT_ID})) }),
+    );
+    assert!(matches!(
+        ask(unsluggish).await,
         Err(AppError::Unavailable(_))
     ));
 }
