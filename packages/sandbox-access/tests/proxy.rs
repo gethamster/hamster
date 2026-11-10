@@ -47,11 +47,12 @@ struct ClientAuthenticated(bool);
 /// Which of the fixture's two gateway listeners served a request: `docker` or `standard`.
 #[derive(Clone)]
 struct Gateway(&'static str);
+/// Holds the gateway's answer to `method` between `entered` and `release`.
 #[derive(Clone)]
-struct HeaderHold {
-    method: &'static str,
-    entered: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
+pub(crate) struct HeaderHold {
+    pub(crate) method: &'static str,
+    pub(crate) entered: Arc<tokio::sync::Notify>,
+    pub(crate) release: Arc<tokio::sync::Notify>,
 }
 /// The authorization request of a Studio release before project snapshots,
 /// with its `deny_unknown_fields`.
@@ -94,7 +95,7 @@ pub(crate) struct ServerState {
     input_closed: Arc<AtomicBool>,
     output_closed: Arc<AtomicBool>,
     input_frames: Arc<AtomicUsize>,
-    header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
+    pub(crate) header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
     initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     authorities: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     pub(crate) members: Arc<
@@ -143,6 +144,11 @@ pub(crate) struct ServerState {
     /// Every operator provider write: method, provider, credentials or refresh material.
     #[allow(dead_code)]
     pub(crate) provider_writes: ProviderWrites,
+    /// Answers the operator's calls of a provider method with this gRPC status
+    /// and stores nothing.
+    #[allow(dead_code)]
+    pub(crate) provider_refusals:
+        Arc<std::sync::Mutex<std::collections::HashMap<&'static str, u32>>>,
 }
 pub(crate) struct Fixture {
     pub(crate) app: App,
@@ -277,6 +283,7 @@ pub(crate) async fn fixture() -> Fixture {
         profile_import_refused: Default::default(),
         profile_import_status: Default::default(),
         provider_writes: Default::default(),
+        provider_refusals: Default::default(),
     };
     let routes = Router::new()
         .route("/.well-known/openid-configuration", get(|State(s):State<ServerState>| async move { Json(json!({"issuer":s.issuer,"jwks_uri":format!("{}/keys",s.issuer),"token_endpoint":format!("{}/token",s.issuer),"introspection_endpoint":format!("{}/introspect",s.issuer)})) }))
@@ -535,6 +542,7 @@ async fn upstream(
             | "ImportProviderProfiles"
             | "CreateProvider"
             | "UpdateProvider"
+            | "DeleteProvider"
             | "ConfigureProviderRefresh"
     );
     let admin = admin || (operator_lookup && authenticated.0 && no_bearer);
@@ -604,6 +612,15 @@ async fn upstream(
             "admin RPC must authenticate with a client certificate"
         );
         assert!(no_bearer, "operator mTLS must not carry Authorization");
+        let refused = state
+            .provider_refusals
+            .lock()
+            .expect("fixture provider refusals")
+            .get(method.as_str())
+            .copied();
+        if let Some(status) = refused {
+            return grpc(Vec::new(), status);
+        }
         return match method.as_str() {
             "GetWorkspace" => {
                 let request = v::GetWorkspaceRequest::decode(&body[5..]).expect("get workspace");
@@ -990,12 +1007,16 @@ async fn upstream(
                     .provider_writes
                     .lock()
                     .expect("fixture provider writes");
-                // As the gateway: a provider is created once, then only updated.
-                if method == "CreateProvider"
-                    && writes.iter().any(|(written, existing, _)| {
+                // As the gateway: a provider is created once, then only updated,
+                // until it is deleted.
+                let exists = writes
+                    .iter()
+                    .rev()
+                    .find(|(written, existing, _)| {
                         *existing == name && written != "ConfigureProviderRefresh"
                     })
-                {
+                    .is_some_and(|(written, ..)| written != "DeleteProvider");
+                if method == "CreateProvider" && exists {
                     return grpc(Vec::new(), 6);
                 }
                 writes.push((method.clone(), name, provider.credentials.clone()));
@@ -1008,6 +1029,17 @@ async fn upstream(
                     .encode_to_vec(),
                     0,
                 )
+            }
+            "DeleteProvider" => {
+                let request =
+                    v::DeleteProviderRequest::decode(&body[5..]).expect("provider delete");
+                assert!(request.allow_missing, "a missing provider is removed");
+                state
+                    .provider_writes
+                    .lock()
+                    .expect("fixture provider writes")
+                    .push((method.clone(), request.name, Default::default()));
+                grpc(Vec::new(), 0)
             }
             "ConfigureProviderRefresh" => {
                 let request = v::ConfigureProviderRefreshRequest::decode(&body[5..])

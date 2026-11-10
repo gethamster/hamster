@@ -71,7 +71,8 @@ refusals! {
     GitHubNotFound => "github_not_found",
     GitHubRefused => "github_refused",
     GitHubUnavailable => "github_unavailable",
-    /// GitHub refused the authorization code: the member starts again.
+    /// GitHub refused the authorization code, or the tenant's App changed
+    /// while the member authorized: the member starts again.
     CodeRefused => "github_code_refused",
     InvalidRequest => "invalid_request",
     PermissionsExceedInstallation => "permissions_exceed_installation",
@@ -84,6 +85,12 @@ refusals! {
     /// ID, client ID, slug, private key and client secret together. Nothing
     /// changed.
     AppRefused => "github_app_refused",
+    /// The tenant's App changes only while no member is linked. Nothing
+    /// changed: Studio disconnects GitHub for everyone first.
+    AppConnected => "github_app_connected",
+    /// A running sandbox still uses the member's credential, so it was not
+    /// removed and the member stays linked.
+    CredentialAttached => "github_credential_attached",
 }
 
 impl Refusal {
@@ -97,7 +104,9 @@ impl Refusal {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             // Not 422: axum answers that for a body it cannot read.
-            Self::CodeRefused => StatusCode::CONFLICT,
+            Self::CodeRefused | Self::AppConnected | Self::CredentialAttached => {
+                StatusCode::CONFLICT
+            }
             Self::InvalidRequest | Self::AppRefused => StatusCode::BAD_REQUEST,
             Self::CredentialStoreFailed => StatusCode::BAD_GATEWAY,
         }

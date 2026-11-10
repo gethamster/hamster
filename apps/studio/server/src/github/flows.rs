@@ -201,7 +201,6 @@ pub(super) async fn unlink(
         &tokens::access()?,
         user.user_id,
         organization,
-        true,
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -209,17 +208,14 @@ pub(super) async fn unlink(
 
 /// Unlink `member`'s GitHub account: their credential in the gateway, their
 /// link, what they bound, and what `authority` saw of them. While a running
-/// thread holds the credential, `wait` sets the link aside until the thread
-/// releases it, and puts it back if it does not; without `wait`, nothing is
-/// removed and the answer is at once that the credential is attached
-/// ([`tokens::credential_attached`]).
-pub(super) async fn unlink_member(
+/// thread holds the credential, the link is set aside until the thread
+/// releases it, and put back if it does not.
+async fn unlink_member(
     state: &AppState,
     authority: &Authority,
     access: &SandboxAccess,
     member: Uuid,
     organization: Uuid,
-    wait: bool,
 ) -> AppResult<()> {
     // The row identifies this link. A reconnect updates `linked_at`, and this
     // handler must not delete that replacement or the credential it stored.
@@ -234,7 +230,7 @@ pub(super) async fn unlink_member(
     // the owner detaches. If a reconnect inserts a row during the retry,
     // leave that credential and do not write this row back over it.
     if let Err(error) = tokens::delete_member(access, member, organization).await {
-        if !wait || !tokens::credential_attached(&error) {
+        if !tokens::credential_attached(&error) {
             return Err(error);
         }
         let removed = if let Some(row) = existing.as_ref() {

@@ -945,50 +945,239 @@ async fn a_tenant_created_app_serves_only_that_tenant_and_its_key_stays_here() {
     );
 }
 
+impl Broker {
+    async fn app(&self, method: Method, body: Value) -> (StatusCode, Value) {
+        self.studio("tenant-a", method, wire::route::APP, body)
+            .await
+    }
+
+    async fn unlink(&self, member: Uuid) -> (StatusCode, Value) {
+        let path = wire::path(wire::route::MEMBER, &[("member", &member.to_string())]);
+        self.studio("tenant-a", Method::DELETE, &path, Value::Null)
+            .await
+    }
+
+    /// The operator's provider writes the gateways saw, by method.
+    fn provider_writes(&self) -> Vec<String> {
+        let writes = self.fixture.state.provider_writes.lock().expect("writes");
+        writes.iter().map(|(method, ..)| method.clone()).collect()
+    }
+
+    /// Answer the operator's `method` provider calls with this gRPC status; none to answer them again.
+    fn refuse_provider(&self, method: &'static str, status: Option<u32>) {
+        let mut refusals = self
+            .fixture
+            .state
+            .provider_refusals
+            .lock()
+            .expect("refusals");
+        match status {
+            Some(status) => refusals.insert(method, status),
+            None => refusals.remove(method),
+        };
+    }
+}
+
+/// A change of App refused because a member is linked.
+fn connected(answer: &(StatusCode, Value)) -> bool {
+    answer.0 == StatusCode::CONFLICT && answer.1["error"]["code"] == Refusal::AppConnected.code()
+}
+
 #[tokio::test]
-async fn switching_apps_starts_the_tenants_record_over_and_a_new_key_keeps_it() {
+async fn the_app_changes_only_while_no_member_is_linked_and_a_new_key_keeps_the_links() {
     let broker = broker().await;
     let key = fake::rsa_key();
     broker.github.tenant_app(&key);
-    broker.linked().await;
-    assert!(!broker.record("tenant-a").links.is_empty());
-    let (status, _) = broker
-        .studio(
+    let own = |key: &str| broker.app(Method::PUT, credentials(fake::TENANT_APP_ID, key));
+    let mint = || {
+        broker.studio(
             "tenant-a",
-            Method::PUT,
-            wire::route::APP,
-            credentials(fake::TENANT_APP_ID, &key),
+            Method::POST,
+            wire::route::TOKENS,
+            json!({"installation": 9, "binders": [{"repositoryId": 2, "member": MEMBER}]}),
         )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(broker.record("tenant-a").links.is_empty());
-    // The same App again, as after rotating its key: links stay.
+    };
+    // A member is linked through the platform App: no other App is taken, and
+    // a manifest code is not spent.
     broker.linked().await;
-    let (status, _) = broker
-        .studio(
-            "tenant-a",
-            Method::PUT,
-            wire::route::APP,
-            credentials(fake::TENANT_APP_ID, &key),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!broker.record("tenant-a").links.is_empty());
-    // Back to the platform App: the record starts over again.
-    let (status, _) = broker
-        .studio("tenant-a", Method::DELETE, wire::route::APP, Value::Null)
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(broker.record("tenant-a").links.is_empty());
+    assert!(connected(&own(&key).await));
+    let created = broker.app(Method::PUT, json!({"manifest": {"code": "created"}}));
+    assert!(connected(&created.await));
+    assert!(broker.github.calls("POST", "/conversions").is_empty());
+    assert_eq!(broker.held("tenant-a").await.own, Some(false));
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+    // With no member linked, the App changes.
+    assert_eq!(broker.unlink(MEMBER).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(own(&key).await.0, StatusCode::OK);
+    assert_eq!(broker.held("tenant-a").await.own, Some(true));
+
+    // The same App again, after its key was rotated on GitHub: links stay, and
+    // the next token is signed with the new key. The retired key is refused.
+    broker.linked().await;
+    let rotated = fake::rsa_key();
+    broker.github.tenant_app(&rotated);
+    assert_eq!(own(&rotated).await.0, StatusCode::OK);
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+    let (status, decided) = mint().await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    assert!(decided["token"]["token"].is_string());
+    let (status, body) = own(&key).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], Refusal::AppRefused.code());
+    assert_eq!(mint().await.0, StatusCode::OK);
+
+    // Back to the platform App: only while no member is linked.
+    assert!(connected(&broker.app(Method::DELETE, Value::Null).await));
+    assert_eq!(broker.held("tenant-a").await.own, Some(true));
+    assert_eq!(broker.unlink(MEMBER).await.0, StatusCode::NO_CONTENT);
+    let returned = broker.app(Method::DELETE, Value::Null).await;
+    assert_eq!(returned.0, StatusCode::NO_CONTENT);
     let platform = broker.held("tenant-a").await;
     assert_eq!((platform.app_id, platform.own), (1, Some(false)));
-    // Returning twice changes nothing.
+    // Returning twice changes nothing, so it needs no clean state.
     broker.linked().await;
-    let (status, _) = broker
-        .studio("tenant-a", Method::DELETE, wire::route::APP, Value::Null)
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!broker.record("tenant-a").links.is_empty());
+    let returned = broker.app(Method::DELETE, Value::Null).await;
+    assert_eq!(returned.0, StatusCode::NO_CONTENT);
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+}
+
+#[tokio::test]
+async fn unlinking_removes_the_members_credential_and_then_the_link() {
+    let broker = broker_with(|config, fixture| {
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: fixture.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+    })
+    .await;
+    let deletes = || {
+        let writes = broker.provider_writes();
+        writes
+            .iter()
+            .filter(|method| *method == "DeleteProvider")
+            .count()
+    };
+    // Studio removed the credential, the member linked again, and only then
+    // is the member forgotten here: the credential the relink stored goes too.
+    broker.linked().await;
+    broker.linked().await;
+    assert_eq!(broker.unlink(MEMBER).await.0, StatusCode::NO_CONTENT);
+    assert!(broker.record("tenant-a").links.is_empty());
+    // On both gateways, after everything the links stored.
+    assert_eq!(deletes(), 2);
+    let writes = broker.provider_writes();
+    assert_eq!(
+        writes[writes.len() - 2..],
+        ["DeleteProvider", "DeleteProvider"]
+    );
+
+    // While a sandbox still uses the credential, or the gateway cannot say,
+    // the member stays linked and the answer says which.
+    broker.linked().await;
+    for (status, answer) in [
+        (tonic::Code::FailedPrecondition, Refusal::CredentialAttached),
+        (tonic::Code::Unavailable, Refusal::CredentialStoreFailed),
+    ] {
+        broker.refuse_provider("DeleteProvider", Some(status as u32));
+        let (refused, body) = broker.unlink(MEMBER).await;
+        assert_eq!(refused, answer.status(), "{body}");
+        assert_eq!(body["error"]["code"], answer.code());
+        assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+    }
+    broker.refuse_provider("DeleteProvider", None);
+    assert_eq!(broker.unlink(MEMBER).await.0, StatusCode::NO_CONTENT);
+    assert!(broker.record("tenant-a").links.is_empty());
+    // A member with no credential and no link is unlinked already.
+    assert_eq!(broker.unlink(STRANGER).await.0, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_link_whose_credential_may_be_stored_is_a_link_that_can_be_disconnected() {
+    use sha2::{Digest, Sha256};
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    let link = || {
+        let body = link("writer", MEMBER, None);
+        broker.studio("tenant-a", Method::POST, wire::route::LINK, body)
+    };
+    // The record cannot be written: a directory stands in its place. No
+    // credential is stored for a link that is not recorded.
+    let record = broker.fixture.app.config.state_dir.join(format!(
+        "github-{}.json",
+        hex::encode(Sha256::digest(b"tenant-a"))
+    ));
+    std::fs::create_dir(&record).expect("directory");
+    let (status, body) = link().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(broker.provider_writes().is_empty());
+    std::fs::remove_dir(&record).expect("removed");
+
+    // The gateway stores the credential but refuses its refresh: the link is
+    // recorded, so the tenant is connected and the App does not change.
+    broker.refuse_provider(
+        "ConfigureProviderRefresh",
+        Some(tonic::Code::Internal as u32),
+    );
+    let (status, body) = link().await;
+    assert_eq!(status, Refusal::CredentialStoreFailed.status(), "{body}");
+    assert_eq!(broker.provider_writes(), ["CreateProvider"]);
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+    let own = broker.app(Method::PUT, credentials(fake::TENANT_APP_ID, &key));
+    assert!(connected(&own.await));
+    // Unlinking removes that credential with the link.
+    assert_eq!(broker.unlink(MEMBER).await.0, StatusCode::NO_CONTENT);
+    assert!(broker.record("tenant-a").links.is_empty());
+    assert_eq!(
+        broker.provider_writes(),
+        ["CreateProvider", "DeleteProvider"]
+    );
+}
+
+#[tokio::test]
+async fn a_link_that_finishes_after_the_app_changed_writes_nothing() {
+    use crate::test_fixture::HeaderHold;
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    let own = || broker.app(Method::PUT, credentials(fake::TENANT_APP_ID, &key));
+    let link = || {
+        let body = link("writer", MEMBER, None);
+        broker.studio("tenant-a", Method::POST, wire::route::LINK, body)
+    };
+    // The link started with the platform App and waits on the gateway. The
+    // App changes meanwhile, then the link goes on.
+    let hold = HeaderHold {
+        method: "GetProviderProfile",
+        entered: Default::default(),
+        release: Default::default(),
+    };
+    let held = &broker.fixture.state.header_hold;
+    *held.lock().expect("hold") = Some(hold.clone());
+    let change = async {
+        hold.entered.notified().await;
+        *held.lock().expect("hold") = None;
+        let changed = own().await;
+        hold.release.notify_one();
+        changed
+    };
+    let ((status, body), changed) = tokio::join!(link(), change);
+    assert_eq!(changed.0, StatusCode::OK, "{}", changed.1);
+    // The member authorizes again: nothing of the earlier App was written.
+    assert_eq!(status, Refusal::CodeRefused.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::CodeRefused.code());
+    assert!(broker.record("tenant-a").links.is_empty());
+    assert!(broker.provider_writes().is_empty());
+    assert_eq!(broker.held("tenant-a").await.own, Some(true));
+
+    // The other order: the link is written first, so the App does not change.
+    assert_eq!(link().await.0, StatusCode::OK);
+    assert!(connected(&broker.app(Method::DELETE, Value::Null).await));
+    assert_eq!(broker.held("tenant-a").await.own, Some(true));
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
 }
 
 #[tokio::test]
@@ -996,9 +1185,10 @@ async fn an_app_github_does_not_accept_changes_nothing() {
     let broker = broker().await;
     let key = fake::rsa_key();
     broker.github.tenant_app(&key);
-    broker.linked().await;
     for refused in [
         credentials(fake::TENANT_APP_ID, "not a key"),
+        // Another RSA key than the one GitHub has under that App ID.
+        credentials(fake::TENANT_APP_ID, &fake::rsa_key()),
         // A key GitHub does not know under that App ID.
         credentials(3, &key),
         json!({"credentials": {
@@ -1020,7 +1210,6 @@ async fn an_app_github_does_not_accept_changes_nothing() {
     }
     let held = broker.held("tenant-a").await;
     assert_eq!((held.app_id, held.own), (1, Some(false)));
-    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
     assert!(
         broker
             .fixture
@@ -1055,41 +1244,6 @@ async fn a_change_of_app_is_the_app_the_tenant_gets_next() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(broker.held("tenant-a").await.own, Some(false));
-}
-
-#[tokio::test]
-async fn a_change_of_app_that_fails_part_way_is_finished_by_asking_again() {
-    use sha2::{Digest, Sha256};
-    let broker = broker().await;
-    let key = fake::rsa_key();
-    broker.github.tenant_app(&key);
-    broker.linked().await;
-    let set = || {
-        broker.studio(
-            "tenant-a",
-            Method::PUT,
-            wire::route::APP,
-            credentials(fake::TENANT_APP_ID, &key),
-        )
-    };
-    // The tenant's record cannot be cleared: a directory stands in its place.
-    let record = broker.fixture.app.config.state_dir.join(format!(
-        "github-{}.json",
-        hex::encode(Sha256::digest(b"tenant-a"))
-    ));
-    let links = std::fs::read(&record).expect("record");
-    std::fs::remove_file(&record).expect("removed");
-    std::fs::create_dir(&record).expect("directory");
-    let (status, body) = set().await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    std::fs::remove_dir(&record).expect("removed");
-    std::fs::write(&record, links).expect("record");
-    // The App did not change, and asking again changes it and starts the
-    // record over.
-    assert_eq!(broker.held("tenant-a").await.own, Some(false));
-    assert_eq!(set().await.0, StatusCode::OK);
-    assert_eq!(broker.held("tenant-a").await.own, Some(true));
-    assert!(broker.record("tenant-a").links.is_empty());
 }
 
 #[tokio::test]

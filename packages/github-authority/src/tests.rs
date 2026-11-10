@@ -649,6 +649,9 @@ async fn only_the_app_github_has_under_that_id_and_key_verifies() {
     // client secret that is not its own, is refused.
     let other = App::new(tenant_config(&url, 3, key.clone())).expect("key");
     assert!(other.verify().await.is_err());
+    // Another RSA key under this App's ID is not the key GitHub has for it.
+    let forged = App::new(tenant_config(&url, fake::TENANT_APP_ID, fake::rsa_key())).expect("key");
+    assert!(matches!(forged.verify().await, Err(Error::Refused)));
     for unlike in [
         Config {
             slug: "another".into(),

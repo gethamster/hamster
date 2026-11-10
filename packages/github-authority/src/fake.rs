@@ -28,11 +28,14 @@
 //!   id, `flaky` (502), `limited` (429), `forbidden` (403). Any other login is
 //!   no GitHub user (404). [`GitHub::answer`] overrides one login everywhere,
 //!   and [`GitHub::rename`] gives an account a new login.
-//! - The App a fixture App signs as answers `GET /app` with its ID and
-//!   [`CLIENT_ID`]. [`GitHub::tenant_app`] adds a tenant's own App, ID
-//!   [`TENANT_APP_ID`] with an RSA key: GitHub creates it from any manifest code
-//!   but [`SPENT_CODE`], it answers `GET /app` when signed with that key, and its
-//!   own client secret exchanges codes. Installation 9 is its installation.
+//! - An App's own endpoints (`/app`, `/app/installations/...`) answer only a
+//!   JWT whose signature the fake checks: a fixture App's against the fixture
+//!   secret, the tenant's App's against its registered public key. The App a
+//!   fixture App signs as answers `GET /app` with its ID and [`CLIENT_ID`].
+//!   [`GitHub::tenant_app`] registers a tenant's own App, ID [`TENANT_APP_ID`],
+//!   with an RSA key, and registering another key retires the one before.
+//!   GitHub creates that App from any manifest code but [`SPENT_CODE`], and
+//!   its own client secret exchanges codes. Installation 9 is its installation.
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -104,8 +107,10 @@ struct Fake {
     /// Repositories GitHub lists as archived.
     archived: Vec<u64>,
     calls: Vec<Call>,
-    /// The tenant App's private key, once [`GitHub::tenant_app`] registered it.
-    tenant_key: Option<String>,
+    /// The tenant App's private key, which a manifest conversion hands out,
+    /// and the public key its signatures are checked against, once
+    /// [`GitHub::tenant_app`] registered it.
+    tenant_key: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Clone, Default)]
@@ -168,10 +173,12 @@ impl GitHub {
         }
     }
 
-    /// Register the tenant's own App with this RSA private key.
+    /// Register the tenant's own App with this RSA private key, in place of
+    /// any key registered before.
     pub fn tenant_app(&self, pem: &str) {
+        let public = public_key(pem);
         if let Ok(mut fake) = self.fake.lock() {
-            fake.tenant_key = Some(pem.to_owned());
+            fake.tenant_key = Some((pem.to_owned(), public));
         }
     }
 
@@ -214,24 +221,45 @@ pub fn rsa_key() -> String {
     String::from_utf8(output.stdout).expect("a PEM is text")
 }
 
-/// The algorithm and App ID (`iss`) of an App's JWT, read without checking its
-/// signature: the fake knows no App's public key.
-fn signed_by(bearer: &str) -> Option<(jsonwebtoken::Algorithm, u64)> {
+/// The public key PEM of an RSA private key, from `openssl`.
+fn public_key(pem: &str) -> Vec<u8> {
+    use std::{io::Write, process::Stdio};
+    let mut openssl = std::process::Command::new("openssl")
+        .args(["rsa", "-pubout"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("openssl reads an RSA key");
+    let mut input = openssl.stdin.take().expect("openssl takes the key");
+    input.write_all(pem.as_bytes()).expect("the key is written");
+    drop(input);
+    let output = openssl.wait_with_output().expect("openssl answers");
+    assert!(output.status.success(), "openssl rsa -pubout failed");
+    output.stdout
+}
+
+/// The algorithm and App ID (`iss`) of an App's JWT whose signature is that
+/// App's: the fixture secret for a fixture App, the registered public key for
+/// the tenant's App. None for any other signature.
+fn signed_by(fake: &Fake, bearer: &str) -> Option<(jsonwebtoken::Algorithm, u64)> {
+    use jsonwebtoken::{Algorithm, DecodingKey, Validation};
     #[derive(serde::Deserialize)]
     struct Claims {
         iss: String,
     }
     let algorithm = jsonwebtoken::decode_header(bearer).ok()?.alg;
-    let mut validation = jsonwebtoken::Validation::new(algorithm);
-    validation.insecure_disable_signature_validation();
-    let claims = jsonwebtoken::decode::<Claims>(
-        bearer,
-        &jsonwebtoken::DecodingKey::from_secret(&[]),
-        &validation,
-    )
-    .ok()?
-    .claims;
-    Some((algorithm, claims.iss.parse().ok()?))
+    let key = match algorithm {
+        Algorithm::HS256 => DecodingKey::from_secret(b"fixture"),
+        Algorithm::RS256 => DecodingKey::from_rsa_pem(&fake.tenant_key.as_ref()?.1).ok()?,
+        _ => return None,
+    };
+    let claims = jsonwebtoken::decode::<Claims>(bearer, &key, &Validation::new(algorithm))
+        .ok()?
+        .claims;
+    let app_id = claims.iss.parse().ok()?;
+    // The tenant's key signs only as the tenant's App.
+    (algorithm == Algorithm::HS256 || app_id == TENANT_APP_ID).then_some((algorithm, app_id))
 }
 
 fn installation(id: u64) -> Response {
@@ -310,6 +338,11 @@ async fn reply(
             .get(&bearer)
             .is_some_and(|covered| covered.contains(&id))
     };
+    // An App's own endpoints answer only a JWT that App's key signed.
+    let signer = signed_by(&fake, &bearer);
+    if (path == "app" || path.starts_with("app/")) && signer.is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     match (method.as_str(), path.as_str()) {
         ("POST", "login/oauth/access_token") => {
             let secret = match form.get("client_id").map(String::as_str) {
@@ -327,22 +360,21 @@ async fn reply(
             Json(json!({"access_token": format!("ghu_{code}"), "refresh_token": "ghr_fixture", "expires_in": 28800}))
                 .into_response()
         }
-        ("GET", "app") => match signed_by(&bearer) {
+        ("GET", "app") => match signer {
             Some((jsonwebtoken::Algorithm::HS256, id)) => {
                 Json(json!({"id": id, "slug": "fixture", "client_id": CLIENT_ID})).into_response()
             }
-            Some((jsonwebtoken::Algorithm::RS256, TENANT_APP_ID)) if fake.tenant_key.is_some() => {
-                Json(json!({"id": TENANT_APP_ID, "slug": TENANT_SLUG, "client_id": TENANT_CLIENT_ID}))
-                    .into_response()
-            }
-            _ => StatusCode::UNAUTHORIZED.into_response(),
+            _ => Json(
+                json!({"id": TENANT_APP_ID, "slug": TENANT_SLUG, "client_id": TENANT_CLIENT_ID}),
+            )
+            .into_response(),
         },
         ("POST", p) if p.starts_with("app-manifests/") && p.ends_with("/conversions") => {
             let code = p
                 .trim_start_matches("app-manifests/")
                 .trim_end_matches("/conversions");
             match &fake.tenant_key {
-                Some(pem) if code != SPENT_CODE => (
+                Some((pem, _)) if code != SPENT_CODE => (
                     StatusCode::CREATED,
                     Json(json!({
                         "id": TENANT_APP_ID, "slug": TENANT_SLUG, "client_id": TENANT_CLIENT_ID,

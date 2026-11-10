@@ -26,6 +26,9 @@ pub(crate) struct Client {
 /// No request body.
 const NONE: Option<&()> = None;
 
+/// What a change of App is refused with while anything is connected.
+pub(super) const CONNECTED: &str = "Disconnect GitHub for everyone before you change the App.";
+
 impl Client {
     pub(crate) fn new(access: SandboxAccess) -> Self {
         Self { access }
@@ -168,6 +171,8 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
                 .into(),
         ),
         Refusal::CodeRefused => AppError::ReauthenticationRequired,
+        Refusal::AppConnected => AppError::Conflict(CONNECTED.into()),
+        Refusal::CredentialAttached => super::tokens::attached(),
         Refusal::AppRefused => AppError::Invalid(
             "GitHub did not accept this GitHub App. Check its App ID, client ID, slug, private key and client secret, then try again."
                 .into(),

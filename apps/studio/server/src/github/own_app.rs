@@ -8,11 +8,12 @@
 //! Members, installations and tokens belong to one App. So the App changes
 //! only while nothing is connected: an administrator first disconnects GitHub
 //! for everyone, which is its own action, and the change is then a plain swap
-//! that leaves nothing to clean up.
+//! that leaves nothing to clean up. Sandbox access enforces that where it
+//! makes the change, against the links it holds. Studio asks first only to
+//! say so before anything is sent.
 use super::{
-    access::Client,
+    access::{CONNECTED, Client},
     app::{GitHub, GitHubApp},
-    authority::Authority,
     flows::{self, random_state},
     repositories, tokens,
 };
@@ -33,7 +34,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 use system_github_authority::{self as authority, wire};
 use uuid::Uuid;
 
@@ -43,16 +47,6 @@ mod tests;
 
 /// Where GitHub returns the code for an App created from the manifest.
 const CREATED: &str = "/api/v1/admin/github/app/created";
-
-/// What a change of App is refused with while anything is connected.
-const CONNECTED: &str = "Disconnect GitHub for everyone before you change the App.";
-
-/// The members a change of App would leave linked to the previous one, each
-/// with the organization their credential is removed within (as
-/// `flows::member_organization` chooses it). A member in no organization is
-/// not among them: no one can act for them, and their link waits for their
-/// return as that of a member who must reconnect.
-const LINKED: &str = "FROM member_github_accounts a JOIN LATERAL (SELECT org_id FROM memberships WHERE user_id=a.user_id AND active ORDER BY org_id LIMIT 1) m ON true";
 
 /// What this process is set up with, as every handler here takes it: its
 /// GitHub, the sandbox access its gateway calls go through, and the issuer
@@ -138,13 +132,28 @@ fn status(github: &GitHub, app: Option<&GitHubApp>) -> Value {
     })
 }
 
-/// The installations connected and the members linked ([`LINKED`]).
-async fn connected(pool: &sqlx::PgPool) -> AppResult<(i64, i64)> {
-    Ok(sqlx::query_as(&format!(
-        "SELECT (SELECT count(*) FROM github_installations),(SELECT count(*) {LINKED})"
-    ))
-    .fetch_one(pool)
-    .await?)
+/// Every member with a GitHub link: Studio's rows, and with `access` the
+/// links sandbox access holds, which differ after an answer was lost. A
+/// member in no organization is among them.
+async fn linked(pool: &sqlx::PgPool, access: Option<&Client>) -> AppResult<BTreeSet<Uuid>> {
+    let mut members: BTreeSet<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM member_github_accounts")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+    if let Some(client) = access {
+        members.extend(client.links().await?.members);
+    }
+    Ok(members)
+}
+
+/// The installations connected and the members linked ([`linked`]).
+async fn connected(pool: &sqlx::PgPool, access: Option<&Client>) -> AppResult<(i64, usize)> {
+    let installations = sqlx::query_scalar("SELECT count(*) FROM github_installations")
+        .fetch_one(pool)
+        .await?;
+    Ok((installations, linked(pool, access).await?.len()))
 }
 
 /// [`status`] of `app`, and how much is connected.
@@ -153,7 +162,12 @@ async fn page(
     github: &GitHub,
     app: Option<&GitHubApp>,
 ) -> AppResult<Json<Value>> {
-    let (installations, members) = connected(&state.pool).await?;
+    // Only a sandbox access that can hold the tenant's own App is asked for
+    // its links: where no change of App is offered, Studio's rows are shown.
+    let access = github
+        .access()
+        .filter(|_| app.is_some_and(|app| app.own().is_some()));
+    let (installations, members) = connected(&state.pool, access).await?;
     let mut page = status(github, app);
     page["connected"] = json!({"installations": installations, "members": members});
     Ok(Json(page))
@@ -171,12 +185,14 @@ fn why(error: &AppError) -> String {
     }
 }
 
-/// Disconnect every installation and unlink every member ([`LINKED`]), on
-/// behalf of `admin`. Nothing is set aside or put back: what could not be
-/// removed stays as it was, and the answer says why, for the next time.
-/// Installations go first: with none left, no thread's environment attaches a
-/// member's credential (`source::github::github_providers_in`), so one that a
-/// running thread still holds is released at the owner's next check.
+/// Disconnect every installation and unlink every member ([`linked`]), on
+/// behalf of `admin`. Sandbox access removes a member's credential with their
+/// link, so a member needs no organization to be acted within. Nothing is set
+/// aside or put back: what could not be removed stays as it was, and the
+/// answer says why, for the next time. Installations go first: with none
+/// left, no thread's environment attaches a member's credential
+/// (`source::github::github_providers_in`), so one that a running thread
+/// still holds is released at the owner's next check.
 async fn disconnect_all(
     state: &AppState,
     admin: Uuid,
@@ -187,10 +203,6 @@ async fn disconnect_all(
         sqlx::query_as("SELECT org_id,installation_id FROM github_installations")
             .fetch_all(&state.pool)
             .await?;
-    let members: Vec<(Uuid, Uuid)> = sqlx::query_as(&format!("SELECT a.user_id,m.org_id {LINKED}"))
-        .fetch_all(&state.pool)
-        .await?;
-    let authority = Authority::Access(client.clone());
     let mut remains = None;
     for (org, installation) in installations {
         let tx = state.pool.begin().await?;
@@ -202,27 +214,58 @@ async fn disconnect_all(
             }
         }
     }
-    for (member, organization) in members {
-        let unlinked =
-            flows::unlink_member(state, &authority, gateway, member, organization, false).await;
+    // The organization Studio removes each member's credential within, as
+    // `flows::member_organization` chooses it; none for a member in none.
+    let organizations: HashMap<Uuid, Uuid> = sqlx::query_as("SELECT a.user_id,m.org_id FROM member_github_accounts a JOIN LATERAL (SELECT org_id FROM memberships WHERE user_id=a.user_id AND active ORDER BY org_id LIMIT 1) m ON true")
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect();
+    for member in linked(&state.pool, Some(client)).await? {
+        // Studio removes the credential too, where it can act for the
+        // member: a sandbox access from before it removed credentials itself
+        // only forgets the link.
+        let removed = match organizations.get(&member) {
+            Some(organization) => tokens::delete_member(gateway, member, *organization).await,
+            None => Ok(()),
+        };
+        let unlinked = match removed {
+            Ok(()) => client.unlink(member).await,
+            Err(error) => Err(error),
+        };
         if let Err(error) = unlinked {
             tracing::warn!(%member, %error, "a member's GitHub account stays linked");
             remains.get_or_insert_with(|| why(&error));
+            continue;
         }
+        sqlx::query("DELETE FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .execute(&state.pool)
+            .await?;
+        tokens::unbind_member(state, member).await?;
     }
     Ok(remains)
 }
 
+/// The App sandbox access holds now, by its own answer; none while it holds
+/// none.
+async fn asked(github: &GitHub) -> AppResult<Option<Arc<GitHubApp>>> {
+    match github.ask().await {
+        Ok(app) => Ok(Some(app)),
+        Err(AppError::NotConfigured(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Give sandbox access the tenant's own App (`to`), or none to return to the
-/// platform App, and answer the App it holds afterwards. With `clear`, the App
-/// changes only while nothing is connected. The same App again, as with a new
-/// key or client secret, changes no link and needs no clean state.
+/// platform App, and answer the App it holds afterwards. The App changes only
+/// while nothing is connected. The same App again, as with a new key or
+/// client secret, changes no link and needs no clean state.
 async fn change(
     state: &AppState,
     admin: Uuid,
     github: &GitHub,
     to: Option<wire::OwnApp>,
-    clear: bool,
 ) -> AppResult<Option<Arc<GitHubApp>>> {
     let app_id = |app: &GitHubApp| app.answered.as_ref().map(|answered| answered.app_id);
     let (client, held) = holder(github).await?;
@@ -233,31 +276,31 @@ async fn change(
         Some(wire::OwnApp::Manifest { .. }) => false,
         None => held.own() == Some(false),
     };
-    if clear && !same && connected(&state.pool).await? != (0, 0) {
+    if !same && connected(&state.pool, Some(client)).await? != (0, 0) {
         return Err(AppError::Conflict(CONNECTED.into()));
     }
-    let asked = match &to {
-        Some(own) => client.set_app(own).await.map(drop),
-        None => client.remove_app().await,
+    let answer = match &to {
+        Some(own) => client.set_app(own).await.map(Some),
+        None => client.remove_app().await.map(|()| None),
     };
-    // An answer can be lost on the way back from a change that landed, so
-    // these two are settled by asking; any other error is a refusal.
-    if let Err(error) = &asked
-        && !matches!(error, AppError::Unavailable(_) | AppError::Internal(_))
-    {
-        tracing::warn!(%admin, %error, "sandbox access refused a change of GitHub App");
-        return asked.map(|()| None);
-    }
-    // Sandbox access's own answer: the App Studio already knows may be the
-    // previous one.
-    let now = match github.ask().await {
-        Ok(app) => Some(app),
-        Err(AppError::NotConfigured(_)) => None,
-        Err(error) => return Err(asked.err().unwrap_or(error)),
-    };
-    match asked {
-        Err(error) if now.as_deref().and_then(app_id) == app_id(&held) => Err(error),
-        _ => Ok(now),
+    match answer {
+        // Sandbox access's own answer to the change is the App it holds. No
+        // second ask follows that could fail after the change was made.
+        Ok(Some(answered)) => github.adopt(answered).await.map(Some),
+        // A return to the platform App answers no App, so it is asked for.
+        Ok(None) => asked(github).await,
+        // An answer can be lost on the way back from a change that landed, so
+        // these two are settled by asking: a changed App is the change.
+        Err(error @ (AppError::Unavailable(_) | AppError::Internal(_))) => {
+            match asked(github).await {
+                Ok(now) if now.as_deref().and_then(app_id) != app_id(&held) => Ok(now),
+                _ => Err(error),
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%admin, %error, "sandbox access refused a change of GitHub App");
+            Err(error)
+        }
     }
 }
 
@@ -281,7 +324,7 @@ pub(super) async fn put(
 ) -> AppResult<Json<Value>> {
     host.admit(&state.pool, &user, true).await?;
     let own = wire::OwnApp::Credentials(credentials);
-    let app = change(&state, user.user_id, host.github, Some(own), true).await?;
+    let app = change(&state, user.user_id, host.github, Some(own)).await?;
     tracing::info!(admin = %user.user_id, "the tenant uses its own GitHub App");
     page(&state, host.github, app.as_deref()).await
 }
@@ -293,7 +336,7 @@ pub(super) async fn delete(
     host: Host<'_>,
 ) -> AppResult<Json<Value>> {
     host.admit(&state.pool, &user, true).await?;
-    let app = change(&state, user.user_id, host.github, None, true).await?;
+    let app = change(&state, user.user_id, host.github, None).await?;
     tracing::info!(admin = %user.user_id, "the tenant returned to the platform GitHub App");
     page(&state, host.github, app.as_deref()).await
 }
@@ -359,8 +402,8 @@ pub(super) async fn manifest(
 ) -> AppResult<Json<Value>> {
     host.admit(&state.pool, &user, true).await?;
     let github = host.github;
-    holder(github).await?;
-    if connected(&state.pool).await? != (0, 0) {
+    let (client, _) = holder(github).await?;
+    if connected(&state.pool, Some(client)).await? != (0, 0) {
         return Err(AppError::Conflict(CONNECTED.into()));
     }
     let web = github.web().ok_or(AppError::Forbidden)?;
@@ -409,6 +452,9 @@ fn landing(created: &AppResult<()>) -> &'static str {
         Ok(()) => "/?githubApp=created",
         Err(AppError::LoginExpired) => "/?githubAppError=expired",
         Err(AppError::Invalid(_)) => "/?githubAppError=refused",
+        // Someone connected GitHub while the App was created: the previous
+        // App is still in use.
+        Err(AppError::Conflict(why)) if why == CONNECTED => "/?githubAppError=connected",
         Err(error) => {
             tracing::warn!(%error, "creating the tenant's own GitHub App failed");
             "/?githubAppError=failed"
@@ -431,9 +477,7 @@ async fn create(
     flows::take_app_flow(&state.pool, &flow, user.user_id).await?;
     let code = input.code.ok_or(AppError::LoginExpired)?;
     let own = wire::OwnApp::Manifest { code };
-    // Taken even if someone connected since the manifest was started: GitHub
-    // has made the App. They must reconnect, as `repositories.rs` names it.
-    change(state, user.user_id, host.github, Some(own), false).await?;
+    change(state, user.user_id, host.github, Some(own)).await?;
     tracing::info!(admin = %user.user_id, "the tenant created its own GitHub App");
     Ok(())
 }

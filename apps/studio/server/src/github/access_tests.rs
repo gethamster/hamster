@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use std::sync::{Arc, Mutex};
 use system_github_authority::{
@@ -38,6 +38,12 @@ struct Inner {
     status: Mutex<Option<(u16, Option<&'static str>)>>,
     /// The changes of App asked of it, by method.
     changes: Mutex<Vec<&'static str>>,
+    /// The routes whose `GET` it cannot answer.
+    failing: Mutex<Vec<&'static str>>,
+    /// Once it made a change of App, it cannot answer which App it holds.
+    silent_after_change: Mutex<bool>,
+    /// Refuse every unlink with this, as while a credential cannot be removed.
+    unlinking: Mutex<Option<Refusal>>,
     /// Answer one outcome fewer than the binders named.
     truncate: Mutex<bool>,
     minted_for: Mutex<Vec<u64>>,
@@ -52,7 +58,15 @@ fn refused(refusal: Refusal) -> Response {
         .into_response()
 }
 
+/// Whether the stand-in cannot answer a `GET` of `route`.
+fn fails(stand_in: &Inner, route: &str) -> bool {
+    stand_in.failing.lock().expect("failing").contains(&route)
+}
+
 async fn identity(State(stand_in): State<Arc<Inner>>) -> Response {
+    if fails(&stand_in, wire::route::APP) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     match stand_in.identity.lock().expect("identity").clone() {
         Some(held) => Json(held).into_response(),
         None => refused(Refusal::GitHubNotConfigured),
@@ -68,17 +82,32 @@ fn instead(status: u16, code: Option<&str>) -> Response {
     }
 }
 
-/// `PUT` or `DELETE` of the App, as sandbox access does it: it holds `to`, and
-/// what it saw starts over. A refusal changes nothing; a bare status changes
-/// the App and loses the answer.
+/// `PUT` or `DELETE` of the App, as sandbox access does it: it holds `to`,
+/// unless that is another App while a member is linked. A refusal changes
+/// nothing; a bare status changes the App and loses the answer.
 fn change(stand_in: &Inner, method: &'static str, to: wire::AppIdentity) -> Response {
     stand_in.changes.lock().expect("changes").push(method);
     let status = *stand_in.status.lock().expect("status");
     if let Some((status, Some(code))) = status {
         return instead(status, Some(code));
     }
-    *stand_in.identity.lock().expect("identity") = Some(to.clone());
-    *stand_in.tenant.lock().expect("tenant") = GitHubTenant::default();
+    {
+        let mut held = stand_in.identity.lock().expect("identity");
+        let same = held
+            .as_ref()
+            .is_some_and(|held| (held.app_id, held.own) == (to.app_id, to.own));
+        if !same && !tenant(stand_in).links.is_empty() {
+            return refused(Refusal::AppConnected);
+        }
+        *held = Some(to.clone());
+    }
+    if *stand_in.silent_after_change.lock().expect("silent") {
+        stand_in
+            .failing
+            .lock()
+            .expect("failing")
+            .push(wire::route::APP);
+    }
     match (status, method) {
         (Some((status, _)), _) => instead(status, None),
         (None, "DELETE") => StatusCode::NO_CONTENT.into_response(),
@@ -90,8 +119,25 @@ fn tenant(stand_in: &Inner) -> GitHubTenant {
     stand_in.tenant.lock().expect("tenant").clone()
 }
 
-async fn links(State(stand_in): State<Arc<Inner>>) -> Json<wire::Links> {
-    Json(tenant(&stand_in).links())
+async fn links(State(stand_in): State<Arc<Inner>>) -> Response {
+    if fails(&stand_in, wire::route::LINKS) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(tenant(&stand_in).links()).into_response()
+}
+
+/// Forget a member, as sandbox access does once it removed their credential.
+async fn unlink(State(stand_in): State<Arc<Inner>>, Path(member): Path<Uuid>) -> Response {
+    if let Some(refusal) = *stand_in.unlinking.lock().expect("unlinking") {
+        return refused(refusal);
+    }
+    stand_in
+        .tenant
+        .lock()
+        .expect("tenant")
+        .links
+        .remove(&member);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn installation(State(stand_in): State<Arc<Inner>>, Path(id): Path<u64>) -> Response {
@@ -159,6 +205,9 @@ impl SandboxAccessStandIn {
             tenant: Mutex::default(),
             status: Mutex::default(),
             changes: Mutex::default(),
+            failing: Mutex::default(),
+            silent_after_change: Mutex::default(),
+            unlinking: Mutex::default(),
             truncate: Mutex::default(),
             minted_for: Mutex::default(),
         });
@@ -174,6 +223,7 @@ impl SandboxAccessStandIn {
                     }),
             )
             .route(wire::route::LINKS, get(links))
+            .route(wire::route::MEMBER, delete(unlink))
             .route(wire::route::INSTALLATION, get(installation))
             .route(wire::route::REPOSITORIES, get(repositories))
             .route(
@@ -277,6 +327,34 @@ impl SandboxAccessStandIn {
     /// The changes of App asked of the stand-in, by method.
     pub(crate) fn changes(&self) -> Vec<&'static str> {
         self.inner.changes.lock().expect("changes").clone()
+    }
+
+    /// Whether the stand-in answers a `GET` of `route`.
+    pub(crate) fn answers(&self, route: &'static str, answers: bool) {
+        let mut failing = self.inner.failing.lock().expect("failing");
+        failing.retain(|failing| *failing != route);
+        if !answers {
+            failing.push(route);
+        }
+    }
+
+    /// Whether, once it made a change of App, the stand-in cannot answer
+    /// which App it holds.
+    pub(crate) fn silent_after_change(&self, silent: bool) {
+        *self.inner.silent_after_change.lock().expect("silent") = silent;
+        if !silent {
+            self.answers(wire::route::APP, true);
+        }
+    }
+
+    /// Refuse every unlink with `refusal`; none to unlink again.
+    pub(crate) fn refuse_unlinks(&self, refusal: Option<Refusal>) {
+        *self.inner.unlinking.lock().expect("unlinking") = refusal;
+    }
+
+    /// The members the stand-in holds a link of.
+    pub(crate) fn linked(&self) -> Vec<Uuid> {
+        tenant(&self.inner).links.keys().copied().collect()
     }
 
     /// Answer one outcome fewer than the binders named.

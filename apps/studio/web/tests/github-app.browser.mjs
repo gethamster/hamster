@@ -375,11 +375,17 @@ async function run(theme) {
     administrator = true;
 
     // GitHub returns with an error: Integrations opens with the message, and the address bar drops the code.
-    // GitHub creates the App only when its code is exchanged, so an expired setup left none to delete.
-    await page.goto(`${base}?githubAppError=expired`);
-    await section.getByText('That App setup expired. To start again, select Create your own App.', { exact: true }).waitFor();
-    await page.goto(`${base}?githubAppError=refused`);
-    await section.getByText('GitHub did not accept the new App. If your GitHub App settings list a new App, delete it. Then select Create your own App.', { exact: true }).waitFor();
+    // No message says to delete an App: after a setup that could not be confirmed, the new App can be the one in use.
+    for (const [code, message] of [
+      ['expired', 'That App setup expired. To start again, select Create your own App.'],
+      ['refused', 'GitHub did not accept the new App. The App in use did not change. To start again, select Create your own App.'],
+      ['connected', 'GitHub was connected while you created the App, so the App in use did not change. Disconnect GitHub for everyone, then select Create your own App again.'],
+      ['failed', 'Studio could not confirm the App setup. Reload this page to see which App is in use.'],
+    ]) {
+      await page.goto(`${base}?githubAppError=${code}`);
+      await section.getByText(message, { exact: true }).waitFor();
+      assert.equal(await section.getByText('delete', { exact: false }).count(), 0);
+    }
     assert.match(page.url(), /#settings\/integrations$/);
     assert.equal(new URL(page.url()).search, '');
 
