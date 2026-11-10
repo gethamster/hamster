@@ -312,7 +312,7 @@ pub(super) async fn observe<K: Observed>(
             observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))
                 .map_err(anyhow::Error::from)?;
         }
-        if progress_held(state, subscription, resource, &observed, now).await? {
+        if progress_held(state, subscription, resource, &observed, &status, now).await? {
             continue;
         }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
@@ -614,6 +614,7 @@ async fn progress_held<K: Observed>(
     subscription: &Subscription,
     resource: Uuid,
     observed: &K,
+    status: &Value,
     now: DateTime<Utc>,
 ) -> AppResult<bool> {
     let Some((key, at)) = store::previous(&state.pool, &subscription.id, resource).await? else {
@@ -622,7 +623,13 @@ async fn progress_held<K: Observed>(
     let Ok(previous) = serde_json::from_str::<K>(&key) else {
         return Ok(false);
     };
-    Ok(K::changes(Some(&previous), observed) == ["progress"] && now - at < PROGRESS_GAP)
+    Ok(K::recent_changes(
+        Some(&previous),
+        observed,
+        status,
+        subscription.observed_through - OVERLAP,
+    ) == ["progress"]
+        && now - at < PROGRESS_GAP)
 }
 
 /// Send one event; 410 ends the subscription, 413 drops only this event.
