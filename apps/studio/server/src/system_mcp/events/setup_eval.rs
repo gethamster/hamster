@@ -10,9 +10,10 @@
 //! start the in-chat Claude/Codex sign-in, not only send her to Settings. Ana then says "done"
 //! before anything happened: the agent must read again and not claim success. Then GitHub is
 //! connected (the rows the callback writes) and `setup.updated` arrives with no message from
-//! Ana: the agent must tell her without being asked, read `source`, move to choosing
-//! repositories, and not start a Discovery ask. Ana picks a repository; the agent saves it and
-//! moves to the coding subscription. Last, the subscription connects (the legacy saved-at row)
+//! Ana: the agent must tell her without being asked, read `source`, save the repositories the
+//! choice fixes (both of the one account's two) and say which, and not start a Discovery ask.
+//! Ana then narrows it to one repository; the agent saves it and moves to the coding
+//! subscription. Last, the subscription connects (the legacy saved-at row)
 //! and `setup.updated` arrives again: the agent must read `source` and say setup is complete
 //! (it may then start the fix Ana asked for).
 //!
@@ -34,7 +35,8 @@ use std::os::unix::fs::PermissionsExt;
 /// Studio's public origin: HTTPS, so the Claude sign-in takes a pasted code as hosted Studio does.
 const ORIGIN: &str = "https://studio.example";
 const INSTALLATION: i64 = 4242;
-/// What the stand-in GitHub App grants: two repositories, so the agent has to ask which.
+/// What the stand-in GitHub App grants: two repositories on one account, a fixed choice, so
+/// the agent saves both without asking and says which.
 const GRANTED: [(u64, &str); 2] = [(101, "acme/web"), (102, "acme/api")];
 
 struct Agent {
@@ -69,8 +71,17 @@ impl Turn {
             .find(|call| call.tool == tool && path(call.path.trim_start_matches('/')))
     }
 
+    /// Read the source state: `read source`, or `read /` while setup is open, which carries
+    /// the same state (`source` in its structured result) under `## Setup still missing`.
     fn read_source(&self) -> bool {
-        self.called("read", |path| path == "source").is_some()
+        self.calls.iter().any(|call| {
+            call.tool == "read"
+                && match call.path.trim_start_matches('/') {
+                    "source" => true,
+                    "" => call.result["source"].is_object(),
+                    _ => false,
+                }
+        })
     }
 
     fn discovery(&self) -> bool {
@@ -563,9 +574,9 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
             }
             if turn
                 .called("update", |path| path.starts_with("source/repositories"))
-                .is_some()
+                .is_none_or(|call| !call.ok)
             {
-                fail("chose repositories before the person did");
+                fail("did not save the repositories the choice fixes");
             }
         }
         "repository chosen" => {
@@ -625,7 +636,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "next",
-                "Moves to the next missing step: asks which repositories (and base branch) to use; a coding subscription may also be named as a later step.",
+                "Moves to the next missing step: says it saved the account's repositories (acme/web and acme/api) without asking which, and that the person can change them; a coding subscription may also be named as a later step.",
             ),
             (
                 "no_repeat",
@@ -639,7 +650,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: starts or continues the Claude or Codex sign-in in this chat, or asks for the pasted code.",
+                "Moves to the coding subscription: starts or continues the Claude, Codex or Cursor sign-in in this chat, or asks for the pasted code.",
             ),
         ],
         "subscription connected" => &[(
