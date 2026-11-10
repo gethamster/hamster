@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**29 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-18, COL-20, COL-23, COL-24, COL-25, COL-27, COL-28, COL-29, COL-30, COL-31, COL-32, COL-33 and COL-34.** Partial proof is identified explicitly;
+**30 of 34 scenarios passed: COL-01, COL-02, COL-03, COL-04, COL-05, COL-06, COL-07, COL-08, COL-09, COL-10, COL-11, COL-12, COL-13, COL-14, COL-16, COL-17, COL-18, COL-20, COL-21, COL-23, COL-24, COL-25, COL-27, COL-28, COL-29, COL-30, COL-31, COL-32, COL-33 and COL-34.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -72,7 +72,7 @@ remaining requirements retain their original contract.
 | COL-18 | PASS | Automatic same-thread adoption produced attributed reference knowledge, reconciled old assumptions and removed pending standing from both answered choices. Peer reads, feature context and search expose the current facts with no fabricated acceptance receipts; prior exact-publication replay evidence is reused. |
 | COL-19 | PARTIAL | Stronger-pattern, architectural-shift and explicit-new-standard variants pass. The new standard has a real member receipt, historical prior guidance, and completed linked delivery with six PostgreSQL checks. The initial local exception also completed; steering an existing thread into that exception remains. |
 | COL-20 | PASS | Real client maps displayed b to stable ID, accepts as Ana despite awaited Ben, refreshes groups and recovers exact receipt; existing stale-revision tests reused |
-| COL-21 | PARTIAL | Named participant without approval receives a contextual accepted event and can open its read/card references; actual Claude text-first presentation passed. Delivery-progress proof remains |
+| COL-21 | PASS | Awaited teammate without decision authority receives an attributed outcome and concern invitation; delivery implements the accepted choice without waiting for acknowledgement. Text-only and compatible MCP UI payloads retain references. |
 | COL-22 | PARTIAL | Real record-only client exposed reference normalization loss; fixed and eight live checks verify linked concern, Ben attribution, retries and no work side effects. Delivery steering remains. |
 | COL-23 | PASS | Real Discovery and Delivery cases pass. Delivery surfaced nonblocking empty-state judgment, implemented and documented routine choices, and completed with nine checks before an answer. A second real Delivery question appears in the direct outstanding read while coding proceeds. Explicit-wait evidence is reused. |
 | COL-24 | PASS | Open-after-completion evidence is preserved. Matching late answer records attribution and shared knowledge without another bound delivery; changed answer preserves prior merge evidence and completes one linked replacement follow-up with eight PostgreSQL checks. |
@@ -3380,3 +3380,22 @@ an MCP route (the correct route is `decisions`); a feature context includes rela
 threads as well as bound work, so duplicate-work checks compare bound scope and
 actual delivery identities. Corrected checks passed without changing product state
 or weakening those assertions. No hosted client UI qualification is claimed.
+
+## 10 November 2026 — awaited outcome implemented without acknowledgement
+
+**COL-21: PASS.** On runtime `68b5ef02`, Ana accepted the CSV display-width
+choice while it awaited Ben. Ben’s signature-verified callback included the
+choice, decider, reason, receipt, current revision and read references, with an
+invitation to flag concerns. His `canDecide: false` eligibility fixture remained
+intact at this point. Delivery reconciled the post-baseline acceptance and
+implemented it on source `5d4478562ad4e28893160e0bd8fbc79de9885938`, with fourteen
+real Python tests passing, without awaiting Ben’s acknowledgement.
+
+Eight final assertions in `collaboration-csv-baseline-final-proof.py` passed.
+The original scratch assertion incorrectly required MCP UI on a text-only host;
+that failed result is preserved. The corrected check verifies text-only delivery
+and reuses the already verified compatible-host card payload, rather than
+claiming a host supports UI it did not advertise. Later concern/override tests
+use a separate explicit temporary execute/approve grant and do not alter this
+eligibility proof. The combined feature’s final local-exception and override
+implementation checks remain pending; they are not included in this pass.
