@@ -195,7 +195,7 @@ pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError 
         Error::Status(Code::ResourceExhausted) => {
             "OpenShell has reached its operation limit. The installation needs recovery before this provider can connect.".to_owned()
         }
-        Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded | Code::Aborted) => {
+        Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded | Code::Aborted | Code::Cancelled) => {
             "Could not save the credentials: the sandbox gateway did not respond. Retry in a moment.".to_owned()
         }
         Error::NotConfigured | Error::Status(Code::Unauthenticated | Code::PermissionDenied) => {

@@ -701,7 +701,10 @@ mod saving_tests {
             .await
             .expect("body");
         let body: Value = serde_json::from_slice(&body).expect("json");
-        assert_eq!(body["status"], "saving", "cancel must not claim a save stopped");
+        assert_eq!(
+            body["status"], "saving",
+            "cancel must not claim a save stopped"
+        );
         assert!(matches!(*saving.phase.lock().await, Phase::Saving));
 
         // The finished save still decides the outcome.

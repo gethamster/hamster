@@ -26,6 +26,8 @@ fn gateway_failures_after_sign_in_say_what_failed() {
     for (error, expected) in [
         (Error::Unavailable, "did not respond"),
         (Error::Status(tonic::Code::Unavailable), "did not respond"),
+        // A gateway that stops answering surfaces as Cancelled when the client gives up.
+        (Error::Status(tonic::Code::Cancelled), "did not respond"),
         (Error::NotConfigured, "administrator"),
         (
             Error::Status(tonic::Code::PermissionDenied),
