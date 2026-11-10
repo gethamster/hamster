@@ -47,7 +47,7 @@ pub(crate) async fn delivery(
     }
     // A shared callback that cannot return here, or a sandbox access that can't
     // answer yet, makes the App unusable, not missing.
-    let app = crate::github::GitHubApp::configured().await;
+    let app = crate::github::GitHubApp::current().await;
     let unusable = crate::github::app::unusable(&app);
     // Sandbox access can't say which App it holds yet: whether one is configured
     // is unknown, and nothing needs setting up.

@@ -24,7 +24,10 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use system_github_authority::{
     self as authority,
     wire::{self, Refusal},
@@ -58,6 +61,58 @@ fn store_error<E>(_: E) -> ApiError {
     refused(Refusal::StoreUnavailable)
 }
 
+/// Each tenant's own App, loaded from the store at its first use; none for a
+/// tenant on the platform App. Setting or removing a tenant's App drops its entry.
+#[derive(Clone, Default)]
+pub struct TenantApps(Arc<Mutex<HashMap<String, Option<Arc<authority::App>>>>>);
+
+impl TenantApps {
+    /// The tenant's own App. The store is read under the lock, so an entry
+    /// dropped after a write is never filled from the record it replaced.
+    fn get(&self, app: &App, tenant: &str) -> Result<Option<Arc<authority::App>>, ApiError> {
+        let mut held = self.0.lock().map_err(store_error)?;
+        if let Some(found) = held.get(tenant) {
+            return Ok(found.clone());
+        }
+        let loaded = match app.store.tenant_app(tenant).map_err(store_error)? {
+            Some(own) => Some(Arc::new(tenant_github(app, own).map_err(store_error)?)),
+            None => None,
+        };
+        held.insert(tenant.to_owned(), loaded.clone());
+        Ok(loaded)
+    }
+
+    fn forget(&self, tenant: &str) {
+        if let Ok(mut held) = self.0.lock() {
+            held.remove(tenant);
+        }
+    }
+}
+
+/// The GitHub the platform App uses, which tenants' own Apps use too.
+fn github_hosts(app: &App) -> (&str, &str) {
+    app.config.github.as_ref().map_or(
+        (authority::DEFAULT_API, authority::DEFAULT_WEB),
+        |platform| platform.hosts(),
+    )
+}
+
+/// A tenant's own App.
+fn tenant_github(app: &App, own: store::TenantApp) -> authority::Result<authority::App> {
+    let (api, web) = github_hosts(app);
+    authority::App::new(authority::Config {
+        app_id: own.app_id,
+        client_id: own.client_id,
+        slug: own.slug,
+        callback_url: None,
+        client_secret: own.client_secret,
+        private_key_pem: own.private_key_pem,
+        api: api.to_owned(),
+        web: web.to_owned(),
+        user_agent: crate::config::GITHUB_USER_AGENT.into(),
+    })
+}
+
 /// A tenant's Studio, admitted under its own GitHub window.
 struct Studio {
     binding: store::Binding,
@@ -65,9 +120,8 @@ struct Studio {
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-/// The calling tenant's Studio and the App, or why not, admitted in the tenant's
-/// own GitHub window ([`crate::limits::github_budget`]).
-async fn studio(app: &App, headers: &HeaderMap) -> Result<Studio, ApiError> {
+/// The calling tenant's Studio, or why not.
+async fn caller(app: &App, headers: &HeaderMap) -> Result<store::Binding, ApiError> {
     let principal = app.identity.authenticate(&app.store, headers).await?;
     let (binding, caller) = app
         .store
@@ -77,13 +131,38 @@ async fn studio(app: &App, headers: &HeaderMap) -> Result<Studio, ApiError> {
     if caller != Caller::Studio {
         return Err(ApiError(StatusCode::FORBIDDEN, "studio_required"));
     }
-    let github = app
-        .config
-        .github
-        .clone()
-        .ok_or(refused(Refusal::GitHubNotConfigured))?;
+    Ok(binding)
+}
+
+/// Admit one call in the tenant's own GitHub window ([`crate::limits::github_budget`]).
+async fn admit(
+    app: &App,
+    binding: &store::Binding,
+) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
     let (window, limit) = crate::limits::github_budget(&binding.tenant_id);
-    let permit = app.limits.admit(&window, limit).await?;
+    app.limits.admit(&window, limit).await
+}
+
+/// The App the tenant uses and whether it is its own; else the platform App.
+fn held(app: &App, tenant: &str) -> Result<(Arc<authority::App>, bool), ApiError> {
+    match app.github_apps.get(app, tenant)? {
+        Some(own) => Ok((own, true)),
+        None => Ok((
+            app.config
+                .github
+                .clone()
+                .ok_or(refused(Refusal::GitHubNotConfigured))?,
+            false,
+        )),
+    }
+}
+
+/// The calling tenant's Studio and its App (its own, else the platform App), or
+/// why not, admitted in the tenant's own GitHub window.
+async fn studio(app: &App, headers: &HeaderMap) -> Result<Studio, ApiError> {
+    let binding = caller(app, headers).await?;
+    let (github, _) = held(app, &binding.tenant_id)?;
+    let permit = admit(app, &binding).await?;
     Ok(Studio {
         binding,
         github,
@@ -91,13 +170,91 @@ async fn studio(app: &App, headers: &HeaderMap) -> Result<Studio, ApiError> {
     })
 }
 
-/// `GET /v1/github/app`: the App this service holds, which a Studio with no App
-/// settings of its own learns and uses.
+/// `GET /v1/github/app`: the App this service holds for the tenant, which a
+/// Studio with no App settings of its own learns and uses. It makes no GitHub
+/// request, so it is outside the tenant's GitHub window: Studio asks whenever
+/// it shows the App.
 pub async fn identity(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<wire::AppIdentity>, ApiError> {
-    Ok(Json(studio(&app, &headers).await?.github.identity()))
+    let binding = caller(&app, &headers).await?;
+    let (github, own) = held(&app, &binding.tenant_id)?;
+    Ok(Json(wire::AppIdentity {
+        own: Some(own),
+        ..github.identity()
+    }))
+}
+
+/// How sandbox access answers a GitHub error about the tenant's own App: an
+/// outage is unavailable, anything else GitHub did not accept. Why is logged
+/// here: Studio is told only that the App was refused.
+fn app_refused(tenant: &str, error: authority::Error) -> ApiError {
+    match error {
+        authority::Error::Unavailable => github_refusal(Refusal::GitHubUnavailable),
+        reason => {
+            tracing::warn!(%tenant, %reason, "GitHub did not accept a tenant's own App");
+            refused(Refusal::AppRefused)
+        }
+    }
+}
+
+/// `PUT /v1/github/app`: the tenant's own App in place of the platform App,
+/// from the code GitHub gave for an App created from its manifest, or from an
+/// App's credentials. GitHub must accept the App's key and client secret
+/// before anything changes. A different App starts the tenant's GitHub record
+/// over.
+pub async fn set_app(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<wire::OwnApp>,
+) -> Result<Json<wire::AppIdentity>, ApiError> {
+    let binding = caller(&app, &headers).await?;
+    let _permit = admit(&app, &binding).await?;
+    let tenant = &binding.tenant_id;
+    let refuse = |error| app_refused(tenant, error);
+    let own = store::TenantApp::from(match request {
+        wire::OwnApp::Manifest { code } => authority::convert_manifest(
+            &code,
+            github_hosts(&app).0,
+            crate::config::GITHUB_USER_AGENT,
+        )
+        .await
+        .map_err(refuse)?,
+        wire::OwnApp::Credentials(credentials) => credentials,
+    });
+    if !authority::valid_slug(&own.slug) {
+        return Err(refuse(authority::Error::Invalid(
+            "the App's slug is not a URL name",
+        )));
+    }
+    let github = tenant_github(&app, own.clone()).map_err(refuse)?;
+    github.verify().await.map_err(refuse)?;
+    let changed = app.store.set_tenant_app(tenant, Some(&own)).await;
+    // Whatever the store did, the next call reads it again.
+    app.github_apps.forget(tenant);
+    let changed = changed.map_err(store_error)?;
+    tracing::info!(%tenant, changed, "the tenant holds its own GitHub App");
+    Ok(Json(wire::AppIdentity {
+        own: Some(true),
+        ..github.identity()
+    }))
+}
+
+/// `DELETE /v1/github/app`: return the tenant to the platform App, starting
+/// its GitHub record over when it held its own.
+pub async fn remove_app(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let binding = caller(&app, &headers).await?;
+    let _permit = admit(&app, &binding).await?;
+    let tenant = &binding.tenant_id;
+    let changed = app.store.set_tenant_app(tenant, None).await;
+    app.github_apps.forget(tenant);
+    let changed = changed.map_err(store_error)?;
+    tracing::info!(%tenant, changed, "the tenant uses the platform GitHub App");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/github/link`: exchange a member's authorization code, read what

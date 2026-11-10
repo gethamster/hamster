@@ -126,6 +126,30 @@ impl Registration {
 /// What sandbox access saw first-hand for one tenant's Studio.
 pub use system_github_authority::{GitHubLink, GitHubTenant};
 
+/// A tenant's own GitHub App, which serves only that tenant in place of the
+/// platform App. Its private key and client secret live only here, so it has
+/// no `Debug`.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TenantApp {
+    pub app_id: u64,
+    pub client_id: String,
+    pub slug: String,
+    pub client_secret: String,
+    pub private_key_pem: String,
+}
+impl From<system_github_authority::wire::AppCredentials> for TenantApp {
+    fn from(given: system_github_authority::wire::AppCredentials) -> Self {
+        Self {
+            app_id: given.app_id,
+            client_id: given.client_id,
+            slug: given.slug,
+            client_secret: given.client_secret,
+            private_key_pem: given.private_key,
+        }
+    }
+}
+
 /// A tenant's own owner placement images: its release track's delivery thread
 /// images, set by the provisioner. Absent, the tenant uses the operator images.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -559,6 +583,45 @@ impl Store {
         atomic_write(&self.github_path(tenant)?, &serde_json::to_vec(&record)?)?;
         Ok(result)
     }
+    fn tenant_app_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
+        self.validate_tenant(tenant)?;
+        Ok(self.root.join(format!(
+            "github-app-{}.json",
+            hex::encode(Sha256::digest(tenant.as_bytes()))
+        )))
+    }
+    /// The tenant's own GitHub App; none while it uses the platform App.
+    pub fn tenant_app(&self, tenant: &str) -> anyhow::Result<Option<TenantApp>> {
+        match fs::read(self.tenant_app_path(tenant)?) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Hold `app` as the tenant's own App, or none to return the tenant to the
+    /// platform App. Links and reach are seen through one App, so a change of
+    /// App clears the tenant's GitHub record, and clears it first: a call that
+    /// fails after that is asked again and still sees the App change. Answers
+    /// whether the App changed; the same App with a new key or client secret
+    /// keeps the record.
+    pub async fn set_tenant_app(
+        &self,
+        tenant: &str,
+        app: Option<&TenantApp>,
+    ) -> anyhow::Result<bool> {
+        let _held = self.mutation.lock().await;
+        ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
+        let changed = self.tenant_app(tenant)?.map(|held| held.app_id) != app.map(|app| app.app_id);
+        if changed {
+            remove_if_present(&self.github_path(tenant)?)?;
+        }
+        let path = self.tenant_app_path(tenant)?;
+        match app {
+            Some(app) => atomic_write(&path, &serde_json::to_vec(app)?)?,
+            None => remove_if_present(&path)?,
+        }
+        Ok(changed)
+    }
     /// Remove registration only after the gateway confirms deletion.
     pub fn remove(&self, tenant: &str) -> anyhow::Result<()> {
         atomic_write(
@@ -576,12 +639,12 @@ impl Store {
         if !self.deleted(tenant) {
             return Ok(());
         }
-        for path in [self.owner_images_path(tenant)?, self.github_path(tenant)?] {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+        for path in [
+            self.owner_images_path(tenant)?,
+            self.github_path(tenant)?,
+            self.tenant_app_path(tenant)?,
+        ] {
+            remove_if_present(&path)?;
         }
         let mut records = self.bindings()?;
         if records.remove(tenant).is_some() {
@@ -603,6 +666,13 @@ impl Store {
             .join("deleted")
             .join(hex::encode(Sha256::digest(tenant.as_bytes())))
             .exists()
+    }
+}
+fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 fn atomic_write(path: &Path, data: &[u8]) -> anyhow::Result<()> {

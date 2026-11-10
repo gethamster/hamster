@@ -75,6 +75,7 @@ pub struct App {
     pub upstream: proxy::Upstream,
     pub limits: limits::Limits,
     pub fences: fences::Fences,
+    pub github_apps: github::TenantApps,
 }
 
 impl App {
@@ -151,7 +152,12 @@ pub fn router(app: App) -> Router {
         )
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
-        .route(route::APP, get(github::identity))
+        .route(
+            route::APP,
+            get(github::identity)
+                .put(github::set_app)
+                .delete(github::remove_app),
+        )
         .route(route::LINK, post(github::link))
         .route(route::LINKS, get(github::links))
         .route(route::MEMBER, delete(github::unlink))

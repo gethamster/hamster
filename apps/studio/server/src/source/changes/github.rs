@@ -56,6 +56,7 @@ pub(super) async fn list(
         return Ok((Vec::new(), Vec::new()));
     }
     let app = GitHubApp::configured().await?;
+    let app = &*app;
     let results = stream::iter(repositories)
         .map(|repository| async move {
             let result = list_repository(app, &repository).await;
@@ -163,7 +164,7 @@ async fn thread_repository_changes(
         .await?;
     let mut changes = Vec::new();
     if checked_out {
-        match list_pull_requests(app, repository, &token).await {
+        match list_pull_requests(&app, repository, &token).await {
             Ok(rows) => numbers.extend(
                 rows.iter()
                     .filter(|row| {
@@ -176,12 +177,12 @@ async fn thread_repository_changes(
     }
     for number in numbers {
         let result = async {
-            let row = read_pr(app, repository, number, &token).await?;
+            let row = read_pr(&app, repository, number, &token).await?;
             if !is_thread_pr(&row, repository, thread) {
                 return Err(AppError::NotFound);
             }
             let mut change = project(&row, repository, write);
-            attach_details(app, repository, number, &token, &mut change).await?;
+            attach_details(&app, repository, number, &token, &mut change).await?;
             Ok(change)
         }
         .await;
@@ -299,7 +300,7 @@ pub(crate) async fn thread_merge(
     let repository = selected(state, org, project, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
-    let pull = read_pr(app, &repository, number, &token).await?;
+    let pull = read_pr(&app, &repository, number, &token).await?;
     if pull["number"].as_u64() != Some(number)
         || pull["merged_at"].as_str().is_none()
         || pull["head"]["repo"]["id"].as_i64() != Some(id)
@@ -332,13 +333,13 @@ pub(super) async fn detail(
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
-    let row = read_pr(app, &repository, number, &token).await?;
+    let row = read_pr(&app, &repository, number, &token).await?;
     let write = app
         .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut change = project(&row, &repository, write);
     if details {
-        attach_details(app, &repository, number, &token, &mut change).await?;
+        attach_details(&app, &repository, number, &token, &mut change).await?;
     }
     Ok(change)
 }
@@ -500,7 +501,8 @@ pub(super) async fn approve(
     input: ApprovalInput,
 ) -> AppResult<Change> {
     let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured().await?;
+    // The approval names the App's bot, so the App is learned again.
+    let app = GitHubApp::current().await?;
     let token = app.review_token(&repository.binder.grant()?, true).await?;
     approve_with(
         Review {
@@ -510,7 +512,7 @@ pub(super) async fn approve(
             project_id,
             repository: &repository,
             number,
-            app,
+            app: &app,
             token: &token,
         },
         input,

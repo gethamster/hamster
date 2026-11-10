@@ -1014,8 +1014,7 @@ CREATE TABLE public.github_flows (
     installation_id bigint,
     return_to text DEFAULT 'github'::text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL))),
-    CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text])))
+    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL)))
 );
 
 --
@@ -3559,6 +3558,13 @@ ALTER TABLE ONLY public.federation_tenants
 
 ALTER TABLE ONLY public.github_flows
     ADD CONSTRAINT github_flows_pkey PRIMARY KEY (state_hash);
+
+--
+-- Name: github_flows github_flows_purpose_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.github_flows
+    ADD CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text, 'app'::text]))) NOT VALID;
 
 --
 -- Name: github_installations github_installations_pkey; Type: CONSTRAINT; Schema: public; Owner: -

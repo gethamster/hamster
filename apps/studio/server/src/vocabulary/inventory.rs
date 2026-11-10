@@ -279,7 +279,7 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
                 // A repository waiting for its binder is skipped; the others are scanned.
                 let Some((grant, commit)) = github_head(
                     &state.pool,
-                    app,
+                    &app,
                     org,
                     project,
                     *repository,

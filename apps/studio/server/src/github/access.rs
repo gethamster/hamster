@@ -122,6 +122,16 @@ impl Client {
     pub(crate) async fn links(&self) -> AppResult<wire::Links> {
         self.send(Method::GET, wire::route::LINKS, NONE).await
     }
+
+    /// Give sandbox access the tenant's own App in place of the platform App.
+    pub(crate) async fn set_app(&self, own: &wire::OwnApp) -> AppResult<wire::AppIdentity> {
+        self.send(Method::PUT, wire::route::APP, Some(own)).await
+    }
+
+    /// Return the tenant to the platform App.
+    pub(crate) async fn remove_app(&self) -> AppResult<()> {
+        self.send(Method::DELETE, wire::route::APP, NONE).await
+    }
 }
 
 /// The error a failed sandbox access GitHub request means.
@@ -158,6 +168,10 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
                 .into(),
         ),
         Refusal::CodeRefused => AppError::ReauthenticationRequired,
+        Refusal::AppRefused => AppError::Invalid(
+            "GitHub did not accept this GitHub App. Check its App ID, client ID, slug, private key and client secret, then try again."
+                .into(),
+        ),
         Refusal::InvalidRequest => {
             AppError::Invalid("Sandbox access refused the GitHub request.".into())
         }

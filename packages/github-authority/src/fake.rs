@@ -28,6 +28,11 @@
 //!   id, `flaky` (502), `limited` (429), `forbidden` (403). Any other login is
 //!   no GitHub user (404). [`GitHub::answer`] overrides one login everywhere,
 //!   and [`GitHub::rename`] gives an account a new login.
+//! - The App a fixture App signs as answers `GET /app` with its ID and
+//!   [`CLIENT_ID`]. [`GitHub::tenant_app`] adds a tenant's own App, ID
+//!   [`TENANT_APP_ID`] with an RSA key: GitHub creates it from any manifest code
+//!   but [`SPENT_CODE`], it answers `GET /app` when signed with that key, and its
+//!   own client secret exchanges codes. Installation 9 is its installation.
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -43,6 +48,13 @@ use std::{
 
 pub const CLIENT_ID: &str = "Iv1.fixture";
 pub const CLIENT_SECRET: &str = "fixture-secret";
+/// A tenant's own App, as [`GitHub::tenant_app`] registers it.
+pub const TENANT_APP_ID: u64 = 2;
+pub const TENANT_SLUG: &str = "tenant-app";
+pub const TENANT_CLIENT_ID: &str = "Iv1.tenant";
+pub const TENANT_CLIENT_SECRET: &str = "tenant-secret";
+/// A manifest code GitHub already exchanged.
+pub const SPENT_CODE: &str = "spent";
 /// `writer`'s GitHub id.
 pub const USER_ID: u64 = 10;
 
@@ -92,6 +104,8 @@ struct Fake {
     /// Repositories GitHub lists as archived.
     archived: Vec<u64>,
     calls: Vec<Call>,
+    /// The tenant App's private key, once [`GitHub::tenant_app`] registered it.
+    tenant_key: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -154,6 +168,13 @@ impl GitHub {
         }
     }
 
+    /// Register the tenant's own App with this RSA private key.
+    pub fn tenant_app(&self, pem: &str) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.tenant_key = Some(pem.to_owned());
+        }
+    }
+
     /// Requests with this method whose path ends with `suffix`.
     pub fn calls(&self, method: &str, suffix: &str) -> Vec<Call> {
         self.fake
@@ -181,6 +202,36 @@ impl GitHub {
             })
             .collect()
     }
+}
+
+/// A new 2048-bit RSA private key PEM, as GitHub issues an App, from `openssl`.
+pub fn rsa_key() -> String {
+    let output = std::process::Command::new("openssl")
+        .args(["genrsa", "2048"])
+        .output()
+        .expect("openssl generates an RSA key");
+    assert!(output.status.success(), "openssl genrsa failed");
+    String::from_utf8(output.stdout).expect("a PEM is text")
+}
+
+/// The algorithm and App ID (`iss`) of an App's JWT, read without checking its
+/// signature: the fake knows no App's public key.
+fn signed_by(bearer: &str) -> Option<(jsonwebtoken::Algorithm, u64)> {
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        iss: String,
+    }
+    let algorithm = jsonwebtoken::decode_header(bearer).ok()?.alg;
+    let mut validation = jsonwebtoken::Validation::new(algorithm);
+    validation.insecure_disable_signature_validation();
+    let claims = jsonwebtoken::decode::<Claims>(
+        bearer,
+        &jsonwebtoken::DecodingKey::from_secret(&[]),
+        &validation,
+    )
+    .ok()?
+    .claims;
+    Some((algorithm, claims.iss.parse().ok()?))
 }
 
 fn installation(id: u64) -> Response {
@@ -261,12 +312,46 @@ async fn reply(
     };
     match (method.as_str(), path.as_str()) {
         ("POST", "login/oauth/access_token") => {
-            if form.get("client_secret").map(String::as_str) != Some(CLIENT_SECRET) {
+            let secret = match form.get("client_id").map(String::as_str) {
+                Some(CLIENT_ID) => CLIENT_SECRET,
+                Some(TENANT_CLIENT_ID) if fake.tenant_key.is_some() => TENANT_CLIENT_SECRET,
+                _ => return Json(json!({"error": "incorrect_client_credentials"})).into_response(),
+            };
+            if form.get("client_secret").map(String::as_str) != Some(secret) {
                 return Json(json!({"error": "incorrect_client_credentials"})).into_response();
             }
             let code = form.get("code").cloned().unwrap_or_default();
+            if code.is_empty() {
+                return Json(json!({"error": "bad_verification_code"})).into_response();
+            }
             Json(json!({"access_token": format!("ghu_{code}"), "refresh_token": "ghr_fixture", "expires_in": 28800}))
                 .into_response()
+        }
+        ("GET", "app") => match signed_by(&bearer) {
+            Some((jsonwebtoken::Algorithm::HS256, id)) => {
+                Json(json!({"id": id, "slug": "fixture", "client_id": CLIENT_ID})).into_response()
+            }
+            Some((jsonwebtoken::Algorithm::RS256, TENANT_APP_ID)) if fake.tenant_key.is_some() => {
+                Json(json!({"id": TENANT_APP_ID, "slug": TENANT_SLUG, "client_id": TENANT_CLIENT_ID}))
+                    .into_response()
+            }
+            _ => StatusCode::UNAUTHORIZED.into_response(),
+        },
+        ("POST", p) if p.starts_with("app-manifests/") && p.ends_with("/conversions") => {
+            let code = p
+                .trim_start_matches("app-manifests/")
+                .trim_end_matches("/conversions");
+            match &fake.tenant_key {
+                Some(pem) if code != SPENT_CODE => (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "id": TENANT_APP_ID, "slug": TENANT_SLUG, "client_id": TENANT_CLIENT_ID,
+                        "client_secret": TENANT_CLIENT_SECRET, "pem": pem, "webhook_secret": null
+                    })),
+                )
+                    .into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
         }
         ("GET", "user") => {
             let login = bearer.strip_prefix("ghu_").unwrap_or_default();

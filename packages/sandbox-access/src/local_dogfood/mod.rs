@@ -216,6 +216,7 @@ async fn serve_real_gateway() -> Result<()> {
         config: Arc::new(config),
         limits: Default::default(),
         fences: Default::default(),
+        github_apps: Default::default(),
     };
     let authority = authority::Authority::new(
         binding.tenant_id.clone(),

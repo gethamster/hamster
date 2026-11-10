@@ -80,15 +80,42 @@ only sandbox access holds the App, in its `github_app` setting with the App's
 ID, client ID, slug, shared callback, private key and client secret
 (`packages/sandbox-access/README.md`). A Studio with none of the five settings
 learns the App from sandbox access (`GET /v1/github/app`) the first time it needs
-GitHub and keeps it until it restarts. While sandbox access holds no App, GitHub
-settings say GitHub isn't set up; while sandbox access can't answer, they say
-GitHub is unavailable; either way Studio keeps that answer for 30 seconds and
-then asks again on its next use of GitHub, at least once a minute. Nothing about GitHub goes into a hosted Studio's
+GitHub, keeps it, and learns it again whenever it shows the App or starts a
+GitHub connection. While sandbox access holds no App, GitHub
+settings say GitHub isn't set up; while sandbox access can't answer, a Studio
+that already knows its App keeps using it, and one that knows none says
+GitHub is unavailable. After sandbox access could not answer, Studio asks again
+30 seconds later. After it answered that it holds no App, a page that shows the
+App asks again at once, and token work asks again 30 seconds later, at least
+once a minute. Nothing about GitHub goes into a hosted Studio's
 Secret: a complete set of the five would put that Studio into key mode with the
 platform's key, and some of them would stop it from starting. Key mode stays because an existing
 self-hosted Studio cannot be moved to access mode without an outage: sandbox
 access has never seen its members, so every repository waits until its binder
 reconnects GitHub.
+
+A hosted tenant can use its own GitHub App instead of the platform App. The
+Integrations page, which an organization manager sees, has a GitHub App section
+for an installation administrator. There they select Create your own
+App (Studio sends System's manifest to GitHub, and GitHub returns the App to
+this Studio) or Use an existing App (its ID, client ID, slug, private key and
+client secret, with the callback `https://<label>.<domain>/api/v1/github/callback`).
+The App Studio creates is public, as the platform App is, so that every member
+can connect through it; the team can make it private on GitHub when every
+member is in the organization that owns it.
+Studio passes the key and client secret to sandbox access, which alone keeps
+them and accepts them only when GitHub knows both as that App's; neither is
+stored in Studio or in the tenant's Secret. Return to the
+Hamster App goes back to the platform App. Links, installations and tokens
+belong to one App, so the App changes only while nothing is connected: the
+administrator first selects Disconnect GitHub for everyone, which disconnects
+every installation and unlinks every member, and says what remains when a
+running thread still holds a member's credential; it is then selected again.
+After the change, members connect GitHub again. The same App can be saved
+again, with a new key or client secret, while GitHub is connected. A member
+who is in no organization is not counted and keeps their link until they
+return. Studio refuses all of this while its sandbox access is older and
+cannot hold a tenant's own App.
 
 Create the shared App once with
 `cargo dev github-app --origin https://<domain> --public --org <github org>`: the
@@ -201,10 +228,10 @@ on its next use of GitHub. This assumes no instance's environment holds any
 every token (`packages/sandbox-access/README.md`). Rotating the private key
 happens in sandbox access alone; rotating the client secret also means every
 member who linked GitHub reconnects once, because each member's gateway provider
-keeps the old secret as refresh material. A Studio that already learned the App
-keeps it until it restarts, so if the App is changed or removed in sandbox
-access, that Studio's GitHub actions fail with sandbox access's or GitHub's
-refusal until its next restart. To switch an existing Studio from key mode to access mode, nothing is
+keeps the old secret as refresh material. A Studio learns the App again
+whenever it shows the App or starts a GitHub connection, so a changed or
+removed App reaches it there without a restart; tokens always come from the App
+sandbox access holds. To switch an existing Studio from key mode to access mode, nothing is
 re-selected and nothing is removed, but sandbox access has never seen its members
 or installations: each member who added a repository reconnects their GitHub
 account once (Settings, GitHub account, Reconnect). In access mode an installation

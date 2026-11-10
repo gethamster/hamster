@@ -38,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::new(config),
         limits: Default::default(),
         fences: Default::default(),
+        github_apps: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
     axum::serve(listener, system_sandbox_access::router(app))

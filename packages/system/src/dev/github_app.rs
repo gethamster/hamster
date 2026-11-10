@@ -11,7 +11,7 @@
 //! only to sandbox access (`distribution/cloud/README.md`).
 use super::layout::{Layout, ports};
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -89,29 +89,15 @@ impl Options {
     }
 }
 
-/// The App System needs: read and write code and pull requests, no webhooks.
+/// The App System needs ([`system_github_authority::manifest`]), returning its
+/// code to this command's loopback listener.
 pub fn manifest(options: &Options) -> Value {
-    let callbacks: Vec<String> = options
-        .origins
-        .iter()
-        .map(|origin| format!("{origin}/api/v1/github/callback"))
-        .collect();
-    json!({
-        "name": options.name,
-        "url": options.origins[0],
-        "redirect_url": format!("http://127.0.0.1:{}/created", ports().github_callback),
-        "callback_urls": callbacks,
-        // One App may serve several Studios, so installing never redirects to
-        // one of them; each Studio connects installations through OAuth.
-        "request_oauth_on_install": false,
-        "public": options.public,
-        // No webhook: System polls nothing and receives no events. GitHub rejects a
-        // manifest whose hook URL is not on the public Internet, even an inactive one,
-        // so a local-only App (`--local`, origin localhost) failed to create.
-        // Approving a pull request in Studio needs its checks and commit statuses read.
-        "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"},
-        "default_events": [],
-    })
+    system_github_authority::manifest(
+        &options.name,
+        &options.origins,
+        &format!("http://127.0.0.1:{}/created", ports().github_callback),
+        options.public,
+    )
 }
 
 fn html_escape(value: &str) -> String {
@@ -136,12 +122,11 @@ fn receive_code(options: &Options, state: &str) -> Result<String> {
     let port = ports().github_callback;
     let listener =
         TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("port {port} is busy"))?;
-    let target = match &options.organization {
-        Some(org) => {
-            format!("https://github.com/organizations/{org}/settings/apps/new?state={state}")
-        }
-        None => format!("https://github.com/settings/apps/new?state={state}"),
-    };
+    let target = system_github_authority::new_app_url(
+        system_github_authority::DEFAULT_WEB,
+        options.organization.as_deref(),
+        state,
+    );
     let start = format!("http://127.0.0.1:{port}/");
     println!("Opening GitHub to create the App. If no browser opens, visit {start}");
     let _ = Command::new("open").arg(&start).status();
@@ -258,6 +243,7 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn manifest_requests_least_privilege_and_user_authorization() {

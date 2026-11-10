@@ -36,6 +36,7 @@ pub(super) async fn refresh(
         return Err(AppError::NotFound);
     }
     let app = GitHubApp::configured().await?;
+    let app = &*app;
     let selected =
         crate::github::authority::SelectedRepository::load(&state.pool, org, project, None).await?;
     let observations = tokio::time::timeout(

@@ -26,7 +26,10 @@ pub(super) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    execute_with(state, GitHubApp::configured().await, grant, operation, args).await
+    match GitHubApp::configured().await {
+        Ok(app) => execute_with(state, Ok(&app), grant, operation, args).await,
+        Err(error) => execute_with(state, Err(error), grant, operation, args).await,
+    }
 }
 
 /// [`execute`] against `app`, the App configured for this Studio, or why there is none.

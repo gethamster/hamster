@@ -245,7 +245,7 @@ async fn link_connects_only_installations_the_member_can_push_to_and_stores_thei
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         identity,
-        json!({"appId": 1, "clientId": fake::CLIENT_ID, "slug": "fixture", "callbackUrl": null})
+        json!({"appId": 1, "clientId": fake::CLIENT_ID, "slug": "fixture", "callbackUrl": null, "own": false})
     );
     let (_, links) = broker
         .studio("tenant-a", Method::GET, "/v1/github/links", Value::Null)
@@ -830,4 +830,310 @@ async fn deleting_a_tenant_deletes_its_github_record() {
         store.github_tenant("tenant-a").expect("record"),
         Default::default()
     );
+}
+
+/// The tenant's own App's credentials, as an administrator gives them.
+fn credentials(app_id: u64, private_key: &str) -> Value {
+    json!({"credentials": {
+        "appId": app_id, "clientId": fake::TENANT_CLIENT_ID, "slug": fake::TENANT_SLUG,
+        "privateKey": private_key, "clientSecret": fake::TENANT_CLIENT_SECRET,
+    }})
+}
+
+impl Broker {
+    /// The App tenant `tenant`'s Studio learns.
+    async fn held(&self, tenant: &str) -> wire::AppIdentity {
+        let (status, held) = self
+            .studio(tenant, Method::GET, wire::route::APP, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{held}");
+        serde_json::from_value(held).expect("identity")
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_created_app_serves_only_that_tenant_and_its_key_stays_here() {
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    let (status, set) = broker
+        .studio(
+            "tenant-a",
+            Method::PUT,
+            wire::route::APP,
+            json!({"manifest": {"code": "created"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{set}");
+    for secret in [fake::TENANT_CLIENT_SECRET, key.as_str()] {
+        assert!(!set.to_string().contains(secret));
+    }
+    // Its own App, with no shared callback: GitHub returns to the tenant's own host.
+    let own = broker.held("tenant-a").await;
+    assert_eq!(
+        (own.app_id, own.slug.as_str(), own.callback_url, own.own),
+        (fake::TENANT_APP_ID, fake::TENANT_SLUG, None, Some(true))
+    );
+    assert_eq!(broker.held("tenant-b").await.own, Some(false));
+    assert_eq!(broker.held("tenant-b").await.app_id, 1);
+    let stored: Vec<_> = std::fs::read_dir(broker.fixture.app.config.state_dir.clone())
+        .expect("state")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("github-app-")
+        })
+        .collect();
+    assert_eq!(stored.len(), 1);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = stored[0].metadata().expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+
+    // A member links through the tenant's App, whose own client secret refreshes it.
+    broker.linked().await;
+    assert_eq!(
+        broker.record("tenant-a").links[&MEMBER].reach,
+        [(9, [2, 3].into())].into()
+    );
+    let writes = broker
+        .fixture
+        .state
+        .provider_writes
+        .lock()
+        .expect("writes")
+        .clone();
+    assert_eq!(
+        writes.last().expect("refresh").2["client_secret"],
+        fake::TENANT_CLIENT_SECRET
+    );
+    let (status, decided) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::TOKENS,
+            json!({"installation": 9, "binders": [{"repositoryId": 2, "member": MEMBER}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    assert!(decided["token"]["token"].is_string());
+    // The other tenant still links through the platform App.
+    broker.link_as("tenant-b", "writer", STRANGER).await;
+    assert_eq!(
+        broker.record("tenant-b").links[&STRANGER].reach,
+        [(7, [2, 3].into())].into()
+    );
+
+    // Deleting the tenant deletes its App with it.
+    broker
+        .fixture
+        .app
+        .store
+        .remove("tenant-a")
+        .expect("removed");
+    assert!(
+        broker
+            .fixture
+            .app
+            .store
+            .tenant_app("tenant-a")
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn switching_apps_starts_the_tenants_record_over_and_a_new_key_keeps_it() {
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    broker.linked().await;
+    assert!(!broker.record("tenant-a").links.is_empty());
+    let (status, _) = broker
+        .studio(
+            "tenant-a",
+            Method::PUT,
+            wire::route::APP,
+            credentials(fake::TENANT_APP_ID, &key),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(broker.record("tenant-a").links.is_empty());
+    // The same App again, as after rotating its key: links stay.
+    broker.linked().await;
+    let (status, _) = broker
+        .studio(
+            "tenant-a",
+            Method::PUT,
+            wire::route::APP,
+            credentials(fake::TENANT_APP_ID, &key),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!broker.record("tenant-a").links.is_empty());
+    // Back to the platform App: the record starts over again.
+    let (status, _) = broker
+        .studio("tenant-a", Method::DELETE, wire::route::APP, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(broker.record("tenant-a").links.is_empty());
+    let platform = broker.held("tenant-a").await;
+    assert_eq!((platform.app_id, platform.own), (1, Some(false)));
+    // Returning twice changes nothing.
+    broker.linked().await;
+    let (status, _) = broker
+        .studio("tenant-a", Method::DELETE, wire::route::APP, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!broker.record("tenant-a").links.is_empty());
+}
+
+#[tokio::test]
+async fn an_app_github_does_not_accept_changes_nothing() {
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    broker.linked().await;
+    for refused in [
+        credentials(fake::TENANT_APP_ID, "not a key"),
+        // A key GitHub does not know under that App ID.
+        credentials(3, &key),
+        json!({"credentials": {
+            "appId": fake::TENANT_APP_ID, "clientId": fake::TENANT_CLIENT_ID, "slug": "not a slug",
+            "privateKey": key, "clientSecret": fake::TENANT_CLIENT_SECRET,
+        }}),
+        // A client secret that is not the App's own.
+        json!({"credentials": {
+            "appId": fake::TENANT_APP_ID, "clientId": fake::TENANT_CLIENT_ID, "slug": fake::TENANT_SLUG,
+            "privateKey": key, "clientSecret": "mistyped",
+        }}),
+        json!({"manifest": {"code": fake::SPENT_CODE}}),
+    ] {
+        let (status, body) = broker
+            .studio("tenant-a", Method::PUT, wire::route::APP, refused)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], Refusal::AppRefused.code());
+    }
+    let held = broker.held("tenant-a").await;
+    assert_eq!((held.app_id, held.own), (1, Some(false)));
+    assert!(broker.record("tenant-a").links.contains_key(&MEMBER));
+    assert!(
+        broker
+            .fixture
+            .app
+            .store
+            .tenant_app("tenant-a")
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_change_of_app_is_the_app_the_tenant_gets_next() {
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    // Studio learns the App before it changes it, so the one held is kept in
+    // memory each time. A change must not answer from it.
+    assert_eq!(broker.held("tenant-a").await.own, Some(false));
+    let (status, _) = broker
+        .studio(
+            "tenant-a",
+            Method::PUT,
+            wire::route::APP,
+            credentials(fake::TENANT_APP_ID, &key),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(broker.held("tenant-a").await.own, Some(true));
+    let (status, _) = broker
+        .studio("tenant-a", Method::DELETE, wire::route::APP, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(broker.held("tenant-a").await.own, Some(false));
+}
+
+#[tokio::test]
+async fn a_change_of_app_that_fails_part_way_is_finished_by_asking_again() {
+    use sha2::{Digest, Sha256};
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    broker.linked().await;
+    let set = || {
+        broker.studio(
+            "tenant-a",
+            Method::PUT,
+            wire::route::APP,
+            credentials(fake::TENANT_APP_ID, &key),
+        )
+    };
+    // The tenant's record cannot be cleared: a directory stands in its place.
+    let record = broker.fixture.app.config.state_dir.join(format!(
+        "github-{}.json",
+        hex::encode(Sha256::digest(b"tenant-a"))
+    ));
+    let links = std::fs::read(&record).expect("record");
+    std::fs::remove_file(&record).expect("removed");
+    std::fs::create_dir(&record).expect("directory");
+    let (status, body) = set().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    std::fs::remove_dir(&record).expect("removed");
+    std::fs::write(&record, links).expect("record");
+    // The App did not change, and asking again changes it and starts the
+    // record over.
+    assert_eq!(broker.held("tenant-a").await.own, Some(false));
+    assert_eq!(set().await.0, StatusCode::OK);
+    assert_eq!(broker.held("tenant-a").await.own, Some(true));
+    assert!(broker.record("tenant-a").links.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_tenant_studio_sets_its_app() {
+    let broker = broker().await;
+    let key = fake::rsa_key();
+    broker.github.tenant_app(&key);
+    let (status, body) = broker
+        .call(
+            "tenant:tenant-a",
+            Method::PUT,
+            wire::route::APP,
+            credentials(fake::TENANT_APP_ID, &key),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "studio_required");
+    assert_eq!(broker.held("tenant-a").await.own, Some(false));
+}
+
+#[tokio::test]
+async fn without_a_platform_app_a_tenant_holds_none_and_returning_to_it_changes_nothing() {
+    let broker = broker_with(|config, _| config.github = None).await;
+    let (status, body) = broker
+        .studio("tenant-a", Method::GET, wire::route::APP, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], Refusal::GitHubNotConfigured.code());
+    // A tenant may still return to the platform App it has none of.
+    let (status, _) = broker
+        .studio("tenant-a", Method::DELETE, wire::route::APP, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn the_app_lookup_is_outside_the_tenants_github_window() {
+    let broker = broker().await;
+    let links = || broker.studio("tenant-a", Method::GET, wire::route::LINKS, Value::Null);
+    for _ in 0..crate::limits::LIFECYCLE_LIMIT {
+        broker.held("tenant-a").await;
+        assert_eq!(links().await.0, StatusCode::OK);
+    }
+    // The window is spent by the calls that count; the lookup still answers.
+    assert_eq!(links().await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(broker.held("tenant-a").await.app_id, 1);
 }

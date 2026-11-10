@@ -406,7 +406,7 @@ async fn postgres_an_unbind_leaves_a_binding_re_bound_since_it_was_checked() -> 
 
 /// Sandbox access's OpenShell provider calls, each answered with one gRPC code,
 /// recording every method with the provider a `DeleteProvider` names.
-struct Gateway {
+pub(crate) struct Gateway {
     endpoint: String,
     calls: Arc<Mutex<Vec<(String, String)>>>,
     code: Arc<AtomicI32>,
@@ -428,7 +428,7 @@ impl http_body::Body for Reply {
 }
 
 impl Gateway {
-    async fn serve() -> anyhow::Result<Self> {
+    pub(crate) async fn serve() -> anyhow::Result<Self> {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let code = Arc::new(AtomicI32::new(0));
         let (seen, answer) = (calls.clone(), code.clone());
@@ -480,7 +480,7 @@ impl Gateway {
         })
     }
 
-    fn access(&self) -> SandboxAccess {
+    pub(crate) fn access(&self) -> SandboxAccess {
         SandboxAccess::new(
             self.endpoint.clone(),
             "tenant".into(),
@@ -490,11 +490,11 @@ impl Gateway {
     }
 
     /// Answer every later call with this gRPC code.
-    fn answer(&self, code: tonic::Code) {
+    pub(crate) fn answer(&self, code: tonic::Code) {
         self.code.store(code as i32, Ordering::SeqCst);
     }
 
-    fn calls(&self) -> Vec<(String, String)> {
+    pub(crate) fn calls(&self) -> Vec<(String, String)> {
         self.calls.lock().expect("calls").clone()
     }
 }

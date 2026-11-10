@@ -241,16 +241,16 @@ pub(super) async fn overview(
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
-    let configured = GitHubApp::configured().await;
+    let configured = GitHubApp::current().await;
     let unusable = super::app::unusable(&configured);
     let app = configured.ok();
     let connected = installations(&state, org).await?;
     let SelectedRepositories {
         repositories: selected,
         mut unavailable,
-    } = selected(&state.pool, app, org, None).await?;
+    } = selected(&state.pool, app.as_deref(), org, None).await?;
     // The manager lists only what their own linked account reaches.
-    let reached = match app {
+    let reached = match app.as_deref() {
         Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
         None => Reachable::default(),
     };
@@ -287,8 +287,8 @@ pub(super) async fn overview(
         "configured": app.is_some() && unusable.is_none(),
         "unusable": unusable,
         "projects": projects.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
-        "appSlug": app.map(|app| app.slug.clone()),
-        "installUrl": app.map(|app| app.install_url()),
+        "appSlug": app.as_ref().map(|app| app.slug.clone()),
+        "installUrl": app.as_ref().map(|app| app.install_url()),
         "installations": connected.iter().map(|(id, login, kind)| json!({"id": id, "account": login, "accountType": kind})).collect::<Vec<_>>(),
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
@@ -307,6 +307,19 @@ pub(super) async fn disconnect(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
+    disconnect_in(&state, tx, user.user_id, org, installation).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Disconnect `installation` from `org` in `tx`, which this commits, on behalf
+/// of `actor`, whose authority the caller checked.
+pub(super) async fn disconnect_in(
+    state: &AppState,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    installation: i64,
+) -> AppResult<()> {
     let projects: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT project_id FROM project_repositories WHERE org_id=$1 AND installation_id=$2",
     )
@@ -339,7 +352,7 @@ pub(super) async fn disconnect(
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        user.user_id,
+        actor,
         org,
         "github.installation.disconnect",
         json!({"installationId": installation}),
@@ -357,11 +370,11 @@ pub(super) async fn disconnect(
         }
     }
     for project in projects {
-        if let Err(error) = tokens::rotate_project(&state, org, project).await {
+        if let Err(error) = tokens::rotate_project(state, org, project).await {
             tracing::warn!(%project, %error, "removing a project's GitHub token is pending");
         }
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[cfg(test)]

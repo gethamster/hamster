@@ -440,6 +440,7 @@ pub(crate) async fn fixture() -> Fixture {
         config: Arc::new(config),
         limits: Default::default(),
         fences: Default::default(),
+        github_apps: Default::default(),
     };
     Fixture {
         app,

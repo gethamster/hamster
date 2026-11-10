@@ -32,24 +32,32 @@ export const disconnectGitHubInstallation = (org: string, installation: number) 
 export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number; baseBranch?: string }[]) =>
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
 
+/** Callback parameters: an installation or account connection (`githubConnected`, `githubConnectionError`, `githubScope`) and an App created from a manifest (`githubApp`, `githubAppError`). */
+const callbackParams = ['githubConnected', 'githubConnectionError', 'githubScope', 'githubApp', 'githubAppError'];
+
 /** The callback's result, read once and removed from the address bar. */
-export function takeGitHubCallbackResult(): { connected: boolean; error: string | null; organization: boolean } | null {
+export function takeGitHubCallbackResult(): { connected: boolean; error: string | null; organization: boolean; appCreated: boolean; appError: string | null } | null {
+  if (!gitHubCallbackPending()) return null;
   const params = new URLSearchParams(window.location.search);
-  if (!params.has('githubConnected') && !params.has('githubConnectionError')) return null;
-  const result = { connected: params.has('githubConnected'), error: params.get('githubConnectionError'), organization: params.get('githubScope') === 'organization' };
-  params.delete('githubConnected'); params.delete('githubConnectionError'); params.delete('githubScope');
+  const result = {
+    connected: params.has('githubConnected'), error: params.get('githubConnectionError'), organization: params.get('githubScope') === 'organization',
+    appCreated: params.get('githubApp') === 'created', appError: params.get('githubAppError'),
+  };
+  callbackParams.forEach(name => params.delete(name));
   const query = params.toString();
   window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
   return result;
 }
 
 /** The settings page a pending callback returns to. */
-export const gitHubCallbackPage = (): 'github' | 'integrations' =>
-  new URLSearchParams(window.location.search).get('githubScope') === 'organization' ? 'integrations' : 'github';
+export const gitHubCallbackPage = (): 'github' | 'integrations' => {
+  const params = new URLSearchParams(window.location.search);
+  return params.get('githubScope') === 'organization' || params.has('githubApp') || params.has('githubAppError') ? 'integrations' : 'github';
+};
 
 export const gitHubCallbackPending = () => {
   const params = new URLSearchParams(window.location.search);
-  return params.has('githubConnected') || params.has('githubConnectionError');
+  return callbackParams.some(name => name !== 'githubScope' && params.has(name));
 };
 
 export const gitHubErrorMessage = (code: string | null) => ({
@@ -58,3 +66,28 @@ export const gitHubErrorMessage = (code: string | null) => ({
   conflict: 'That GitHub connection conflicts with an existing one.',
   'not-installed': 'Your GitHub account needs write access to a repository the App is installed on. Install it where you can push, or get write access to one of its repositories, then connect. If you asked an organization owner to install it, connect again once they approve.',
 }[code ?? ''] ?? 'Connecting GitHub failed. Try again.');
+
+/** The GitHub App this Studio uses. `available`: this Studio can take its own App; when false, it offers no change. `own`: the tenant's own App is in use, or the platform App (false); null where this Studio cannot tell. `connected`: the installations connected and the members linked; the App changes only while both are zero. */
+export type GitHubAppData = { available: boolean; app: { slug: string; own: boolean | null } | null; callbackUrl: string; connected: { installations: number; members: number } };
+export type GitHubAppCredentials = { appId: number; clientId: string; slug: string; privateKey: string; clientSecret: string };
+
+const gitHubApp = '/api/v1/admin/github/app';
+export const loadGitHubApp = (signal?: AbortSignal) => request<GitHubAppData>(gitHubApp, { signal });
+export const saveOwnGitHubApp = (credentials: GitHubAppCredentials) => request<GitHubAppData>(gitHubApp, { method: 'PUT', body: JSON.stringify(credentials) });
+export const returnToHamsterGitHubApp = () => request<GitHubAppData>(gitHubApp, { method: 'DELETE' });
+/** `remains`: why something is still connected, in the server's words; null when nothing is. */
+export const disconnectGitHubForEveryone = () => request<GitHubAppData & { remains: string | null }>(`${gitHubApp}/disconnect`, { method: 'POST' });
+
+/** Sends the browser to GitHub with the App manifest; GitHub returns it to Studio when the App is created. */
+export async function createGitHubApp(organization: string | null) {
+  const { url, manifest } = await request<{ url: string; manifest: string }>(`${gitHubApp}/manifest`, { method: 'POST', body: JSON.stringify({ organization }) });
+  const form = Object.assign(document.createElement('form'), { method: 'post', action: url });
+  form.append(Object.assign(document.createElement('input'), { type: 'hidden', name: 'manifest', value: manifest }));
+  document.body.append(form);
+  form.submit();
+}
+
+/** Why Studio holds no new App after GitHub returned. GitHub creates the App only when sandbox access exchanges the code it returned with. An expired setup never gets there, so no App exists; after any other failure one may. */
+export const gitHubAppErrorMessage = (code: string) => code === 'expired'
+  ? 'That App setup expired. To start again, select Create your own App.'
+  : `${code === 'refused' ? 'GitHub did not accept the new App.' : 'Studio could not set up the new App.'} If your GitHub App settings list a new App, delete it. Then select Create your own App.`;

@@ -30,7 +30,7 @@ pub(crate) mod tests;
 /// The actor Studio's own installation-token writes are attributed to.
 pub const ROTATION_ACTOR: Uuid = crate::integrations::sandbox_access::SYSTEM_PLACEMENT_ACTOR;
 
-fn access() -> AppResult<SandboxAccess> {
+pub(super) fn access() -> AppResult<SandboxAccess> {
     SandboxAccess::from_env().ok_or_else(|| {
         AppError::Unavailable(
             "GitHub connections need sandbox access, which this installation doesn't have.".into(),
@@ -124,8 +124,11 @@ pub(super) fn credential_attached(error: &AppError) -> bool {
     matches!(error, AppError::Conflict(message) if message == ATTACHED)
 }
 
-pub async fn delete_member(member: Uuid, organization: Uuid) -> AppResult<()> {
-    let access = access()?;
+pub(super) async fn delete_member(
+    access: &SandboxAccess,
+    member: Uuid,
+    organization: Uuid,
+) -> AppResult<()> {
     let provider = user_provider(member);
     let mut attempts = 0;
     loop {
@@ -154,6 +157,7 @@ pub(super) enum MemberRelease {
 /// the delete while any sandbox still lists it.
 pub(super) async fn delete_member_released(
     pool: &sqlx::PgPool,
+    access: &SandboxAccess,
     member: Uuid,
     organization: Uuid,
 ) -> AppResult<MemberRelease> {
@@ -167,7 +171,7 @@ pub(super) async fn delete_member_released(
             tracing::info!(%member, "GitHub account was linked again; leaving the new credential");
             return Ok(MemberRelease::Relinked);
         }
-        match delete_member(member, organization).await {
+        match delete_member(access, member, organization).await {
             Ok(()) => return Ok(MemberRelease::Removed),
             Err(error) if credential_attached(&error) && tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -181,16 +185,15 @@ pub(super) async fn delete_member_released(
                 // primary secret remains. Put the reference back so a retry
                 // still resolves. This replaces an existing provider's
                 // credential, so it must not run after a reconnect.
-                if let Ok(access) = access()
-                    && let Err(repair) = access
-                        .mirror_shared(
-                            &user_provider(member),
-                            USER_PROVIDER_TYPE,
-                            USER_CREDENTIAL,
-                            member,
-                            organization,
-                        )
-                        .await
+                if let Err(repair) = access
+                    .mirror_shared(
+                        &user_provider(member),
+                        USER_PROVIDER_TYPE,
+                        USER_CREDENTIAL,
+                        member,
+                        organization,
+                    )
+                    .await
                 {
                     tracing::warn!(%repair, "GitHub credential reference was not restored");
                 }
@@ -318,7 +321,7 @@ pub async fn rotate_project(state: &AppState, org: Uuid, project: Uuid) -> AppRe
         Err(AppError::NotConfigured(_)) => return Ok(()),
         Err(error) => return Err(error),
     };
-    store_rotation(&state.pool, app, &access()?, org, project, false).await
+    store_rotation(&state.pool, &app, &access()?, org, project, false).await
 }
 
 /// [`rotate_project`], where `unbound` says the caller already removed some of
@@ -534,7 +537,7 @@ pub(super) async fn unbind_member(state: &AppState, member: Uuid) -> AppResult<(
     let access = app.zip(access().ok());
     unbind_member_with(
         &state.pool,
-        access.as_ref().map(|(app, access)| (*app, access)),
+        access.as_ref().map(|(app, access)| (&**app, access)),
         member,
     )
     .await

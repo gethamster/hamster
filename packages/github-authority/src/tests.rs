@@ -540,3 +540,126 @@ fn the_provider_names_are_fixed() {
     assert_eq!(repo_provider(id), "github-repo-0123456789ab");
     assert!(repo_provider(id).starts_with(REPO_PROVIDER_PREFIX));
 }
+
+#[test]
+fn the_manifest_asks_least_privilege_and_returns_the_code_to_the_redirect() {
+    let origins = ["https://acme.tryhamster.dev".to_owned()];
+    let manifest = manifest(
+        "Acme System",
+        &origins,
+        "https://acme.tryhamster.dev/created",
+        false,
+    );
+    assert_eq!(manifest["url"], "https://acme.tryhamster.dev");
+    assert_eq!(
+        manifest["redirect_url"],
+        "https://acme.tryhamster.dev/created"
+    );
+    assert_eq!(
+        manifest["callback_urls"],
+        serde_json::json!(["https://acme.tryhamster.dev/api/v1/github/callback"])
+    );
+    assert_eq!(manifest["request_oauth_on_install"], false);
+    assert_eq!(manifest["public"], false);
+    assert!(manifest.get("hook_attributes").is_none());
+    assert_eq!(
+        manifest["default_permissions"],
+        serde_json::json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
+    );
+    assert_eq!(
+        new_app_url("https://github.com/", Some("acme corp"), "a.b"),
+        "https://github.com/organizations/acme+corp/settings/apps/new?state=a.b"
+    );
+    assert_eq!(
+        new_app_url("https://github.com", None, "s"),
+        "https://github.com/settings/apps/new?state=s"
+    );
+}
+
+#[test]
+fn an_identity_from_a_sandbox_access_older_than_tenant_apps_says_nothing_of_its_own() {
+    let older: crate::wire::AppIdentity = serde_json::from_value(serde_json::json!({
+        "appId": 1, "clientId": "Iv1.x", "slug": "x", "callbackUrl": null
+    }))
+    .expect("identity");
+    assert_eq!(older.own, None);
+    assert_eq!(App::fixture(1, "http://x").identity().own, Some(false));
+}
+
+/// A tenant's own App, as `credentials` would configure it against `url`.
+fn tenant_config(url: &str, app_id: u64, private_key_pem: String) -> Config {
+    Config {
+        app_id,
+        client_id: fake::TENANT_CLIENT_ID.into(),
+        slug: fake::TENANT_SLUG.into(),
+        callback_url: None,
+        client_secret: fake::TENANT_CLIENT_SECRET.into(),
+        private_key_pem,
+        api: url.into(),
+        web: url.into(),
+        user_agent: "hamster-system-test".into(),
+    }
+}
+
+#[tokio::test]
+async fn an_app_created_from_a_manifest_is_its_own_app_on_github() {
+    let (github, url) = GitHub::serve().await.expect("fake GitHub");
+    let key = fake::rsa_key();
+    github.tenant_app(&key);
+    let created = convert_manifest("code", &url, "hamster-system-test")
+        .await
+        .expect("converted");
+    assert_eq!(created.app_id, fake::TENANT_APP_ID);
+    assert_eq!(created.slug, fake::TENANT_SLUG);
+    assert_eq!(created.private_key, key);
+    assert_eq!(created.client_secret, fake::TENANT_CLIENT_SECRET);
+    let app =
+        App::new(tenant_config(&url, created.app_id, created.private_key)).expect("an RSA key");
+    app.verify()
+        .await
+        .expect("GitHub knows this App by its key");
+    // Its own client secret exchanges codes, and it reaches only its own installation.
+    let (_, linked) = app
+        .link(&wire::LinkRequest {
+            code: "writer".into(),
+            redirect_uri: format!("{url}/api/v1/github/callback"),
+            member: Uuid::from_u128(3),
+            installation: None,
+        })
+        .await
+        .expect("linked");
+    assert_eq!(linked.reach, [(9, [2, 3].into())].into());
+    // A code GitHub already exchanged is refused.
+    assert!(matches!(
+        convert_manifest(fake::SPENT_CODE, &url, "hamster-system-test").await,
+        Err(Error::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn only_the_app_github_has_under_that_id_and_key_verifies() {
+    let (github, url) = GitHub::serve().await.expect("fake GitHub");
+    let key = fake::rsa_key();
+    // Before GitHub has the App, its key verifies nothing.
+    let unknown = App::new(tenant_config(&url, fake::TENANT_APP_ID, key.clone())).expect("key");
+    assert!(matches!(unknown.verify().await, Err(Error::Refused)));
+    github.tenant_app(&key);
+    unknown.verify().await.expect("now GitHub has it");
+    // Another App's ID with this key, this App under another slug, or with a
+    // client secret that is not its own, is refused.
+    let other = App::new(tenant_config(&url, 3, key.clone())).expect("key");
+    assert!(other.verify().await.is_err());
+    for unlike in [
+        Config {
+            slug: "another".into(),
+            ..tenant_config(&url, fake::TENANT_APP_ID, key.clone())
+        },
+        Config {
+            client_secret: "mistyped".into(),
+            ..tenant_config(&url, fake::TENANT_APP_ID, key.clone())
+        },
+    ] {
+        let app = App::new(unlike).expect("key");
+        assert!(matches!(app.verify().await, Err(Error::Invalid(_))));
+    }
+}

@@ -76,6 +76,18 @@ pub async fn installation_admin(
     let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
     Ok(allowed)
 }
+/// Refuse a session that did not sign in within the last five minutes, as
+/// changing identity security or the installation's GitHub App requires.
+pub async fn require_recent_authentication(
+    pool: &sqlx::PgPool,
+    user: &CurrentUser,
+) -> AppResult<()> {
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(user.session_id).bind(user.user_id).fetch_one(pool).await?;
+    if !recent {
+        return Err(AppError::ReauthenticationRequired);
+    }
+    Ok(())
+}
 pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
     let u =
         url::Url::parse(value).map_err(|_| AppError::Invalid("Invalid identity origin.".into()))?;

@@ -401,6 +401,17 @@ linked member's `github-user-<member>` provider in the Docker gateway, which
 refreshes their user token there; rotating the client secret needs each member
 to reconnect once.
 
+A tenant may hold its own GitHub App in place of the platform App. Its Studio
+gives it with `PUT /v1/github/app` (an installation administrator creates it
+from System's manifest in Studio Settings, or gives an App it already has), and
+returns to the platform App with `DELETE /v1/github/app`. This service keeps
+that App, its private key and client secret included, in
+`github-app-<sha256>.json` in the state directory (owner-only), deletes it with
+the tenant, and uses it for every one of that tenant's `/v1/github/*` calls, on
+the platform App's GitHub hosts (GitHub's without one). It has no shared
+callback, so GitHub returns to the tenant's own Studio. Nothing here is set by
+an operator, and no other tenant is affected.
+
 Only a tenant's registered Studio subject reaches `/v1/github/*`, and only for
 its own tenant. Per tenant, this service records only what it saw first-hand, in
 `github-<sha256>.json` in the state directory, deleted with the tenant under the
@@ -419,10 +430,11 @@ and its test stand-in all use. This service cannot tell which member chose a
 repository: a Studio can stand only on members linked in its own tenant, on
 installations one of them reaches, and on repositories those members can push to
 at that moment, checked against GitHub's own name for the repository id being
-minted. Every `/v1/github/*` call counts in the tenant's own window of 120 calls a
-minute, apart from its lifecycle calls. The window counts calls, not the GitHub
-requests each makes, all against the one platform App's rate limit, which
-GitHub's 429 or rate-limit 403 reports here as unavailable. A token request
+minted. Every `/v1/github/*` call but the App lookup counts in the tenant's own
+window of 120 calls a minute, apart from its lifecycle calls. The window counts
+calls, not the GitHub requests each makes, all against the rate limit of the App
+the tenant uses (its own, else the platform App), which GitHub's 429 or
+rate-limit 403 reports here as unavailable. A token request
 reads the installation, then makes up to three permission or user lookups per
 named binder, plus the mint, a coverage listing of up to 20 pages when GitHub
 omits it, and a revoke and a narrowed re-mint when a binder lost write. After a
@@ -436,11 +448,26 @@ tenant Studio write `github-user-<member>` through the proxy, because key mode a
 the normal-gateway mirror both write it; this service never takes that provider
 as proof of a link.
 
-- `GET /v1/github/app` names the App held here: its ID, client ID, slug and
-  shared callback. A Studio with no GitHub setting of its own asks the first time
-  it needs GitHub and keeps the first App it learns until it restarts; while
-  this answers `github_not_configured` or can't answer, it keeps that answer for
-  30 seconds and then asks again on its next use of GitHub.
+- `GET /v1/github/app` names the App held here for the tenant: its ID, client ID,
+  slug, shared callback, and `own`, whether it is the tenant's own App. It makes
+  no GitHub request and is not counted in the tenant's window. A Studio
+  with no GitHub setting of its own asks the first time it needs GitHub, keeps
+  the App it learns, and asks again whenever it shows the App or hands its slug,
+  client ID or callback to a person. After this answers `github_not_configured`,
+  Studio's token work waits 30 seconds before it asks again; a page that shows
+  the App asks at once. While this can't answer, a Studio that already knows its
+  App keeps using that App, and asks again 30 seconds later. A sandbox access
+  without `own` cannot hold a tenant's own App, and Studio refuses to give it one.
+- `PUT /v1/github/app` takes `{"manifest": {"code"}}`, the code GitHub returns
+  for an App created from System's manifest, which this service exchanges, or
+  `{"credentials": {"appId", "clientId", "slug", "privateKey", "clientSecret"}}`.
+  GitHub must answer `GET /app` signed with that key with that ID, client ID and
+  slug, and must know the client secret as that App's (a token request with no
+  code, which grants nothing); otherwise it answers 400 `github_app_refused` and
+  nothing changes. A
+  different App than the one held starts the tenant's record of links and reach
+  over; the same App with a new key or client secret keeps it. `DELETE` returns
+  the tenant to the platform App and starts the record over when it held its own.
 - `POST /v1/github/link` exchanges a member's authorization code, reads what they
   reach, imports the `github-user` and `github-installation` profiles into every
   gateway whose workspace lacks them (as enrollment does), writes their

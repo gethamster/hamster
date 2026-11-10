@@ -33,8 +33,11 @@ struct Inner {
     identity: Mutex<Option<wire::AppIdentity>>,
     /// Each member's account and reach as the stand-in saw them at linking.
     tenant: Mutex<GitHubTenant>,
-    /// Answer every token request with this refusal, or this bare status, instead.
+    /// Answer every token request, and every change of App, with this refusal
+    /// or this bare status instead.
     status: Mutex<Option<(u16, Option<&'static str>)>>,
+    /// The changes of App asked of it, by method.
+    changes: Mutex<Vec<&'static str>>,
     /// Answer one outcome fewer than the binders named.
     truncate: Mutex<bool>,
     minted_for: Mutex<Vec<u64>>,
@@ -53,6 +56,33 @@ async fn identity(State(stand_in): State<Arc<Inner>>) -> Response {
     match stand_in.identity.lock().expect("identity").clone() {
         Some(held) => Json(held).into_response(),
         None => refused(Refusal::GitHubNotConfigured),
+    }
+}
+
+/// The answer `status` asks for in place of the stand-in's own.
+fn instead(status: u16, code: Option<&str>) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    match code {
+        Some(code) => (status, Json(serde_json::json!({"error": {"code": code}}))).into_response(),
+        None => status.into_response(),
+    }
+}
+
+/// `PUT` or `DELETE` of the App, as sandbox access does it: it holds `to`, and
+/// what it saw starts over. A refusal changes nothing; a bare status changes
+/// the App and loses the answer.
+fn change(stand_in: &Inner, method: &'static str, to: wire::AppIdentity) -> Response {
+    stand_in.changes.lock().expect("changes").push(method);
+    let status = *stand_in.status.lock().expect("status");
+    if let Some((status, Some(code))) = status {
+        return instead(status, Some(code));
+    }
+    *stand_in.identity.lock().expect("identity") = Some(to.clone());
+    *stand_in.tenant.lock().expect("tenant") = GitHubTenant::default();
+    match (status, method) {
+        (Some((status, _)), _) => instead(status, None),
+        (None, "DELETE") => StatusCode::NO_CONTENT.into_response(),
+        (None, _) => Json(to).into_response(),
     }
 }
 
@@ -91,13 +121,7 @@ async fn decide(
     ask: Ask<'_>,
 ) -> Response {
     if let Some((status, code)) = *stand_in.status.lock().expect("status") {
-        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return match code {
-            Some(code) => {
-                (status, Json(serde_json::json!({"error": {"code": code}}))).into_response()
-            }
-            None => status.into_response(),
-        };
+        return instead(status, code);
     }
     // Sandbox access's own decision.
     let decided = match tenant(&stand_in)
@@ -134,11 +158,21 @@ impl SandboxAccessStandIn {
             identity: Mutex::new(Some(held(1))),
             tenant: Mutex::default(),
             status: Mutex::default(),
+            changes: Mutex::default(),
             truncate: Mutex::default(),
             minted_for: Mutex::default(),
         });
         let router = Router::new()
-            .route(wire::route::APP, get(identity))
+            .route(
+                wire::route::APP,
+                get(identity)
+                    .put(|State(stand_in): State<Arc<Inner>>| async move {
+                        change(&stand_in, "PUT", own(2))
+                    })
+                    .delete(|State(stand_in): State<Arc<Inner>>| async move {
+                        change(&stand_in, "DELETE", held(1))
+                    }),
+            )
             .route(wire::route::LINKS, get(links))
             .route(wire::route::INSTALLATION, get(installation))
             .route(wire::route::REPOSITORIES, get(repositories))
@@ -172,9 +206,19 @@ impl SandboxAccessStandIn {
         })
     }
 
-    fn access(&self) -> SandboxAccess {
+    pub(crate) fn access(&self) -> SandboxAccess {
         SandboxAccess::new(
             self.endpoint.clone(),
+            "tenant".into(),
+            None,
+            self._identity.path.clone(),
+        )
+    }
+
+    /// A sandbox access nothing listens at.
+    pub(crate) fn offline(&self) -> SandboxAccess {
+        SandboxAccess::new(
+            "http://127.0.0.1:9".into(),
             "tenant".into(),
             None,
             self._identity.path.clone(),
@@ -226,8 +270,13 @@ impl SandboxAccessStandIn {
         self.inner.minted_for.lock().expect("minted").clone()
     }
 
-    fn answer_with(&self, status: Option<(u16, Option<&'static str>)>) {
+    pub(crate) fn answer_with(&self, status: Option<(u16, Option<&'static str>)>) {
         *self.inner.status.lock().expect("status") = status;
+    }
+
+    /// The changes of App asked of the stand-in, by method.
+    pub(crate) fn changes(&self) -> Vec<&'static str> {
+        self.inner.changes.lock().expect("changes").clone()
     }
 
     /// Answer one outcome fewer than the binders named.
@@ -235,7 +284,7 @@ impl SandboxAccessStandIn {
         *self.inner.truncate.lock().expect("truncate") = true;
     }
 
-    fn hold(&self, identity: Option<wire::AppIdentity>) {
+    pub(crate) fn hold(&self, identity: Option<wire::AppIdentity>) {
         *self.inner.identity.lock().expect("identity") = identity;
     }
 }
@@ -254,13 +303,25 @@ fn grant(member: Uuid, login: &str) -> Grant {
     }
 }
 
+/// The tenant's own App as the stand-in holds it: its own client ID, and no
+/// shared callback.
+pub(crate) fn own(app_id: u64) -> wire::AppIdentity {
+    wire::AppIdentity {
+        client_id: format!("Iv1.own-{app_id}"),
+        callback_url: None,
+        own: Some(true),
+        ..held(app_id)
+    }
+}
+
 /// The App the stand-in holds as `app_id`, with the shared callback.
-fn held(app_id: u64) -> wire::AppIdentity {
+pub(crate) fn held(app_id: u64) -> wire::AppIdentity {
     wire::AppIdentity {
         app_id,
         client_id: fake::CLIENT_ID.into(),
         slug: format!("app-{app_id}"),
         callback_url: Some(SHARED.into()),
+        own: Some(false),
     }
 }
 
@@ -270,7 +331,7 @@ const ORIGIN: &str = "https://acme.tryhamster.dev";
 
 /// A Studio with none of its own settings, learning its App from `access`, as
 /// start-up sets it up.
-fn learning(access: SandboxAccess, api: &str) -> GitHub {
+pub(crate) fn learning(access: SandboxAccess, api: &str) -> GitHub {
     GitHub::new(
         Source::Access {
             access,
@@ -305,9 +366,22 @@ async fn studio_learns_the_app_sandbox_access_holds_once_it_holds_one() {
     );
     assert_eq!(app.callback_problem(), None);
 
-    // Kept until restart: a later change in sandbox access is not seen.
+    // Kept: a later change in sandbox access is not seen by callers that only
+    // need a token, until the App is learned again for anything handed out.
     stand_in.hold(Some(held(2)));
     assert_eq!(github.app().await.expect("kept").slug, "app-1");
+    assert_eq!(github.current().await.expect("learned").slug, "app-2");
+    assert_eq!(github.app().await.expect("replaced").slug, "app-2");
+    // An App removed in sandbox access is gone for every caller.
+    stand_in.hold(None);
+    assert!(matches!(
+        github.current().await,
+        Err(AppError::NotConfigured(_))
+    ));
+    assert!(matches!(
+        github.app().await,
+        Err(AppError::NotConfigured(_))
+    ));
 }
 
 #[tokio::test]
@@ -334,13 +408,7 @@ async fn a_learned_callback_that_cannot_return_here_says_why() {
 async fn an_unreachable_or_unreadable_sandbox_access_leaves_github_unavailable() {
     let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
     let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
-    let offline = SandboxAccess::new(
-        "http://127.0.0.1:9".into(),
-        "tenant".into(),
-        None,
-        stand_in._identity.path.clone(),
-    );
-    let github = learning(offline, &api);
+    let github = learning(stand_in.offline(), &api);
     let unreachable = github.app().await;
     assert!(matches!(unreachable, Err(AppError::Unavailable(_))));
     assert_eq!(unusable(&unreachable).as_deref(), Some(UNAVAILABLE));

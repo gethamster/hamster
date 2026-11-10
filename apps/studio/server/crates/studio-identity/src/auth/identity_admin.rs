@@ -54,10 +54,7 @@ pub(super) async fn authorize_identity(
     if !manages_identity(s, u, &z).await? {
         return Err(AppError::Forbidden);
     }
-    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(u.session_id).bind(u.user_id).fetch_one(&s.pool).await?;
-    if !recent {
-        return Err(AppError::ReauthenticationRequired);
-    }
+    super::identity::require_recent_authentication(&s.pool, u).await?;
     Ok(z)
 }
 async fn record(
@@ -366,10 +363,7 @@ pub(super) async fn own_subject(
     u: &CurrentUser,
 ) -> AppResult<(ZitadelClient, String)> {
     let identity = own_subject_read(s, u).await?;
-    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(u.session_id).bind(u.user_id).fetch_one(&s.pool).await?;
-    if !recent {
-        return Err(AppError::ReauthenticationRequired);
-    }
+    super::identity::require_recent_authentication(&s.pool, u).await?;
     Ok(identity)
 }
 async fn security_result(

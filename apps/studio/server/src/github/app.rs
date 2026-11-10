@@ -9,11 +9,10 @@ use crate::sandbox_access::SandboxAccess;
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::OnceLock,
+    sync::{Arc, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 use system_github_authority as authority;
-use tokio::sync::OnceCell;
 
 pub use authority::{
     Account, GitHubAccount, Installation, InstallationToken, Permissions, Repository,
@@ -38,6 +37,9 @@ const USER_AGENT: &str = "hamster-system-studio";
 pub struct GitHubApp {
     pub slug: String,
     pub client_id: String,
+    /// What sandbox access answered when this App was learned from it; none
+    /// in key mode.
+    pub(crate) answered: Option<Box<authority::wire::AppIdentity>>,
     pub(crate) authority: Authority,
     api: String,
     web: String,
@@ -67,20 +69,32 @@ pub(crate) enum Source {
 
 /// This Studio's GitHub App as start-up set it up: the App itself in key mode,
 /// or how to learn it from sandbox access, which is asked at the first use and
-/// kept once it answers with an App.
+/// kept once it answers with an App. [`GitHub::current`] learns it again.
 pub(crate) struct GitHub {
-    app: OnceCell<GitHubApp>,
+    app: RwLock<Option<Arc<GitHubApp>>>,
     lookup: Option<Lookup>,
     origin: String,
-    /// The last lookup that found no App or failed, and when. Callers within
-    /// [`MISS_KEPT`] of it get its answer without asking again, and only one
-    /// lookup runs at a time: callers during one wait for it and share its answer.
-    miss: tokio::sync::Mutex<Option<(Instant, Miss)>>,
+    /// The last lookup. Only one runs at a time: callers during one wait for
+    /// it and share its answer.
+    last: tokio::sync::Mutex<Last>,
 }
 
-/// How long a lookup that found no App, or failed, answers for later callers.
-/// Shorter than the token rotation loop's minute, so each of its passes asks
-/// again and an App added to sandbox access is learned within about a minute.
+/// The last lookup of the App sandbox access holds.
+#[derive(Default)]
+struct Last {
+    /// When it started. A caller that arrived before then takes its answer.
+    started: Option<Instant>,
+    /// That it found no App or failed, and when. Callers of [`GitHub::app`]
+    /// within [`MISS_KEPT`] of it get its answer without asking again;
+    /// [`GitHub::current`] asks again unless it went unanswered.
+    miss: Option<(Instant, Miss)>,
+}
+
+/// How long a lookup that found no App, or failed, answers for later callers
+/// of [`GitHub::app`], and how long [`GitHub::current`] leaves a sandbox
+/// access that did not answer alone. Shorter than the token rotation loop's
+/// minute, so each of its passes asks again and an App added to sandbox
+/// access is learned within about a minute.
 const MISS_KEPT: Duration = Duration::from_secs(30);
 
 /// How long one lookup may take, connecting included, before GitHub is
@@ -108,22 +122,22 @@ impl GitHub {
     /// The App from `source`, for this Studio at `origin`.
     pub(crate) fn new(source: Source, origin: &str) -> Self {
         let (app, lookup) = match source {
-            Source::Key(app) => (OnceCell::new_with(Some(app)), None),
+            Source::Key(app) => (Some(Arc::new(app)), None),
             Source::Access { access, api, web } => (
-                OnceCell::new(),
+                None,
                 Some(Lookup {
                     client: Client::new(access),
                     api,
                     web,
                 }),
             ),
-            Source::None => (OnceCell::new(), None),
+            Source::None => (None, None),
         };
         Self {
-            app,
+            app: RwLock::new(app),
             lookup,
             origin: origin.trim_end_matches('/').to_owned(),
-            miss: tokio::sync::Mutex::new(None),
+            last: tokio::sync::Mutex::default(),
         }
     }
 
@@ -134,22 +148,53 @@ impl GitHub {
             .map_err(|_| anyhow::anyhow!("GitHub was already set up"))
     }
 
+    /// This process's GitHub, as [`super::start`] set it up.
+    pub(crate) fn get() -> AppResult<&'static Self> {
+        GITHUB.get().ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!(
+                "GitHub was never set up: studio::github::start did not run"
+            ))
+        })
+    }
+
+    /// Sandbox access, when this Studio learns its App there.
+    pub(crate) fn access(&self) -> Option<&Client> {
+        self.lookup.as_ref().map(|lookup| &lookup.client)
+    }
+
+    /// This Studio's address.
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The GitHub web host an App this Studio learns lives on.
+    pub(crate) fn web(&self) -> Option<&str> {
+        self.lookup.as_ref().map(|lookup| lookup.web.as_str())
+    }
+
+    fn held(&self) -> Option<Arc<GitHubApp>> {
+        self.app
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// The App: built at start-up in key mode, or learned from sandbox access
-    /// once it answers with one, then kept until Studio restarts. Not
+    /// once it answers with one, then kept until it is learned again. Not
     /// configured while there is no App; unavailable while sandbox access can't
     /// answer.
-    pub(crate) async fn app(&self) -> AppResult<&GitHubApp> {
-        if let Some(app) = self.app.get() {
+    pub(crate) async fn app(&self) -> AppResult<Arc<GitHubApp>> {
+        if let Some(app) = self.held() {
             return Ok(app);
         }
         let Some(lookup) = &self.lookup else {
             return Err(no_app());
         };
-        let mut miss = self.miss.lock().await;
-        if let Some(app) = self.app.get() {
+        let mut last = self.last.lock().await;
+        if let Some(app) = self.held() {
             return Ok(app);
         }
-        if let Some((at, kind)) = *miss
+        if let Some((at, kind)) = last.miss
             && at.elapsed() < MISS_KEPT
         {
             return Err(match kind {
@@ -157,14 +202,79 @@ impl GitHub {
                 Miss::Unavailable => unavailable(),
             });
         }
-        match lookup.learn(&self.origin).await {
-            Ok(app) => Ok(self.app.get_or_init(|| async { app }).await),
+        self.learn(lookup, &mut last).await
+    }
+
+    /// The App sandbox access holds now, learned again. Whatever shows the App
+    /// or hands its slug, client ID or callback to a person or a browser uses
+    /// this, so a change of App made through any Studio replica is never shown
+    /// or handed out stale. Callers that wait on one lookup share its answer.
+    /// While sandbox access cannot answer, and for [`MISS_KEPT`] after, it is
+    /// the App already known. Tokens use that App ([`Self::app`]) and need
+    /// nothing more: sandbox access mints them with the App it holds. In key
+    /// mode, the App.
+    pub(crate) async fn current(&self) -> AppResult<Arc<GitHubApp>> {
+        let Some(lookup) = &self.lookup else {
+            return self.app().await;
+        };
+        let arrived = Instant::now();
+        let mut last = self.last.lock().await;
+        let shared = last.started.is_some_and(|started| started >= arrived);
+        let unanswered =
+            matches!(last.miss, Some((at, Miss::Unavailable)) if at.elapsed() < MISS_KEPT);
+        if !shared && !unanswered {
+            match self.learn(lookup, &mut last).await {
+                Err(AppError::Unavailable(_)) => {}
+                learned => return learned,
+            }
+        }
+        self.held().ok_or_else(|| match last.miss {
+            Some((_, Miss::NoApp)) => no_app(),
+            _ => unavailable(),
+        })
+    }
+
+    /// The App sandbox access holds now, by its own answer and nothing else:
+    /// no App already known stands in for it. A change of App is decided on
+    /// this. In key mode, the App.
+    pub(crate) async fn ask(&self) -> AppResult<Arc<GitHubApp>> {
+        let Some(lookup) = &self.lookup else {
+            return self.app().await;
+        };
+        let mut last = self.last.lock().await;
+        self.learn(lookup, &mut last).await
+    }
+
+    /// One lookup. The App already known is kept when sandbox access answers
+    /// with the same one: nothing is built or logged again.
+    async fn learn(&self, lookup: &Lookup, last: &mut Last) -> AppResult<Arc<GitHubApp>> {
+        last.started = Some(Instant::now());
+        let learned = match lookup.identity().await {
+            Ok(answered) => match self.held() {
+                Some(app) if app.answered.as_deref() == Some(&answered) => Ok(app),
+                _ => lookup.build(answered, &self.origin).map(Arc::new),
+            },
+            Err(error) => Err(error),
+        };
+        let mut held = self
+            .app
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match learned {
+            Ok(app) => {
+                *held = Some(app.clone());
+                last.miss = None;
+                Ok(app)
+            }
             Err(error) => {
                 let kind = match error {
-                    AppError::NotConfigured(_) => Miss::NoApp,
+                    AppError::NotConfigured(_) => {
+                        *held = None;
+                        Miss::NoApp
+                    }
                     _ => Miss::Unavailable,
                 };
-                *miss = Some((Instant::now(), kind));
+                last.miss = Some((Instant::now(), kind));
                 Err(error)
             }
         }
@@ -173,24 +283,26 @@ impl GitHub {
 
 impl Lookup {
     /// One ask of sandbox access for the App it holds.
-    async fn learn(&self, origin: &str) -> AppResult<GitHubApp> {
+    async fn identity(&self) -> AppResult<authority::wire::AppIdentity> {
         let Ok(answer) = tokio::time::timeout(LOOKUP_TIMEOUT, self.client.identity()).await else {
             tracing::warn!("sandbox access did not say which GitHub App it holds in time");
             return Err(unavailable());
         };
-        let held = match answer {
-            Ok(held) => held,
-            Err(error @ (AppError::NotConfigured(_) | AppError::Unavailable(_))) => {
-                return Err(error);
-            }
+        match answer {
+            Ok(held) => Ok(held),
+            Err(error @ (AppError::NotConfigured(_) | AppError::Unavailable(_))) => Err(error),
             // An answer outside the contract, already logged where it was met.
-            Err(AppError::Internal(_)) => return Err(unavailable()),
+            Err(AppError::Internal(_)) => Err(unavailable()),
             // A refusal that has no meaning for this lookup.
             Err(error) => {
                 tracing::error!(%error, "sandbox access refused the GitHub App lookup");
-                return Err(unavailable());
+                Err(unavailable())
             }
-        };
+        }
+    }
+
+    /// The App sandbox access answered it holds, for this Studio at `origin`.
+    fn build(&self, held: authority::wire::AppIdentity, origin: &str) -> AppResult<GitHubApp> {
         let app = GitHubApp::from_access(held, self.client.clone(), &self.api, &self.web, origin)
             .map_err(|error| {
             tracing::error!(%error, "sandbox access holds a GitHub App this Studio cannot use");
@@ -304,15 +416,18 @@ impl GitHubApp {
             authority::valid_slug(&held.slug),
             "the App's slug is not a URL name"
         );
-        let callback = callback_url(held.callback_url, LEARNED_CALLBACK)?;
-        Self::new(
-            held.slug,
-            held.client_id,
-            Authority::Access(client),
-            api.to_owned(),
-            web.to_owned(),
-            route(callback.as_deref(), LEARNED_CALLBACK, origin),
-        )
+        let callback = callback_url(held.callback_url.clone(), LEARNED_CALLBACK)?;
+        Ok(Self {
+            answered: Some(Box::new(held.clone())),
+            ..Self::new(
+                held.slug,
+                held.client_id,
+                Authority::Access(client),
+                api.to_owned(),
+                web.to_owned(),
+                route(callback.as_deref(), LEARNED_CALLBACK, origin),
+            )?
+        })
     }
 
     /// A shared callback that can never return here is logged once, as the App
@@ -331,6 +446,7 @@ impl GitHubApp {
         Ok(Self {
             slug,
             client_id,
+            answered: None,
             authority,
             api,
             web,
@@ -353,6 +469,7 @@ impl GitHubApp {
         Self {
             slug: "fixture".into(),
             client_id: authority::fake::CLIENT_ID.into(),
+            answered: None,
             authority,
             api: api.trim_end_matches('/').to_owned(),
             web: authority::DEFAULT_WEB.into(),
@@ -361,17 +478,20 @@ impl GitHubApp {
         }
     }
 
+    /// Whether sandbox access holds this App as the tenant's own; none in key
+    /// mode, or from a sandbox access that cannot hold a tenant's own App.
+    pub(crate) fn own(&self) -> Option<bool> {
+        self.answered.as_ref().and_then(|answered| answered.own)
+    }
+
     /// The App this Studio was set up with ([`GitHub::app`]).
-    pub async fn configured() -> AppResult<&'static Self> {
-        GITHUB
-            .get()
-            .ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!(
-                    "GitHub was never set up: studio::github::start did not run"
-                ))
-            })?
-            .app()
-            .await
+    pub async fn configured() -> AppResult<Arc<Self>> {
+        GitHub::get()?.app().await
+    }
+
+    /// The App this Studio was set up with, learned again ([`GitHub::current`]).
+    pub async fn current() -> AppResult<Arc<Self>> {
+        GitHub::get()?.current().await
     }
 
     /// Where an organization manager installs the App on GitHub. One App may
@@ -672,7 +792,7 @@ pub(crate) const UNAVAILABLE: &str = "GitHub is unavailable. Try again.";
 /// Why a member cannot connect GitHub from this Studio, for settings and
 /// readiness: a shared callback that cannot return here, or a sandbox access
 /// that can't answer yet. None when connecting works or there is no App at all.
-pub(crate) fn unusable(app: &AppResult<&GitHubApp>) -> Option<String> {
+pub(crate) fn unusable(app: &AppResult<Arc<GitHubApp>>) -> Option<String> {
     match app {
         Ok(app) => app.callback_problem().map(str::to_owned),
         Err(AppError::NotConfigured(_)) => None,

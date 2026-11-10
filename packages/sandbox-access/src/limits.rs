@@ -39,8 +39,9 @@ pub fn budget(tenant: &str, method: &str, caller: Caller) -> (String, u32) {
 
 /// The admission window for one tenant Studio's `/v1/github/*` calls, kept apart
 /// from its lifecycle calls. It counts calls, not the GitHub requests each makes,
-/// all against the one platform App's rate limit; the README lists what each call
-/// makes.
+/// all against the rate limit of the App the tenant uses: its own, else the
+/// platform App. The App lookup makes no GitHub request and is not counted. The
+/// README lists what each call makes.
 pub fn github_budget(tenant: &str) -> (String, u32) {
     (format!("{tenant}:github"), LIFECYCLE_LIMIT)
 }

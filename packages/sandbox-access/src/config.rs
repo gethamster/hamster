@@ -176,6 +176,9 @@ fn default_recheck() -> u64 {
     30
 }
 
+/// Who GitHub sees calling for every App this service holds.
+pub(crate) const GITHUB_USER_AGENT: &str = "hamster-system-sandbox-access";
+
 /// The App's public identity and its privately mounted secrets.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,7 +244,7 @@ impl GitHubAppConfig {
             private_key_pem: private(&self.private_key_file, "private key")?,
             api: self.api_url.clone(),
             web: self.web_url.clone(),
-            user_agent: "hamster-system-sandbox-access".into(),
+            user_agent: GITHUB_USER_AGENT.into(),
         })
         .map_err(|error| anyhow::anyhow!("invalid GitHub App: {error}"))
     }

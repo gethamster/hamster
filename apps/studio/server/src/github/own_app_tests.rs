@@ -1,0 +1,527 @@
+use super::*;
+use crate::github::{
+    access::tests::{SandboxAccessStandIn, held, learning, own},
+    app::{GitHubApp, Source},
+    tokens::tests::{Gateway, seed},
+};
+use axum::{Router, routing::get};
+use sqlx::PgPool;
+use system_github_authority::fake;
+
+const ORIGIN: &str = "https://acme.tryhamster.dev";
+
+/// A sandbox access that answers the App lookup with `identity`, as it is on the wire.
+async fn answering(
+    identity: Value,
+) -> (SandboxAccess, system_identity::test_util::IdentityFixture) {
+    let identity_fixture = system_identity::test_util::IdentityFixture::start().await;
+    let router = Router::new().route(
+        wire::route::APP,
+        get(move || {
+            let identity = identity.clone();
+            async move { Json(identity) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let endpoint = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let access = SandboxAccess::new(
+        endpoint,
+        "tenant".into(),
+        None,
+        identity_fixture.path.clone(),
+    );
+    (access, identity_fixture)
+}
+
+/// What the page shows of the App in use.
+async fn status_of(github: &GitHub) -> Value {
+    let app = in_use(github).await.expect("the App in use");
+    status(github, app.as_deref())
+}
+
+#[tokio::test]
+async fn an_own_app_is_offered_only_through_a_sandbox_access_that_can_hold_one() {
+    let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
+    let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
+    let github = GitHub::new(
+        Source::Access {
+            access: stand_in.access(),
+            api: api.clone(),
+            web: api.clone(),
+        },
+        ORIGIN,
+    );
+    let shown = status_of(&github).await;
+    assert_eq!(
+        shown,
+        json!({"available": true, "app": {"slug": "app-1", "own": false}, "callbackUrl": format!("{ORIGIN}/api/v1/github/callback")})
+    );
+    stand_in.hold(Some(own(2)));
+    assert_eq!(
+        status_of(&github).await["app"],
+        json!({"slug": "app-2", "own": true})
+    );
+    // Holding no App, sandbox access cannot say whether it can hold the tenant's own.
+    stand_in.hold(None);
+    let none = status_of(&github).await;
+    assert_eq!(
+        (none["available"].clone(), none["app"].clone()),
+        (json!(false), Value::Null)
+    );
+
+    // A sandbox access older than tenant Apps answers without `own`: the App
+    // is shown as no one's in particular, and nothing offers to replace it.
+    let (older, _identity) = answering(json!({
+        "appId": 1, "clientId": fake::CLIENT_ID, "slug": "hamster-system",
+        "callbackUrl": "https://tryhamster.dev/api/v1/github/callback"
+    }))
+    .await;
+    let github = learning(older, &api);
+    let shown = status_of(&github).await;
+    assert_eq!(shown["available"], false);
+    assert_eq!(shown["app"], json!({"slug": "hamster-system", "own": null}));
+    let app = github.app().await.expect("the shared App works as before");
+    assert_eq!(
+        app.redirect_uri().expect("route"),
+        "https://tryhamster.dev/api/v1/github/callback"
+    );
+
+    // A Studio whose App is in its own settings offers nothing either, and
+    // does not call that App the platform's.
+    let key = GitHub::new(Source::Key(GitHubApp::fixture(&api)), ORIGIN);
+    let shown = status_of(&key).await;
+    assert_eq!(shown["available"], false);
+    assert_eq!(shown["app"], json!({"slug": "fixture", "own": null}));
+    assert!(matches!(access(&key), Err(AppError::Conflict(_))));
+}
+
+#[test]
+fn the_manifest_is_for_a_public_app_whose_name_github_accepts() {
+    let flow = "0123456789abcdef";
+    let manifest = own_manifest("https://acme.tryhamster.dev", flow);
+    assert_eq!(manifest["name"], "System acme 012345");
+    assert_eq!(manifest["public"], true);
+    assert_eq!(
+        manifest["callback_urls"],
+        json!(["https://acme.tryhamster.dev/api/v1/github/callback"])
+    );
+    assert_eq!(
+        manifest["redirect_url"],
+        "https://acme.tryhamster.dev/api/v1/admin/github/app/created"
+    );
+    // GitHub refuses an App name longer than 34 characters.
+    let long = own_manifest(
+        "https://a-tenant-label-far-longer-than-most.tryhamster.dev",
+        flow,
+    );
+    assert_eq!(long["name"], "System a-tenant-label-far-l 012345");
+    assert_eq!(long["name"].as_str().map(str::len), Some(34));
+}
+
+#[test]
+fn github_returns_to_the_page_that_says_what_happened() {
+    assert_eq!(landing(&Ok(())), "/?githubApp=created");
+    assert_eq!(
+        landing(&Err(AppError::LoginExpired)),
+        "/?githubAppError=expired"
+    );
+    // GitHub or sandbox access did not accept the App: nothing changed.
+    assert_eq!(
+        landing(&Err(AppError::Invalid("refused".into()))),
+        "/?githubAppError=refused"
+    );
+    assert_eq!(
+        landing(&Err(AppError::Unavailable("down".into()))),
+        "/?githubAppError=failed"
+    );
+}
+
+/// Make each seeded binder a member of `org`, so their own organization is known.
+async fn members_of(pool: &PgPool, org: Uuid, members: &[Uuid]) -> anyhow::Result<()> {
+    for member in members {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(member)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn linked(pool: &PgPool) -> anyhow::Result<Vec<Uuid>> {
+    Ok(
+        sqlx::query_scalar("SELECT user_id FROM member_github_accounts ORDER BY user_id")
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+async fn installations(pool: &PgPool) -> anyhow::Result<Vec<i64>> {
+    Ok(
+        sqlx::query_scalar("SELECT installation_id FROM github_installations")
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+/// The issuer installation administrators sign in with.
+const ISSUER: &str = "https://identity.test";
+
+/// A Studio whose sandbox access is a stand-in holding App 1. Its two seeded
+/// members are linked in Studio and in one organization, with installation 7
+/// connected and a repository bound.
+struct Connected {
+    state: AppState,
+    stand_in: SandboxAccessStandIn,
+    github: GitHub,
+    gateway: Gateway,
+    members: [Uuid; 2],
+}
+
+impl Connected {
+    async fn start(pool: &PgPool) -> anyhow::Result<Self> {
+        let (state, ..) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let (_, api) = fake::GitHub::serve().await?;
+        let stand_in = SandboxAccessStandIn::serve(&api).await?;
+        let (org, _, members) = seed(pool, Some("writer"), Some("admin")).await?;
+        members_of(pool, org, &members).await?;
+        Ok(Self {
+            state,
+            github: learning(stand_in.access(), &api),
+            stand_in,
+            gateway: Gateway::serve().await?,
+            members,
+        })
+    }
+
+    fn state(&self) -> State<AppState> {
+        State(self.state.clone())
+    }
+
+    fn host(&self) -> Host<'_> {
+        Host {
+            github: &self.github,
+            gateway: Ok(self.gateway.access()),
+            issuer: Some(ISSUER.into()),
+        }
+    }
+
+    /// Where a `created` request with `flow` sends the browser.
+    async fn lands(&self, user: CurrentUser, flow: &str) -> String {
+        let input = Created {
+            code: Some("code".into()),
+            state: Some(flow.into()),
+        };
+        let response = created(self.state(), user, self.host(), Query(input)).await;
+        response.headers()["location"]
+            .to_str()
+            .expect("location")
+            .to_owned()
+    }
+
+    /// The flow of a manifest `user` starts.
+    async fn starts(&self, user: CurrentUser) -> AppResult<String> {
+        let new = Json(NewApp { organization: None });
+        let started = manifest(self.state(), user, self.host(), new).await?.0;
+        let url = started["url"].as_str().expect("url");
+        Ok(url.split("state=").nth(1).expect("state").to_owned())
+    }
+}
+
+/// Someone signed in `minutes` ago, an installation administrator or not.
+async fn signed_in(
+    pool: &PgPool,
+    administrator: bool,
+    minutes: i32,
+) -> anyhow::Result<CurrentUser> {
+    let user = CurrentUser {
+        user_id: Uuid::new_v4(),
+        session_id: Uuid::new_v4(),
+    };
+    let identity = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Signed in')")
+        .bind(user.user_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)")
+        .bind(identity)
+        .bind(user.user_id)
+        .bind(ISSUER)
+        .bind(identity.to_string())
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,identity_id,session_hash,csrf_token,login_kind,expires_at,authentication_time) VALUES($1,$2,$3,$4,'csrf','oidc',now()+interval '1 hour',now()-make_interval(mins=>$5))")
+        .bind(user.session_id)
+        .bind(user.user_id)
+        .bind(identity)
+        .bind(user.session_id.to_string())
+        .bind(minutes)
+        .execute(pool)
+        .await?;
+    if administrator {
+        sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+            .bind(identity)
+            .execute(pool)
+            .await?;
+    }
+    Ok(user)
+}
+
+/// The credentials of App `app_id`, as an administrator gives them.
+fn credentials(app_id: u64) -> Json<wire::AppCredentials> {
+    Json(wire::AppCredentials {
+        app_id,
+        client_id: format!("Iv1.own-{app_id}"),
+        slug: format!("app-{app_id}"),
+        private_key: "key".into(),
+        client_secret: "secret".into(),
+    })
+}
+
+/// Whether `answer` is the refusal of a change while something is connected.
+fn connected_first(answer: AppResult<Json<Value>>) -> bool {
+    matches!(answer, Err(AppError::Conflict(why)) if why == CONNECTED)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_the_app_changes_only_while_nothing_is_connected() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_own_app_connected", |pool| async move {
+        let studio = Connected::start(&pool).await?;
+        let admin = signed_in(&pool, true, 0).await?;
+        let shown = show(studio.state(), admin, studio.host()).await?.0;
+        assert_eq!(
+            shown["connected"],
+            json!({"installations": 1, "members": 2})
+        );
+
+        // On the platform App: no own App is taken, and no one is sent to
+        // GitHub to create one.
+        assert!(connected_first(
+            put(studio.state(), admin, studio.host(), credentials(2)).await
+        ));
+        assert!(matches!(
+            studio.starts(admin).await,
+            Err(AppError::Conflict(why)) if why == CONNECTED
+        ));
+        // On the tenant's own App: neither a return nor another App.
+        studio.stand_in.hold(Some(own(2)));
+        assert!(connected_first(
+            delete(studio.state(), admin, studio.host()).await
+        ));
+        assert!(connected_first(
+            put(studio.state(), admin, studio.host(), credentials(3)).await
+        ));
+        assert_eq!(studio.stand_in.changes(), Vec::<&str>::new());
+        let flows: i64 = sqlx::query_scalar("SELECT count(*) FROM github_flows")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(flows, 0);
+
+        // The same App again, as with a new key, is taken as things are.
+        let saved = put(studio.state(), admin, studio.host(), credentials(2))
+            .await?
+            .0;
+        assert_eq!(saved["app"], json!({"slug": "app-2", "own": true}));
+        assert_eq!(studio.stand_in.changes(), ["PUT"]);
+        assert_eq!(linked(&pool).await?.len(), 2);
+        assert_eq!(installations(&pool).await?, vec![7]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_disconnecting_github_for_everyone_says_what_remains_and_is_asked_again()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_own_app_disconnect", |pool| async move {
+        let studio = Connected::start(&pool).await?;
+        let admin = signed_in(&pool, true, 0).await?;
+        let [member, gone] = studio.members;
+        // The second member is in no organization now: no one can act for
+        // them, and they are not counted.
+        sqlx::query("DELETE FROM memberships WHERE user_id=$1")
+            .bind(gone)
+            .execute(&pool)
+            .await?;
+        let all = || disconnect(studio.state(), admin, studio.host());
+
+        // A running thread holds the member's credential: the installation
+        // goes, and the member stays linked, with nothing set aside.
+        studio.gateway.answer(tonic::Code::FailedPrecondition);
+        let left = all().await?.0;
+        assert_eq!(
+            left["remains"],
+            "A running thread still uses GitHub. Wait a minute, then select Disconnect GitHub for everyone again."
+        );
+        assert_eq!(left["connected"], json!({"installations": 0, "members": 1}));
+        assert_eq!(linked(&pool).await?.len(), 2);
+        assert!(connected_first(
+            put(studio.state(), admin, studio.host(), credentials(2)).await
+        ));
+
+        // The gateway cannot remove it: the same, with its own reason.
+        studio.gateway.answer(tonic::Code::Unavailable);
+        let left = all().await?.0;
+        assert_eq!(
+            left["remains"],
+            "Removing the GitHub credential failed. Try again."
+        );
+        assert_eq!(linked(&pool).await?.len(), 2);
+
+        // Asked again once the thread released it: nothing counted remains,
+        // and the App can change.
+        studio.gateway.answer(tonic::Code::Ok);
+        let done = all().await?.0;
+        assert_eq!(done["remains"], Value::Null);
+        assert_eq!(done["connected"], json!({"installations": 0, "members": 0}));
+        assert_eq!(linked(&pool).await?, vec![gone]);
+        assert!(
+            studio
+                .gateway
+                .calls()
+                .contains(&("DeleteProvider".into(), authority::user_provider(member)))
+        );
+        let taken = put(studio.state(), admin, studio.host(), credentials(2)).await?.0;
+        assert_eq!(taken["app"], json!({"slug": "app-2", "own": true}));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_a_change_whose_answer_is_lost_is_the_app_sandbox_access_holds()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_own_app_lost_answer", |pool| async move {
+        let studio = Connected::start(&pool).await?;
+        let admin = signed_in(&pool, true, 0).await?;
+        let clean = disconnect(studio.state(), admin, studio.host()).await?.0;
+        assert_eq!(clean["connected"], json!({"installations": 0, "members": 0}));
+        let change = || put(studio.state(), admin, studio.host(), credentials(2));
+
+        // Sandbox access refuses the App: nothing changed.
+        let refused = wire::Refusal::AppRefused;
+        studio
+            .stand_in
+            .answer_with(Some((refused.status().as_u16(), Some(refused.code()))));
+        assert!(matches!(change().await, Err(AppError::Invalid(_))));
+        let shown = show(studio.state(), admin, studio.host()).await?.0;
+        assert_eq!(shown["app"], json!({"slug": "app-1", "own": false}));
+
+        // Sandbox access takes the App and its answer is lost: the answer is
+        // the App it holds, not an error that would have the App made again.
+        studio.stand_in.answer_with(Some((502, None)));
+        assert_eq!(
+            change().await?.0["app"],
+            json!({"slug": "app-2", "own": true})
+        );
+        // The same App again with the answer lost: whether it was taken
+        // cannot be told, so the error stands.
+        assert!(matches!(change().await, Err(AppError::Unavailable(_))));
+
+        // The same on GitHub's return with a created App: created, never the
+        // page that says to delete a new App.
+        studio.stand_in.answer_with(None);
+        let platform = json!({"slug": "app-1", "own": false});
+        let back = delete(studio.state(), admin, studio.host()).await?.0;
+        assert_eq!(back["app"], platform);
+        let flow = studio.starts(admin).await?;
+        studio.stand_in.answer_with(Some((502, None)));
+        assert_eq!(studio.lands(admin, &flow).await, "/?githubApp=created");
+        // A reload of that address finds the flow spent and the tenant's own
+        // App in use: created still.
+        studio.stand_in.answer_with(None);
+        assert_eq!(studio.lands(admin, &flow).await, "/?githubApp=created");
+        // With the platform App in use, a spent flow is an expired setup.
+        let back = delete(studio.state(), admin, studio.host()).await?.0;
+        assert_eq!(back["app"], platform);
+        assert_eq!(
+            studio.lands(admin, &flow).await,
+            "/?githubAppError=expired"
+        );
+
+        // GitHub's return is not refused when someone connected since the
+        // manifest was started: GitHub has made the App.
+        let flow = studio.starts(admin).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,1,'writer')")
+            .bind(studio.members[0])
+            .execute(&pool)
+            .await?;
+        assert_eq!(studio.lands(admin, &flow).await, "/?githubApp=created");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_only_a_recently_signed_in_installation_administrator_changes_the_app()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_own_app_gates", |pool| async move {
+        let studio = Connected::start(&pool).await?;
+        let (state, host) = (|| studio.state(), || studio.host());
+
+        // Not an installation administrator: every route refuses.
+        let member = signed_in(&pool, false, 0).await?;
+        let forbidden = |answer: AppResult<Json<Value>>| matches!(answer, Err(AppError::Forbidden));
+        assert!(forbidden(show(state(), member, host()).await));
+        assert!(forbidden(put(state(), member, host(), credentials(2)).await));
+        assert!(forbidden(delete(state(), member, host()).await));
+        assert!(forbidden(disconnect(state(), member, host()).await));
+        assert!(matches!(studio.starts(member).await, Err(AppError::Forbidden)));
+        assert_eq!(studio.lands(member, "state").await, "/?githubAppError=failed");
+
+        // An administrator who signed in more than five minutes ago may look,
+        // and must sign in again for anything else.
+        let stale = signed_in(&pool, true, 6).await?;
+        let sign_in = |answer: AppResult<Json<Value>>| {
+            matches!(answer, Err(AppError::ReauthenticationRequired))
+        };
+        assert!(show(state(), stale, host()).await.is_ok());
+        assert!(sign_in(put(state(), stale, host(), credentials(2)).await));
+        assert!(sign_in(delete(state(), stale, host()).await));
+        assert!(sign_in(disconnect(state(), stale, host()).await));
+        assert!(matches!(
+            studio.starts(stale).await,
+            Err(AppError::ReauthenticationRequired)
+        ));
+
+        // A sandbox access older than tenant Apps cannot hold one: no change
+        // is asked of it, and no one is sent to GitHub to create an App.
+        let admin = signed_in(&pool, true, 0).await?;
+        studio.stand_in.hold(Some(wire::AppIdentity {
+            own: None,
+            ..held(1)
+        }));
+        let cannot = |answer: AppResult<Json<Value>>| {
+            matches!(answer, Err(AppError::Conflict(why)) if why.contains("cannot hold your own GitHub App"))
+        };
+        assert!(cannot(put(state(), admin, host(), credentials(2)).await));
+        assert!(cannot(delete(state(), admin, host()).await));
+        assert!(cannot(disconnect(state(), admin, host()).await));
+        assert!(matches!(
+            studio.starts(admin).await,
+            Err(AppError::Conflict(why)) if why.contains("cannot hold your own GitHub App")
+        ));
+
+        // GitHub's return is taken only with the flow its administrator
+        // started: another's, or none, reaches sandbox access with nothing.
+        studio.stand_in.hold(Some(held(1)));
+        flows::record_app_flow(&pool, "flow", admin.user_id).await?;
+        assert_eq!(studio.lands(stale, "flow").await, "/?githubAppError=expired");
+        assert_eq!(studio.lands(admin, "unknown").await, "/?githubAppError=expired");
+
+        // None of that asked sandbox access for a change, or removed anything.
+        assert_eq!(studio.stand_in.changes(), Vec::<&str>::new());
+        assert_eq!(studio.gateway.calls(), Vec::new());
+        assert_eq!(linked(&pool).await?.len(), 2);
+        assert_eq!(installations(&pool).await?, vec![7]);
+        Ok(())
+    })
+    .await
+}

@@ -107,3 +107,43 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_an_app_flow_and_a_link_flow_never_stand_in_for_each_other() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("github_app_flows", |pool| async move {
+        let member = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Admin')")
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        let state = || random_state().map_err(|_| anyhow::anyhow!("random state"));
+        let (app, link) = (state()?, state()?);
+        record_app_flow(&pool, &app, member)
+            .await
+            .map_err(|_| anyhow::anyhow!("record app flow"))?;
+        record_flow(&pool, &link, member, None, None)
+            .await
+            .map_err(|_| anyhow::anyhow!("record flow"))?;
+        assert!(matches!(
+            take_flow(&pool, &app, member).await,
+            Err(AppError::LoginExpired)
+        ));
+        assert!(matches!(
+            take_app_flow(&pool, &link, member).await,
+            Err(AppError::LoginExpired)
+        ));
+        assert!(take_app_flow(&pool, &app, member).await.is_ok());
+        assert!(matches!(
+            take_app_flow(&pool, &app, member).await,
+            Err(AppError::LoginExpired)
+        ));
+        assert_eq!(
+            take_flow(&pool, &link, member).await.ok(),
+            Some((None, None))
+        );
+        Ok(())
+    })
+    .await
+}

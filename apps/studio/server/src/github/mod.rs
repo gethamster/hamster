@@ -10,6 +10,7 @@ pub(crate) mod access;
 pub mod app;
 pub(crate) mod authority;
 mod flows;
+mod own_app;
 pub(crate) mod repositories;
 pub mod tokens;
 
@@ -48,6 +49,16 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/github/account/link", post(flows::link))
         .route("/api/v1/github/callback", get(flows::callback))
+        .route(
+            "/api/v1/admin/github/app",
+            get(own_app::show).put(own_app::put).delete(own_app::delete),
+        )
+        .route("/api/v1/admin/github/app/manifest", post(own_app::manifest))
+        .route("/api/v1/admin/github/app/created", get(own_app::created))
+        .route(
+            "/api/v1/admin/github/app/disconnect",
+            post(own_app::disconnect),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/github",
             get(repositories::overview),

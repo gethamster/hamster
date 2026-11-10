@@ -116,7 +116,7 @@ impl ProjectSource {
     async fn github(
         &self,
     ) -> AppResult<(
-        &'static crate::github::app::GitHubApp,
+        std::sync::Arc<crate::github::app::GitHubApp>,
         crate::github::authority::Grant,
     )> {
         let row = self.github.as_ref().ok_or_else(|| {

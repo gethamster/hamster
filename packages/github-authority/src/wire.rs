@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 /// The routes as the router declares them; [`path`] fills in their parameters.
 pub mod route {
+    /// `GET` the App sandbox access holds for the tenant, `PUT` the tenant's own
+    /// App in its place ([`OwnApp`]), `DELETE` it to return to the platform App.
     pub const APP: &str = "/v1/github/app";
     pub const LINK: &str = "/v1/github/link";
     pub const LINKS: &str = "/v1/github/links";
@@ -78,6 +80,10 @@ refusals! {
     GitHubNotConfigured => "github_not_configured",
     /// Sandbox access could not read or write its own record of the tenant.
     StoreUnavailable => "store_unavailable",
+    /// GitHub did not accept the tenant's own App: its manifest code, or its
+    /// ID, client ID, slug, private key and client secret together. Nothing
+    /// changed.
+    AppRefused => "github_app_refused",
 }
 
 impl Refusal {
@@ -92,7 +98,7 @@ impl Refusal {
             }
             // Not 422: axum answers that for a body it cannot read.
             Self::CodeRefused => StatusCode::CONFLICT,
-            Self::InvalidRequest => StatusCode::BAD_REQUEST,
+            Self::InvalidRequest | Self::AppRefused => StatusCode::BAD_REQUEST,
             Self::CredentialStoreFailed => StatusCode::BAD_GATEWAY,
         }
     }
@@ -123,6 +129,35 @@ pub struct AppIdentity {
     /// The one callback shared by every Studio, when the App has one; without
     /// it each Studio's own `/api/v1/github/callback` is the callback.
     pub callback_url: Option<String>,
+    /// Whether this is the tenant's own App, which it gave in place of the
+    /// platform App. None from a sandbox access older than tenant Apps, which
+    /// cannot take one.
+    #[serde(default)]
+    pub own: Option<bool>,
+}
+
+/// `PUT /v1/github/app`: the tenant's own App. Its secrets pass through Studio
+/// once and stay only in sandbox access, so this has no `Debug`.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub enum OwnApp {
+    /// The code GitHub gave Studio when an administrator created the App from
+    /// its manifest. Sandbox access exchanges it for the App's credentials.
+    Manifest { code: String },
+    /// An App the tenant already has.
+    Credentials(AppCredentials),
+}
+
+/// A GitHub App's identity and secrets, as an administrator gives them or
+/// GitHub returns them for a manifest code. No `Debug`, as [`OwnApp`].
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AppCredentials {
+    pub app_id: u64,
+    pub client_id: String,
+    pub slug: String,
+    pub private_key: String,
+    pub client_secret: String,
 }
 
 /// `POST /v1/github/link`.

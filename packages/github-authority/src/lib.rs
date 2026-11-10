@@ -394,6 +394,86 @@ pub fn within(requested: &Permissions, granted: &Permissions) -> bool {
     })
 }
 
+/// The App System needs, as a GitHub App manifest: read and write code and pull
+/// requests, no webhooks. Its callbacks are `<origin>/api/v1/github/callback`
+/// for each of `origins`, the first is its homepage, and GitHub returns the
+/// manifest code to `redirect_url`.
+pub fn manifest(name: &str, origins: &[String], redirect_url: &str, public: bool) -> Value {
+    let callbacks: Vec<String> = origins
+        .iter()
+        .map(|origin| format!("{origin}/api/v1/github/callback"))
+        .collect();
+    json!({
+        "name": name,
+        "url": origins.first(),
+        "redirect_url": redirect_url,
+        "callback_urls": callbacks,
+        // One App may serve several Studios, so installing never redirects to
+        // one of them; each Studio connects installations through OAuth.
+        "request_oauth_on_install": false,
+        "public": public,
+        // No webhook: System polls nothing and receives no events. GitHub rejects a
+        // manifest whose hook URL is not on the public Internet, even an inactive one,
+        // so a local-only App (origin localhost) failed to create.
+        // Approving a pull request in Studio needs its checks and commit statuses read.
+        "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"},
+        "default_events": [],
+    })
+}
+
+/// Where a browser posts [`manifest`] to create the App on GitHub at `web`,
+/// under `organization` or the signed-in account.
+pub fn new_app_url(web: &str, organization: Option<&str>, state: &str) -> String {
+    let web = base(web);
+    let state = urlencode(state);
+    match organization {
+        Some(organization) => format!(
+            "{web}/organizations/{}/settings/apps/new?state={state}",
+            urlencode(organization)
+        ),
+        None => format!("{web}/settings/apps/new?state={state}"),
+    }
+}
+
+/// Exchange the code GitHub returned for an App created from [`manifest`] for
+/// that App's credentials. The code works once, within an hour.
+pub async fn convert_manifest(
+    code: &str,
+    api: &str,
+    user_agent: &str,
+) -> Result<wire::AppCredentials> {
+    #[derive(Deserialize)]
+    struct Converted {
+        id: u64,
+        slug: String,
+        client_id: String,
+        client_secret: String,
+        pem: String,
+    }
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/app-manifests/{}/conversions",
+            base(api),
+            urlencode(code)
+        ))
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", user_agent)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    classify(response.status(), response.headers())?;
+    let converted: Converted = response.json().await.map_err(|_| Error::Unavailable)?;
+    Ok(wire::AppCredentials {
+        app_id: converted.id,
+        client_id: converted.client_id,
+        slug: converted.slug,
+        private_key: converted.pem,
+        client_secret: converted.client_secret,
+    })
+}
+
 /// The App's URL name, as its install page uses it.
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -522,6 +602,44 @@ impl App {
             client_id: self.client_id.clone(),
             slug: self.slug.clone(),
             callback_url: self.callback_url.clone(),
+            own: Some(false),
+        }
+    }
+
+    /// The GitHub API and web hosts this App calls.
+    pub fn hosts(&self) -> (&str, &str) {
+        (&self.api, &self.web)
+    }
+
+    /// Ask GitHub, signed with this App's key, which App it is, and whether
+    /// the client secret is that App's. Only the App GitHub has under this ID,
+    /// with this client ID, slug and client secret, passes.
+    pub async fn verify(&self) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Registered {
+            id: u64,
+            slug: String,
+            client_id: String,
+        }
+        let registered: Registered = self
+            .send(self.request(reqwest::Method::GET, "/app", &self.jwt()?))
+            .await?;
+        if registered.id != self.app_id
+            || registered.slug != self.slug
+            || registered.client_id != self.client_id
+        {
+            return Err(Error::Invalid(
+                "the GitHub App ID, client ID and slug are not one App",
+            ));
+        }
+        // GitHub checks the client secret before the code, so exchanging no
+        // code tells a wrong secret from the App's own and grants nothing.
+        match self.token(&[("code", "")]).await?["error"].as_str() {
+            Some("bad_verification_code") => Ok(()),
+            Some("incorrect_client_credentials") => Err(Error::Invalid(
+                "the GitHub App's client secret is not its own",
+            )),
+            _ => Err(Error::Unavailable),
         }
     }
 
@@ -770,22 +888,28 @@ impl App {
         }
     }
 
-    /// Exchange an authorization code for the member's user token.
-    async fn exchange(&self, code: &str, redirect: &str) -> Result<UserToken> {
+    /// GitHub's answer to a token request with this App's client ID and secret.
+    async fn token(&self, grant: &[(&str, &str)]) -> Result<Value> {
+        let client = [
+            ("client_id", self.client_id.as_str()),
+            ("client_secret", self.client_secret.as_str()),
+        ];
         let response = self
             .http
             .post(format!("{}/login/oauth/access_token", self.web))
             .header("accept", "application/json")
-            .form(&[
-                ("client_id", self.client_id.as_str()),
-                ("client_secret", self.client_secret.as_str()),
-                ("code", code),
-                ("redirect_uri", redirect),
-            ])
+            .form(&[&client[..], grant].concat())
             .send()
             .await
             .map_err(|_| Error::Unavailable)?;
-        let value: Value = response.json().await.map_err(|_| Error::Unavailable)?;
+        response.json().await.map_err(|_| Error::Unavailable)
+    }
+
+    /// Exchange an authorization code for the member's user token.
+    async fn exchange(&self, code: &str, redirect: &str) -> Result<UserToken> {
+        let value = self
+            .token(&[("code", code), ("redirect_uri", redirect)])
+            .await?;
         if value.get("error").is_some() {
             return Err(Error::Reauthenticate);
         }

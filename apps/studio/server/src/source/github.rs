@@ -80,7 +80,7 @@ pub(crate) async fn save(
 ) -> AppResult<Value> {
     state.authz.check(actor, org, org, "manage_org").await?;
     let app = GitHubApp::configured().await?;
-    save_with(state, app, actor, org, project, repositories).await
+    save_with(state, &app, actor, org, project, repositories).await
 }
 
 const RECONNECT: &str =
