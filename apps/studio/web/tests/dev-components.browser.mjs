@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 import { BROWSER, SURFACES, fillBot, flowCast, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 import { getJourneyPart, MAP_STATE_NAMES, PROOF_STATES } from '../src/MapLanguage.mjs';
@@ -24,8 +24,14 @@ const TEAM = parseEvalCatalog(
   readFileSync(new URL('../../evals/team/results.md', import.meta.url), 'utf8'));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
-const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
-await server.listen();
+const root = fileURLToPath(new URL('..', import.meta.url));
+const previewMode = process.argv.includes('--preview');
+const mode = previewMode ? 'production preview' : 'dev server';
+const server = previewMode
+  ? await preview({ root, build: { outDir: process.env.STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR || 'dist' }, preview: { host: '127.0.0.1', port: 0 } })
+  : await createServer({ root, server: { host: '127.0.0.1', port: 0 } });
+if (!previewMode) await server.listen();
+console.log(`Testing dev components with ${mode} at ${server.resolvedUrls.local[0]}`);
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const page = await browser.newPage();
 page.setDefaultTimeout(10000);
@@ -40,6 +46,15 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 
 try {
+  const viewVersion = readFileSync(new URL('../chatgpt-view-version', import.meta.url), 'utf8').trim();
+  for (const [file, contentType] of [['view.js', 'text/javascript'], ['view.css', 'text/css']]) {
+    const response = await fetch(new URL(`chatgpt/${viewVersion}/${file}`, server.resolvedUrls.local[0]));
+    assert.equal(response.status, 200, `${mode}: ${file}`);
+    assert.ok(response.headers.get('content-type')?.startsWith(contentType), `${mode}: ${file} content type`);
+    assert.equal(response.headers.get('access-control-allow-origin'), '*', `${mode}: ${file} CORS`);
+    assert.ok((await response.text()).trim(), `${mode}: ${file} is not empty`);
+  }
+  console.log(`PASS: ${mode} serves MCP card script and stylesheet with HTTP 200`);
   await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
   await page.getByRole('heading', { name: 'User journeys', exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Journeys', exact: true }).getAttribute('aria-current'), 'page');
@@ -306,6 +321,7 @@ try {
     }
   }
   console.log('PASS: our journey renders every step from the code, says so in words, with cards, Studio screens, wireframes and missing screens');
+  console.log(`PASS: ${mode} renders the Frankfurt working card and Marcus's accepted guidance in full step views`);
 
   // A platform's ground truth: every place in its lane in order, each recording in its own words with when and where
   // it was recorded, each gap with nothing of ours, and our journey laid over it only when asked.

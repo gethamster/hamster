@@ -84,7 +84,7 @@ A browser or Studio step is never a splice. Friction, our note on the gap, shows
 
 The known gaps today: `ship` and `deliver` have no unblocked recording past their first step, so for seeing a change and shipping it the page shows our journey alone; and many `sign-up` recordings differ because of the starting state, not the product.
 
-`npm test` checks every file; `npm run test:dev-components` renders every step and every platform's ground truth in Chrome.
+`npm test` checks every file. After `npm run build`, `npm run test:dev-components` renders every step and every platform's ground truth in Chrome, first on the dev server and then on the production preview. Set `STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR` to an absolute output directory from `vite build --outDir` to check an isolated production build; card assets still come from the separate build under `dist/chatgpt/<version>/`.
 
 ## Illustrated collaboration journeys
 
