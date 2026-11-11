@@ -154,8 +154,9 @@ repeated configuration must retain the original observation identities.
 Studio keeps ordinary project Chief workspaces always on. The private diagnostic
 project identified by backend project ID `system-operations` instead starts its
 Chief workspace on authorized execution demand, not project browsing or stored
-conversation reads. Its compute sleeps after 900 seconds without Chief activity;
-an explicitly configured `STUDIO_WORKSPACE_IDLE_SECONDS` (at least 5 seconds)
+conversation reads. Its default idle timeout is 900 seconds without Chief activity.
+A running Chief turn postpones idle sleep only until 30 minutes after its recorded start. After that ceiling a quiet workspace may be stopped even while the turn is still running; the ceiling is a resource policy, not proof that the turn ended.
+An explicitly configured `STUDIO_WORKSPACE_IDLE_SECONDS` (at least 5 seconds)
 overrides that timeout and also enables idle sleep for ordinary projects.
 Sleeping retains the workspace row, sandbox files, project identity, grants, and
 transcripts; the next Chief execution records a wake request without falling

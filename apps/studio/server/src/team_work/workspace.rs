@@ -576,33 +576,35 @@ fn idle_after() -> Option<i64> {
 /// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
     let quiet = idle_after().map(|seconds| seconds as f64);
-    let candidate: Option<(Uuid, bool)> = sqlx::query_as("SELECT w.project_id,w.last_activity_at<now()-make_interval(secs=>COALESCE($1,900)*3) FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.phase='active' AND ($1::double precision IS NOT NULL OR p.backend_project_id='system-operations') AND w.last_activity_at<now()-make_interval(secs=>COALESCE($1,900)) ORDER BY w.last_activity_at LIMIT 1")
+    let candidates: Vec<(Uuid, bool)> = sqlx::query_as("SELECT w.project_id,w.last_activity_at<now()-make_interval(secs=>COALESCE($1,900)*3) FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.phase='active' AND ($1::double precision IS NOT NULL OR p.backend_project_id='system-operations') AND w.last_activity_at<now()-make_interval(secs=>COALESCE($1,900)) ORDER BY w.last_activity_at")
         .bind(quiet)
-        .fetch_optional(&state.pool)
+        .fetch_all(&state.pool)
         .await?;
-    let Some((project, overdue)) = candidate else {
-        return Ok(false);
-    };
-    if let Err(error) =
-        crate::integrations::conversations::transcripts::sync_project(state, project).await
-    {
-        if !overdue {
-            tracing::warn!(%project, %error, "workspace stays awake until its transcripts are copied");
-            return Ok(false);
+    for (project, overdue) in candidates {
+        if let Err(error) =
+            crate::integrations::conversations::transcripts::sync_project(state, project).await
+        {
+            if !overdue {
+                tracing::warn!(%project, %error, "workspace stays awake until its transcripts are copied");
+                continue;
+            }
+            tracing::error!(%project, %error, "sleeping a workspace whose transcripts could not be copied");
         }
-        tracing::error!(%project, %error, "sleeping a workspace whose transcripts could not be copied");
+        if running_chief_turn(state, project).await? {
+            continue;
+        }
+        // Concurrent demand or newly copied events refresh the durable activity clock.
+        // Recheck it with the phase atomically, rather than trusting the candidate read.
+        let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',wake_requested_at=NULL,updated_at=now() WHERE project_id=$1 AND phase='active' AND last_activity_at<now()-make_interval(secs=>$2)")
+            .bind(project)
+            .bind(quiet.unwrap_or(900.0))
+            .execute(&state.pool)
+            .await?;
+        if changed.rows_affected() > 0 {
+            return Ok(true);
+        }
     }
-    if running_chief_turn(state, project).await? {
-        return Ok(false);
-    }
-    // Concurrent demand or newly copied events refresh the durable activity clock.
-    // Recheck it with the phase atomically, rather than trusting the candidate read.
-    let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',wake_requested_at=NULL,updated_at=now() WHERE project_id=$1 AND phase='active' AND last_activity_at<now()-make_interval(secs=>$2)")
-        .bind(project)
-        .bind(quiet.unwrap_or(900.0))
-        .execute(&state.pool)
-        .await?;
-    Ok(changed.rows_affected() > 0)
+    Ok(false)
 }
 
 async fn running_chief_turn(state: &AppState, project: Uuid) -> AppResult<bool> {

@@ -59,6 +59,12 @@ async fn postgres_ordinary_silent_running_turn_stays_active() -> anyhow::Result<
     diagnostic_workspace_case("ordinary_running").await
 }
 
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_quiet_sweep_skips_protected_running_chief() -> anyhow::Result<()> {
+    diagnostic_workspace_case("quiet_sweep").await
+}
+
 async fn diagnostic_workspace_case(case: &'static str) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     let identity = crate::identity_fixture::Fixture::start().await?;
@@ -104,6 +110,55 @@ async fn diagnostic_workspace_case(case: &'static str) -> anyhow::Result<()> {
         }
         let diagnostic: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND backend_project_id='system-operations'")
             .bind(org).fetch_one(&pool).await?;
+        if case == "quiet_sweep" {
+            unsafe { std::env::set_var("STUDIO_WORKSPACE_IDLE_SECONDS", "900") };
+            let started = chrono::Utc::now() - chrono::Duration::minutes(17);
+            for (project, session, completed) in [
+                (ordinary, "quiet-running", false),
+                (diagnostic, "quiet-completed", true),
+            ] {
+                owner(&state, project, "workspace_ensure", 0).await?;
+                let conversation = crate::integrations::conversations::ensure(
+                    &state, actor, org, None, Some(project), &Uuid::new_v4().to_string(),
+                ).await?;
+                lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,
+                    "sandboxId":session,"sandboxName":"test",
+                    "routeUrl":format!("{runtime}/sandboxes/test/")})).await?;
+                owner(&state, project, "workspace_ready", 1).await?;
+                sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1")
+                    .bind(conversation).bind(session).execute(&pool).await?;
+                let route = workspace::route_without_activity(&state, conversation).await?.unwrap();
+                crate::integrations::conversations::transcripts::bind(&pool, conversation, session, Some(route.binding)).await?;
+                let mut events = vec![
+                    json!({"type":"message.received","meta":{"id":format!("{session}-input"),"at":started.to_rfc3339()},
+                        "data":{"message":"Perform the requested work."}}),
+                    json!({"type":"turn.started","meta":{"id":format!("{session}-start"),"at":started.to_rfc3339()},
+                        "data":{"sequence":1,"turnId":session}}),
+                ];
+                if completed {
+                    events.push(json!({"type":"turn.completed","meta":{"id":format!("{session}-complete"),"at":started.to_rfc3339()},
+                        "data":{"sequence":1,"turnId":session}}));
+                    events.push(json!({"type":"session.waiting","meta":{"id":format!("{session}-waiting"),"at":started.to_rfc3339()},"data":{}}));
+                }
+                harness.sessions.lock().unwrap().insert(session.into(), events.clone());
+                crate::integrations::conversations::transcripts::sync_project(&state, project).await?;
+                let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index")
+                    .bind(conversation).fetch_all(&pool).await?;
+                assert_eq!(stored, events, "copy {session} through the real bounded HTTP stream");
+            }
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-CASE WHEN project_id=$1 THEN interval '17 minutes' ELSE interval '16 minutes' END WHERE project_id IN ($1,$2)")
+                .bind(ordinary).bind(diagnostic).execute(&pool).await?;
+            let before = snapshot(&pool, ordinary).await?.unwrap();
+            assert_eq!(before["phase"], "active");
+            assert_eq!(snapshot(&pool, diagnostic).await?.unwrap()["phase"], "active");
+            assert!(workspace::idle_one(&state).await?, "one sweep must pass the older protected Chief and idle the next eligible workspace");
+            let after = snapshot(&pool, ordinary).await?.unwrap();
+            assert_eq!(after["phase"], "active", "the older running Chief stays protected");
+            assert_eq!(after["last_activity_at"], before["last_activity_at"], "skipping protected compute must not advance its activity clock");
+            assert_eq!(snapshot(&pool, diagnostic).await?.unwrap()["phase"], "idle", "the newer completed Chief must not be blocked");
+            assert_eq!(harness.bounded_reads.load(std::sync::atomic::Ordering::SeqCst), 4);
+            return Ok(());
+        }
         if case == "ordinary_running" {
             owner(&state, ordinary, "workspace_ensure", 0).await?;
             let conversation = crate::integrations::conversations::ensure(
