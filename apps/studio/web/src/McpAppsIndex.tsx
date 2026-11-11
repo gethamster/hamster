@@ -28,7 +28,7 @@ import "./component-theme.css";
 const FLOW_FILES = import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/overview.json"], { eager: true, import: "default" });
 const FLOWS = Object.entries(FLOW_FILES)
   .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
-const OVERVIEW_LINKS = Object.fromEntries([...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)].flatMap(box => {
+const OVERVIEW_LINKS = Object.fromEntries(overview.strips.flatMap(strip => strip.boxes).flatMap(box => {
   if (!("link" in box) || !box.link) return [];
   const flow = FLOW_FILES[`./flows/${box.link.file}`];
   return [[box.id, indexHash({ tab: "flows", sub: "web", artboard: flow.id, flow: flow.id,
