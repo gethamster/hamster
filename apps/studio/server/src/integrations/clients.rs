@@ -468,6 +468,15 @@ pub async fn json_response(
                         "Select a service or label with matching histogram buckets."
                     }
                     Some("select_telemetry_scope") => "Select a telemetry source or environment.",
+                    Some("invalid_trace_query" | "invalid_error_window") => {
+                        "Use RFC 3339 start and end times, start before end, within the last 30 days."
+                    }
+                    Some("invalid_metric_query") => {
+                        "Use a metric name and type from the metrics list, an aggregation that type supports, and RFC 3339 start and end times within the last 30 days."
+                    }
+                    Some("invalid_cursor" | "invalid_error_cursor") => {
+                        "Send the cursor with the same filters, or start again without it."
+                    }
                     _ => "The backend rejected this request.",
                 };
                 AppError::Invalid(message.into())
