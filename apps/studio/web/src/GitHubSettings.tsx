@@ -267,7 +267,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
     {!data && !error && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
-      {!projectId && <>
+      {(!projectId || data.installations.length === 0 || data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === 'installation_not_connected' || r.waiting === 'installation_gone'))) && <>
       <p className="text-sm text-muted-foreground">Install {appName} on GitHub, then connect it here.</p>
       <div className="grid gap-2">
         <h3 className="text-sm font-medium">Installations</h3>
@@ -282,7 +282,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
           {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'ghost' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>
         </div>
-        {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
+        {!projectId && data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       </div>
       </>}
       {projectId && <>

@@ -75,6 +75,7 @@ async function run(theme) {
       projectRepositories = projectRepositories.filter(repository => repository.installationId !== 1);
       return reply(route, {});
     }
+    if (path === '/api/v1/admin/organizations/org-1/github/installations' && method === 'POST') return reply(route, { redirectUrl: `${base}?githubConnected=1&githubScope=organization` });
     if (path.startsWith('/api/v1/admin/github/app')) return reply(route, { ...app, connected });
     if (path === '/api/v1/admin/organizations/org-1/github') {
       organizationLoads++;
@@ -154,6 +155,30 @@ async function run(theme) {
     assert.equal((await section.textContent()).split(text).length - 1, 1, 'Connected count appears only once, inside the expanded reason');
   };
   try {
+    // A project with no installation must offer the same GitHub handoff as Integrations.
+    connected = { installations: 0, members: 1 };
+    projectRepositories = [];
+    await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source', route => reply(route, { provider: 'github', ourGitAvailable: false, ourGitRepositories: [], repositories: [] }));
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    const projectSource = page.getByRole('region', { name: 'Project repositories', exact: true });
+    await projectSource.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    if (directory) await page.screenshot({ path: join(directory, `project-source-disconnected-${theme}.png`), fullPage: true });
+    assert.equal(await projectSource.getByRole('link', { name: 'Install on GitHub', exact: true }).getAttribute('href'), `${githubWeb}/apps/hamster-system/installations/new`);
+    assert.equal(await projectSource.getByRole('button', { name: 'Connect installations', exact: true }).count(), 1);
+    assert.equal(appLoads, 0, 'Project Source does not load installation App management');
+    await projectSource.getByRole('button', { name: 'Connect installations', exact: true }).click();
+    await page.waitForURL('**#settings/integrations');
+    assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/organizations/org-1/github/installations', method: 'POST', body: null });
+    connected = { installations: 1, members: 2 };
+    for (const waiting of ['installation_not_connected', 'installation_gone']) {
+      projectRepositories = [{ ...repositorySelection, waiting }];
+      await page.goto(`${base}#settings/projects/project-1/source`);
+      await page.reload();
+      await projectSource.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
+      assert.equal(await projectSource.getByRole('link', { name: 'Install on GitHub', exact: true }).count(), 1);
+    }
+    projectRepositories = [{ ...repositorySelection }];
     // An App read failure must not discard the independently loaded installations.
     failNextAppLoad = true;
     await page.goto(`${base}#settings/integrations`);
