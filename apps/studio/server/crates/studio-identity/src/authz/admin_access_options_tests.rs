@@ -169,7 +169,7 @@ impl Fixture {
         })
     }
 
-    async fn get(&self, actor: Option<Uuid>, path: &str) -> anyhow::Result<Response> {
+    async fn request(&self, actor: Option<Uuid>, path: &str) -> anyhow::Result<Request<Body>> {
         let mut request = Request::builder().uri(path);
         if let Some(actor) = actor {
             let token = URL_SAFE_NO_PAD.encode(Sha256::digest(Uuid::new_v4().as_bytes()));
@@ -191,10 +191,15 @@ impl Fixture {
                 format!("studio-session-{}={token}", &origin_hash[..12]),
             );
         }
+        Ok(request.body(Body::empty())?)
+    }
+
+    async fn get(&self, actor: Option<Uuid>, path: &str) -> anyhow::Result<Response> {
+        let request = self.request(actor, path).await?;
         Ok(super::super::router()
             .merge(crate::auth::router())
             .with_state(self.state.clone())
-            .oneshot(request.body(Body::empty())?)
+            .oneshot(request)
             .await?)
     }
 
@@ -652,10 +657,33 @@ async fn postgres_project_access_projections_follow_canonical_authority() -> any
                 .unwrap();
             assert_eq!(ancestor["depth"], 1);
             assert_eq!(
-                ancestor["canRevoke"],
-                actor == admin,
-                "authority is evaluated at the grant's actual scope"
+                ancestor["canRevoke"], false,
+                "inherited grants cannot be revoked from this page"
             );
+            let direct =
+                create_grant_as(&f.state, actor, f.org, f.grant(f.project, f.viewer_role)).await?;
+            remove_grant_as(
+                &f.state,
+                actor,
+                f.org,
+                serde_json::from_value(direct["id"].clone())?,
+            )
+            .await?;
+            let inherited_revoke = remove_grant_as(
+                &f.state,
+                actor,
+                f.org,
+                serde_json::from_value(inherited["id"].clone())?,
+            )
+            .await;
+            if actor == admin {
+                inherited_revoke?;
+            } else {
+                assert!(
+                    matches!(inherited_revoke, Err(AppError::Forbidden)),
+                    "project authority cannot revoke a grant at its ancestor scope"
+                );
+            }
         }
         let response = f.options(f.access_only, f.org, f.project).await?;
         assert_eq!(response.status(), StatusCode::OK);
@@ -689,6 +717,60 @@ async fn postgres_project_access_projections_follow_canonical_authority() -> any
                 .iter()
                 .all(|grant| grant["canRevoke"] == false)
         );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_project_access_reads_do_not_wait_for_organization_lock() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("project_access_read_lock", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let access_request = f
+            .request(
+                Some(f.steward),
+                &format!(
+                    "/api/v1/admin/organizations/{}/resources/{}/access",
+                    f.org, f.project
+                ),
+            )
+            .await?;
+        let options_request = f
+            .request(
+                Some(f.steward),
+                &format!(
+                    "/api/v1/admin/organizations/{}/projects/{}/access-options",
+                    f.org, f.project
+                ),
+            )
+            .await?;
+        let app = super::super::router()
+            .merge(crate::auth::router())
+            .with_state(f.state.clone());
+        let mut holding = pool.begin().await?;
+        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(f.org)
+            .fetch_one(&mut *holding)
+            .await?;
+        let responses = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(
+                app.clone().oneshot(access_request),
+                app.oneshot(options_request)
+            )
+        })
+        .await;
+        // Release the writer even when either read times out, before isolated schema cleanup.
+        holding.rollback().await?;
+        let (access, options) = responses?;
+        let access = access?;
+        let options = options?;
+        assert_eq!(access.status(), StatusCode::OK);
+        assert_eq!(options.status(), StatusCode::OK);
+        let access = response_json(access).await?;
+        let options = response_json(options).await?;
+        assert_eq!(access["resource"]["id"], json!(f.project));
+        assert_eq!(options["project"]["id"], json!(f.project));
         Ok(())
     })
     .await

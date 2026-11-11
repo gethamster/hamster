@@ -73,8 +73,12 @@ pub(super) async fn access_options(
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
     let mut tx = s.pool.begin().await?;
-    s.authz
-        .check_in_tx(&mut tx, u.user_id, org, project, "manage_access")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let scope_actions = s
+        .authz
+        .access_actions_in_tx(&mut tx, u.user_id, org, project)
         .await?;
     let project_data = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('id',p.id,'name',p.name) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.org_id=$1 AND p.id=$2",
@@ -104,11 +108,7 @@ pub(super) async fn access_options(
     .await?;
     let mut roles = Vec::with_capacity(role_rows.len());
     for (mut role, actions) in role_rows {
-        role["canGrant"] = json!(
-            s.authz
-                .can_delegate_in_tx(&mut tx, u.user_id, org, project, &actions)
-                .await?
-        );
+        role["canGrant"] = json!(scope_actions.can_delegate(actions.iter().map(String::as_str)));
         roles.push(role);
     }
     tx.commit().await?;

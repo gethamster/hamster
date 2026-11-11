@@ -86,6 +86,36 @@ impl serde::Serialize for Permissions<'_> {
         serializer.collect_map(self.0.iter().copied())
     }
 }
+/// Ordinary and delegable actions at one access-management scope.
+struct AccessActions {
+    effective: Vec<bool>,
+    delegable: Vec<bool>,
+}
+impl AccessActions {
+    fn allows(&self, action: &str) -> bool {
+        ACTIONS
+            .iter()
+            .zip(&self.effective)
+            .any(|(asked, allowed)| *asked == action && *allowed)
+    }
+
+    fn can_delegate<'a>(&self, actions: impl Iterator<Item = &'a str>) -> bool {
+        delegation_allowed(actions, |action| {
+            ACTIONS
+                .iter()
+                .zip(&self.delegable)
+                .any(|(asked, allowed)| *asked == action && *allowed)
+        })
+    }
+}
+
+fn delegation_allowed<'a>(
+    mut actions: impl Iterator<Item = &'a str>,
+    mut allows: impl FnMut(&str) -> bool,
+) -> bool {
+    allows("delegate") && actions.all(|action| allows(action))
+}
+
 impl Authorization {
     pub async fn new(pool: PgPool) -> AppResult<Self> {
         DefaultModel::from_str(MODEL)
@@ -442,31 +472,41 @@ impl Authorization {
         let delegated: Vec<&str> = std::iter::once("delegate")
             .chain(actions.iter().map(String::as_str))
             .collect();
-        if self
+        let allowed = self
             .evaluate_all(conn, actor, org, resource, &delegated, true)
-            .await?
-            .contains(&false)
-        {
+            .await?;
+        if !delegation_allowed(actions.iter().map(String::as_str), |action| {
+            delegated
+                .iter()
+                .zip(&allowed)
+                .any(|(asked, allowed)| *asked == action && *allowed)
+        }) {
             return Err(AppError::Forbidden);
         }
         Ok(())
     }
-    pub(super) async fn can_delegate_in_tx(
+    /// Nonlocking decisions for an access projection's existing read-only snapshot.
+    async fn access_actions_in_tx(
         &self,
         conn: &mut PgConnection,
         actor: Uuid,
         org: Uuid,
         resource: Uuid,
-        actions: &[String],
-    ) -> AppResult<bool> {
-        match self
-            .require_delegation_in_tx(conn, actor, org, resource, actions)
-            .await
-        {
-            Ok(()) => Ok(true),
-            Err(AppError::Forbidden) => Ok(false),
-            Err(error) => Err(error),
+    ) -> AppResult<AccessActions> {
+        let effective = self
+            .evaluate_all(conn, actor, org, resource, ACTIONS, false)
+            .await?;
+        let mut actions = AccessActions {
+            effective,
+            delegable: Vec::new(),
+        };
+        if !actions.allows("manage_access") {
+            return Err(AppError::Forbidden);
         }
+        actions.delegable = self
+            .evaluate_all(conn, actor, org, resource, ACTIONS, true)
+            .await?;
+        Ok(actions)
     }
     pub async fn filter_visible(
         &self,
