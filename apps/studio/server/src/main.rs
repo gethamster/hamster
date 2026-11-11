@@ -8,6 +8,7 @@ const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | tr
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    studio::platform_telemetry::resolve_source_revision();
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer().with_filter(

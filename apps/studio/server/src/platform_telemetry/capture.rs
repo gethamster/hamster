@@ -126,17 +126,23 @@ const REVISION_FILE: &str = "studio.revision";
 
 /// Studio's source revision: the sidecar beside the running executable, otherwise the
 /// `GIT_SHA` stamped at compile time by native builds that compile Studio directly.
-fn source_revision() -> Option<String> {
+/// Resolved once; `main` resolves it at startup, so a root upgraded in place while this
+/// process runs cannot make it report the new root's revision.
+pub(super) fn source_revision() -> Option<String> {
     static REVISION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     REVISION
         .get_or_init(|| {
             let sidecar = std::env::current_exe()
                 .ok()
-                .and_then(|studio| Some(studio.parent()?.join(REVISION_FILE)))
-                .and_then(|path| std::fs::read_to_string(path).ok());
+                .and_then(|studio| sidecar_revision(&studio));
             resolved_revision(sidecar.as_deref(), option_env!("GIT_SHA"))
         })
         .clone()
+}
+
+/// The contents of the revision sidecar beside `executable`, if it has one.
+pub(super) fn sidecar_revision(executable: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(executable.parent()?.join(REVISION_FILE)).ok()
 }
 
 pub(super) fn resolved_revision(sidecar: Option<&str>, compiled: Option<&str>) -> Option<String> {

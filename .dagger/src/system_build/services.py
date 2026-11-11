@@ -80,7 +80,7 @@ def tenant_image(source, platform, variables, *, source_commit=None):
     if component not in TENANT_RECIPES:
         raise ValueError('Unknown tenant service')
     dockerfile, binary, arguments = TENANT_RECIPES[component]
-    if component == 'studio' and source_commit is not None:
+    if component == 'studio' and source_commit:
         arguments = {**arguments, 'SYSTEM_SOURCE_COMMIT': source_commit}
     image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
                                 build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
@@ -93,7 +93,7 @@ async def test_tenant_image(source, platform, variables, *, source_commit=None):
         raise ValueError('The built image lacks its executable or license')
     if component == 'sandbox-access' and await image.file('/usr/local/bin/system-sandbox-credential-relay').size() <= 0:
         raise ValueError('The access image lacks its credential relay')
-    if component == 'studio' and source_commit is not None:
+    if component == 'studio' and source_commit:
         if (await image.file(STUDIO_REVISION).contents()).strip() != source_commit:
             raise ValueError('The Studio image does not name its source revision')
     if component == 'studio':
@@ -115,7 +115,7 @@ def tenant_image_output(source, platform, variables, *, source_commit=None):
                   .with_directory('studio/migrations', source.directory('apps/studio/server/crates/studio-db/migrations'))
                   .with_file('studio/bin/claude', image.file('/usr/local/bin/claude'))
                   .with_file('studio/bin/codex', image.file('/usr/local/bin/codex')))
-        if source_commit is not None:
+        if source_commit:
             native = native.with_file('studio/bin/studio.revision', image.file(STUDIO_REVISION))
     elif component == 'sandbox-preview':
         native = native.with_directory('web', image.directory('/app/web'))

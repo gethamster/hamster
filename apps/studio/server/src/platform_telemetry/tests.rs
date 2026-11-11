@@ -66,3 +66,14 @@ fn source_revision_prefers_the_sidecar_and_falls_back_to_the_compiled_stamp() {
         Some("a_b")
     );
 }
+
+#[test]
+fn source_revision_reads_the_sidecar_beside_the_executable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let studio = root.path().join("bin/studio");
+    std::fs::create_dir_all(studio.parent().unwrap())?;
+    assert_eq!(capture::sidecar_revision(&studio), None);
+    std::fs::write(root.path().join("bin/studio.revision"), "abc\n")?;
+    assert_eq!(capture::sidecar_revision(&studio).as_deref(), Some("abc\n"));
+    Ok(())
+}
