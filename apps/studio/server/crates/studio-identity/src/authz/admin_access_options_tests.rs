@@ -206,6 +206,14 @@ impl Fixture {
         .await
     }
 
+    async fn access(&self, actor: Uuid, org: Uuid, resource: Uuid) -> anyhow::Result<Response> {
+        self.get(
+            Some(actor),
+            &format!("/api/v1/admin/organizations/{org}/resources/{resource}/access"),
+        )
+        .await
+    }
+
     fn grant(&self, resource_id: Uuid, role_id: Uuid) -> GrantInput {
         GrantInput {
             resource_id,
@@ -288,7 +296,8 @@ async fn postgres_project_access_options_are_scoped_and_redacted() -> anyhow::Re
         let roles = options["roles"].as_array().unwrap();
         assert!(roles.iter().any(|role| role["id"] == json!(f.viewer_role)));
         for role in roles {
-            assert_keys(role, &["id", "name", "actions", "builtin"]);
+            assert_keys(role, &["id", "name", "actions", "builtin", "canGrant"]);
+            assert!(role["canGrant"].is_boolean());
             assert!(!role["name"].as_str().unwrap().starts_with("Owner: "));
             assert!(
                 !role["actions"]
@@ -336,6 +345,25 @@ async fn postgres_project_access_options_are_scoped_and_redacted() -> anyhow::Re
                 .status(),
             StatusCode::FORBIDDEN
         );
+        let access_path = format!(
+            "/api/v1/admin/organizations/{}/resources/{}/access",
+            f.org, f.project
+        );
+        assert_eq!(
+            f.get(None, &access_path).await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for (actor, org, resource) in [
+            (f.reader, f.org, f.project),
+            (f.steward, f.org, f.sibling),
+            (f.steward, f.org, f.foreign_project),
+            (f.steward, f.foreign_org, f.project),
+        ] {
+            assert_eq!(
+                f.access(actor, org, resource).await?.status(),
+                StatusCode::FORBIDDEN
+            );
+        }
         assert_eq!(
             f.options(f.owner, f.org, f.org).await?.status(),
             StatusCode::NOT_FOUND,
@@ -399,10 +427,41 @@ async fn postgres_session_project_access_capability_tracks_policy() -> anyhow::R
 async fn postgres_project_access_options_preserve_delegation_ceiling() -> anyhow::Result<()> {
     studio_db::test_util::isolated("project_access_ceiling", |pool| async move {
         let f = Fixture::new(pool).await?;
+        let response = f.options(f.steward, f.org, f.project).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let options = response_json(response).await?;
+        let roles = options["roles"].as_array().unwrap();
         assert_eq!(
-            f.options(f.steward, f.org, f.project).await?.status(),
-            StatusCode::OK
+            roles
+                .iter()
+                .find(|role| role["id"] == json!(f.viewer_role))
+                .unwrap()["canGrant"],
+            true
         );
+        assert_eq!(
+            roles
+                .iter()
+                .find(|role| role["id"] == json!(f.editor_role))
+                .unwrap()["canGrant"],
+            false
+        );
+        for role in roles {
+            let role_id = serde_json::from_value(role["id"].clone())?;
+            match create_grant_as(&f.state, f.steward, f.org, f.grant(f.project, role_id)).await {
+                Ok(grant) => {
+                    assert_eq!(role["canGrant"], true, "{}", role["name"]);
+                    remove_grant_as(
+                        &f.state,
+                        f.steward,
+                        f.org,
+                        serde_json::from_value(grant["id"].clone())?,
+                    )
+                    .await?;
+                }
+                Err(AppError::Forbidden) => assert_eq!(role["canGrant"], false, "{}", role["name"]),
+                Err(error) => return Err(error.into()),
+            }
+        }
         let grant = create_grant_as(
             &f.state,
             f.steward,
@@ -415,6 +474,28 @@ async fn postgres_project_access_options_preserve_delegation_ceiling() -> anyhow
             .check(f.recipient, f.org, f.project, "read")
             .await?;
         let grant_id = serde_json::from_value(grant["id"].clone())?;
+        let response = f.access(f.steward, f.org, f.project).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let access = response_json(response).await?;
+        assert_keys(
+            &access,
+            &[
+                "resource",
+                "grants",
+                "effectiveActions",
+                "canChangeInheritance",
+            ],
+        );
+        assert_eq!(access["canChangeInheritance"], false);
+        assert_eq!(
+            access["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == grant["id"])
+                .unwrap()["canRevoke"],
+            true
+        );
         remove_grant_as(&f.state, f.steward, f.org, grant_id).await?;
         assert!(matches!(
             f.state
@@ -451,6 +532,19 @@ async fn postgres_project_access_options_preserve_delegation_ceiling() -> anyhow
         );
         let elevated =
             create_grant_as(&f.state, f.owner, f.org, f.grant(f.project, f.editor_role)).await?;
+        let response = f.access(f.steward, f.org, f.project).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let access = response_json(response).await?;
+        assert_eq!(access["canChangeInheritance"], false);
+        assert_eq!(
+            access["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == elevated["id"])
+                .unwrap()["canRevoke"],
+            false
+        );
         assert!(
             matches!(
                 remove_grant_as(
@@ -463,6 +557,137 @@ async fn postgres_project_access_options_preserve_delegation_ceiling() -> anyhow
                 Err(AppError::Forbidden)
             ),
             "revoke retains its action ceiling"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_project_access_projections_follow_canonical_authority() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("project_access_projections", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let full_steward = Uuid::new_v4();
+        let admin = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        for (actor, name) in [
+            (full_steward, "Full project steward"),
+            (admin, "Organization administrator"),
+        ] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(actor)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(f.org)
+                .bind(actor)
+                .execute(&mut *tx)
+                .await?;
+        }
+        f.state
+            .authz
+            .internal_grant(
+                &mut tx,
+                f.org,
+                f.project,
+                full_steward,
+                "Content steward",
+                "test",
+                true,
+            )
+            .await?;
+        f.state
+            .authz
+            .internal_grant(
+                &mut tx,
+                f.org,
+                f.org,
+                admin,
+                "Organization administrator",
+                "test",
+                false,
+            )
+            .await?;
+        f.state
+            .authz
+            .internal_grant(
+                &mut tx,
+                f.org,
+                f.project,
+                f.access_only,
+                "Viewer",
+                "test",
+                false,
+            )
+            .await?;
+        tx.commit().await?;
+        let elevated =
+            create_grant_as(&f.state, f.owner, f.org, f.grant(f.project, f.editor_role)).await?;
+        let inherited =
+            create_grant_as(&f.state, f.owner, f.org, f.grant(f.org, f.viewer_role)).await?;
+        for actor in [full_steward, admin] {
+            let response = f.options(actor, f.org, f.project).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let options = response_json(response).await?;
+            let roles = options["roles"].as_array().unwrap();
+            assert!(roles.iter().any(|role| role["id"] == json!(f.editor_role)));
+            assert!(roles.iter().all(|role| role["canGrant"] == true));
+            let response = f.access(actor, f.org, f.project).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let access = response_json(response).await?;
+            assert_eq!(access["canChangeInheritance"], true);
+            let grants = access["grants"].as_array().unwrap();
+            assert!(grants.iter().all(|grant| grant["canRevoke"].is_boolean()));
+            let editor = grants
+                .iter()
+                .find(|grant| grant["id"] == elevated["id"])
+                .unwrap();
+            assert_eq!(editor["depth"], 0);
+            assert_eq!(editor["canRevoke"], true);
+            let ancestor = grants
+                .iter()
+                .find(|grant| grant["id"] == inherited["id"])
+                .unwrap();
+            assert_eq!(ancestor["depth"], 1);
+            assert_eq!(
+                ancestor["canRevoke"],
+                actor == admin,
+                "authority is evaluated at the grant's actual scope"
+            );
+        }
+        let response = f.options(f.access_only, f.org, f.project).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let options = response_json(response).await?;
+        let roles = options["roles"].as_array().unwrap();
+        assert!(
+            !roles.is_empty(),
+            "the catalog remains visible without delegation"
+        );
+        assert!(roles.iter().all(|role| role["canGrant"] == false));
+        let response = f.access(f.access_only, f.org, f.project).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let access = response_json(response).await?;
+        assert!(
+            access["effectiveActions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("read"))
+        );
+        assert!(
+            access["effectiveActions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("manage_access"))
+        );
+        assert_eq!(access["canChangeInheritance"], false);
+        assert!(
+            access["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|grant| grant["canRevoke"] == false)
         );
         Ok(())
     })

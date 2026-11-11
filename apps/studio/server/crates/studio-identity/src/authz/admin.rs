@@ -434,11 +434,31 @@ async fn explain(
     u: CurrentUser,
     Path((org, resource)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
     s.authz
-        .check(u.user_id, org, resource, "manage_access")
+        .check_in_tx(&mut tx, u.user_id, org, resource, "manage_access")
         .await?;
-    let resource_data=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'parentId',parent_id,'private',private,'kind',kind) FROM resources WHERE org_id=$1 AND id=$2").bind(org).bind(resource).fetch_one(&s.pool).await?;
-    let grants=sqlx::query_scalar::<_,Value>("WITH RECURSIVE a AS(SELECT id,parent_id,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=$1 AND id=$2 UNION ALL SELECT p.id,p.parent_id,a.depth+1,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND a.depth<128) SELECT to_jsonb(g)||jsonb_build_object('roleName',r.name,'actions',r.actions,'depth',a.depth,'subjectName',COALESCE(subject_user.name,subject_group.name,'Former member'),'scopeName',CASE WHEN authz_permission_valid($1,$3,scope.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$3,scope.id,'manage_access',false,ARRAY[]::uuid[]) THEN COALESCE(scope.data->>'title',scope_thread.title,scope_project.name,scope_unit.name,scope_org.name,initcap(replace(scope.kind,'_',' '))) ELSE 'Restricted resource' END) FROM a JOIN authz_grants g ON g.org_id=$1 AND g.resource_id=a.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id LEFT JOIN users subject_user ON g.subject_type='user' AND subject_user.id=g.subject_id LEFT JOIN authz_groups subject_group ON g.subject_type='group' AND subject_group.id=g.subject_id AND subject_group.org_id=g.org_id LEFT JOIN resources scope ON scope.id=a.id LEFT JOIN workspace_threads scope_thread ON scope_thread.id=scope.id LEFT JOIN projects scope_project ON scope_project.id=scope.id LEFT JOIN business_units scope_unit ON scope_unit.id=scope.id LEFT JOIN organizations scope_org ON scope_org.id=scope.id").bind(org).bind(resource).bind(u.user_id).fetch_all(&s.pool).await?;
+    let resource_data=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'parentId',parent_id,'private',private,'kind',kind) FROM resources WHERE org_id=$1 AND id=$2").bind(org).bind(resource).fetch_one(&mut *tx).await?;
+    let grant_rows=sqlx::query_as::<_,(Value,Uuid,Vec<String>)>("WITH RECURSIVE a AS(SELECT id,parent_id,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=$1 AND id=$2 UNION ALL SELECT p.id,p.parent_id,a.depth+1,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND a.depth<128) SELECT to_jsonb(g)||jsonb_build_object('roleName',r.name,'actions',r.actions,'depth',a.depth,'subjectName',COALESCE(subject_user.name,subject_group.name,'Former member'),'scopeName',CASE WHEN authz_permission_valid($1,$3,scope.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$3,scope.id,'manage_access',false,ARRAY[]::uuid[]) THEN COALESCE(scope.data->>'title',scope_thread.title,scope_project.name,scope_unit.name,scope_org.name,initcap(replace(scope.kind,'_',' '))) ELSE 'Restricted resource' END),g.resource_id,r.actions FROM a JOIN authz_grants g ON g.org_id=$1 AND g.resource_id=a.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id LEFT JOIN users subject_user ON g.subject_type='user' AND subject_user.id=g.subject_id LEFT JOIN authz_groups subject_group ON g.subject_type='group' AND subject_group.id=g.subject_id AND subject_group.org_id=g.org_id LEFT JOIN resources scope ON scope.id=a.id LEFT JOIN workspace_threads scope_thread ON scope_thread.id=scope.id LEFT JOIN projects scope_project ON scope_project.id=scope.id LEFT JOIN business_units scope_unit ON scope_unit.id=scope.id LEFT JOIN organizations scope_org ON scope_org.id=scope.id").bind(org).bind(resource).bind(u.user_id).fetch_all(&mut *tx).await?;
+    let mut grants = Vec::with_capacity(grant_rows.len());
+    for (mut grant, scope, actions) in grant_rows {
+        grant["canRevoke"] = json!(
+            s.authz
+                .can_delegate_in_tx(&mut tx, u.user_id, org, scope, &actions)
+                .await?
+        );
+        grants.push(grant);
+    }
+    let actions: Vec<String> = ACTIONS
+        .iter()
+        .filter(|action| **action != "manage_org")
+        .map(|action| action.to_string())
+        .collect();
+    let can_change_inheritance = s
+        .authz
+        .can_delegate_in_tx(&mut tx, u.user_id, org, resource, &actions)
+        .await?;
+    tx.commit().await?;
     let allowed = s.authz.allowed(u.user_id, org, resource, ACTIONS).await?;
     let effective: Vec<&str> = ACTIONS
         .iter()
@@ -447,7 +467,7 @@ async fn explain(
         .map(|(action, _)| *action)
         .collect();
     Ok(Json(
-        json!({"resource":resource_data,"grants":grants,"effectiveActions":effective}),
+        json!({"resource":resource_data,"grants":grants,"effectiveActions":effective,"canChangeInheritance":can_change_inheritance}),
     ))
 }
 #[derive(Deserialize)]

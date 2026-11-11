@@ -451,6 +451,23 @@ impl Authorization {
         }
         Ok(())
     }
+    pub(super) async fn can_delegate_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        actions: &[String],
+    ) -> AppResult<bool> {
+        match self
+            .require_delegation_in_tx(conn, actor, org, resource, actions)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(AppError::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     pub async fn filter_visible(
         &self,
         actor: Uuid,

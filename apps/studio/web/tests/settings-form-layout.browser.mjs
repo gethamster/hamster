@@ -32,11 +32,11 @@ await page.route('**/api/v1/admin/organizations/org-1', route => reply(route, {
   roles: [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }], resources: [{ id: 'project-1', name: 'Example project', kind: 'project', projectId: 'project-1' }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => reply(route, {
-  project: { id: 'project-1', name: 'Example project' }, members: [], groups: [],
-  roles: [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }],
+  project: { id: 'project-1', name: 'Example project' }, members: [{ id: 'member-1', name: 'Example member', active: true, kind: 'human' }], groups: [],
+  roles: [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true, canGrant: true }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/resources/project-1/access', route => reply(route, {
-  resource: { id: 'project-1', name: 'Example project', kind: 'project', private: false }, grants: [], effectiveActions: ['manage_access'],
+  resource: { id: 'project-1', name: 'Example project', kind: 'project', private: false }, grants: [], effectiveActions: ['manage_access'], canChangeInheritance: true,
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/variables', route => reply(route, { variables: [], deliveryEnvironment: { name: '', revision: 1 } }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source', route => reply(route, { provider: 'our_git', ourGitAvailable: true, ourGitCreationAvailable: true, ourGitRepositories: [], repositories: [] }));

@@ -76,7 +76,7 @@ pub(super) async fn access_options(
     s.authz
         .check_in_tx(&mut tx, u.user_id, org, project, "manage_access")
         .await?;
-    let project = sqlx::query_scalar::<_, Value>(
+    let project_data = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('id',p.id,'name',p.name) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.org_id=$1 AND p.id=$2",
     )
     .bind(org)
@@ -96,15 +96,24 @@ pub(super) async fn access_options(
     .bind(org)
     .fetch_all(&mut *tx)
     .await?;
-    let roles = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('id',id,'name',name,'actions',actions,'builtin',builtin) FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' AND NOT ('manage_org'=ANY(actions)) ORDER BY name",
+    let role_rows = sqlx::query_as::<_, (Value, Vec<String>)>(
+        "SELECT jsonb_build_object('id',id,'name',name,'actions',actions,'builtin',builtin),actions FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' AND NOT ('manage_org'=ANY(actions)) ORDER BY name",
     )
     .bind(org)
     .fetch_all(&mut *tx)
     .await?;
+    let mut roles = Vec::with_capacity(role_rows.len());
+    for (mut role, actions) in role_rows {
+        role["canGrant"] = json!(
+            s.authz
+                .can_delegate_in_tx(&mut tx, u.user_id, org, project, &actions)
+                .await?
+        );
+        roles.push(role);
+    }
     tx.commit().await?;
     Ok(Json(
-        json!({"project":project,"members":members,"groups":groups,"roles":roles}),
+        json!({"project":project_data,"members":members,"groups":groups,"roles":roles}),
     ))
 }
 

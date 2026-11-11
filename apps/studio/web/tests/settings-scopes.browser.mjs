@@ -15,7 +15,7 @@ const reply = (route, body) => route.fulfill({ contentType: 'application/json', 
 const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project', canManageAccess: true }, { id: 'project-2', orgId: 'org-1', name: 'Second project', canManageAccess: true }];
 const member = { id: 'member-1', name: 'Fixture member', active: true, kind: 'human' };
 let members = [member];
-let roles = [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }];
+let roles = [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true, canGrant: true }];
 const grantRequests = [];
 const grants = [];
 const revokedGrants = [];
@@ -47,10 +47,13 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/access-options'
 await page.route('**/api/v1/admin/organizations/org-1/grants', route => {
   assert.equal(route.request().method(), 'POST');
   const body = route.request().postDataJSON();
+  const role = roles.find(role => role.id === body.roleId);
+  assert.equal(role?.canGrant, true, 'Grant must stay within the projected delegation ceiling');
+  assert.equal(session.projects.find(project => project.id === body.resourceId)?.canManageAccess, true);
   grantRequests.push(body);
   const grant = {
     id: `grant-${grants.length + 1}`, resource_id: body.resourceId, subject_type: body.subjectType, subject_id: body.subjectId,
-    roleName: 'Reader', effect: body.effect, actions: ['read'], depth: 0, delegable: body.delegable, expires_at: body.expiresAt,
+    roleName: role.name, effect: body.effect, actions: role.actions, depth: 0, delegable: body.delegable, expires_at: body.expiresAt, canRevoke: true,
   };
   grants.push(grant);
   return reply(route, grant);
@@ -60,6 +63,7 @@ await page.route('**/api/v1/admin/organizations/org-1/grants/*', route => {
   const id = new URL(route.request().url()).pathname.split('/').at(-1);
   const index = grants.findIndex(grant => grant.id === id);
   assert.notEqual(index, -1, `Revoke must name an existing grant: ${id}`);
+  assert.equal(grants[index].canRevoke, true, 'Revoke must stay within the projected delegation ceiling');
   assert.equal(session.projects.find(project => project.id === grants[index].resource_id)?.canManageAccess, true);
   revokedGrants.push(grants[index]);
   grants.splice(index, 1);
@@ -73,9 +77,11 @@ await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route
   assert.ok(project, `Access must request a project available in the session: ${path}`);
   return reply(route, {
     resource: { id: project.id, name: project.name, kind: 'project', private: false },
+    canChangeInheritance: session.organizations[0].canManageOrganization,
     grants: grants.filter(grant => grant.resource_id === project.id),
     effectiveActions: session.user.id === 'steward' && project.id === 'project-1'
       ? ['read', 'manage_access', 'delegate']
+      : session.user.id === 'no-delegation' ? ['read', 'manage_access']
       : project.id === 'project-1' ? ['read'] : ['manage_access'],
   });
 });
@@ -195,14 +201,14 @@ try {
   // The all-kind resource directory can fill before the selected project appears.
   cappedResources = true;
   roles = [
-    { id: 'organization-administrator', name: 'Organization administrator', actions: ['manage_org'], builtin: true },
-    { id: 'content-steward', name: 'Content steward', actions: ['read', 'create', 'comment', 'edit', 'review', 'approve', 'execute', 'release', 'git_read', 'git_write', 'git_merge', 'manage_access', 'delegate'], builtin: true },
-    { id: 'viewer', name: 'Viewer', actions: ['read'], builtin: true },
-    { id: 'commenter', name: 'Commenter', actions: ['read', 'comment'], builtin: true },
-    { id: 'editor', name: 'Editor', actions: ['read', 'comment', 'edit', 'create'], builtin: true },
-    { id: 'reviewer', name: 'Reviewer', actions: ['read', 'comment', 'review', 'approve'], builtin: true },
-    { id: 'executor', name: 'Executor', actions: ['read', 'execute'], builtin: true },
-    { id: 'release-manager', name: 'Release manager', actions: ['read', 'release'], builtin: true },
+    { id: 'organization-administrator', name: 'Organization administrator', actions: ['manage_org'], builtin: true, canGrant: false },
+    { id: 'content-steward', name: 'Content steward', actions: ['read', 'create', 'comment', 'edit', 'review', 'approve', 'execute', 'release', 'git_read', 'git_write', 'git_merge', 'manage_access', 'delegate'], builtin: true, canGrant: true },
+    { id: 'viewer', name: 'Viewer', actions: ['read'], builtin: true, canGrant: true },
+    { id: 'commenter', name: 'Commenter', actions: ['read', 'comment'], builtin: true, canGrant: true },
+    { id: 'editor', name: 'Editor', actions: ['read', 'comment', 'edit', 'create'], builtin: true, canGrant: true },
+    { id: 'reviewer', name: 'Reviewer', actions: ['read', 'comment', 'review', 'approve'], builtin: true, canGrant: true },
+    { id: 'executor', name: 'Executor', actions: ['read', 'execute'], builtin: true, canGrant: true },
+    { id: 'release-manager', name: 'Release manager', actions: ['read', 'release'], builtin: true, canGrant: true },
   ];
   members = [
     { id: 'member-alex', name: 'Alex Morgan', active: true, kind: 'human' },
@@ -216,7 +222,7 @@ try {
     const role = roles.find(role => role.name === roleName);
     grants.push({
       id: `system-grant-${index + 1}`, resource_id: 'project-2', subject_type: 'user', subject_id: members[index].id,
-      roleName, effect: 'allow', actions: role.actions, depth: 0, delegable: false, expires_at: null,
+      roleName, effect: 'allow', actions: role.actions, depth: 0, delegable: false, expires_at: null, canRevoke: true,
     });
   }
   session = { ...session, user: { ...session.user, name: 'Maya Chen' }, projects: [{ ...projects[1], name: 'System' }] };
@@ -331,8 +337,12 @@ try {
   assert.deepEqual(reads.slice(accessReadsBeforeEmpty).filter(path => path.endsWith('/access')), []);
   assert.deepEqual(optionsReads.slice(optionsReadsBeforeEmpty), []);
   // A project steward manages grants without organization administration.
-  members = [member];
-  roles = [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }];
+  members = [member, { id: 'existing-editor', name: 'Existing editor', active: true, kind: 'human' }];
+  roles = roles.filter(role => !role.actions.includes('manage_org')).map(role => ({ ...role, canGrant: role.id === 'viewer' }));
+  grants.push({
+    id: 'steward-existing-editor', resource_id: 'project-1', subject_type: 'user', subject_id: 'existing-editor',
+    roleName: 'Editor', effect: 'allow', actions: ['read', 'comment', 'edit', 'create'], depth: 0, delegable: false, expires_at: null, canRevoke: false,
+  });
   session = {
     ...session, user: { id: 'steward', name: 'Project steward' },
     projects: [projects[0], { ...projects[1], canManageAccess: false }],
@@ -350,31 +360,66 @@ try {
   await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
   await access.getByText('Your permissions: View, Manage access, Delegate permissions', { exact: true }).waitFor();
   assert.equal(await access.getByRole('button', { name: 'Change parent', exact: true }).count(), 0);
+  assert.equal(await access.getByRole('button', { name: 'Change inheritance', exact: true }).count(), 0);
+  const existingEditorRow = access.getByRole('listitem').filter({ has: page.getByText('Existing editor · Editor', { exact: true }) });
+  await existingEditorRow.getByText('Allowed · Direct access', { exact: true }).waitFor();
+  assert.equal(await existingEditorRow.getByRole('button', { name: /Revoke/ }).count(), 0);
   assert.deepEqual(optionsReads.slice(optionsReadsBeforeSteward), [stewardOptionsPath]);
   assert.deepEqual(overviewReads.slice(overviewReadsBeforeSteward), []);
   await access.getByRole('button', { name: 'Add access', exact: true }).click();
+  assert.equal(await access.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true);
   await choose(access.getByRole('combobox', { name: 'Person', exact: true }), member.name);
-  await choose(access.getByRole('combobox', { name: 'Role', exact: true }), 'Reader');
+  assert.equal(await access.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true);
+  await access.getByRole('combobox', { name: 'Role', exact: true }).click();
+  await page.getByRole('option', { name: 'Viewer', exact: true }).waitFor();
+  for (const name of ['Commenter', 'Editor', 'Reviewer', 'Executor', 'Release manager', 'Content steward']) {
+    assert.equal(await page.getByRole('option', { name, exact: true }).count(), 0, `${name} exceeds the steward delegation ceiling`);
+  }
+  await captureAccess('steward-role-selector');
+  await page.getByRole('option', { name: 'Viewer', exact: true }).click();
+  assert.equal(await access.getByRole('button', { name: 'Save access', exact: true }).isEnabled(), true);
   const stewardGrantsBeforeAdd = grantRequests.length;
   await access.getByRole('button', { name: 'Save access', exact: true }).click();
-  const stewardRow = access.getByRole('listitem').filter({ has: page.getByText('Fixture member · Reader', { exact: true }) });
+  const stewardRow = access.getByRole('listitem').filter({ has: page.getByText('Fixture member · Viewer', { exact: true }) });
   await stewardRow.getByText('Allowed · Direct access', { exact: true }).waitFor();
   await captureAccess('steward-access');
   assert.deepEqual(grantRequests.slice(stewardGrantsBeforeAdd), [{
-    resourceId: 'project-1', subjectType: 'user', subjectId: member.id, roleId: 'reader',
+    resourceId: 'project-1', subjectType: 'user', subjectId: member.id, roleId: 'viewer',
     effect: 'allow', delegable: false, expiresAt: null,
   }]);
   assert.deepEqual(optionsReads.slice(optionsReadsBeforeSteward), [stewardOptionsPath, stewardOptionsPath]);
   assert.deepEqual(overviewReads.slice(overviewReadsBeforeSteward), []);
-  const stewardGrant = { ...grants.find(grant => grant.resource_id === 'project-1') };
+  assert.equal(await existingEditorRow.getByRole('button', { name: /Revoke/ }).count(), 0);
+  assert.equal(await access.getByRole('button', { name: 'Change inheritance', exact: true }).count(), 0);
+  const stewardGrant = { ...grants.find(grant => grant.resource_id === 'project-1' && grant.roleName === 'Viewer') };
   const stewardRevokesBefore = revokedGrants.length;
-  await stewardRow.getByRole('button', { name: 'Revoke Reader for Fixture member', exact: true }).click();
-  await stewardRow.getByRole('region', { name: 'Revoke Reader for Fixture member', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await stewardRow.getByRole('button', { name: 'Revoke Viewer for Fixture member', exact: true }).click();
+  await stewardRow.getByRole('region', { name: 'Revoke Viewer for Fixture member', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
   await stewardRow.waitFor({ state: 'detached' });
   assert.deepEqual(revokedGrants.slice(stewardRevokesBefore), [stewardGrant]);
   assert.deepEqual(optionsReads.slice(optionsReadsBeforeSteward), [stewardOptionsPath, stewardOptionsPath, stewardOptionsPath]);
   assert.deepEqual(overviewReads.slice(overviewReadsBeforeSteward), []);
   assert.equal(await access.getByRole('button', { name: 'Change parent', exact: true }).count(), 0);
+  // Managing access without a delegable grant still permits inspection, not mutations.
+  session = { ...session, user: { id: 'no-delegation', name: 'Access inspector' } };
+  roles = roles.map(role => ({ ...role, canGrant: false }));
+  const optionsReadsBeforeNoDelegation = optionsReads.length;
+  const grantsBeforeNoDelegation = grantRequests.length;
+  const revokesBeforeNoDelegation = revokedGrants.length;
+  await open('project-1');
+  await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  await access.getByText('Your permissions: View, Manage access', { exact: true }).waitFor();
+  await access.getByText('Existing editor · Editor', { exact: true }).waitFor();
+  for (const name of ['Add access', 'Save access', 'Change inheritance', 'Change parent']) {
+    assert.equal(await access.getByRole('button', { name, exact: true }).count(), 0);
+  }
+  assert.equal(await access.getByRole('button', { name: /Revoke/ }).count(), 0);
+  assert.equal(await access.getByRole('combobox', { name: 'Role', exact: true }).count(), 0);
+  assert.deepEqual(optionsReads.slice(optionsReadsBeforeNoDelegation), [stewardOptionsPath]);
+  assert.equal(grantRequests.length, grantsBeforeNoDelegation);
+  assert.equal(revokedGrants.length, revokesBeforeNoDelegation);
   await choose(switcher, 'Second project');
   await page.getByRole('heading', { name: 'Dependencies', exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Access', exact: true }).count(), 0);
