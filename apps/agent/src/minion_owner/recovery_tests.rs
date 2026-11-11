@@ -66,6 +66,8 @@ struct Scripted {
     delete_requests: Mutex<Vec<String>>,
     expected_delete_state: Mutex<Option<PathBuf>>,
     upload_denied: Mutex<bool>,
+    /// The answers the next uploads get instead of being stored, last one first.
+    uploads_declined: Mutex<Vec<tonic::Status>>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
@@ -607,6 +609,13 @@ impl Placement for Scripted {
                 return Err(crate::openshell::rpc::status_error(
                     "OpenShell access returned",
                     &tonic::Status::permission_denied("upload denied"),
+                ));
+            }
+            if let Some(status) = self.uploads_declined.lock().unwrap().pop() {
+                self.log(format!("upload declined {name}"));
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell execution returned",
+                    &status,
                 ));
             }
             self.uploads
@@ -3641,6 +3650,141 @@ async fn a_starting_generation_without_a_boot_is_reported_lost_although_an_agent
             h.placement.calls().is_empty(),
             "recovery waits for System to mark it lost"
         );
+    }
+}
+
+/// A team workspace whose generation 4 the owner activates and boots in the
+/// harness's running sandbox. Returns its key and the `starting` desired state.
+async fn activated_workspace(h: &mut Harness) -> (String, Value) {
+    let key = standard_workspace(h);
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    std::fs::write(h.owner.config.root.join("execution.json"), b"{}").unwrap();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindingId":BINDING_4,"key":"test-generation-key-with-at-least-32-bytes",
+            "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+            "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+        })))
+        .mount(&h.system)
+        .await;
+    let env = json!({"kind":"workspace","projectId":"project-1","want":"run",
+        "phase":"starting","generation":4,"sandboxId":SANDBOX,"organizationId":"org-1"});
+    (key, env)
+}
+
+/// The gateway's rate limit on one of the boot's calls.
+fn rate_limited() -> tonic::Status {
+    tonic::Status::resource_exhausted("gRPC rate limit exceeded")
+}
+
+/// Access's answer when it, or Studio, did not accept the owner's token.
+fn identity_not_accepted() -> tonic::Status {
+    tonic::Status::internal(
+        r#"HTTP 401 Unauthorized: {"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+    )
+}
+
+#[tokio::test]
+async fn a_boot_the_gateway_or_access_declined_is_placed_again_for_the_same_generation() {
+    // All tenants share the gateway's rate limit, and a release restarts Studio with
+    // the owner. Neither answer says anything about the sandbox, whose launcher still
+    // waits for that boot: losing the generation would cost a sandbox restart and
+    // more gateway calls.
+    for (declined, by_caller) in [(rate_limited(), true), (identity_not_accepted(), false)] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let (key, starting) = activated_workspace(&mut h).await;
+        let answer = declined.message().to_owned();
+        *h.placement.uploads_declined.lock().unwrap() = vec![declined];
+        let refused = h
+            .owner
+            .boot_workspace("project-1", SANDBOX, 4)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            backoff::refused_by_caller(&refused),
+            by_caller,
+            "{refused:#}"
+        );
+        assert!(!h.owner.booting.contains_key(&key), "no readiness wait yet");
+
+        h.owner.converge(&starting).await.unwrap();
+        assert!(
+            h.sent("workspace_lost").await.is_empty(),
+            "the generation is kept: {answer}"
+        );
+        assert_eq!(
+            h.sent("workspace_activate").await.len(),
+            1,
+            "activated once"
+        );
+        assert_eq!(
+            h.placement.calls(),
+            ["upload declined tw-project1"],
+            "the sandbox is neither stopped nor started"
+        );
+        let uploads = h.placement.uploads.lock().unwrap().clone();
+        let (ready, generation) = uploads.last().unwrap();
+        assert_eq!(ready, &format!("{BOOT}/ready"), "the whole boot is placed");
+        assert_eq!(generation, b"4");
+        assert!(
+            h.owner.awaiting_boot(&starting, "project-1"),
+            "the resumed boot waits for its agent"
+        );
+        assert!(h.owner.refused_boots.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_declined_boot_is_not_resumed_for_another_generation_or_past_the_window() {
+    for expired in [false, true] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let (key, mut starting) = activated_workspace(&mut h).await;
+        *h.placement.uploads_declined.lock().unwrap() = vec![rate_limited()];
+        assert!(
+            h.owner
+                .boot_workspace("project-1", SANDBOX, 4)
+                .await
+                .is_err()
+        );
+        if expired {
+            h.owner.refused_boots.get_mut(&key).unwrap().since =
+                Instant::now() - STARTUP_WINDOW - Duration::from_secs(1);
+        } else {
+            // System moved on: the boot this process holds is for generation 4.
+            starting["generation"] = json!(5);
+        }
+        assert!(h.owner.converge(&starting).await.is_err());
+        let lost = h.sent("workspace_lost").await;
+        assert_eq!(lost.len(), 1, "expired: {expired}");
+        assert_eq!(lost[0]["reason"], "starting with no boot in progress");
+        assert!(h.owner.refused_boots.is_empty());
+        assert!(!h.owner.booting.contains_key(&key));
+    }
+}
+
+#[tokio::test]
+async fn a_boot_that_failed_in_the_sandbox_is_not_kept() {
+    // The gateway's own Unauthenticated can mean the sandbox's supervisor lost its
+    // session, and a denial is Studio's decision: neither boot is placed again.
+    for failed in [
+        tonic::Status::unauthenticated("supervisor token rejected"),
+        tonic::Status::permission_denied("sandbox access denied"),
+    ] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let (_, _) = activated_workspace(&mut h).await;
+        *h.placement.uploads_declined.lock().unwrap() = vec![failed];
+        assert!(
+            h.owner
+                .boot_workspace("project-1", SANDBOX, 4)
+                .await
+                .is_err()
+        );
+        assert!(h.owner.refused_boots.is_empty());
     }
 }
 

@@ -146,6 +146,10 @@ struct Owner {
     /// readiness wait runs off the convergence loop, so one environment that never
     /// serves does not delay every other thread and workspace behind it.
     booting: HashMap<String, Booting>,
+    /// Generations System holds as starting whose boot the gateway or Access declined
+    /// part-way, by record key. The next pass boots the same generation again
+    /// (`Owner::resume_refused_boot`).
+    refused_boots: HashMap<String, RefusedBoot>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
@@ -208,6 +212,21 @@ impl Booting {
         }
         self.probe.abort();
     }
+}
+
+/// An activated generation whose boot the gateway or Access declined before its last
+/// file was placed (see `backoff::refused_by_caller`), or whose call Access answered
+/// 401 because the owner's token was not accepted. The refusal says nothing about
+/// the sandbox, whose launcher still waits for this boot, so the owner places the same
+/// boot again instead of spending a generation and a sandbox restart on it. The
+/// activation holds the generation's key and stays in memory only: an owner that
+/// restarts reports the generation unbooted as before.
+struct RefusedBoot {
+    binding: boot::Binding,
+    activation: Value,
+    ready: Ready,
+    /// When the boot was first declined; resuming is bounded by STARTUP_WINDOW.
+    since: Instant,
 }
 
 /// What reports a booted generation ready once its agent answers.
@@ -526,6 +545,7 @@ impl Owner {
             exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
+            refused_boots: HashMap::new(),
             workspace_steps: HashMap::new(),
             promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
@@ -1182,6 +1202,10 @@ impl Owner {
             return self.advance_workspace_step(env).await;
         }
         self.reconcile_prior_cleanup(&key).await?;
+        // A declined boot is resumed only while System still holds it as starting.
+        if env["phase"] != "starting" || want(env)? != Want::Run {
+            self.refused_boots.remove(&key);
+        }
         match (want(env)?, workspace, text(env, "phase")?) {
             (Want::Retire, false, _) => self.retire(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
@@ -1189,7 +1213,10 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, "starting") if !self.booting.contains_key(&key) => {
                 let generation = env["generation"].as_i64().context("generation")?;
-                self.report_unbooted(&key, generation).await
+                match self.resume_refused_boot(&key, generation).await {
+                    Some(resumed) => resumed,
+                    None => self.report_unbooted(&key, generation).await,
+                }
             }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
@@ -1615,20 +1642,84 @@ impl Owner {
             binding_id: Some(binding.binding_id.clone()),
             ..r
         })?;
-        self.boot(thread, &binding, &activation).await?;
-        self.start_relay(thread, &binding.binding_id, generation)?;
-        self.await_ready(
-            thread,
-            record.port,
-            Ready::Thread {
-                thread: thread.to_owned(),
-                sandbox: sandbox.to_owned(),
-                generation,
-                binding: binding.binding_id,
-                started,
-            },
-        );
+        let ready = Ready::Thread {
+            thread: thread.to_owned(),
+            sandbox: sandbox.to_owned(),
+            generation,
+            binding: binding.binding_id.clone(),
+            started,
+        };
+        self.boot_and_await(thread, binding, activation, ready, Instant::now())
+            .await
+    }
+
+    /// Places an activated generation's boot and waits for its agent off the loop. A
+    /// boot the gateway or Access declined is kept for `resume_refused_boot`.
+    async fn boot_and_await(
+        &mut self,
+        key: &str,
+        binding: boot::Binding,
+        activation: Value,
+        ready: Ready,
+        since: Instant,
+    ) -> Result<()> {
+        if let Err(error) = self.boot(key, &binding, &activation).await {
+            // Neither answer is about the sandbox. Studio answers 401 for any token it
+            // cannot verify, as while its issuer is unreachable; each placement call
+            // presents the owner's current token, so an expired one is replaced.
+            if backoff::refused_by_caller(&error)
+                || crate::openshell::rpc::identity_not_accepted(&error)
+            {
+                self.refused_boots.insert(
+                    key.to_owned(),
+                    RefusedBoot {
+                        binding,
+                        activation,
+                        ready,
+                        since,
+                    },
+                );
+            }
+            return Err(error);
+        }
+        let port = self.store.get(key)?.port;
+        self.start_relay(key, &binding.binding_id, ready.generation())?;
+        self.await_ready(key, port, ready);
         Ok(())
+    }
+
+    /// Places again the boot of a starting generation that the gateway or Access
+    /// declined, within STARTUP_WINDOW of the first refusal. `None` when this process
+    /// holds no such boot for exactly this generation, sandbox and binding.
+    ///
+    /// Placing a boot twice is safe. Every file is written whole under its name, the
+    /// ready marker last; a launcher that already consumed the boot runs this
+    /// generation's agent, and readiness is published only for the binding the agent
+    /// serves (`readiness::Publication`).
+    async fn resume_refused_boot(&mut self, key: &str, generation: i64) -> Option<Result<()>> {
+        let refused = self.refused_boots.remove(key)?;
+        let (sandbox, binding) = refused.ready.booted();
+        let current = self.store.records.get(key).is_some_and(|record| {
+            record.generation == Some(generation)
+                && refused.ready.generation() == generation
+                && record.sandbox_id.as_deref() == Some(sandbox)
+                && record.binding_id.as_deref() == Some(binding)
+        });
+        if !current || refused.since.elapsed() >= STARTUP_WINDOW {
+            return None;
+        }
+        self.store
+            .record(json!({"event": "boot_resumed", "subject": key, "generation": generation}));
+        let RefusedBoot {
+            binding,
+            activation,
+            ready,
+            since,
+        } = refused;
+        Some(
+            self.boot_and_await(key, binding, activation, ready, since)
+                .await,
+        )
     }
 
     async fn stop(&mut self, work: &Value) -> Result<()> {
@@ -2323,20 +2414,15 @@ impl Owner {
             execution_sha256: Some(execution),
             ..r
         })?;
-        self.boot(&key, &binding, &activation).await?;
-        self.start_relay(&key, &binding.binding_id, generation)?;
-        self.await_ready(
-            &key,
-            record.port,
-            Ready::Workspace {
-                project: project.to_owned(),
-                sandbox: sandbox.to_owned(),
-                generation,
-                binding: binding.binding_id,
-                started,
-            },
-        );
-        Ok(())
+        let ready = Ready::Workspace {
+            project: project.to_owned(),
+            sandbox: sandbox.to_owned(),
+            generation,
+            binding: binding.binding_id.clone(),
+            started,
+        };
+        self.boot_and_await(&key, binding, activation, ready, Instant::now())
+            .await
     }
 
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
@@ -2624,7 +2710,8 @@ impl Owner {
     /// A starting generation with no boot in progress is never reported ready: its
     /// boot failed after activation, or the owner process running it stopped. An
     /// agent may still answer, so it is reported lost instead, and recovery boots the
-    /// next generation (rebooting a running sandbox first).
+    /// next generation (rebooting a running sandbox first). A boot the gateway or
+    /// Access declined is not such a generation: `resume_refused_boot` places it again.
     async fn report_unbooted(&mut self, key: &str, generation: i64) -> Result<()> {
         let record = self.store.records.get(key).cloned().unwrap_or_default();
         // A transient `ready` report failure or an owner restart mid-boot also lands
@@ -2725,6 +2812,7 @@ impl Owner {
         if let Some(booting) = self.booting.remove(key) {
             booting.cancel();
         }
+        self.refused_boots.remove(key);
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
