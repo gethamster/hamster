@@ -1,9 +1,13 @@
 //! Journaled cleanup of a known allocation before its name can advance.
 use super::{Owner, Record, placement::Authority, state::PendingDeletion};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::Digest;
 use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// How often the owner looks at a deletion the provider is still carrying out: one
+/// lookup each time. A Podman sandbox that ignores SIGTERM takes 45 to 90 seconds.
+const DELETION_POLL: Duration = Duration::from_secs(10);
 
 pub(super) struct Pending {
     attempt: PendingDeletion,
@@ -384,7 +388,13 @@ impl Owner {
         let result = match tokio::time::timeout(Duration::from_millis(100), &mut pending.task).await
         {
             Ok(result) => result,
-            Err(_) => bail!("recorded sandbox deletion is still in flight"),
+            Err(_) => {
+                return Err(super::backoff::Waiting {
+                    delay: DELETION_POLL,
+                    state: "recorded sandbox deletion is still in flight",
+                }
+                .into());
+            }
         };
         self.deletions.remove(key);
         let result = result.context("cleanup task failed")?;
@@ -431,6 +441,10 @@ impl Owner {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        bail!("recorded sandbox deletion is still pending")
+        Err(super::backoff::Waiting {
+            delay: DELETION_POLL,
+            state: "recorded sandbox deletion is still pending",
+        }
+        .into())
     }
 }

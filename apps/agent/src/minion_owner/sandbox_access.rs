@@ -366,6 +366,334 @@ if [ -n "$legacy" ] && [ ! -s /tmp/system-agent.start ]; then
 fi
 exec /usr/local/bin/kata-workspace quiesce-export"#;
 
+/// Where a transfer stages its archive in the target. The workspace helper keeps
+/// `.system-import-*` names out of every export and import.
+const STAGED_ARCHIVE: &str = "/sandbox/.system-import-archive";
+/// The most one staging request carries: below the body limit a proxy in front of
+/// sandbox access may set (128 MiB on a Standalone host), and large enough that a
+/// 1 GiB workspace takes twelve of the tenant's calls. Tests split at 4 MiB.
+pub(super) const STAGING_PART: usize = if cfg!(test) { 4 } else { 96 } * 1024 * 1024;
+/// How long a request of a transfer under way waits for Access's next admission
+/// window when the tenant's calls for the minute are spent, and how often it asks.
+const ADMISSION_WAIT: Duration = Duration::from_secs(75);
+const ADMISSION_PAUSE: Duration = Duration::from_secs(10);
+/// How far the owner may send ahead of the target's acknowledgements. The provider
+/// ends an exec whose unread stdin passes 4 MiB.
+const STAGING_WINDOW: usize = 1024 * 1024;
+/// The block the target acknowledges; a quarter of the window, so a full window
+/// always holds a block the target can acknowledge.
+const STAGING_BLOCK: usize = 256 * 1024;
+/// How long the target may take to acknowledge a block before the transfer fails.
+const STAGING_STALL: Duration = Duration::from_secs(120);
+
+/// Appends stdin to the staged archive and writes the size of each block it stored.
+const STAGE_PART: &str = r#"set -eu
+umask 077
+[ "$3" = append ] || : > "$1"
+while :; do
+  stored=$(head -c "$2" | tee -a "$1" | wc -c)
+  [ "$stored" -gt 0 ] || exit 0
+  echo "$stored"
+done"#;
+
+/// Imports the staged archive once it holds every byte, and removes it either way.
+const IMPORT_STAGED: &str = r#"set -eu
+stored=$(wc -c < "$1")
+if [ "$stored" -ne "$2" ]; then
+  rm -f "$1"
+  echo "staged workspace archive holds $stored of $2 bytes" >&2
+  exit 1
+fi
+status=0
+/usr/local/bin/kata-workspace import < "$1" || status=$?
+rm -f "$1"
+exit "$status""#;
+
+pub(super) fn stage_part_command(first: bool) -> Vec<String> {
+    [
+        "/bin/sh",
+        "-c",
+        STAGE_PART,
+        "stage",
+        STAGED_ARCHIVE,
+        &STAGING_BLOCK.to_string(),
+        if first { "new" } else { "append" },
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+pub(super) fn import_staged_command(bytes: usize) -> Vec<String> {
+    [
+        "/bin/sh",
+        "-c",
+        IMPORT_STAGED,
+        "import",
+        STAGED_ARCHIVE,
+        &bytes.to_string(),
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Opens one request of a transfer that is already under way. A refusal for the
+/// tenant's spent minute is waited out: failing here discards the target and every
+/// byte copied so far, and the retry meets the same limit.
+async fn admit(
+    rpc: &Rpc,
+    request: wire::Exec,
+) -> Result<(
+    tokio::sync::mpsc::Sender<wire::Input>,
+    crate::openshell::rpc::ExecEvents,
+)> {
+    let deadline = tokio::time::Instant::now() + ADMISSION_WAIT;
+    loop {
+        // A refused request was never admitted; the next one is a new operation.
+        let request = wire::Exec {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            ..request.clone()
+        };
+        match rpc.exec(request).await {
+            Err(error)
+                if crate::openshell::rpc::rate_limited(&error)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(ADMISSION_PAUSE).await;
+            }
+            admitted => return admitted,
+        }
+    }
+}
+
+/// One staging request: what was sent, and what the target has acknowledged.
+struct Part {
+    /// Dropped to end the request.
+    stdin: Option<tokio::sync::mpsc::Sender<wire::Input>>,
+    events: crate::openshell::rpc::ExecEvents,
+    sent: usize,
+    acknowledged: usize,
+    line: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Part {
+    /// Reads the target's next event. `Some(code)` is its exit.
+    async fn progress(&mut self) -> Result<Option<i32>> {
+        let event = tokio::time::timeout(STAGING_STALL, self.events.message())
+            .await
+            .map_err(|_| anyhow::anyhow!("workspace staging made no progress"))??
+            .context("workspace staging returned no exit status")?;
+        match event.payload {
+            Some(wire::event::Payload::Stdout(bytes)) => {
+                for byte in bytes.data {
+                    if byte != b'\n' {
+                        ensure!(
+                            byte.is_ascii_digit() && self.line.len() < 20,
+                            "workspace staging acknowledgement is invalid"
+                        );
+                        self.line.push(byte);
+                        continue;
+                    }
+                    let stored: usize = std::str::from_utf8(&self.line)?.parse()?;
+                    self.line.clear();
+                    self.acknowledged = self
+                        .acknowledged
+                        .checked_add(stored)
+                        .filter(|acknowledged| *acknowledged <= self.sent)
+                        .context("workspace staging acknowledged bytes it was not sent")?;
+                }
+            }
+            Some(wire::event::Payload::Stderr(bytes)) => {
+                let remaining = 4096 - self.stderr.len();
+                self.stderr
+                    .extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
+            }
+            Some(wire::event::Payload::Exit(exit)) => return Ok(Some(exit.exit_code)),
+            None => {}
+        }
+        Ok(None)
+    }
+
+    fn exited(&self, code: i32) -> anyhow::Error {
+        anyhow::anyhow!(
+            "sandbox command exited {}: {}",
+            code,
+            String::from_utf8_lossy(&self.stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        )
+    }
+
+    /// Sends one frame once the target has acknowledged enough of the earlier ones.
+    async fn send(&mut self, frame: &[u8]) -> Result<()> {
+        while self.sent + frame.len() - self.acknowledged > STAGING_WINDOW {
+            if let Some(code) = self.progress().await? {
+                return Err(self.exited(code));
+            }
+        }
+        self.stdin
+            .as_ref()
+            .context("workspace staging request closed")?
+            .send(wire::Input {
+                payload: Some(wire::input::Payload::Stdin(frame.to_vec())),
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("workspace staging request closed"))?;
+        self.sent += frame.len();
+        Ok(())
+    }
+
+    /// Ends the request and requires the target to have stored every byte sent.
+    async fn finish(mut self) -> Result<()> {
+        self.stdin = None;
+        let code = loop {
+            if let Some(code) = self.progress().await? {
+                break code;
+            }
+        };
+        if code != 0 {
+            return Err(self.exited(code));
+        }
+        ensure!(
+            self.acknowledged == self.sent,
+            "workspace staging stored {} of {} bytes",
+            self.acknowledged,
+            self.sent
+        );
+        Ok(())
+    }
+}
+
+/// The archive on its way into the target's staged file, one bounded request at a time.
+struct Staging {
+    target: String,
+    part: Option<Part>,
+    parts: usize,
+}
+
+impl Staging {
+    fn new(target: &str) -> Self {
+        Self {
+            target: target.to_owned(),
+            part: None,
+            parts: 0,
+        }
+    }
+
+    async fn open(
+        &mut self,
+        rpc: &Rpc,
+        request: &impl Fn(&str, Vec<String>) -> wire::Exec,
+    ) -> Result<&mut Part> {
+        if self.part.is_none() {
+            let (stdin, events) = admit(
+                rpc,
+                request(&self.target, stage_part_command(self.parts == 0)),
+            )
+            .await?;
+            self.parts += 1;
+            self.part = Some(Part {
+                stdin: Some(stdin),
+                events,
+                sent: 0,
+                acknowledged: 0,
+                line: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
+        Ok(self.part.as_mut().expect("staging part is open"))
+    }
+
+    async fn write(
+        &mut self,
+        rpc: &Rpc,
+        request: &impl Fn(&str, Vec<String>) -> wire::Exec,
+        bytes: &[u8],
+    ) -> Result<()> {
+        for frame in bytes.chunks(65536) {
+            let part = self.open(rpc, request).await?;
+            part.send(frame).await?;
+            if part.sent >= STAGING_PART {
+                self.part
+                    .take()
+                    .expect("staging part is open")
+                    .finish()
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the last request. An empty archive still creates the staged file.
+    async fn finish(
+        mut self,
+        rpc: &Rpc,
+        request: &impl Fn(&str, Vec<String>) -> wire::Exec,
+    ) -> Result<()> {
+        if self.parts == 0 {
+            self.open(rpc, request).await?;
+        }
+        match self.part.take() {
+            Some(part) => part.finish().await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// Reads an exec to its exit, counting and optionally hashing its output.
+async fn drain(
+    mut events: crate::openshell::rpc::ExecEvents,
+    limit: usize,
+    mut digest: Option<&mut sha2::Sha256>,
+) -> Result<usize> {
+    use sha2::Digest;
+    let mut size = 0usize;
+    let mut exceeded = false;
+    let mut stderr = Vec::new();
+    let status = loop {
+        let Some(event) = events.message().await? else {
+            anyhow::bail!("sandbox command returned no exit status");
+        };
+        match event.payload {
+            Some(wire::event::Payload::Stdout(bytes)) => {
+                match size.checked_add(bytes.data.len()) {
+                    Some(next) if next <= limit => size = next,
+                    // Keep draining: the admitted response must reach its exit.
+                    _ => exceeded = true,
+                }
+                if let Some(digest) = &mut digest {
+                    digest.update(&bytes.data);
+                }
+            }
+            Some(wire::event::Payload::Stderr(bytes)) => {
+                let remaining = 4096 - stderr.len();
+                stderr.extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
+            }
+            Some(wire::event::Payload::Exit(exit)) => break exit.exit_code,
+            None => {}
+        }
+    };
+    // The helper may explain its failure after its output passed the limit:
+    // keep that explanation, bounded, beside the limit.
+    let exited = (status != 0).then(|| {
+        anyhow::anyhow!(
+            "sandbox command exited {}: {}",
+            status,
+            String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        )
+    });
+    match (exceeded, exited) {
+        (true, Some(exited)) => Err(exited.context("sandbox helper output exceeds limit")),
+        (true, None) => bail!("sandbox helper output exceeds limit"),
+        (false, Some(exited)) => Err(exited),
+        (false, None) => Ok(size),
+    }
+}
+
 pub(super) fn source_export_command() -> Vec<String> {
     vec!["/bin/sh".into(), "-c".into(), SOURCE_EXPORT.into()]
 }
@@ -609,185 +937,69 @@ impl Placement for SandboxAccess {
         target_name: &str,
         target_id: &str,
     ) -> Result<()> {
-        use crate::openshell::rpc::ExecEvents;
         use sha2::{Digest, Sha256};
-        use std::sync::atomic::{AtomicU8, Ordering};
 
-        fn request(name: &str, command: Vec<String>, scope: Option<wire::Workspace>) -> wire::Exec {
-            wire::Exec {
-                sandbox: name.into(),
-                command,
-                workdir: "/sandbox".into(),
-                no_login_shell: true,
-                request_id: uuid::Uuid::new_v4().to_string(),
-                workspace_scope: scope,
-                execution_timeout: Some(wire::Duration {
-                    seconds: 300,
-                    nanos: 0,
-                }),
-                ..Default::default()
-            }
-        }
+        let request = |name: &str, command: Vec<String>| wire::Exec {
+            sandbox: name.into(),
+            command,
+            workdir: "/sandbox".into(),
+            no_login_shell: true,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            workspace_scope: self.rpc.scope(),
+            execution_timeout: Some(wire::Duration {
+                seconds: 300,
+                nanos: 0,
+            }),
+            ..Default::default()
+        };
+        let source_rpc = self.rpc(source, Some(source_id));
+        let target_rpc = self.rpc(target, Some(target_id));
+        let (source_stdin, mut source_events) = source_rpc
+            .exec(request(source_name, source_export_command()))
+            .await?;
+        drop(source_stdin);
 
-        async fn receive(
-            mut events: ExecEvents,
-            mut sender: Option<tokio::sync::mpsc::Sender<wire::Input>>,
-            limit: usize,
-            mut digest: Option<&mut Sha256>,
-            first_failure: &AtomicU8,
-            side: u8,
-        ) -> Result<usize> {
-            let fail = || {
-                let _ =
-                    first_failure.compare_exchange(0, side, Ordering::Relaxed, Ordering::Relaxed);
-            };
-            let mut failure: Option<anyhow::Error> = None;
-            let mut size = 0usize;
-            let mut stderr = Vec::new();
-            let mut status = None;
+        // The archive reaches the target as a staged file, in bounded requests the
+        // target acknowledges block by block, and is imported from that file. The
+        // provider ends an exec whose unread stdin passes a few MiB and a proxy may
+        // cap one request body, so neither the archive's size nor the importer's
+        // speed may decide whether a transfer completes.
+        let mut expected = Sha256::new();
+        let mut staging = Staging::new(target_name);
+        let mut stderr = Vec::new();
+        let mut size = 0usize;
+        let staged: Result<i32> = async {
             loop {
-                let event = match events.message().await {
-                    Ok(Some(event)) => event,
-                    Ok(None) => break,
-                    Err(drain) => {
-                        fail();
-                        return Err(match failure {
-                            Some(error) => error
-                                .context(format!("admitted response drain also failed: {drain:#}")),
-                            None => drain,
-                        });
-                    }
+                let Some(event) = source_events.message().await? else {
+                    anyhow::bail!("sandbox command returned no exit status");
                 };
                 match event.payload {
                     Some(wire::event::Payload::Stdout(bytes)) => {
-                        if first_failure.load(Ordering::Relaxed) != 0 {
-                            sender = None;
-                            continue;
-                        }
-                        match size.checked_add(bytes.data.len()) {
-                            Some(next) if next <= limit => size = next,
-                            _ => {
-                                fail();
-                                failure =
-                                    Some(anyhow::anyhow!("sandbox helper output exceeds limit"));
-                                sender = None;
-                                continue;
-                            }
-                        }
-                        if let Some(digest) = &mut digest {
-                            digest.update(&bytes.data);
-                        }
-                        if let Some(forward) = &sender {
-                            let forwarded = if bytes.data.len() <= 65536 {
-                                forward
-                                    .send(wire::Input {
-                                        payload: Some(wire::input::Payload::Stdin(bytes.data)),
-                                    })
-                                    .await
-                                    .context("workspace import stdin closed")
-                            } else {
-                                let mut result = Ok(());
-                                for chunk in bytes.data.chunks(65536) {
-                                    if first_failure.load(Ordering::Relaxed) != 0 {
-                                        break;
-                                    }
-                                    if let Err(error) = forward
-                                        .send(wire::Input {
-                                            payload: Some(wire::input::Payload::Stdin(
-                                                chunk.to_vec(),
-                                            )),
-                                        })
-                                        .await
-                                        .context("workspace import stdin closed")
-                                    {
-                                        result = Err(error);
-                                        break;
-                                    }
-                                }
-                                result
-                            };
-                            if let Err(error) = forwarded {
-                                fail();
-                                failure = Some(error);
-                            }
-                            if first_failure.load(Ordering::Relaxed) != 0 {
-                                sender = None;
-                            }
-                        }
+                        size = size
+                            .checked_add(bytes.data.len())
+                            .filter(|size| *size <= WORKSPACE_ARCHIVE_LIMIT)
+                            .context("sandbox helper output exceeds limit")?;
+                        expected.update(&bytes.data);
+                        staging
+                            .write(&target_rpc, &request, &bytes.data)
+                            .await
+                            .context("workspace import stdin closed")?;
                     }
                     Some(wire::event::Payload::Stderr(bytes)) => {
-                        // The helper may explain its failure after the relay stops.
-                        // Keep draining with the same bounded diagnostic buffer.
                         let remaining = 4096 - stderr.len();
                         stderr.extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
                     }
-                    Some(wire::event::Payload::Exit(exit)) => {
-                        status = Some(exit.exit_code);
-                        break;
-                    }
-                    _ => {}
+                    Some(wire::event::Payload::Exit(exit)) => return Ok(exit.exit_code),
+                    None => {}
                 }
-            }
-            drop(sender);
-            let drained = status
-                .context("sandbox command returned no exit status")
-                .and_then(|status| {
-                    ensure!(
-                        status == 0,
-                        "sandbox command exited {}: {}",
-                        status,
-                        String::from_utf8_lossy(&stderr)
-                            .chars()
-                            .take(300)
-                            .collect::<String>()
-                    );
-                    Ok(size)
-                });
-            if drained.is_err() {
-                fail();
-            }
-            match (failure, drained) {
-                (Some(error), Err(drain)) => {
-                    Err(error.context(format!("admitted response drain also failed: {drain:#}")))
-                }
-                (Some(error), Ok(_)) => Err(error),
-                (None, result) => result,
             }
         }
-        const SOURCE_ERROR: u8 = 1;
-        const IMPORT_ERROR: u8 = 2;
-        let first_failure = AtomicU8::new(0);
-
-        let source_rpc = self.rpc(source, Some(source_id));
-        let (source_stdin, source_events) = source_rpc
-            .exec(request(
-                source_name,
-                source_export_command(),
-                self.rpc.scope(),
-            ))
-            .await?;
-        drop(source_stdin);
-        let target_rpc = self.rpc(target, Some(target_id));
-        let target_execution = target_rpc
-            .exec(request(
-                target_name,
-                vec!["/usr/local/bin/kata-workspace".into(), "import".into()],
-                self.rpc.scope(),
-            ))
-            .await;
-        let (target_stdin, target_events) = match target_execution {
-            Ok(execution) => execution,
+        .await;
+        let status = match staged {
+            Ok(status) => status,
             Err(error) => {
-                return match receive(
-                    source_events,
-                    None,
-                    WORKSPACE_ARCHIVE_LIMIT,
-                    None,
-                    &first_failure,
-                    SOURCE_ERROR,
-                )
-                .await
-                {
+                // A staging failure stops forwarding; the admitted source still drains.
+                return match drain(source_events, WORKSPACE_ARCHIVE_LIMIT, None).await {
                     Ok(_) => Err(error),
                     Err(drain) => {
                         Err(error.context(format!("admitted source drain also failed: {drain:#}")))
@@ -795,65 +1007,37 @@ impl Placement for SandboxAccess {
                 };
             }
         };
-        let mut expected = Sha256::new();
-        // Rpc::exec owns a channel of eight frames; the relay never queues an archive.
-        let (source_result, target_result) = tokio::join!(
-            receive(
-                source_events,
-                Some(target_stdin),
-                WORKSPACE_ARCHIVE_LIMIT,
-                Some(&mut expected),
-                &first_failure,
-                SOURCE_ERROR
-            ),
-            receive(
-                target_events,
-                None,
-                1024 * 1024,
-                None,
-                &first_failure,
-                IMPORT_ERROR
-            ),
+        ensure!(
+            status == 0,
+            "sandbox command exited {}: {}",
+            status,
+            String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
         );
-        // A local relay failure stops forwarding, but both admitted responses still drain.
-        let expected_bytes = match (
-            first_failure.load(Ordering::Relaxed),
-            source_result,
-            target_result,
-        ) {
-            (IMPORT_ERROR, Err(source), Err(target)) => {
-                return Err(
-                    target.context(format!("admitted source drain also failed: {source:#}"))
-                );
-            }
-            (_, Err(source), Err(target)) => {
-                return Err(
-                    source.context(format!("admitted importer drain also failed: {target:#}"))
-                );
-            }
-            (_, Err(error), _) | (_, _, Err(error)) => return Err(error),
-            (_, Ok(bytes), Ok(_)) => bytes,
-        };
-        let (stdin, events) = target_rpc
-            .exec(request(
-                target_name,
-                vec!["/usr/local/bin/kata-workspace".into(), "export".into()],
-                self.rpc.scope(),
-            ))
-            .await?;
-        drop(stdin);
-        let mut copied = Sha256::new();
-        let copied_bytes = receive(
-            events,
-            None,
-            WORKSPACE_ARCHIVE_LIMIT,
-            Some(&mut copied),
-            &first_failure,
-            IMPORT_ERROR,
+        staging.finish(&target_rpc, &request).await?;
+        let (stdin, events) = admit(
+            &target_rpc,
+            request(target_name, import_staged_command(size)),
         )
         .await?;
+        drop(stdin);
+        drain(events, 1024 * 1024, None).await?;
+
+        let (stdin, events) = admit(
+            &target_rpc,
+            request(
+                target_name,
+                vec!["/usr/local/bin/kata-workspace".into(), "export".into()],
+            ),
+        )
+        .await?;
+        drop(stdin);
+        let mut copied = Sha256::new();
+        let copied_bytes = drain(events, WORKSPACE_ARCHIVE_LIMIT, Some(&mut copied)).await?;
         ensure!(
-            copied_bytes == expected_bytes && copied.finalize() == expected.finalize(),
+            copied_bytes == size && copied.finalize() == expected.finalize(),
             "workspace transfer verification failed"
         );
         Ok(())

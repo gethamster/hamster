@@ -742,6 +742,8 @@ impl Owner {
                 let retry = if permanent {
                     self.backoff.park(subject, &format!("{phase}:{generation}"));
                     Duration::ZERO
+                } else if let Some(delay) = backoff::waiting(&error) {
+                    self.backoff.wait(subject, Instant::now(), delay)
                 } else {
                     self.backoff.failed(subject, Instant::now())
                 };
@@ -2143,7 +2145,11 @@ impl Owner {
                     })?;
                     self.delete_before_reallocation(&key, &authority, &record.name, &found.id)
                         .await?;
-                    bail!("earlier allocation deleted; retrying a fresh physical name");
+                    return Err(backoff::Waiting {
+                        delay: Duration::ZERO,
+                        state: "earlier allocation deleted; retrying a fresh physical name",
+                    }
+                    .into());
                 }
                 _ => {
                     let found = lookup.context("reconciled sandbox vanished")?;

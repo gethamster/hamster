@@ -55,6 +55,16 @@ pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
     }
 }
 
+/// Whether Access refused the call because the tenant's calls for this minute are
+/// spent (429). The refusal spends nothing and ends when the minute does.
+/// [`status_error`] keeps the HTTP status only in its explanation.
+pub(crate) fn rate_limited(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CallerRefused>().is_some()
+        && error
+            .chain()
+            .any(|cause| cause.to_string().contains("HTTP 429 "))
+}
+
 /// Whether Access itself refused the call with a 4xx answer: its rate limit (429),
 /// a denied authorization (403), or a request it does not accept. The same call
 /// gets the same answer a moment later, and all but the 429 spend the tenant's
@@ -670,6 +680,31 @@ mod http_error_tests {
     async fn an_empty_http_error_keeps_the_http_status_mapping() {
         let status = call(http::StatusCode::SERVICE_UNAVAILABLE, b"").await;
         assert_eq!(status.code(), tonic::Code::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn only_a_spent_minute_is_waited_out() {
+        for (http, body, expected) in [
+            (
+                http::StatusCode::TOO_MANY_REQUESTS,
+                &br#"{"error":"rate_limited"}"#[..],
+                true,
+            ),
+            (http::StatusCode::BAD_GATEWAY, &b"upstream"[..], false),
+            (
+                http::StatusCode::FORBIDDEN,
+                &br#"{"error":"authorization_denied"}"#[..],
+                false,
+            ),
+        ] {
+            let status = call(http, body).await;
+            let error = status_error("OpenShell access returned", &status);
+            assert_eq!(rate_limited(&error), expected, "{http}");
+        }
+        assert!(!rate_limited(&status_error(
+            "OpenShell access returned",
+            &tonic::Status::resource_exhausted("sandbox limit reached"),
+        )));
     }
 
     #[tokio::test]
