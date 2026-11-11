@@ -512,8 +512,8 @@ try {
   const scenarioCount = ['collaboration', 'invite', 'learning', 'team', 'permission'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
-  assert.equal(PERMISSION.length, 4);
-  assert.equal(scenarioCount, 72);
+  assert.equal(PERMISSION.length, 7);
+  assert.equal(scenarioCount, 75);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -563,7 +563,11 @@ try {
       assert.equal(await artboard.locator(`ol[aria-label="${scenario.id} interactions"]`).count(), 0, `${scenario.id}: no empty interaction lane`);
       assert.equal(await artboard.locator('section.journey-overall[aria-label="Demonstrations and evidence"] > ul').count(), 0,
         `${scenario.id}: no empty interaction links`);
-      await artboard.getByText(scenario.note, { exact: true }).waitFor();
+      const evidenceColumn = artboard.locator('section.journey-overall[aria-label="Demonstrations and evidence"]');
+      const scenarioEvidence = artboard.locator('.journey-scenario-note').filter({ has: page.getByRole('heading', { name: 'Required evidence', exact: true }) });
+      assert.equal(await evidenceColumn.locator(':scope > :last-child').innerText(),
+        await scenarioEvidence.locator('h5').evaluate(heading => heading.nextElementSibling.innerText),
+        `${scenario.id}: the evidence column shows the owning contract's Evidence paragraph`);
       const sharedRules = artboard.locator('details').filter({ has: page.locator('summary', { hasText: 'Required shared permission rules' }) });
       assert.equal(await sharedRules.count(), 1, `${scenario.id}: owning contract rules are reachable`);
       assert.equal(await sharedRules.evaluate(details => details.parentElement.matches('section.journey-overall[aria-label="Demonstrations and evidence"]')), true,
@@ -576,9 +580,6 @@ try {
         assert.ok(await sharedRules.getByRole('heading', { name: heading, exact: true }).isVisible(), `${scenario.id}: ${heading}`);
       }
       const commonText = await sharedRules.innerText();
-      assert.match(commonText, /literal oracle/);
-      assert.match(commonText, /same identity\/scope/);
-      assert.match(commonText, /independent.*readback/);
       assert.match(commonText, /postgres_builtin_role_definitions/);
       assert.match(commonText, /policy::tests::all_account_role_actions_match_the_approved_matrix/);
       assert.match(commonText, /postgres_admitted_teammates_use_real_day_one_handlers/);
