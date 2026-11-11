@@ -9,6 +9,60 @@ mod fixture;
 use fixture::{REFUSAL, Refusal, fixture, fixture_options, fixture_with_creation};
 
 #[tokio::test]
+async fn unread_exports_do_not_block_another_exec_acknowledgement_or_eof() {
+    let (rpc, server) = fixture().await;
+    let request = |command: &str| wire::Exec {
+        sandbox: "system-test".into(),
+        command: vec!["/bin/sh".into(), "-c".into(), command.into()],
+        workspace_scope: rpc.scope(),
+        request_id: uuid::Uuid::new_v4().to_string(),
+        ..Default::default()
+    };
+    let mut exports = Vec::new();
+    for _ in 0..3 {
+        let (stdin, events) = rpc
+            .exec(request("head -c 16777216 /dev/zero"))
+            .await
+            .unwrap();
+        drop(stdin);
+        exports.push(events);
+    }
+    // Let three 2 MiB response windows consume the shared 5 MiB connection
+    // window, as concurrent owner transfers do while awaiting target progress.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (stdin, mut events) = rpc
+        .exec(request("head -c 4; cat >/dev/null; printf closed"))
+        .await
+        .unwrap();
+    stdin
+        .send(wire::Input {
+            payload: Some(wire::input::Payload::Stdin(b"ping".to_vec())),
+        })
+        .await
+        .unwrap();
+    drop(stdin);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut output = Vec::new();
+        let mut exit = None;
+        while let Some(event) = events.message().await.unwrap() {
+            match event.payload {
+                Some(wire::event::Payload::Stdout(bytes)) => output.extend(bytes.data),
+                Some(wire::event::Payload::Exit(value)) => exit = Some(value.exit_code),
+                _ => {}
+            }
+        }
+        (output, exit)
+    })
+    .await;
+    drop(exports);
+    server.abort();
+    assert_eq!(
+        result.expect("unread exports must not starve target progress"),
+        (b"pingclosed".to_vec(), Some(0))
+    );
+}
+
+#[tokio::test]
 async fn native_grpc_stream_roundtrips_binary_stdin_stdout_and_exit() {
     let (rpc, server) = fixture().await;
     let input = Bytes::from((0..512 * 1024).map(|i| (i % 251) as u8).collect::<Vec<_>>());
