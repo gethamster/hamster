@@ -60,8 +60,9 @@ pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
 /// gets the same answer a moment later, and all but the 429 spend the tenant's
 /// access limit (120 a minute), so such a read is not replayed.
 fn refused_by_request(status: &tonic::Status) -> bool {
-    status.code() == tonic::Code::Internal
-        && http_refusal(status).is_some_and(|http| http.is_client_error())
+    status.code() == tonic::Code::PermissionDenied
+        || (status.code() == tonic::Code::Internal
+            && http_refusal(status).is_some_and(|http| http.is_client_error()))
 }
 
 /// A refused call as one error shape: `describe`'s explanation after `context`, marked
@@ -563,6 +564,9 @@ mod http_error_tests {
             );
             assert!(refused_by_request(&call(http, body).await), "{http}");
         }
+        assert!(refused_by_request(&tonic::Status::permission_denied(
+            "placement refused"
+        )));
         let unavailable = call(
             http::StatusCode::SERVICE_UNAVAILABLE,
             br#"{"error":{"code":"upstream_unavailable","message":"upstream_unavailable"}}"#,
