@@ -68,6 +68,23 @@ test("Flows is the default and shows every flow; a link restores a flow's step, 
   assert.equal(indexHash(parseIndexHash("#dev/components?flow=decide&splices=1")), "#dev/components?flow=decide");
 });
 
+test("overview step links round-trip only on the overview chart", () => {
+  for (const id of ["C1", "card:with spaces/&"]) {
+    const view = { ...parseIndexHash("#dev/components"), overviewStep: id };
+    const hash = indexHash(view);
+    assert.equal(parseIndexHash(hash).overviewStep, id);
+    assert.equal(indexHash(parseIndexHash(hash)), hash);
+    for (const patch of [{ tab: "tools" }, { tab: "evals" }, { tab: "components" }, { tab: "brand" }, { flow: "ship" }, { artboard: "ship" }, { sub: "mcp" }]) {
+      assert.equal(new URLSearchParams(indexHash({ ...view, ...patch }).split("?")[1]).has("overviewStep"), false);
+    }
+  }
+  assert.equal(parseIndexHash("#dev/components?artboard=overview&overviewStep=C1").overviewStep, "C1");
+  for (const query of ["view=tools", "view=evals", "view=web", "view=mcp", "view=brand", "flow=ship", "artboard=ship"]) {
+    assert.equal(parseIndexHash(`#dev/components?${query}&overviewStep=C1`).overviewStep, undefined);
+  }
+  assert.equal(parseIndexHash("#dev/components?overviewStep=").overviewStep, undefined);
+});
+
 test("Tools detail links preserve exact operation keys and stay out of other tabs", () => {
   const catalog = flowFile("mcp-surface.json");
   for (const operation of catalog.operations) {
@@ -146,7 +163,7 @@ test("tool labels retain canonical paths and exceptions use the shared vocabular
   assert.equal(toolException({ availability: [], kind: "read" }), null);
 });
 
-test("journey tool calls reverse only catalog operations and aggregate in first-use order", () => {
+test("effective journey calls retain exact catalog associations and aggregate in first-use order", () => {
   const catalog = flowFile("mcp-surface.json");
   const files = Object.fromEntries(FILES.map(file => [`./flows/${file}`, flowFile(file)]));
   const index = buildToolIndex(catalog, files);
@@ -157,8 +174,12 @@ test("journey tool calls reverse only catalog operations and aggregate in first-
       const tools = catalog.operations.filter(operation => operation.journeySteps.some(reference => reference.flow === flow.id && reference.step === step.id));
       const file = FILES.find(file => files[`./flows/${file}`].id === flow.id);
       const missing = catalog.stepCoverage?.[`${file}#${step.id}`]?.missing ?? [];
-      assert.deepEqual(index.byStep[`${flow.id}#${step.id}`], { tools, missing });
-      for (const operation of tools) if (!expectedTools.some(item => toolKey(item) === toolKey(operation))) expectedTools.push(operation);
+      const calls = index.byStep[`${flow.id}#${step.id}`];
+      assert.deepEqual(calls.tools.map(toolKey).sort(), tools.map(toolKey).sort(), `${flow.id}#${step.id}`);
+      assert.deepEqual(calls.missing, missing);
+      assert.equal(calls.unresolved, undefined, `${flow.id}#${step.id}`);
+      // Authored order is covered by mcp-surface-index.test.mjs; the union follows effective step order.
+      for (const operation of calls.tools) if (!expectedTools.some(item => toolKey(item) === toolKey(operation))) expectedTools.push(operation);
       for (const item of missing) if (!expectedMissing.some(earlier => earlier.name === item.name)) expectedMissing.push(item);
     }
     assert.deepEqual(index.byFlow[flow.id], { tools: expectedTools, missing: expectedMissing });

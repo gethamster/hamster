@@ -268,8 +268,11 @@ test("stale written steps resolve without inventing missing tool calls", () => {
   assert.equal(withdrawal.server, "account", "the absent account tool does not imply absence of an instance tool");
 });
 
-test("tool index reverses catalog calls and aggregates distinct first use without ancillary surfaces", () => {
-  const index = buildToolIndex(atlas, flowFiles);
+test("tool index retains inventory fallback and aggregates distinct first use without ancillary surfaces", () => {
+  const inventoryFlows = Object.fromEntries(Object.entries(flowFiles).map(([file, flow]) => [file, {
+    ...flow, steps: flow.steps.map(step => ({ ...step, screens: [] })),
+  }]));
+  const index = buildToolIndex(atlas, inventoryFlows);
   for (const [file, flow] of Object.entries(flowFiles)) {
     const aggregateTools = new Map();
     const aggregateMissing = new Map();
@@ -293,7 +296,7 @@ test("tool index reverses catalog calls and aggregates distinct first use withou
       assert.ok(index.byStep[`${link.flow}#${link.step}`]?.tools.includes(operation), `${toolKey(operation)}: ${link.flow}#${link.step}`);
     }
   }
-  const normalized = Object.fromEntries(Object.entries(flowFiles).map(([file, flow]) => [`./flows/${file}`, flow]));
+  const normalized = Object.fromEntries(Object.entries(inventoryFlows).map(([file, flow]) => [`./flows/${file}`, flow]));
   assert.deepEqual(buildToolIndex(atlas, normalized), index, "Vite filename keys resolve the same coverage");
 });
 

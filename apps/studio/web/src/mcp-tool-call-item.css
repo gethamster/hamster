@@ -6,7 +6,7 @@
 
 .mcp-tool-call-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: baseline;
   gap: var(--space-1) var(--space-2);
   min-width: 0;
@@ -18,6 +18,11 @@
 .mcp-tool-call-exception {
   color: var(--brand-muted);
   font-size: var(--text-meta);
+}
+
+.mcp-tool-call-group {
+  color: var(--brand-muted);
+  font-size: max(14px, var(--text-meta));
 }
 
 .mcp-tool-call-exception {

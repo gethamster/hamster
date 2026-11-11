@@ -21,9 +21,9 @@ export type ToolRecord = {
 export type MissingToolCall = { name: string; description?: string; group: string; server?: string };
 export type CapabilityGroup = { id: string; name: string; operations: string[] };
 export type ChartCoverage = { card: string; steps: string[]; basis: string; empty?: "person-only" | "no-evidence" | "covered-in-strip" };
-export type ChartWire = { card: string; group: string; evidence: { step: string; operation: string }[] };
+export type ChartWire = { card: string; group: string; evidence: { step: string; operation?: string }[] };
 export type ChartMissing = { card: string; step: string; name: string };
-export type ToolCalls = { tools: ToolRecord[]; missing: MissingToolCall[] };
+export type ToolCalls = { tools: ToolRecord[]; missing: MissingToolCall[]; unresolved?: string[] };
 export type ToolCatalog = {
   operations: ToolRecord[];
   capabilityGroups: CapabilityGroup[];

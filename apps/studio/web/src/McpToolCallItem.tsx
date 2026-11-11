@@ -4,10 +4,11 @@ import { toolException, toolHash, toolLabel, type ToolRecord } from "./mcp-surfa
 import "./map-language.css";
 import "./mcp-tool-call-item.css";
 
-export function ToolCallItem({ operation, context = "journey", elementRef }: {
+export function ToolCallItem({ operation, context = "journey", elementRef, groupName }: {
   operation: ToolRecord;
   context?: "journey" | "index";
   elementRef?: Ref<HTMLAnchorElement>;
+  groupName?: string;
 }) {
   const exception = toolException(operation);
   return <a href={toolHash(operation)} ref={elementRef}
@@ -16,6 +17,7 @@ export function ToolCallItem({ operation, context = "journey", elementRef }: {
     data-unmapped={context === "index" || undefined}
     data-context={context} title={operation.description}>
     <code>{toolLabel(operation)}</code>
+    {groupName && <span className="mcp-tool-call-group">{groupName}</span>}
     {exception && <span className="mcp-tool-call-exception"
       data-blocked={exception === MAP_STATE_NAMES.blocked || undefined}>{exception}</span>}
   </a>;

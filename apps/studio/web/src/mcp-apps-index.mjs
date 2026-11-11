@@ -139,6 +139,7 @@ export function parseIndexHash(hash) {
     flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "",
     splices: params.get("splices") === "1",
     ...(params.has("artboard") ? { artboard: params.get("artboard") } : {}),
+    ...(!named && !params.get("flow") && (!params.get("artboard") || params.get("artboard") === "overview") && params.get("overviewStep") ? { overviewStep: params.get("overviewStep") } : {}),
     ...(params.has("eval") ? { eval: params.get("eval") } : {}),
     ...(named === "tools" && params.has("tool") ? { tool: params.get("tool") } : {}),
     ...(named === "tools" && params.has("group") ? { group: params.get("group") } : {}),
@@ -167,6 +168,7 @@ export function indexHash(view) {
       if (view.step !== 1) params.set("step", String(view.step));
     }
     if (view.artboard) params.set("artboard", view.artboard);
+    if (view.sub === "web" && !view.flow && (!view.artboard || view.artboard === "overview") && view.overviewStep) params.set("overviewStep", view.overviewStep);
     if (view.platform) params.set("platform", view.platform);
     if (view.platform && view.splices) params.set("splices", "1");
   }

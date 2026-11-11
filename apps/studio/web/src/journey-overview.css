@@ -129,12 +129,13 @@
   font-size: var(--text-meta);
 }
 
-.journeys-overview a.overview-box:focus-visible {
+.journeys-overview :is(a, button).overview-box:focus-visible,
+.journeys-overview .overview-box[data-selected="true"] {
   outline: 3px solid var(--brand-ink);
   outline-offset: 2px;
 }
 
-.journeys-overview a.overview-box:active {
+.journeys-overview :is(a, button).overview-box:active {
   transform: scale(0.98);
 }
 
@@ -188,7 +189,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .journeys-overview a.overview-box:hover {
+  .journeys-overview :is(a, button).overview-box:hover {
     background: color-mix(in oklab, var(--map-part) 17%, var(--brand-panel));
     text-decoration: underline;
     text-underline-offset: 3px;
@@ -236,3 +237,55 @@
   }
 }
 
+
+.journeys-overview button.overview-box {
+  width: 100%;
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+.overview-with-panel { display: flex; width: 100%; height: 100%; min-height: 0; min-width: 0; }
+.overview-with-panel > .journey-canvas-workspace { flex: 1; min-width: 0; }
+.overview-step-panel-host { flex: 0 0 min(40rem, 52%); width: min(40rem, 52%); min-width: 0; min-height: 0; }
+.overview-step-panel-host > div { height: 100%; }
+.overview-step-panel {
+  display: flex;
+  height: 100%;
+  --brand-label: 14px;
+  --brand-body: 16px;
+  --text-meta: 14px;
+  --text-sm: 14px;
+  --text-xs: 14px;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  border-inline-start: 1px solid var(--stroke-default);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.overview-step-panel .pane-content { display: flex; flex-direction: column; gap: var(--space-5); overflow-y: auto; overscroll-behavior: contain; }
+.overview-step-panel .panel-content-header { margin-bottom: 0; }
+.overview-step-panel .panel-title-typography { font-size: 20px; line-height: 1.3; }
+.overview-step-panel :is(p, h2) { margin: 0; }
+.overview-step-actor { color: var(--text-muted); font-size: 14px; }
+.overview-step-panel .mcp-index-screens,
+.overview-step-panel .mcp-index-screens[data-perspectives] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  gap: var(--space-4);
+}
+.overview-step-panel .mcp-index-surface { width: 100%; min-width: 0; }
+.overview-step-panel .journey-frame-composer { display: none; }
+.overview-step-panel :is(.mcp-index-chat .chat-message-body, .mcp-tool-calls, .journey-frame-person) { font-size: 16px; }
+.overview-step-panel :is(code, summary, .journey-frame-header) { font-size: max(14px, 1em); }
+.overview-step-panel .mcp-tool-call-row { font-size: 14px; }
+.overview-step-journey { display: inline-flex; align-items: center; gap: var(--space-1); align-self: flex-start; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 800px) {
+  .overview-step-panel-host { flex-basis: 50%; width: 50%; }
+  .overview-step-panel .pane-content { padding: var(--space-4); }
+}

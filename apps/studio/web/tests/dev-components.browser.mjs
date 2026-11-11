@@ -3,9 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer, preview } from 'vite';
-import { BROWSER, SURFACES, fillBot, flowCast, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
+import { BROWSER, SURFACES, fillBot, flowCast, indexHash, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 import { JOURNEY_PARTS, getJourneyPart, MAP_STATE_NAMES, OPERATION_KINDS, PROOF_STATES } from '../src/MapLanguage.mjs';
+import { buildToolIndex } from '../src/mcp-surface-index.mjs';
+import { buildChartStepPanels } from '../src/mcp-chart-steps.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -15,6 +17,16 @@ const FLOWS = Object.values(FLOW_FILES);
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
 const MCP_SURFACE = JSON.parse(readFileSync(new URL('mcp-surface.json', flowsDir), 'utf8'));
 const OVERVIEW = JSON.parse(readFileSync(new URL('overview.json', flowsDir), 'utf8'));
+const TOOL_INDEX = buildToolIndex(MCP_SURFACE, FLOW_FILES);
+const OVERVIEW_BOXES = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+const OVERVIEW_LINKS = Object.fromEntries(OVERVIEW_BOXES.filter(box => box.link).map(box => {
+  const flow = FLOW_FILES[box.link.file];
+  return [box.id, indexHash({ tab: 'flows', sub: 'web', artboard: flow.id, flow: flow.id,
+    step: flow.steps.findIndex(step => step.id === box.link.step) + 1, platform: '', splices: false })];
+}));
+const STEP_PANELS = buildChartStepPanels({
+  overview: OVERVIEW, catalog: MCP_SURFACE, flowFiles: FLOW_FILES, toolIndex: TOOL_INDEX, links: OVERVIEW_LINKS,
+});
 const INVITES = parseEvalCatalog(
   readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
@@ -32,23 +44,9 @@ const expectedException = operation => {
   if (operation.availability[0]) return MAP_STATE_NAMES[operation.availability[0]];
   return ['destructive', 'handoff'].includes(operation.kind) ? OPERATION_KINDS[operation.kind] : null;
 };
-const callsForStep = (flow, step) => {
-  const file = Object.keys(FLOW_FILES).find(file => FLOW_FILES[file].id === flow.id);
-  return {
-    tools: MCP_SURFACE.operations.filter(operation => operation.journeySteps.some(link => link.flow === flow.id && link.step === step.id)),
-    missing: MCP_SURFACE.stepCoverage[`${file}#${step.id}`]?.missing ?? [],
-  };
-};
-const callsForFlow = flow => {
-  const tools = new Map();
-  const missing = new Map();
-  for (const step of flow.steps) {
-    const calls = callsForStep(flow, step);
-    for (const operation of calls.tools) if (!tools.has(operationKey(operation))) tools.set(operationKey(operation), operation);
-    for (const item of calls.missing) if (!missing.has(item.name)) missing.set(item.name, item);
-  }
-  return { tools: [...tools.values()], missing: [...missing.values()] };
-};
+const callsForStep = (flow, step) => TOOL_INDEX.byStep[`${flow.id}#${step.id}`];
+const callsForFlow = flow => TOOL_INDEX.byFlow[flow.id];
+const chatScreens = screens => screens.flatMap(screen => screen.conversation ? chatScreens(screen.conversation.screens) : screen.chat ? [screen] : []);
 const assertMissingDetails = async (rows, expected, context) => {
   assert.equal(await rows.count(), expected.length, context);
   for (const [index, item] of expected.entries()) {
@@ -70,8 +68,10 @@ const assertMissingDetails = async (rows, expected, context) => {
 };
 const assertToolCalls = async (scope, expected, context) => {
   const block = scope.locator('[data-tool-calls]');
-  assert.equal(await block.count(), expected.tools.length || expected.missing.length ? 1 : 0, `${context}: Tool calls visibility`);
-  if (!expected.tools.length && !expected.missing.length) return;
+  const hasCalls = Boolean(expected.tools.length || expected.missing.length || expected.unresolved?.length || expected.groups?.length);
+  assert.equal(await block.count(), Number(hasCalls), `${context}: one Tool calls display`);
+  assert.equal(await scope.locator('.mcp-index-chat-calls').count(), 0, `${context}: no old per-turn calls disclosure`);
+  if (!hasCalls) return;
   await block.getByRole('heading', { name: 'Tool calls', exact: true }).waitFor();
   assert.deepEqual(await block.locator('a[data-operation]').evaluateAll(items => items.map(item => ({
     key: `${item.dataset.server}:${item.dataset.operation}`,
@@ -96,6 +96,10 @@ const assertToolCalls = async (scope, expected, context) => {
     state: [...item.querySelectorAll('.mcp-tool-call-exception')].map(signal => signal.textContent).join(' · '),
   }))), expected.missing.map(item => ({ name: item.name, built: 'false', border: 'dashed', state: MAP_STATE_NAMES.notBuilt })), context);
   await assertMissingDetails(block.locator('.mcp-tool-call-missing'), expected.missing, context);
+  for (const call of expected.unresolved ?? []) await block.getByText(call, { exact: true }).waitFor();
+  for (const group of expected.groups ?? []) {
+    await block.getByText(group.name, { exact: true }).first().waitFor();
+  }
 };
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -141,7 +145,7 @@ try {
   assert.equal(await index.locator('.nav-row').first().getAttribute('aria-current'), 'page');
   await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
-  const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+  const overviewBoxes = OVERVIEW_BOXES;
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
   const chartLabelFont = await overview.locator('.overview-box-label').evaluateAll(items =>
     Math.min(...items.map(item => parseFloat(getComputedStyle(item).fontSize))));
@@ -203,7 +207,7 @@ try {
     const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
     return {
       id: box.id,
-      tag: box.link ? 'A' : 'DIV',
+      tag: box.link ? 'A' : STEP_PANELS[box.id].opens ? 'BUTTON' : 'DIV',
       descendantAnchors: 0,
       actor: word ?? actor,
       actorTitle: word ? actor : null,
@@ -227,7 +231,24 @@ try {
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
     const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === box.link.step);
     const linkedStep = linkedFlow.steps[linkedStepIndex];
+    const originalHref = OVERVIEW_LINKS[box.id];
+    assert.equal(chartHrefs.get(box.id), originalHref, `${box.id}: chart anchor retains the exact old destination`);
     await overview.locator(`[data-overview-box="${box.id}"]`).click();
+    const panel = page.locator(`[data-overview-step-panel="${box.id}"]`);
+    await panel.waitFor();
+    assert.equal(await panel.getAttribute('role'), 'dialog');
+    await page.getByRole('dialog', { name: box.label, exact: true }).waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, box.id);
+    assert.equal(parseIndexHash(new URL(page.url()).hash).flow, '');
+    const model = STEP_PANELS[box.id];
+    await panel.getByText(model.actor, { exact: true }).first().waitFor();
+    assert.equal(await panel.locator('.mcp-index-chat').count(), chatScreens(linkedStep.screens).length,
+      `${box.id}: existing authored conversations appear without non-chat substitutes`);
+    await panel.getByText(ours(linkedFlow, linkedStep.then, linkedStep), { exact: true }).first().waitFor();
+    await assertToolCalls(panel, { ...model.calls, groups: model.tieLevel === 'groups' ? model.groups : [] }, `${box.id}: panel`);
+    const journeyLink = panel.getByRole('link', { name: 'Open the journey', exact: true });
+    assert.equal(await journeyLink.getAttribute('href'), originalHref, `${box.id}: panel preserves exact old journey destination`);
+    await journeyLink.click();
     const linkedView = parseIndexHash(new URL(page.url()).hash);
     assert.equal(linkedView.flow, linkedFlow.id, `${box.id}: linked journey`);
     assert.equal(linkedView.step, linkedStepIndex + 1, `${box.id}: linked step`);
@@ -235,7 +256,7 @@ try {
       .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true });
     await article.waitFor();
     const calls = callsForStep(linkedFlow, linkedStep);
-    if (calls.tools.length || calls.missing.length) {
+    if (calls.tools.length || calls.missing.length || calls.unresolved?.length) {
       await page.evaluate(() => document.fonts.ready);
       const firstScreen = await article.locator('[data-tool-calls]').evaluate(block => {
         const bounds = block.getBoundingClientRect();
@@ -267,6 +288,123 @@ try {
     await index.locator('.nav-row').first().click();
     await overview.waitFor();
   }
+  await page.setViewportSize({ width: 1568, height: 1000 });
+  const initialTheme = await page.evaluate(() => ({
+    dark: document.documentElement.classList.contains('dark'), colorScheme: document.documentElement.style.colorScheme,
+  }));
+  const panelFor = id => page.locator(`[data-overview-step-panel="${id}"]`);
+  const cardFor = id => overview.locator(`[data-overview-box="${id}"]`);
+  const assertStepPanel = async id => {
+    const model = STEP_PANELS[id];
+    const box = overviewBoxes.find(box => box.id === id);
+    const panel = panelFor(id);
+    await page.getByRole('dialog', { name: box.label, exact: true }).waitFor();
+    assert.equal(await page.locator('[data-overview-step-panel]').count(), 1, `${id}: swaps use one panel`);
+    assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, id);
+    assert.equal(parseIndexHash(new URL(page.url()).hash).flow, '');
+    await panel.getByText(model.actor, { exact: true }).first().waitFor();
+    await assertToolCalls(panel, { ...model.calls, groups: model.tieLevel === 'groups' ? model.groups : [] }, `${id}: strip panel`);
+    for (const operation of model.calls.tools) {
+      const group = MCP_SURFACE.capabilityGroups.find(group => group.operations.includes(operationKey(operation)));
+      if (group) await panel.getByText(group.name, { exact: true }).first().waitFor();
+    }
+    assert.equal(await panel.getByRole('link', { name: 'Open the journey', exact: true }).count(),
+      Number(Boolean(box.link)), `${id}: only authored journey links appear`);
+    assert.notEqual(await panel.getAttribute('aria-modal'), 'true', `${id}: nonmodal dialog`);
+    assert.deepEqual(await panel.evaluate(root => [...root.querySelectorAll('*')].flatMap(item => {
+      if (item.closest('.sr-only') || !item.checkVisibility() || ![...item.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())) return [];
+      return parseFloat(getComputedStyle(item).fontSize) < 14 ? [item.textContent] : [];
+    })), [], `${id}: all panel text is at least 14px`);
+    assert.equal(await overview.evaluate(root => Boolean(root.closest('[inert], [aria-hidden="true"]'))), false,
+      `${id}: chart is neither inert nor hidden from accessibility`);
+    assert.equal(await page.locator('[inert]').count(), 0, `${id}: no background inerting`);
+    assert.equal(await page.locator('[class*="backdrop"]:visible, [data-slot="dialog-overlay"]:visible').count(), 0,
+      `${id}: no modal backdrop`);
+    assert.ok(await cardFor(id).evaluate(card => {
+      const bounds = card.getBoundingClientRect();
+      const viewport = card.closest('.journey-canvas-viewport').getBoundingClientRect();
+      const panel = document.querySelector('[data-overview-step-panel]').getBoundingClientRect();
+      const left = Math.max(viewport.left, 0), right = Math.min(viewport.right, panel.left, innerWidth);
+      const top = Math.max(viewport.top, 0), bottom = Math.min(viewport.bottom, innerHeight);
+      const x = (Math.max(bounds.left, left) + Math.min(bounds.right, right)) / 2;
+      const y = (Math.max(bounds.top, top) + Math.min(bounds.bottom, bottom)) / 2;
+      return bounds.left >= left - 1 && bounds.right <= right + 1 && bounds.top >= top - 1 && bounds.bottom <= bottom + 1 &&
+        card.contains(document.elementFromPoint(x, y));
+    }), `${id}: selected card stays visible and pointer-interactive beside panel`);
+    return panel;
+  };
+  for (const theme of ['light', 'dark']) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
+    await overview.waitFor();
+    await page.evaluate(theme => {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+      document.documentElement.style.colorScheme = theme;
+    }, theme);
+    for (const id of ['B1', 'C1', 'D1', 'D7']) {
+      await cardFor(id).click();
+      await assertStepPanel(id);
+      if (id === 'D7') {
+        assert.ok(STEP_PANELS[id].calls.missing.length, 'D7 has canonical missing calls');
+        await panelFor(id).getByText(MAP_STATE_NAMES.notBuilt, { exact: true }).first().waitFor();
+      }
+      await page.keyboard.press('Escape');
+      await panelFor(id).waitFor({ state: 'detached' });
+      assert.ok(await cardFor(id).evaluate(card => card === document.activeElement), `${theme} ${id}: Escape returns focus`);
+      assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined);
+    }
+    const plainCard = overviewBoxes.find(box => box.id === 'C3');
+    assert.equal(STEP_PANELS[plainCard.id].opens, false, 'C3 has no invented tie');
+    assert.equal(await cardFor(plainCard.id).evaluate(card => card.matches('a,button,[role="button"],[tabindex]')), false,
+      `${theme}: truly plain C3 is noninteractive`);
+    const plainHash = new URL(page.url()).hash;
+    await cardFor(plainCard.id).click();
+    assert.equal(new URL(page.url()).hash, plainHash);
+    assert.equal(await page.locator('[data-overview-step-panel]').count(), 0);
+    for (const key of ['Enter', 'Space']) {
+      await cardFor('B1').focus();
+      await page.keyboard.press(key);
+      await assertStepPanel('B1');
+      const openedHistoryLength = await page.evaluate(() => history.length);
+      await cardFor('C1').click();
+      await assertStepPanel('C1');
+      assert.equal(await panelFor('B1').count(), 0, `${theme}: content swaps in place`);
+      assert.equal(await page.evaluate(() => history.length), openedHistoryLength, `${theme}: swapping replaces one history entry`);
+      await page.keyboard.press('Escape');
+      await panelFor('C1').waitFor({ state: 'detached' });
+      assert.ok(await cardFor('C1').evaluate(card => card === document.activeElement), `${theme} ${key}: focus returns to latest card`);
+    }
+    await cardFor('D1').click();
+    await assertStepPanel('D1');
+    await page.goBack();
+    await panelFor('D1').waitFor({ state: 'detached' });
+    assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined, `${theme}: Back closes panel`);
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?overviewStep=C1`);
+    await assertStepPanel('C1');
+    await page.goBack();
+    await panelFor('C1').waitFor({ state: 'detached' });
+    await overview.waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined, `${theme}: deep-link Back stays on overview`);
+  }
+  await page.evaluate(theme => {
+    document.documentElement.classList.toggle('dark', theme.dark);
+    document.documentElement.style.colorScheme = theme.colorScheme;
+  }, initialTheme);
+  const memoryFlow = FLOW_FILES['14-private-memory.json'];
+  const memoryStep = memoryFlow.steps[0];
+  const canonicalCreateMemory = MCP_SURFACE.operations.find(operation =>
+    operation.server === 'instance' && operation.name.startsWith('create memory'));
+  assert.ok(canonicalCreateMemory, 'memory first step resolves the canonical create operation');
+  assert.deepEqual(callsForStep(memoryFlow, memoryStep).tools.map(operationKey), [operationKey(canonicalCreateMemory)],
+    'authored first-step calls override inventoried search/read associations and deduplicate parameter variants');
+  await page.goto(`${server.resolvedUrls.local[0]}${indexHash({
+    tab: 'flows', sub: 'web', flow: memoryFlow.id, step: 1, platform: '', splices: false,
+  })}`);
+  const memoryArticle = page.getByRole('article', { name: ours(memoryFlow, memoryStep.title, memoryStep), exact: true });
+  await memoryArticle.waitFor();
+  await assertToolCalls(memoryArticle, { tools: [canonicalCreateMemory], missing: [] }, 'authored memory precedence');
+  await index.locator('.nav-row').first().click();
+  await overview.waitFor();
+  console.log('PASS: light/dark strip panels, missing/plain cards, keyboard focus, nonmodal chart interaction, history and authored memory calls');
   await page.setViewportSize(initialViewport);
   const distinctLinkedSteps = [...new Map(linkedBoxes.map(box => [`${box.link.file}#${box.link.step}`, box.link])).values()];
   const linkedCounts = distinctLinkedSteps.reduce((counts, link) => {
@@ -277,9 +415,9 @@ try {
     counts.personOnly += Number(MCP_SURFACE.stepCoverage[`${link.file}#${link.step}`]?.kind === 'person-only');
     return counts;
   }, { tools: 0, missing: 0, personOnly: 0 });
-  console.log(`PASS: ${linkedBoxes.length} chart links open ${distinctLinkedSteps.length} distinct steps; ${linkedCounts.tools} show tool calls, ${linkedCounts.missing} show missing tool calls, ${linkedCounts.personOnly} are person-only`);
+  console.log(`PASS: ${linkedBoxes.length} chart panels preserve ${distinctLinkedSteps.length} distinct journey destinations; ${linkedCounts.tools} show tool calls, ${linkedCounts.missing} show missing tool calls, ${linkedCounts.personOnly} are person-only`);
   await index.locator(`button[title="${FLOWS[0].id}"]`).click();
-  console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} boxes, ${overviewBoxes.length - linkedBoxes.length} plain cards, and opens all ${linkedBoxes.length} authored links`);
+  console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} boxes, ${overviewBoxes.filter(box => !STEP_PANELS[box.id].opens).length} plain cards, and preserves all ${linkedBoxes.length} authored links`);
   const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -1051,9 +1189,7 @@ try {
     assert.equal(await artboard.locator('.journey-scenario').count(), steps.length + 1);
     assert.equal(await artboard.locator('figure').count(), steps.flatMap(step => step.screens).length);
     if (scenario.id.startsWith('LEARN-')) {
-      const trace = artboard.locator('.mcp-index-chat-calls').first();
-      await trace.locator('summary').click();
-      assert.ok(await trace.locator('code').first().isVisible(), `${scenario.id}: inspect the MCP call`);
+      assert.equal(await artboard.locator('.mcp-index-chat-calls').count(), 0, `${scenario.id}: no duplicated per-turn MCP disclosure`);
       for (const platform of BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id))) {
         await page.getByRole('combobox', { name: 'Client', exact: true }).click();
         await page.getByRole('option', { name: platform.label, exact: true }).click();

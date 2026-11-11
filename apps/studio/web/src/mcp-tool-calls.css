@@ -15,3 +15,11 @@
 .mcp-tool-calls li {
   min-width: 0;
 }
+
+.mcp-tool-calls {
+  font-size: max(14px, var(--brand-body));
+}
+
+.mcp-tool-calls .mcp-tool-call-exception {
+  font-size: max(14px, var(--text-meta));
+}

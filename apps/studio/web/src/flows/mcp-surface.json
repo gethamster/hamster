@@ -2682,21 +2682,6 @@
         },
         {
           "flow": "knowledge-lessons",
-          "step": "capture-correction",
-          "label": "Capture the correction in Knowledge"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "review-proposed-lesson",
-          "label": "Receive and review the proposal"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "accept-reviewed-lesson",
-          "label": "Accept the reviewed revision"
-        },
-        {
-          "flow": "knowledge-lessons",
           "step": "reuse-the-accepted-lesson",
           "label": "Use the lesson in the next matching delivery"
         },
@@ -3192,16 +3177,6 @@
         },
         {
           "flow": "knowledge-lessons",
-          "step": "review-proposed-lesson",
-          "label": "Receive and review the proposal"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "accept-reviewed-lesson",
-          "label": "Accept the reviewed revision"
-        },
-        {
-          "flow": "knowledge-lessons",
           "step": "reuse-the-accepted-lesson",
           "label": "Use the lesson in the next matching delivery"
         },
@@ -3209,21 +3184,6 @@
           "flow": "knowledge-lessons",
           "step": "propose-replacement",
           "label": "Propose a correction to the accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "review-lesson-replacement",
-          "label": "Review and accept the replacement"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "read-effective-guidance",
-          "label": "Use only the effective accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "read-retired-lesson",
-          "label": "Keep a retired lesson in history"
         },
         {
           "flow": "collaboration-outreach",
@@ -3937,18 +3897,8 @@
         },
         {
           "flow": "knowledge-lessons",
-          "step": "inspect-imported-note",
-          "label": "Inspect the imported reference"
-        },
-        {
-          "flow": "knowledge-lessons",
           "step": "find-current-reference",
           "label": "Find the current document in Knowledge"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "open-historical-reference",
-          "label": "Open an earlier version from Activity"
         },
         {
           "flow": "knowledge-lessons",
@@ -4147,23 +4097,8 @@
         },
         {
           "flow": "knowledge-lessons",
-          "step": "propose-replacement",
-          "label": "Propose a correction to the accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "review-lesson-replacement",
-          "label": "Review and accept the replacement"
-        },
-        {
-          "flow": "knowledge-lessons",
           "step": "read-effective-guidance",
           "label": "Use only the effective accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "read-retired-lesson",
-          "label": "Keep a retired lesson in history"
         }
       ],
       "evalRules": [
@@ -4271,21 +4206,6 @@
         },
         {
           "flow": "knowledge-lessons",
-          "step": "inspect-imported-note",
-          "label": "Inspect the imported reference"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "find-current-reference",
-          "label": "Find the current document in Knowledge"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "open-historical-reference",
-          "label": "Open an earlier version from Activity"
-        },
-        {
-          "flow": "knowledge-lessons",
           "step": "capture-correction",
           "label": "Capture the correction in Knowledge"
         },
@@ -4293,16 +4213,6 @@
           "flow": "knowledge-lessons",
           "step": "review-proposed-lesson",
           "label": "Receive and review the proposal"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "accept-reviewed-lesson",
-          "label": "Accept the reviewed revision"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "reuse-the-accepted-lesson",
-          "label": "Use the lesson in the next matching delivery"
         },
         {
           "flow": "knowledge-lessons",
@@ -4445,46 +4355,6 @@
           "flow": "knowledge-lessons",
           "step": "open-historical-reference",
           "label": "Open an earlier version from Activity"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "capture-correction",
-          "label": "Capture the correction in Knowledge"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "review-proposed-lesson",
-          "label": "Receive and review the proposal"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "accept-reviewed-lesson",
-          "label": "Accept the reviewed revision"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "reuse-the-accepted-lesson",
-          "label": "Use the lesson in the next matching delivery"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "propose-replacement",
-          "label": "Propose a correction to the accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "review-lesson-replacement",
-          "label": "Review and accept the replacement"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "read-effective-guidance",
-          "label": "Use only the effective accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "read-retired-lesson",
-          "label": "Keep a retired lesson in history"
         },
         {
           "flow": "collaboration-events",
@@ -5601,11 +5471,6 @@
         "operating-the-instance"
       ],
       "journeySteps": [
-        {
-          "flow": "private-memory",
-          "step": "remember-summary-preference",
-          "label": "Remember the preference"
-        },
         {
           "flow": "private-memory",
           "step": "recall-in-fresh-client",
@@ -7975,18 +7840,6 @@
           "operation": "instance:read threads/<threadId>"
         },
         {
-          "step": "17-knowledge-lessons.json#capture-correction",
-          "operation": "instance:read threads/<threadId>"
-        },
-        {
-          "step": "17-knowledge-lessons.json#review-proposed-lesson",
-          "operation": "instance:read threads/<threadId>"
-        },
-        {
-          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
-          "operation": "instance:read threads/<threadId>"
-        },
-        {
           "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
           "operation": "instance:read threads/<threadId>"
         },
@@ -8207,31 +8060,11 @@
           "operation": "instance:create discovery?key=<key>"
         },
         {
-          "step": "17-knowledge-lessons.json#review-proposed-lesson",
-          "operation": "instance:create discovery?key=<key>"
-        },
-        {
-          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
-          "operation": "instance:create discovery?key=<key>"
-        },
-        {
           "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
           "operation": "instance:create discovery?key=<key>"
         },
         {
           "step": "17-knowledge-lessons.json#propose-replacement",
-          "operation": "instance:create discovery?key=<key>"
-        },
-        {
-          "step": "17-knowledge-lessons.json#review-lesson-replacement",
-          "operation": "instance:create discovery?key=<key>"
-        },
-        {
-          "step": "17-knowledge-lessons.json#read-effective-guidance",
-          "operation": "instance:create discovery?key=<key>"
-        },
-        {
-          "step": "17-knowledge-lessons.json#read-retired-lesson",
           "operation": "instance:create discovery?key=<key>"
         },
         {
@@ -8561,15 +8394,7 @@
           "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
         },
         {
-          "step": "17-knowledge-lessons.json#inspect-imported-note",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
-        {
           "step": "17-knowledge-lessons.json#find-current-reference",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#open-historical-reference",
           "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
         },
         {
@@ -8645,19 +8470,7 @@
           "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
         },
         {
-          "step": "17-knowledge-lessons.json#propose-replacement",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#review-lesson-replacement",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
-        },
-        {
           "step": "17-knowledge-lessons.json#read-effective-guidance",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#read-retired-lesson",
           "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
         }
       ]
@@ -8695,31 +8508,11 @@
           "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
         },
         {
-          "step": "17-knowledge-lessons.json#inspect-imported-note",
-          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#find-current-reference",
-          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#open-historical-reference",
-          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
-        },
-        {
           "step": "17-knowledge-lessons.json#capture-correction",
           "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
         },
         {
           "step": "17-knowledge-lessons.json#review-proposed-lesson",
-          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
-          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
           "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
         },
         {
@@ -8792,38 +8585,6 @@
         },
         {
           "step": "17-knowledge-lessons.json#open-historical-reference",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#capture-correction",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#review-proposed-lesson",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#propose-replacement",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#review-lesson-replacement",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#read-effective-guidance",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "17-knowledge-lessons.json#read-retired-lesson",
           "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
         },
         {
@@ -9209,10 +8970,6 @@
         {
           "step": "16-project-learning.json#leave-undone-term-historical",
           "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
-        },
-        {
-          "step": "14-private-memory.json#remember-summary-preference",
-          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
         },
         {
           "step": "14-private-memory.json#recall-in-fresh-client",
