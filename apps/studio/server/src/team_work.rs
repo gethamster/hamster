@@ -390,17 +390,12 @@ pub(crate) async fn external(
     args: &Value,
 ) -> AppResult<Value> {
     let thread = id(args, "threadId")?;
-    authorize(
-        state,
-        grant,
-        thread,
-        if operation == "team.get" {
-            "read"
-        } else {
-            "comment"
-        },
-    )
-    .await?;
+    let permission = match operation {
+        "team.get" => "read",
+        "team.start" | "team.retry" | "team.stop" => "execute",
+        _ => "comment",
+    };
+    authorize(state, grant, thread, permission).await?;
     if operation == "team.get" {
         let mut status = status(state, grant.actor_id, grant.org_id, thread).await?;
         add_source_changes(
@@ -455,17 +450,7 @@ pub(crate) async fn external(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(
-            &mut tx,
-            grant.actor_id,
-            grant.org_id,
-            thread,
-            if operation == "team.start" {
-                "execute"
-            } else {
-                "comment"
-            },
-        )
+        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, permission)
         .await?;
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
