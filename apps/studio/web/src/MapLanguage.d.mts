@@ -32,4 +32,4 @@ export const OPERATION_KINDS: {
 export function getJourneyPart(id: JourneyPartId): JourneyPart;
 export function JourneyTag(props: { part: JourneyPartId; showLabel?: boolean }): ReactElement;
 export function ProofScale(props: { state: ProofState }): ReactElement;
-export function MapLegend(props: { present: MapLegendPresent; proofAsOf?: string }): ReactElement | null;
+export function MapLegend(props: { present: MapLegendPresent }): ReactElement | null;

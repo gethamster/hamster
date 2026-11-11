@@ -79,7 +79,7 @@ test("proof marks expose their exact label and fill zero, one or two neutral cel
 
 test("legend omits absent values and does not render an empty legend", () => {
   assert.equal(html(MapLegend, { present: {} }), "");
-  assert.equal(html(MapLegend, { present: { parts: [], proof: [], notBuilt: false }, proofAsOf: "2026-11-11" }), "");
+  assert.equal(html(MapLegend, { present: { parts: [], proof: [], notBuilt: false } }), "");
   const markup = html(MapLegend, { present: { parts: ["ask-and-decide"], proof: ["local"] } });
   assert.equal(entryCount(markup), 2);
   assert.ok(markup.includes("Ask and decide"));
@@ -89,25 +89,24 @@ test("legend omits absent values and does not render an empty legend", () => {
   }
 });
 
-test("legend deduplicates and orders parts, proof, Not built and date regardless of input order", () => {
+test("legend deduplicates and orders parts, proof and Not built regardless of input order", () => {
   const markup = html(MapLegend, {
     present: {
       parts: [...JOURNEY_PARTS].reverse().flatMap((part) => [part.id, part.id]),
       proof: ["hosted", "local", "unproven", "hosted", "local"],
       notBuilt: true,
     },
-    proofAsOf: "2026-11-11",
   });
   assert.match(markup, /class="map-legend" role="group" aria-label="Map legend"/);
   assert.equal(entryCount(markup), 9);
-  const ordered = [...JOURNEY_PARTS.map((part) => part.name), ...PROOF_STATES.map((proof) => proof.label), "Not built", "Proof as of Nov 11, 2026"];
+  const ordered = [...JOURNEY_PARTS.map((part) => part.name), ...PROOF_STATES.map((proof) => proof.label), "Not built"];
   for (let index = 1; index < ordered.length; index++) {
     assert.ok(markup.indexOf(ordered[index - 1]) < markup.indexOf(ordered[index]), ordered[index]);
   }
   for (const part of JOURNEY_PARTS) assert.equal(markup.split(part.name).length - 1, 1);
   for (const proof of PROOF_STATES) assert.equal(markup.split(`data-proof="${proof.id}"`).length - 1, 1);
   assert.equal(markup.split(">Not built<").length - 1, 1);
-  assert.match(markup, /<time class="map-legend-date" dateTime="2026-11-11">Proof as of Nov 11, 2026<\/time><\/div>$/);
+  assert.doesNotMatch(markup, /<time\b|map-legend-date|Proof as of/);
   for (const proof of PROOF_STATES) assert.ok(markup.includes(`<span aria-hidden="true">${proof.label}</span>`));
 });
 
