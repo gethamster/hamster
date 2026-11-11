@@ -67,6 +67,15 @@ fi"#
     ]
 }
 
+/// Where a transfer keeps the destination image's own definitions until it commits:
+/// in the workspace, under a name the workspace helper keeps out of every export and
+/// import. The snapshot then lasts exactly as long as the files an import replaces,
+/// so a target that restarts between two copies cannot lose it and take the
+/// source's definitions for its own.
+pub(super) fn definitions_snapshot(operation: &str) -> String {
+    format!("/sandbox/.system-import-definitions-{operation}")
+}
+
 pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
     let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
     let mut operation = [0u8; 16];
@@ -130,6 +139,7 @@ impl Owner {
             authority,
             access_origin: access_origin(&self.config.sandbox_access)?,
             workspace: self.config.sandbox_workspace.clone(),
+            reusable: true,
         })
     }
 
@@ -337,10 +347,36 @@ impl Owner {
             .placement
             .sandbox(&target_authority, &intent.target_name)
             .await?;
-        let discard_target = observed.is_some()
-            || intent.target_id.is_some()
-            || source.pending_deletion.is_some()
-            || stale_image;
+        // An owner restart can cut a copy short; the owner restarts at every release.
+        // An attempt can also end before its copy, when the source is not ready.
+        // The recorded target then takes the next copy: the import replaces every file
+        // of the workspace and the copy is compared with the source before it commits,
+        // so what the cut copy left cannot reach the result. Reuse needs all of:
+        // - this target's identity is recorded, and the provider shows that identity
+        //   under its name, placed and not failed, completed or deleting;
+        // - no deletion of it is journaled, since the provider may have accepted one;
+        // - it was planned for the image the owner now installs;
+        // - no copy into it has failed (`PromotionCreate::reusable`).
+        // Every other recorded or observed target is deleted and replaced by a new
+        // name, as before.
+        let reusable = !stale_image
+            && source.pending_deletion.is_none()
+            && intent.create.as_ref().is_some_and(|create| create.reusable)
+            && observed.as_ref().is_some_and(|target| {
+                intent.target_id.as_deref() == Some(target.id.as_str())
+                    && matches!(
+                        target.phase,
+                        super::placement::Phase::Provisioning
+                            | super::placement::Phase::Starting
+                            | super::placement::Phase::Ready
+                            | super::placement::Phase::Stopped
+                    )
+            });
+        let discard_target = !reusable
+            && (observed.is_some()
+                || intent.target_id.is_some()
+                || source.pending_deletion.is_some()
+                || stale_image);
         if let Some(target) = &observed {
             ensure!(
                 target.id != source_id,
@@ -440,6 +476,11 @@ impl Owner {
             })?;
             return Ok(());
         }
+        if reusable {
+            self.store
+                .record(json!({"event":"promotion_target_reused","subject":key,
+                "sandboxName":intent.target_name,"sandboxId":intent.target_id}));
+        }
         // Admission and identity are durable before any long-running provider work.
         let source = self.store.get(&key)?.clone();
         let transfer = Transfer {
@@ -500,6 +541,13 @@ impl Owner {
             .context("promotion task missing")?;
         let current = pending.current(work, self.store.records.get(key));
         let result = pending.task.await.context("promotion task failed");
+        let failure = match &result {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) | Err(error) => Some(error),
+        };
+        if failure.is_some_and(|error| !super::promotion_transfer::leaves_target_usable(error)) {
+            self.forbid_target_reuse(key, &pending.source);
+        }
         // Keep an interrupted copy journaled for the next reconciliation. Changed
         // desired state can never activate the generation captured by this task.
         if current {
@@ -507,6 +555,38 @@ impl Owner {
             self.commit_promotion(work, key, pending.source).await?;
         }
         Ok(true)
+    }
+
+    /// A copy into the recorded target failed: the next attempt deletes that target
+    /// and copies into a new one, also after an owner restart.
+    fn forbid_target_reuse(&mut self, key: &str, attempted: &Record) {
+        let target = |record: &Record| {
+            record
+                .promotion
+                .as_ref()
+                .map(|intent| (intent.target_name.clone(), intent.target_id.clone()))
+        };
+        let attempted = target(attempted);
+        if attempted.is_none() || self.store.records.get(key).and_then(target) != attempted {
+            return;
+        }
+        let saved = self.store.update(key, |record| Record {
+            promotion: record.promotion.map(|intent| Promotion {
+                create: intent.create.map(|create| PromotionCreate {
+                    reusable: false,
+                    ..create
+                }),
+                ..intent
+            }),
+            ..record
+        });
+        if let Err(error) = saved {
+            // The copy is compared with its source before it commits, so a reused
+            // target cannot commit wrong files. Only the fresh start is lost.
+            self.store
+                .record(json!({"event":"promotion_target_reuse_not_cleared",
+                "subject":key,"error":format!("{error:#}")}));
+        }
     }
 
     async fn commit_promotion(&mut self, work: &Value, key: &str, source: Record) -> Result<()> {
@@ -537,7 +617,7 @@ impl Owner {
             ..source_authority.clone()
         };
         let operation = creation_operation(source_id, &intent.target_name);
-        let definitions = format!("/tmp/system-image-{operation}");
+        let definitions = definitions_snapshot(&operation);
         let mut retained = source.clone();
         retained.promotion = None;
         retained.pending_deletion = None;
