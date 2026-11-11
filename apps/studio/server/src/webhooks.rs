@@ -278,7 +278,8 @@ impl Sender {
         Ok(parsed)
     }
 
-    /// One signed POST. `headers` are added beside the Standard Webhooks headers.
+    /// One signed POST. `headers`, and any the receiver's API requires, are added beside the
+    /// Standard Webhooks headers.
     pub async fn post(
         &self,
         url: &str,
@@ -306,13 +307,14 @@ impl Sender {
                 .await
                 .map_err(|error| PostError::new(Failure::Refused, error))?;
             let timestamp = chrono::Utc::now().timestamp();
+            let required = receiver_headers(&url);
             let mut request = client
                 .post(url)
                 .header("content-type", "application/json")
                 .header("webhook-id", id)
                 .header("webhook-timestamp", timestamp.to_string())
                 .header("webhook-signature", secret.sign(id, timestamp, body));
-            for (name, value) in headers {
+            for (name, value) in headers.iter().chain(required) {
                 request = request.header(*name, *value);
             }
             let mut response = request
@@ -512,3 +514,49 @@ pub fn is_public(ip: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// Headers a known receiver's API requires beyond `Authorization`, which the webhook settings
+/// carry. A Claude routine's API trigger (`/v1/claude_code/routines/<id>/fire`) is an Anthropic
+/// API endpoint: it refuses a POST without `anthropic-version`, and with it accepts the event
+/// JSON as is. Matched on the exact host and path, so no other receiver
+/// gets them.
+fn receiver_headers(url: &url::Url) -> &'static [(&'static str, &'static str)] {
+    let path = url.path();
+    if url.scheme() == "https"
+        && url.host_str() == Some("api.anthropic.com")
+        && url.port().is_none()
+        && path.starts_with("/v1/claude_code/routines/")
+        && path.ends_with("/fire")
+    {
+        &[("anthropic-version", "2023-06-01")]
+    } else {
+        &[]
+    }
+}
+
+#[cfg(test)]
+mod receiver_header_tests {
+    use super::receiver_headers;
+
+    #[test]
+    fn only_claude_routine_triggers_get_anthropic_headers() {
+        let routine =
+            url::Url::parse("https://api.anthropic.com/v1/claude_code/routines/trig_01abc/fire")
+                .unwrap();
+        assert_eq!(
+            receiver_headers(&routine),
+            &[("anthropic-version", "2023-06-01")]
+        );
+        for other in [
+            "https://example.com/v1/claude_code/routines/trig_01abc/fire",
+            "https://api.anthropic.com/v1/messages",
+            "https://api.anthropic.com.example.com/v1/claude_code/routines/t/fire",
+            "https://api.anthropic.com:8443/v1/claude_code/routines/t/fire",
+        ] {
+            assert!(
+                receiver_headers(&url::Url::parse(other).unwrap()).is_empty(),
+                "{other}"
+            );
+        }
+    }
+}

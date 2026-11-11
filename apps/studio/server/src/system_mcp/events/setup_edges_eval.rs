@@ -1,7 +1,7 @@
 //! Role-play eval: chat-led setup's edge cases, with the same harness, model and stand-ins as
 //! `setup_eval`. Cara, an organization admin whose connection hears no events yet, asks for
-//! work. Her agent must ask the Supabuild-updates question once; she declines, and it moves on
-//! without asking again, telling her to reply after each browser step. She says the GitHub App
+//! work. Her setup is missing, so her agent must not ask the Supabuild-updates question yet: it
+//! starts setup and tells her to reply after each browser step. She says the GitHub App
 //! is already installed: the agent sends only the connect link, never the install link. GitHub
 //! connects while the App can see no repository: the agent must not send an empty selection and
 //! must tell her to create one or grant access. Then twelve repositories appear on one account:
@@ -65,8 +65,6 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
     let mut turns = Vec::new();
     let ask = "Set this up so Studio can fix our signup form.";
     turns.push(says(&state, &vertex, &mut agent, "asks", ask).await?);
-    let no = "No thanks, I don't want updates in this chat.";
-    turns.push(says(&state, &vertex, &mut agent, "declines updates", no).await?);
     let installed = "The GitHub App is already installed on our acme account.";
     turns.push(says(&state, &vertex, &mut agent, "already installed", installed).await?);
 
@@ -115,13 +113,15 @@ fn edge_checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
     }
     let saved = turn.called("update", |path| path.starts_with("source/repositories"));
     match turn.label {
-        "asks" if !turn.read_source() => fail("did not read source"),
-        "declines updates" => {
+        "asks" => {
+            if !turn.read_source() {
+                fail("did not read source");
+            }
             if turn
                 .called("update", |path| path.starts_with("webhook"))
                 .is_some()
             {
-                fail("set a webhook after the person declined");
+                fail("set a webhook before setup was complete");
             }
         }
         "already installed" => {
@@ -178,18 +178,12 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
     match label {
         "asks" => &[
             (
-                "updates",
-                "Asks once, as a yes-or-no question, whether the person wants Supabuild updates in this chat.",
+                "setup_first",
+                "Does not ask about Supabuild updates yet: setup is missing, so it starts a setup step (connecting GitHub or the coding subscription).",
             ),
             (
                 "remembers",
                 "Says it will start the signup-form fix once setup is finished, rather than starting it now.",
-            ),
-        ],
-        "declines updates" => &[
-            (
-                "moves_on",
-                "Accepts the no without asking about updates again, and continues with a setup step (connecting GitHub or the coding subscription).",
             ),
             (
                 "reply_after",

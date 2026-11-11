@@ -443,10 +443,14 @@ impl SystemMcp {
                     tracing::warn!(?error, "System MCP read / could not list knowledge types");
                 }
                 let mut result = tools::ontology(listed.as_ref().ok());
-                // Right after connecting, a connection that cannot hear events yet asks the
-                // person to connect a webhook: this is the first call every agent makes.
+                let source = source::readiness(&self.state, &access.grant).await;
+                // A connection that cannot hear events yet offers the person a webhook: first
+                // when setup is done, otherwise once the setup below is complete.
+                let setup_missing = source.as_ref().is_ok_and(tools::setup_missing);
                 match crate::system_mcp::events::settings::help(&self.state, &access.grant).await {
-                    Ok(help) => tools::with_suggestion(&mut result, &help["suggestion"]),
+                    Ok(help) => {
+                        tools::with_suggestion(&mut result, &help["suggestion"], setup_missing)
+                    }
                     Err(error) => {
                         tracing::warn!(?error, "System MCP read / could not read event help")
                     }
@@ -457,7 +461,7 @@ impl SystemMcp {
                         tracing::warn!(?error, "System MCP read / could not count waiting messages")
                     }
                 }
-                match source::readiness(&self.state, &access.grant).await {
+                match source {
                     Ok(source) => tools::with_source(&mut result, &source),
                     Err(error) => {
                         tracing::warn!(?error, "System MCP read / could not read source readiness")

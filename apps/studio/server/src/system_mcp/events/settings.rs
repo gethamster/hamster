@@ -351,6 +351,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
     // What the client calls the thing that runs an agent on a webhook.
     let receiver = match provider {
         "grok" => "Grok routine",
+        "claude" => "Claude routine",
         "cursor" => "Cursor automation",
         _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
     };
@@ -398,7 +399,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         help["suggestion"] = if provider == "openai" {
             watch_suggestion()
         } else {
-            suggestion(receiver, &agents)
+            suggestion(receiver, &agents, provider == "claude")
         };
     }
     Ok(help)
@@ -410,9 +411,30 @@ const PRODUCT: &str = "Supabuild";
 /// The default name of the routine an agent makes to hear events.
 const ROUTINE: &str = "Supabuild updates";
 
-/// The offer an agent makes once, when its connection cannot hear events yet.
-fn suggestion(receiver: &str, agents: &str) -> Value {
+/// A Claude routine's API trigger: Studio posts here with the routine's token, and the
+/// person never has to copy the URL, since the agent builds it from the routine's id.
+const CLAUDE_ROUTINE_URL: &str =
+    "https://api.anthropic.com/v1/claude_code/routines/<routine id>/fire";
+
+/// The offer an agent makes once, when its connection cannot hear events yet. `claude`: the
+/// agent can create a Claude routine itself (RemoteTrigger), and only its API token, shown once
+/// in claude.ai, has to come from the person.
+fn suggestion(receiver: &str, agents: &str, claude: bool) -> Value {
     let routine = ROUTINE;
+    if claude {
+        return json!({
+            "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you, and you can answer. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a Claude routine named \"{routine}\" for this; you copy one token for it. You can give it a different name."),
+            "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
+            "onYes": [
+                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"{routine}\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this {PRODUCT} instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools."),
+                format!("Its webhook URL is {CLAUDE_ROUTINE_URL}: build it yourself from the routine's id. Do not ask the person for it."),
+                "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.".to_string(),
+                format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
+            ],
+            "ifYouCannotCreateIt": format!("Without RemoteTrigger, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they add an API trigger (Edit, Add trigger, API) and paste its URL and token here, and you call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}."),
+            "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
+        });
+    }
     json!({
         "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
         "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",

@@ -987,16 +987,26 @@ pub fn thread_next_step(status: &Value) -> String {
     }
 }
 
-/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
-pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result. While
+/// `setup_missing`, the offer waits until setup is done: the first delivery needs GitHub and a
+/// coding subscription, and updates are worth little before then.
+pub fn with_suggestion(result: &mut Value, suggestion: &Value, setup_missing: bool) {
     if suggestion.is_null() {
         return;
     }
     if let Some(ask) = suggestion["ask"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
+        let (heading, when) = if setup_missing {
+            (
+                "After setup",
+                "Once the setup above is complete, and not before, ask the person",
+            )
+        } else {
+            ("Ask the person first", "Ask the person")
+        };
         result["content"][0]["text"] = json!(format!(
-            "{text}\n## Ask the person first\n\nThis connection does not receive Supabuild updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}\n## {heading}\n\nThis connection does not receive Supabuild updates yet. {when} this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
@@ -1022,13 +1032,17 @@ pub fn with_messages(result: &mut Value, pending: i64) {
 }
 
 /// Show the member's coding subscription setup before they ask for delivery.
-pub fn with_source(result: &mut Value, source: &Value) {
+/// Whether the member's setup still lacks the code or their coding subscription.
+pub fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
-    let missing = source["ready"] == false
+    source["ready"] == false
         || source["sourceReady"] == false
-        || source["codingSubscription"] == false;
-    if !missing {
+        || source["codingSubscription"] == false
+}
+
+pub fn with_source(result: &mut Value, source: &Value) {
+    if !setup_missing(source) {
         return;
     }
     if let Some(next) = source["nextStep"].as_str()
