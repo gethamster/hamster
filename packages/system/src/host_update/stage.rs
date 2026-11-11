@@ -64,7 +64,7 @@ fn cache_dir(state: &State) -> Result<PathBuf> {
     crate::native_profile::paths::private_directory(&path)?;
     Ok(path)
 }
-fn recover_downloads(path: &Path) -> Result<()> {
+pub(super) fn recover_downloads(path: &Path) -> Result<()> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         if entry
