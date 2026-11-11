@@ -719,8 +719,8 @@ async fn owner(pool: &PgPool, conversation: Uuid) -> AppResult<Uuid> {
 
 async fn sync_conversation(state: &AppState, conversation: Uuid) -> AppResult<Sync> {
     let actor = owner(&state.pool, conversation).await?;
-    // A background copy is not activity in the conversation's workspace.
-    let loaded = match super::load_in_background(state, actor, conversation, "read").await {
+    // Reading is not activity in the conversation's workspace; copied events are.
+    let loaded = match super::load_without_activity(state, actor, conversation, "read").await {
         Ok(loaded) => loaded,
         // Access was revoked; nothing may be read on the owner's behalf.
         Err(AppError::Forbidden | AppError::NotFound | AppError::Unauthorized) => {
@@ -739,6 +739,13 @@ async fn adopt(pool: &PgPool) -> AppResult<()> {
     Ok(())
 }
 
+/// New events are activity: a long turn stays on the sync schedule after its message,
+/// and its workspace counts as in use.
+pub(crate) async fn produced(state: &AppState, conversation: Uuid) -> AppResult<()> {
+    touch(&state.pool, conversation).await?;
+    crate::team_work::workspace::touch_conversation(state, conversation).await
+}
+
 /// Copies one recently active session that has not been synced in the last two seconds.
 pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     adopt(&state.pool).await?;
@@ -748,9 +755,8 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     let Some(conversation) = due else {
         return Ok(false);
     };
-    // New events are activity: a long turn stays on the sync schedule after its message.
     if let Sync::Copied(1..) = sync_conversation(state, conversation).await? {
-        touch(&state.pool, conversation).await?;
+        produced(state, conversation).await?;
     }
     Ok(true)
 }

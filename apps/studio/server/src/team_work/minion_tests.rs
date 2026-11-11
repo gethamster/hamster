@@ -1767,7 +1767,12 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     assert_eq!(gen3.revision.as_deref(), Some("source:booted"));
     // Boxed: this function's future is already large.
     Box::pin(only_traffic_counts_as_workspace_activity(
-        &state, pool, project, chief,
+        &state,
+        pool,
+        project,
+        chief,
+        actor,
+        conversation,
     ))
     .await?;
     Box::pin(workspace_conversations_follow_the_current_owner(
@@ -3318,18 +3323,21 @@ async fn workspace_admits_a_native_root_under_its_booted_revision(
     Ok(())
 }
 
-/// Studio's background reads do not count as activity in a workspace: the owner moves a
-/// workspace to a new agent on `quietSeconds`, which only a message or a callback resets.
+/// What counts as activity in a workspace, which the owner reads as `quietSeconds` to
+/// move a workspace to a new agent: a message, and events a Chief session produced.
+/// Reading does not: Studio's transcript copy, or a viewer's event stream.
 async fn only_traffic_counts_as_workspace_activity(
     state: &AppState,
     pool: &PgPool,
     project: Uuid,
     chief: Uuid,
+    actor: Uuid,
+    thread_conversation: Uuid,
 ) -> anyhow::Result<()> {
-    sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '10 minutes' WHERE project_id=$1")
-        .bind(project)
-        .execute(pool)
-        .await?;
+    let rest = || {
+        sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '10 minutes' WHERE project_id=$1")
+            .bind(project)
+    };
     let quiet = || async {
         environment(state, project).await.map(|workspace| {
             workspace.expect("serving")["quietSeconds"]
@@ -3337,17 +3345,28 @@ async fn only_traffic_counts_as_workspace_activity(
                 .unwrap()
         })
     };
+    rest().execute(pool).await?;
     assert!(
-        crate::team_work::workspace::route_in_background(state, chief)
+        crate::team_work::workspace::route_without_activity(state, chief)
             .await?
             .is_some()
     );
-    assert!(quiet().await? >= 600, "a background read is not activity");
+    assert!(quiet().await? >= 600, "the transcript copy's read");
+    // What the stream handler loads with, as often as a browser reopens the stream.
+    // The fixture's workspace has no agent to answer, so only the route matters here.
+    let _ = conversations::load_without_activity(state, actor, chief, "read").await;
+    assert!(quiet().await? >= 600, "a viewer's event stream");
+    // A delivery thread's session is not in the team workspace.
+    conversations::transcripts::produced(state, thread_conversation).await?;
+    assert!(quiet().await? >= 600, "another sandbox's events");
+    conversations::transcripts::produced(state, chief).await?;
+    assert!(quiet().await? < 60, "events the session produced");
+    rest().execute(pool).await?;
     assert!(
         crate::team_work::workspace::route(state, chief)
             .await?
             .is_some()
     );
-    assert!(quiet().await? < 60, "a message is");
+    assert!(quiet().await? < 60, "a message");
     Ok(())
 }

@@ -120,8 +120,10 @@ pub async fn load(
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
-/// [`load`] for Studio's own background work. It does not count as workspace activity.
-pub(crate) async fn load_in_background(
+/// [`load`] for a read that is not activity in the conversation's workspace: Studio's
+/// own background work, and a viewer's event stream, which a browser reopens every
+/// minute for as long as the conversation is on screen.
+pub(crate) async fn load_without_activity(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
@@ -142,7 +144,7 @@ async fn route(
     Ok(match crate::team_work::minion::route(state, id).await? {
         Some(route) => Some(route),
         None if activity => crate::team_work::workspace::route(state, id).await?,
-        None => crate::team_work::workspace::route_in_background(state, id).await?,
+        None => crate::team_work::workspace::route_without_activity(state, id).await?,
     })
 }
 /// The access checks of `load` without a route to the agent: for reads Studio serves
@@ -1323,7 +1325,7 @@ async fn stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
 ) -> AppResult<Response> {
-    let conversation = match load(&state, user.user_id, id, "read").await {
+    let conversation = match load_without_activity(&state, user.user_id, id, "read").await {
         Err(error) if crate::team_work::workspace::is_starting(&error) => {
             return Ok((
                 StatusCode::SERVICE_UNAVAILABLE,

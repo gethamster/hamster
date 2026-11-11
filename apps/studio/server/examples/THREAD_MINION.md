@@ -62,8 +62,11 @@ keeps the agent it started with until its next start: threads are short and stop
 settled. The always-on team workspace moves to a newly installed agent once Studio has
 seen it quiet for five minutes (`quietSeconds`, the signal idle stopping uses): the owner
 ends that generation and reboots the same sandbox in place, keeping its files and Chief's
-sessions, so no Chief turn is interrupted. Only a message or a workspace callback counts as
-activity; Studio's background transcript copy does not. A workspace that is never quiet
+sessions, so no Chief turn is interrupted. Activity is a message, a workspace callback, or
+events that a session produced (Studio copies them every two seconds). Reading is not
+activity: neither Studio's transcript copy itself nor a browser that keeps a conversation
+open. A turn counts as quiet only when it produces no event and makes no callback for five
+minutes, for example one command that runs that long. A workspace that is never quiet
 moves after 24 hours on an agent that is no longer the installed one, the limit a
 workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.

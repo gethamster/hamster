@@ -99,11 +99,12 @@ pub(crate) async fn route(
     routed(state, conversation, true).await
 }
 
-/// [`route`] for Studio's own background reads, such as the transcript copy. They are
-/// not activity: only a message or a workspace callback is. `quietSeconds` in the
-/// desired state is what moves a workspace to a newly installed agent, so a background
-/// read that counted would keep a used workspace on its old agent for an hour.
-pub(crate) async fn route_in_background(
+/// [`route`] for a read that is not activity: Studio's transcript copy, and a viewer's
+/// event stream. Activity is a message, a workspace callback, or events a session
+/// produced ([`touch_conversation`]). `quietSeconds` in the desired state is what moves
+/// a workspace to a newly installed agent, so a read that counted would keep a watched
+/// or recently used workspace on its old agent.
+pub(crate) async fn route_without_activity(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
@@ -557,6 +558,16 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
         .execute(&state.pool)
         .await?;
     Ok(changed.rows_affected() > 0)
+}
+
+/// Events that a Chief session produced are activity in its conversation's workspace,
+/// so a turn that makes no callback for a while (one long model call or command) still
+/// counts as in use while its transcript grows.
+pub(crate) async fn touch_conversation(state: &AppState, conversation: Uuid) -> AppResult<()> {
+    match chief_project(state, conversation).await? {
+        Some((project, _)) => touch(state, project).await,
+        None => Ok(()),
+    }
 }
 
 /// A verified workspace callback is activity for idle accounting.

@@ -121,11 +121,13 @@ pub async fn move_idle(state: &AppState) -> AppResult<u64> {
     };
     let mut moved = 0;
     for (org, route) in current(&raw)? {
-        let mut tx = state.pool.begin().await?;
-        let followed = follow_workspaces(&mut tx, org, &route).await?;
+        // On its own: a failure in the moves below must not undo it, and its rows must
+        // not stay locked while they run.
+        let followed = follow_workspaces(&mut *state.pool.acquire().await?, org, &route).await?;
         if followed > 0 {
             tracing::info!(followed, "workspace conversations follow the current Agent");
         }
+        let mut tx = state.pool.begin().await?;
         // Idle: no message delivery in flight or recently unreconciled, no recent session activity,
         // not a native external session (bound to its root session's owner) and not a
         // delivery thread's conversation (its sandbox keeps the grant it booted with).
