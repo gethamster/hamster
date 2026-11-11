@@ -21,11 +21,13 @@ are registered there. Registration
 does not prove invocation or caller authorization. Tool ties appear in the chart
 step panel, not a second chart or extra marks on chart cards.
 `capabilityGroups` partitions tool calls, `chartCoverage` records
-the journey steps each chart step covers, and `chartWires` keeps the tool call
-and `file#step` behind each connection. Every wire must resolve to a tool call
-that references that covered step. Strip steps take precedence over top-row
-summaries of the same call. `chartMissing` uses the same missing-tool-call
-records as the journey panels. Journey names, colors, kinds and state names
+the journey steps each chart step covers. Card call sets use `chartWires` where
+recorded; otherwise they use the exact linked journey step’s effective calls.
+A wire cites a covered `file#step` or a tool handler at the catalog’s pinned source.
+Source-only calls do not create invented journey references. One operation may
+serve several abstract steps; each card shows it once. `chartMissing` uses the
+same missing-tool-call records as the journey panels. Journey names, colors,
+kinds and state names
 come from `MapLanguage.mjs`; availability stores semantic `MAP_STATE_NAMES` keys.
 `partWires` retains calls at steps the chart does not show, in each tool call’s
 primary journey part. These inventory associations remain audited source data;
@@ -60,24 +62,27 @@ it does not create a missing tool call or invent a call to a newly added tool.
 
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
-B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
+B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation.
 
-The top row is the required fresh hosted prompt-to-merge path: paste the setup prompt; create your account and approve your bot; add credit and create your instance; connect the repo; connect your coding subscription; request a change; let the system deliver it; approve and merge. Getting in and Request to merged change come first in the strips. The last two parts, Bringing the team in and Ask and decide, are optional; neither is a prerequisite for a solo first change. The independently optional team rule and preview remain marked inside their strips.
+Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price, adds credit, then the system creates the instance before project creation and bot connection. This fresh organization needs funding for customer compute: an eligible first card can provide starter credit without a cash charge, or a code can provide credit instead. Existing sufficient organization credit avoids a new funding action on a returning path; it does not make funding optional on this fresh path. The credit link opens the concrete eligible-card example, not the code alternative.
 
-Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price. This fresh organization needs funding for customer compute: an eligible first card can provide starter credit without a cash charge, or a code can provide credit instead. Existing sufficient organization credit avoids a new funding action on a returning path; it does not make funding optional on this fresh path. The credit link opens the concrete eligible-card example, not the code alternative.
+GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent connections: B8 keeps its existing repository example, while B10 opens the concrete Claude coding-subscription example. The normal coding sign-in can instead use Codex or Cursor; the example’s Given scopes its provider. GitHub is the fresh hosted path shown here, not a universal requirement for every source configuration or every kind of work.
 
-GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent connections: A3 keeps its existing repository example, while A10 and B10 open the concrete Claude coding-subscription example. The normal coding sign-in can instead use Codex or Cursor; the example’s Given scopes its provider. GitHub is the fresh hosted path shown here, not a universal requirement for every source configuration or every kind of work.
-
-A2 is a plain summary of account creation and account approval, not a link to approval alone. Its hosted mark retains the existing hosted evidence for both B2 and B3. A9 is a new unproven summary with no single truthful destination. A10 retains B10’s unproven sign-in level; source support and an existing connection do not prove a fresh provider sign-in.
+Ask and decide keeps the question-and-answer path separate from proposing and accepting a decision. After the gap, E7 links Jordan’s proposal, E8 links Marcus’s review and acceptance, and E9 links Priya’s later lookup through her bot in `4-decide.json`. The last card promises finding accepted guidance, not automatic application to later work: that scenario shows retrieval, not a build using the decision. All three remain Not proven yet against their linked scenarios.
 
 **Overview proof**
 
 | Cards | Mark | Retained evidence and limit |
 | --- | --- | --- |
-| A3 and B8, GitHub connection | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
-| A8 and D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
-| B9, Save the project’s repositories | Not proven yet | The retained local Our Git setup does not demonstrate saving a hosted GitHub project selection. |
+| B8, GitHub connection | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
+| D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+| B9, Your bot saves the chosen repositories | Not proven yet | The retained local Our Git setup does not demonstrate saving a hosted GitHub project selection. |
 | B10, Connect your coding subscription | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 651–655, record an operator-authorized local Codex credential import, not the person completing provider sign-in; later use of that connection does not prove this sign-in step. |
+| B11, Your instance is created | Not proven yet | [`2-sign-up.json`](2-sign-up.json), `tesseras-instance-is-ready`, explicitly creates the instance and polls `get_instance` until ready, so it is a truthful link. No `observed` entry records this step; the hosted Grok funding run stops at the empty Stripe form, and the instance-connection run uses an existing instance. Existing readiness is not a fresh creation run. |
+| D8, A pull request is opened | Not proven yet | [`6-ship.json`](6-ship.json) has no pull-request-opening step: `delivered` starts with the pull request already delivered and then opens its thread card. D8 therefore stays unlinked. Its recorded runs stop at the initial request or encounter an existing blocked thread; they do not show a pull request opening. |
+| E7, Propose a decision for a teammate | Not proven yet | [`4-decide.json`](4-decide.json), `jordan-proposes-the-frankfurt-hold`: the Nov 10 ChatGPT test-instance recording saves a scope rather than the intended decision; Work and dots start with an already accepted hold and report a fresh proposal only after a follow-up. The Nov 9 hosted Claude recording visibly shows a Proposal, but the owner stands in for Jordan and the proposal is not locked to Marcus. None proves the scenario’s proposer, decider, rule link and permission boundary together. |
+| E8, Your teammate reviews and accepts it | Not proven yet | [`4-decide.json`](4-decide.json), `marcus-accepts-it-on-the-card`: the Nov 9 hosted ChatGPT recording visibly changes the card to Accepted guidance, but the owner stands in for Marcus, so it cannot prove Marcus’s receipt. Work’s retained hosted recording shows unchanged cards after Accept and then only a typed acceptance claim; the test-instance cards time out or are absent. |
+| E9, A teammate’s bot finds the accepted decision | Not proven yet | [`4-decide.json`](4-decide.json), `anyone-can-find-what-was-decided`: Nov 10 ChatGPT, Work and dots return the accepted rollback rule but omit the Frankfurt hold; Nov 9 hosted Grok gives text without a card or Marcus’s acceptance, and the hosted Claude recordings report duplicate rules. These are partial retrieval evidence, not the linked scenario’s hold accepted by Marcus plus its rollback rule. |
 
 An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
 

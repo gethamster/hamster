@@ -9,7 +9,7 @@
 }
 
 .journey-canvas-workspace:has(.journeys-overview) .journey-artboard {
-  width: 82.5rem;
+  width: 108rem;
 }
 
 .journey-canvas-workspace:has(.journeys-overview) .journey-artboard-heading {
@@ -109,16 +109,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-1);
   font-size: var(--text-meta);
   line-height: 1.2;
 }
 
-.journeys-overview .overview-box-meta > span:first-child {
-  margin-right: auto;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
 
 .journeys-overview .overview-box-label {
   font-weight: 500;
@@ -228,9 +224,6 @@
     width: max-content;
   }
 
-  .journeys-overview .overview-row-content {
-    width: max-content;
-  }
 
   .journeys-overview .overview-catches ul {
     grid-template-columns: minmax(0, 1fr);

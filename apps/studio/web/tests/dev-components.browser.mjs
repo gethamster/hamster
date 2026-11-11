@@ -46,6 +46,18 @@ const expectedException = operation => {
 };
 const callsForStep = (flow, step) => TOOL_INDEX.byStep[`${flow.id}#${step.id}`];
 const callsForFlow = flow => TOOL_INDEX.byFlow[flow.id];
+const assertChartCalls = (id, context) => {
+  const wires = MCP_SURFACE.chartWires.filter(wire => wire.card === id);
+  const model = STEP_PANELS[id];
+  if (wires.length) {
+    assert.deepEqual(model.calls.tools.map(operationKey),
+      [...new Set(wires.flatMap(wire => wire.evidence.flatMap(item => item.operation ? [item.operation] : [])))],
+      `${context}: explicit card wires, not the broader linked step, define calls`);
+  } else if (model.journey) {
+    assert.deepEqual(model.calls, TOOL_INDEX.byStep[`${model.journey.flow}#${model.journey.step}`],
+      `${context}: unwired cards use the exact linked step's effective calls`);
+  }
+};
 const chatScreens = screens => screens.flatMap(screen => screen.conversation ? chatScreens(screen.conversation.screens) : screen.chat ? [screen] : []);
 const assertMissingDetails = async (rows, expected, context) => {
   assert.equal(await rows.count(), expected.length, context);
@@ -148,6 +160,9 @@ try {
   const overviewBoxes = OVERVIEW_BOXES;
   const overviewStrips = overview.locator('.overview-strips');
   assert.equal(await overviewStrips.locator('[data-overview-box]').count(), overviewBoxes.length);
+  assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length,
+    'only authored strip cards appear; there is no legacy top row');
+  assert.deepEqual(await overviewStrips.locator('.overview-box-label').allTextContents(), overviewBoxes.map(box => box.label));
   const chartLabelFont = await overviewStrips.locator('.overview-box-label').evaluateAll(items =>
     Math.min(...items.map(item => parseFloat(getComputedStyle(item).fontSize))));
   const chartHrefs = new Map(await overviewStrips.locator('[data-overview-box]').evaluateAll(items =>
@@ -157,10 +172,15 @@ try {
   assert.deepEqual(await overviewStrips.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
     id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
   }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
+  assert.deepEqual(await overview.locator('.overview-strips > section h3').evaluateAll(headings => headings.map(heading => heading.id)),
+    OVERVIEW.strips.map(strip => `overview-strip-${strip.id}`));
   for (const strip of OVERVIEW.strips) {
     const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
     assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
+    assert.equal(await section.getByRole('list', { name: getJourneyPart(strip.part).name, exact: true }).count(), 1);
+    assert.deepEqual(await section.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => box.dataset.overviewBox)),
+      strip.boxes.map(box => box.id));
     assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
     assert.deepEqual(await section.locator('[data-overview-strip-optional]').allTextContents(), strip.optional ? [MAP_STATE_NAMES.optional] : []);
   }
@@ -172,7 +192,7 @@ try {
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
   const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
-  assert.deepEqual(await overviewStrips.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
+  assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
     separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
   }))), overviewRows.flatMap(row => row.map((box, index) => {
@@ -218,10 +238,57 @@ try {
   assert.equal(await overviewStrips.locator('.overview-box-actor').evaluateAll(words =>
     new Set(words.map(word => getComputedStyle(word).color)).size), 1,
     'actor and Optional words share the same muted ink');
+  const initialViewport = page.viewportSize();
+  const initiallyDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 1568, height: 1000 }]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+        const board = document.querySelector('[data-artboard="overview"]').getBoundingClientRect();
+        return board.left >= viewport.left - 1 && board.right <= viewport.right + 1
+          && board.top >= viewport.top - 1 && board.bottom <= viewport.bottom + 1;
+      });
+      const geometry = await overview.evaluate(board => {
+        const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+          && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+        return {
+          rowsFit: [...board.querySelectorAll('.overview-row-scroll')].every(row => row.scrollWidth <= row.clientWidth + 1),
+          labels: [...board.querySelectorAll('.overview-box-label')].map(label => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+            const lineTops = [];
+            for (const rect of rects) if (!lineTops.some(top => Math.abs(top - rect.top) < 1)) lineTops.push(rect.top);
+            const bounds = label.getBoundingClientRect();
+            const card = label.closest('[data-overview-box]');
+            return {
+              id: card.dataset.overviewBox,
+              fontSize: getComputedStyle(label).fontSize,
+              lines: lineTops.length,
+              unclipped: label.scrollHeight <= label.clientHeight + 1 && label.scrollWidth <= label.clientWidth + 1
+                && contains(card.getBoundingClientRect(), bounds) && rects.every(rect => contains(bounds, rect)),
+            };
+          }),
+        };
+      });
+      const context = `${theme} ${viewport.width}x${viewport.height}`;
+      assert.ok(geometry.rowsFit, `${context}: all overview rows fit without horizontal clipping`);
+      for (const label of geometry.labels) {
+        assert.equal(label.fontSize, '14px', `${context} ${label.id}: unchanged label font`);
+        assert.ok(label.lines >= 1 && label.lines <= 3, `${context} ${label.id}: ${label.lines} label lines`);
+        assert.ok(label.unclipped, `${context} ${label.id}: full label fits inside its card`);
+      }
+    }
+  }
+  await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), initiallyDark);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with unclipped 14px labels of at most three lines');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
-  const initialViewport = page.viewportSize();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await overview.locator('a[data-overview-box]').count(), linkedBoxes.length);
   for (const box of linkedBoxes) {
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
@@ -237,6 +304,7 @@ try {
     assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, box.id);
     assert.equal(parseIndexHash(new URL(page.url()).hash).flow, '');
     const model = STEP_PANELS[box.id];
+    assertChartCalls(box.id, `${box.id}: panel`);
     await panel.getByText(model.actor, { exact: true }).first().waitFor();
     assert.equal(await panel.locator('.mcp-index-chat').count(), chatScreens(linkedStep.screens).length,
       `${box.id}: existing authored conversations appear without non-chat substitutes`);
@@ -292,6 +360,7 @@ try {
   const cardFor = id => overviewStrips.locator(`[data-overview-box="${id}"]`);
   const assertStepPanel = async id => {
     const model = STEP_PANELS[id];
+    assertChartCalls(id, `${id}: strip panel`);
     const box = overviewBoxes.find(box => box.id === id);
     const panel = panelFor(id);
     await page.getByRole('dialog', { name: box.label, exact: true }).waitFor();
@@ -336,22 +405,26 @@ try {
       document.documentElement.classList.toggle('dark', theme === 'dark');
       document.documentElement.style.colorScheme = theme;
     }, theme);
-    for (const id of ['B1', 'B8', 'C1', 'D1', 'D7']) {
+    for (const id of ['B1', 'B3', 'B4', 'B8', 'B9', 'B10', 'B11', 'C1', 'D1', 'D7', 'D8', 'E7', 'E8', 'E9']) {
       await cardFor(id).click();
       await assertStepPanel(id);
       if (id === 'D7') {
         assert.ok(STEP_PANELS[id].calls.missing.length, 'D7 has canonical missing calls');
         await panelFor(id).getByText(MAP_STATE_NAMES.notBuilt, { exact: true }).first().waitFor();
       }
+      if (id === 'B3') {
+        assert.equal(STEP_PANELS[id].calls.tools.length, 0, 'person-only approval invents no tool calls');
+        assert.equal(await panelFor(id).locator('[data-tool-calls]').count(), 0, 'person-only approval has no calls block');
+      }
       await page.keyboard.press('Escape');
       await panelFor(id).waitFor({ state: 'detached' });
       assert.ok(await cardFor(id).evaluate(card => card === document.activeElement), `${theme} ${id}: Escape returns focus`);
       assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined);
     }
-    const plainCard = overviewBoxes.find(box => box.id === 'C3');
-    assert.equal(STEP_PANELS[plainCard.id].opens, false, 'C3 has no invented tie');
+    const plainCard = overviewBoxes.find(box => box.id === 'D3');
+    assert.equal(STEP_PANELS[plainCard.id].opens, false, 'D3 has no invented tie');
     assert.equal(await cardFor(plainCard.id).evaluate(card => card.matches('a,button,[role="button"],[tabindex]')), false,
-      `${theme}: truly plain C3 is noninteractive`);
+      `${theme}: truly plain D3 is noninteractive`);
     const plainHash = new URL(page.url()).hash;
     await cardFor(plainCard.id).click();
     assert.equal(new URL(page.url()).hash, plainHash);

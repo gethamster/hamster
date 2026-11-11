@@ -39,10 +39,11 @@ const FLOWS = Object.entries(FLOW_FILES)
   .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
 const TOOL_CALLS = buildToolIndex(surface as ToolCatalog, FLOW_FILES);
 const OVERVIEW_LINKS = Object.fromEntries(overview.strips.flatMap(strip => strip.boxes).flatMap(box => {
-  if (!("link" in box) || !box.link) return [];
-  const flow = FLOW_FILES[`./flows/${box.link.file}`];
+  const link = box.link;
+  if (!link) return [];
+  const flow = FLOW_FILES[`./flows/${link.file}`];
   return [[box.id, indexHash({ tab: "flows", sub: "web", artboard: flow.id, flow: flow.id,
-    step: flow.steps.findIndex(step => step.id === box.link!.step) + 1, platform: "", splices: false })]];
+    step: flow.steps.findIndex(step => step.id === link.step) + 1, platform: "", splices: false })]];
 }));
 const CHART_PANELS = buildChartStepPanels({ overview, catalog: surface as ToolCatalog, flowFiles: FLOW_FILES, toolIndex: TOOL_CALLS, links: OVERVIEW_LINKS });
 const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: "default" })["./flows/bots.json"];

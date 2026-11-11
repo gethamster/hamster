@@ -26,10 +26,8 @@ const capabilityGroups = capabilities.capabilityGroups.map(group => ({
   ...group,
   items: group.operations.map(key => operationByKey.get(key)!),
 }));
-const chartPartByCard = new Map([
-  ...(overview.steps ?? []).map(box => [box.id, box.part] as const),
-  ...overview.strips.flatMap(strip => strip.boxes.map(box => [box.id, strip.part] as const)),
-]);
+const chartPartByCard = new Map(overview.strips.flatMap(strip =>
+  strip.boxes.map(box => [box.id, strip.part] as const)));
 const partWires = capabilities.partWires.filter(wire => !capabilities.chartWires.some(chartWire =>
   chartWire.group === wire.group && chartPartByCard.get(chartWire.card) === wire.part,
 ));
@@ -123,11 +121,6 @@ export function McpSurfaceArtboard({ flows, evalIds, overviewLinks, tool = "", g
     <div className="journeys-overview mcp-surface-atlas">
       <div className="mcp-surface-provenance">Source · {sourceLabels}{!accountAndHostedMatch && <> · hosted account {surface.hostedAccountBuild.commit.slice(0, 8)}</>}</div>
       {!operation && !selectedGroup && !metadata ? <div data-capability-map>
-        <section className="mcp-capability-summary" aria-label="Journey overview">
-          <div className="mcp-capability-steps" style={{ "--capability-columns": overview.steps?.length } as CSSProperties}>
-            {overview.steps?.map(box => stepCard(box, box.part))}
-          </div>
-        </section>
         <div className="overview-strips mcp-capability-strips">
           {overview.strips.map(strip => {
             const part = JOURNEY_PARTS.find(part => part.id === strip.part)!;
