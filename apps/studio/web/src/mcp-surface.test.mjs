@@ -44,6 +44,22 @@ test("atlas carries dated source metadata and explicit coverage boundaries", () 
   }
 });
 
+test("availability marks distinguish rollout state from local-only contracts", () => {
+  const labels = new Set(["Not live yet", "Local or self-hosted only"]);
+  for (const record of [...atlas.operations, ...atlas.ancillary]) {
+    assert.ok(Array.isArray(record.availability), record.name);
+    assert.equal(new Set(record.availability).size, record.availability.length);
+    for (const label of record.availability) assert.ok(labels.has(label), `${record.name}: ${label}`);
+    if (record.availability.length > 0) assert.equal(record.hosted, false, record.name);
+    if (record.availability.includes("Local or self-hosted only")) {
+      assert.equal(record.server, "instance");
+      assert.equal(record.surface, "path");
+      assert.match(record.path, /^invitations[?/]/);
+    }
+  }
+  assert.equal(atlas.journeyParts.find(part => part.id === "ask-decide").label, "Ask and decide");
+});
+
 test("named registrations stay separate from instance verb and path operations", () => {
   uniqueNames(atlas.tools);
   assert.equal(atlas.tools.filter(tool => tool.server === "account").length, 36);

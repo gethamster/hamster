@@ -8,7 +8,7 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 `#dev/components?view=tools`, not a journey. Like `bots.json`, it is excluded
 from the flow registry. Its pinned server sources, named tool registrations,
 paths, operations, ancillary surfaces, journey-step links and eval links drive
-the Tools artboard. Unmapped means no journey-step or eval-rule reference here,
+the Tools artboard. “Not referenced” means no journey-step or eval-rule reference here,
 not evidence that an operation is unused or untested. Hosted support describes
 the source contract, not a deployment check.
 

@@ -1120,7 +1120,7 @@
     },
     {
       "id": "ask-decide",
-      "label": "Asking and deciding",
+      "label": "Ask and decide",
       "shortLabel": "Ask & decide"
     },
     {
@@ -1142,7 +1142,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1195,7 +1196,8 @@
       ],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1209,7 +1211,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1223,7 +1226,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1250,7 +1254,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1272,7 +1277,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1439,7 +1445,8 @@
       ],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1475,7 +1482,10 @@
       ],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1502,7 +1512,10 @@
       ],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1529,7 +1542,10 @@
       ],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1543,7 +1559,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1557,7 +1574,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1571,7 +1589,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1585,7 +1604,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1612,7 +1632,8 @@
       ],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1626,7 +1647,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1640,7 +1662,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1654,7 +1677,10 @@
       "evalRules": [],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1668,7 +1694,10 @@
       "evalRules": [],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1682,7 +1711,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1696,7 +1726,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1723,7 +1754,8 @@
       ],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1737,7 +1769,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1751,7 +1784,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1778,7 +1812,8 @@
       ],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1792,7 +1827,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1806,7 +1842,10 @@
       "evalRules": [],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1828,7 +1867,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1842,7 +1882,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1856,7 +1897,10 @@
       "evalRules": [],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1870,7 +1914,10 @@
       "evalRules": [],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1884,7 +1931,10 @@
       "evalRules": [],
       "hosted": false,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -1898,7 +1948,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1912,7 +1963,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1926,7 +1978,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "account",
@@ -1940,7 +1993,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -1954,7 +2008,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -1968,7 +2023,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -1982,7 +2038,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2044,7 +2101,8 @@
       ],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2058,7 +2116,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2072,7 +2131,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2086,7 +2146,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2100,7 +2161,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": false
+      "cardOnly": false,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2114,7 +2176,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": true
+      "cardOnly": true,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2128,7 +2191,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": true
+      "cardOnly": true,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2142,7 +2206,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": true
+      "cardOnly": true,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2156,7 +2221,8 @@
       "evalRules": [],
       "hosted": null,
       "surface": "tool",
-      "cardOnly": true
+      "cardOnly": true,
+      "availability": []
     },
     {
       "server": "instance",
@@ -2207,7 +2273,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "/"
+      "path": "/",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2223,7 +2290,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "projects"
+      "path": "projects",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2261,7 +2329,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "invitations"
+      "path": "invitations",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2277,7 +2346,10 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "invitations?subject=<identity user ID>"
+      "path": "invitations?subject=<identity user ID>",
+      "availability": [
+        "Local or self-hosted only"
+      ]
     },
     {
       "server": "instance",
@@ -2293,7 +2365,10 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "delete",
-      "path": "invitations/<invitationId>"
+      "path": "invitations/<invitationId>",
+      "availability": [
+        "Local or self-hosted only"
+      ]
     },
     {
       "server": "instance",
@@ -2317,7 +2392,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "members"
+      "path": "members",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2341,7 +2417,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]"
+      "path": "grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2357,7 +2434,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "delete",
-      "path": "grants/<grantId>"
+      "path": "grants/<grantId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2458,7 +2536,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "features/<documentId>"
+      "path": "features/<documentId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2502,7 +2581,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "threads"
+      "path": "threads",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2668,7 +2748,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "threads/<threadId>"
+      "path": "threads/<threadId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2684,7 +2765,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "threads/<threadId>/questions"
+      "path": "threads/<threadId>/questions",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2700,7 +2782,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "threads/<threadId>/deliveries"
+      "path": "threads/<threadId>/deliveries",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2831,7 +2914,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "message",
-      "path": "threads/<threadId>?key=<key>"
+      "path": "threads/<threadId>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2870,7 +2954,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "threads/<threadId>/questions/<questionId>?key=<key>"
+      "path": "threads/<threadId>/questions/<questionId>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2886,7 +2971,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>"
+      "path": "threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -2925,7 +3011,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "delete",
-      "path": "threads/<threadId>?key=<key>"
+      "path": "threads/<threadId>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3253,7 +3340,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "discovery?key=<key>"
+      "path": "discovery?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3316,7 +3404,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "message",
-      "path": "discovery/<invocationId>?key=<key>"
+      "path": "discovery/<invocationId>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3332,7 +3421,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "feedback?key=<key>[&traceId=<traceId>]"
+      "path": "feedback?key=<key>[&traceId=<traceId>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3474,7 +3564,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "discovery/requests"
+      "path": "discovery/requests",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3616,7 +3707,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "discovery/<invocationId>"
+      "path": "discovery/<invocationId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3632,7 +3724,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "discovery/<invocationId>/requests"
+      "path": "discovery/<invocationId>/requests",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3676,7 +3769,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "discovery/<invocationId>/requests/<requestId>"
+      "path": "discovery/<invocationId>/requests/<requestId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3789,7 +3883,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+      "path": "discovery/<invocationId>/requests/<requestId>[?option=<optionId>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3805,7 +3900,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "delete",
-      "path": "discovery/<invocationId>"
+      "path": "discovery/<invocationId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3933,7 +4029,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "search",
-      "path": "knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+      "path": "knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -3978,7 +4075,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]"
+      "path": "knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4145,7 +4243,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "search",
-      "path": "knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+      "path": "knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4161,7 +4260,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "knowledge/<documentId>/links[?depth=1-4][&rel=<rel>,<rel>][&direction=in|out|both][&limit=1-100][&revision=<revision>]"
+      "path": "knowledge/<documentId>/links[?depth=1-4][&rel=<rel>,<rel>][&direction=in|out|both][&limit=1-100][&revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4322,7 +4422,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "knowledge/<documentId>[?revision=<revision>]"
+      "path": "knowledge/<documentId>[?revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4483,7 +4584,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "knowledge/<document path>[?revision=<revision>]"
+      "path": "knowledge/<document path>[?revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4712,7 +4814,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+      "path": "knowledge/<documentId>/decision?key=<key>&revision=<revision>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4820,7 +4923,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "knowledge/<document path>?key=<key>"
+      "path": "knowledge/<document path>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4966,7 +5070,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+      "path": "decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -4982,7 +5087,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "changes"
+      "path": "changes",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5066,7 +5172,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "changes/<changeId>"
+      "path": "changes/<changeId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5082,7 +5189,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "changes/<changeId>/submission?key=<key>&head=<headSha>"
+      "path": "changes/<changeId>/submission?key=<key>&head=<headSha>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5111,7 +5219,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]"
+      "path": "changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5127,7 +5236,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "changes/<changeId>/rejection?key=<key>&head=<headSha>"
+      "path": "changes/<changeId>/rejection?key=<key>&head=<headSha>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5162,7 +5272,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "source"
+      "path": "source",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5186,7 +5297,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "source/repositories"
+      "path": "source/repositories",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5210,7 +5322,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "source/repositories"
+      "path": "source/repositories",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5234,7 +5347,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "github/installations"
+      "path": "github/installations",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5258,7 +5372,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "providers/subscription"
+      "path": "providers/subscription",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5282,7 +5397,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "providers/subscription/<attemptId>"
+      "path": "providers/subscription/<attemptId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5306,7 +5422,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "providers/subscription/code?attempt=<attemptId>"
+      "path": "providers/subscription/code?attempt=<attemptId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5322,7 +5439,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "source/project"
+      "path": "source/project",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5367,7 +5485,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "help"
+      "path": "help",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5412,7 +5531,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "webhook"
+      "path": "webhook",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5457,7 +5577,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "webhook?url=<url>[&events=<event>,<event>]"
+      "path": "webhook?url=<url>[&events=<event>,<event>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5473,7 +5594,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "delete",
-      "path": "webhook"
+      "path": "webhook",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5489,7 +5611,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]"
+      "path": "vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5547,7 +5670,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "search",
-      "path": "vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+      "path": "vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5563,7 +5687,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "vocabulary/<termId>[?revision=<revision>]"
+      "path": "vocabulary/<termId>[?revision=<revision>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5579,7 +5704,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "memory[?limit=1-50]"
+      "path": "memory[?limit=1-50]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5656,7 +5782,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "search",
-      "path": "memory?q=<words>[&limit=1-50][&offset=<n>]"
+      "path": "memory?q=<words>[&limit=1-50][&offset=<n>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5714,7 +5841,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "memory?key=<key>"
+      "path": "memory?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5753,7 +5881,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "memory/<factId>?key=<key>&version=<n>"
+      "path": "memory/<factId>?key=<key>&version=<n>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5792,7 +5921,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "delete",
-      "path": "memory/<factId>?key=<key>&version=<n>"
+      "path": "memory/<factId>?key=<key>&version=<n>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5808,7 +5938,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "teammates"
+      "path": "teammates",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5824,7 +5955,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "message",
-      "path": "teammates/<memberId>?key=<key>"
+      "path": "teammates/<memberId>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5840,7 +5972,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "message",
-      "path": "teammates?key=<key>&to=<memberId>,<memberId>"
+      "path": "teammates?key=<key>&to=<memberId>,<memberId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5856,7 +5989,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]"
+      "path": "messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5872,7 +6006,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "messages/<messageId>"
+      "path": "messages/<messageId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5888,7 +6023,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "messages/<messageId>?key=<key>"
+      "path": "messages/<messageId>?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5904,7 +6040,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals"
+      "path": "signals",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5920,7 +6057,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words-or-trace-id>][&service=<service>][&status=error|ok|unset][&min_duration_ms=<n>][&cursor=<cursor>]"
+      "path": "signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words-or-trace-id>][&service=<service>][&status=error|ok|unset][&min_duration_ms=<n>][&cursor=<cursor>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5936,7 +6074,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]"
+      "path": "signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5952,7 +6091,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]"
+      "path": "signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5968,7 +6108,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/metrics/series?name=<metric>&type=<type>&start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&unit=<unit>][&service=<service>][&aggregation=<aggregation>][&attribute=<name>][&attribute_value=<value>][&group_by=<attribute>]"
+      "path": "signals/metrics/series?name=<metric>&type=<type>&start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&unit=<unit>][&service=<service>][&aggregation=<aggregation>][&attribute=<name>][&attribute_value=<value>][&group_by=<attribute>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -5984,7 +6125,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/errors?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&service=<service>][&operation=<operation>][&fingerprint=<fingerprint>][&cohort=<cohort>][&track=<track>][&code=<code>][&cursor=<cursor>]"
+      "path": "signals/errors?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&service=<service>][&operation=<operation>][&fingerprint=<fingerprint>][&cohort=<cohort>][&track=<track>][&code=<code>][&cursor=<cursor>]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6000,7 +6142,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/inference"
+      "path": "signals/inference",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6016,7 +6159,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/issues"
+      "path": "signals/issues",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6032,7 +6176,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/issues/<issueId>"
+      "path": "signals/issues/<issueId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6048,7 +6193,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/credentials"
+      "path": "signals/credentials",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6064,7 +6210,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "signals/credentials/<credentialId>/revocation?key=<key>"
+      "path": "signals/credentials/<credentialId>/revocation?key=<key>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6080,7 +6227,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "signals/suggestions"
+      "path": "signals/suggestions",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6096,7 +6244,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "create",
-      "path": "signals/suggestions/<suggestionId>/thread"
+      "path": "signals/suggestions/<suggestionId>/thread",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6112,7 +6261,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "incidents[?status=open|recovered|closed]"
+      "path": "incidents[?status=open|recovered|closed]",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6128,7 +6278,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "incidents/<incidentId>"
+      "path": "incidents/<incidentId>",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6144,7 +6295,8 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "incidents/<incidentId>/closure?key=<key>"
+      "path": "incidents/<incidentId>/closure?key=<key>",
+      "availability": []
     }
   ],
   "notBotButtons": [
@@ -6185,7 +6337,10 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": false,
-      "type": "prompt"
+      "type": "prompt",
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "account",
@@ -6195,7 +6350,10 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": false,
-      "type": "discovery_metadata"
+      "type": "discovery_metadata",
+      "availability": [
+        "Not live yet"
+      ]
     },
     {
       "server": "instance",
@@ -6205,7 +6363,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "prompt"
+      "type": "prompt",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6215,7 +6374,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "resource"
+      "type": "resource",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6225,7 +6385,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "resource"
+      "type": "resource",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6235,7 +6396,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "app"
+      "type": "app",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6250,7 +6412,8 @@
         }
       ],
       "hosted": null,
-      "type": "protocol_method"
+      "type": "protocol_method",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6283,7 +6446,8 @@
         }
       ],
       "hosted": null,
-      "type": "protocol_method"
+      "type": "protocol_method",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6298,7 +6462,8 @@
         }
       ],
       "hosted": null,
-      "type": "protocol_method"
+      "type": "protocol_method",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6366,7 +6531,8 @@
         }
       ],
       "hosted": null,
-      "type": "event"
+      "type": "event",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6424,7 +6590,8 @@
         }
       ],
       "hosted": null,
-      "type": "event"
+      "type": "event",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6492,7 +6659,8 @@
         }
       ],
       "hosted": null,
-      "type": "event"
+      "type": "event",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6502,7 +6670,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "event"
+      "type": "event",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6512,7 +6681,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "event"
+      "type": "event",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6522,7 +6692,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6580,7 +6751,8 @@
         }
       ],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6590,7 +6762,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6600,7 +6773,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6610,7 +6784,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6620,7 +6795,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     },
     {
       "server": "instance",
@@ -6630,7 +6806,8 @@
       "journeySteps": [],
       "evalRules": [],
       "hosted": null,
-      "type": "card"
+      "type": "card",
+      "availability": []
     }
   ],
   "registrationCounts": {

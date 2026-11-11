@@ -298,6 +298,17 @@ try {
   assert.equal(await ancillaryButtons.count(), MCP_SURFACE.ancillary.length);
   assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
     MCP_SURFACE.ancillary.map(item => `${item.server}:${item.name}`).sort());
+  const notReferenced = item => !item.journeySteps.length && !item.evalRules.length;
+  const unreferencedOperations = MCP_SURFACE.operations.filter(notReferenced);
+  const unreferencedAncillary = MCP_SURFACE.ancillary.filter(notReferenced);
+  await tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: /^Not referenced(?:\s|$)/ }).click();
+  await tools.getByRole('status').getByText(`${unreferencedOperations.length} of ${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
+  assert.equal(await operationButtons.count(), unreferencedOperations.length);
+  assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
+    unreferencedOperations.map(operation => `${operation.server}:${operation.name}`).sort());
+  assert.equal(await ancillaryButtons.count(), unreferencedAncillary.length);
+  assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
+    unreferencedAncillary.map(item => `${item.server}:${item.name}`).sort());
   const part = MCP_SURFACE.journeyParts.find(part => {
     const count = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id)).length;
     return count > 0 && count < MCP_SURFACE.operations.length;
