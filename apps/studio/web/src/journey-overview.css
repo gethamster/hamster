@@ -69,7 +69,7 @@
   display: flex;
 }
 
-.journeys-overview .overview-row > li:not(:last-child)::after {
+.journeys-overview .overview-row > li:not(:last-child):not([data-optional="true"]):not([data-outside-path="true"]):not(:has(+ li:is([data-optional="true"], [data-outside-path="true"], [data-break-before="true"])))::after {
   content: "";
   position: absolute;
   inset-inline-start: calc(100% + 3px);
@@ -79,6 +79,10 @@
   border-top: 1px solid var(--brand-muted);
   border-right: 1px solid var(--brand-muted);
   transform: translateY(-50%) rotate(45deg);
+}
+
+.journeys-overview .overview-row > li:is([data-break-before="true"], [data-outside-path="true"]) {
+  margin-inline-start: var(--space-4);
 }
 
 .journeys-overview .overview-box {
@@ -136,41 +140,6 @@
 
 .journeys-overview a.overview-box:active {
   transform: scale(0.98);
-}
-
-.journeys-overview .overview-loop {
-  position: relative;
-  padding: var(--space-1) var(--space-3) 0;
-  border: 1px solid var(--brand-muted);
-  border-top: 0;
-  border-radius: 0 0 var(--brand-radius) var(--brand-radius);
-  text-align: center;
-  color: var(--brand-muted);
-  font-size: var(--text-meta);
-}
-
-.journeys-overview .overview-loop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: -4px;
-  width: 7px;
-  height: 7px;
-  border-top: 1px solid var(--brand-muted);
-  border-left: 1px solid var(--brand-muted);
-  transform: rotate(45deg);
-}
-
-.journeys-overview .overview-loop[data-direction="forward"]::before {
-  left: auto;
-  right: -4px;
-}
-
-.journeys-overview .overview-loop span {
-  position: relative;
-  top: var(--space-2);
-  padding-inline: var(--space-2);
-  background: var(--brand-panel);
 }
 
 .journeys-overview .overview-strips {
