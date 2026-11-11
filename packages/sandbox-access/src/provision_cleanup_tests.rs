@@ -5,7 +5,7 @@ use std::sync::Arc;
 async fn seed(f: &crate::test_fixture::Fixture, runtime: &str) -> Binding {
     let binding = f.app.store.prepare("tenant-c").expect("binding");
     f.state.workspaces.lock().await.insert(
-        "tenant-c".into(),
+        format!("{runtime}/tenant-c"),
         Workspace {
             metadata: Some(ObjectMeta {
                 name: "tenant-c".into(),
@@ -195,4 +195,53 @@ async fn catalog_profiles_are_preserved_even_when_visible_inside_the_workspace()
     assert!(profiles.values().all(|profile| profile.scope == "platform"
         || profile.source == "builtin"
         || profile.source.starts_with("interceptor/")));
+}
+
+#[tokio::test]
+async fn missing_first_runtime_still_cleans_second_and_repeated_delete_succeeds() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let mut f = crate::test_fixture::fixture().await;
+    let binding = seed(&f, "standard").await;
+    f.app.store.publish(binding).expect("publish binding");
+    let mut config = f.app.config.as_ref().clone();
+    config.standard_runtime = Some(crate::runtime::StandardRuntime {
+        gateway_endpoint: f.standard_endpoint.clone(),
+        sandbox_image: config.sandbox_image.clone(),
+        sandbox_resource_profile: config.sandbox_resource_profile,
+        owner_placements: config.owner_placements.clone(),
+        owner_policies: config.owner_policies.clone(),
+    });
+    f.app.config = Arc::new(config);
+    f.state
+        .provider_refusals
+        .lock()
+        .expect("refusals")
+        .insert("docker/ListSandboxTemplates".into(), 5);
+    let token = super::local_provisioner_tests::google_token(&f).await;
+    for _ in 0..2 {
+        let response = crate::router(f.app.clone())
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/v1/tenants/tenant-c/workspace?cascade=true")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+    assert_eq!(
+        f.state.providers.lock().await.len(),
+        1,
+        "only peer provider remains"
+    );
+    assert_eq!(
+        f.state.profiles.lock().await.len(),
+        1,
+        "only platform profile remains"
+    );
+    assert!(f.app.store.binding("tenant-c").expect("binding").is_none());
 }
