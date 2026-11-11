@@ -121,9 +121,11 @@ def tenant_image_output(source, platform, variables, *, source_commit=None):
         native = native.with_directory('web', image.directory('/app/web'))
     else:
         native = native.with_file('bin/system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    # pigz writes standard gzip on every core; single-threaded gzip took ~35 s for Studio's 715 MB payload.
     archive = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+               .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends pigz && rm -rf /var/lib/apt/lists/*'])
                .with_directory('/payload', native).with_workdir('/payload')
-               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > /native.tar.gz'])
+               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | pigz -n > /native.tar.gz'])
                .file('/native.tar.gz'))
     output = (dag.directory().with_file(component + '.oci.tar', image.as_tarball())
               .with_file(component + '-native-' + platform.replace('/', '-') + '.tar.gz', archive)
