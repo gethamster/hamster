@@ -716,11 +716,10 @@ impl Placement for SandboxAccess {
                         }
                     }
                     Some(wire::event::Payload::Stderr(bytes)) => {
-                        if first_failure.load(Ordering::Relaxed) == 0 {
-                            let remaining = 4096 - stderr.len();
-                            stderr
-                                .extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
-                        }
+                        // The helper may explain its failure after the relay stops.
+                        // Keep draining with the same bounded diagnostic buffer.
+                        let remaining = 4096 - stderr.len();
+                        stderr.extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
                     }
                     Some(wire::event::Payload::Exit(exit)) => {
                         status = Some(exit.exit_code);

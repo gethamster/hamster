@@ -10,6 +10,16 @@ use sha2::{Digest, Sha256};
 
 const HELPER: &str = "/usr/local/bin/kata-workspace";
 
+pub(super) fn transfer_recovery_error(
+    error: anyhow::Error,
+    recovery: anyhow::Error,
+) -> anyhow::Error {
+    // Owner failure output is truncated. Put the transfer diagnostic first while
+    // retaining its typed chain for retry classification.
+    let detail = format!("{error:#}; source recovery pending: {recovery:#}");
+    error.context(detail)
+}
+
 /// Keep the transport alive after the controlled workload stops so the owner can export it.
 pub(super) fn command(name: &str, argv: &[String]) -> Result<Vec<String>> {
     let digest = Sha256::digest(name.as_bytes());
@@ -534,7 +544,7 @@ impl Owner {
             }
             .await;
             if let Err(recovery) = recovery {
-                return Err(error.context(format!("source recovery pending: {recovery}")));
+                return Err(transfer_recovery_error(error, recovery));
             }
             return Err(error);
         }
