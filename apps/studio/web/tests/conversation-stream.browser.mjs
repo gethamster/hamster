@@ -12,6 +12,7 @@ const session = { user: { id: 'recovery-user', name: 'Fixture' }, csrfToken: 'te
 let inputs = [], connections = [], replyOnOpen = true;
 let startingStreams = 5;
 let retainedStreams = 0;
+let interruptedStreams = 0;
 let presentationFailures = 3;
 const retainedQueries = [];
 const sockets = new Set();
@@ -54,6 +55,11 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
           retainedQueries.push(new URL(request.url, 'http://fixture').searchParams);
           response.statusCode = 503;
           return json(response, { code: 'agent_session_starting', retryable: true, error: 'The agent session is starting. Retry with the same operation ID.' });
+        }
+        if (interruptedStreams > 0) {
+          interruptedStreams--;
+          response.statusCode = 503;
+          return json(response, { error: 'The connection was interrupted.' });
         }
         if (startingStreams > 0) {
           startingStreams--;
@@ -107,11 +113,13 @@ try {
   assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('First message', { exact: true }).count(), 1, 'The outgoing message appears before acknowledgement.');
   await waitFor(() => streams[0].destroyed);
   retainedStreams = 5;
+  interruptedStreams = 1;
   const snapshotsBeforeRecovery = reads.snapshot;
   requests[0].acknowledge();
   await page.getByText('Reply received', { exact: true }).waitFor();
   assert.equal(retainedStreams, 0, 'Retained session recovery continues beyond three stream attempts.');
-  assert.equal(reads.snapshot, snapshotsBeforeRecovery, 'Retained session recovery only reconnects its stream.');
+  assert.equal(interruptedStreams, 0, 'An ordinary transient failure after readiness recovery is retried.');
+  assert.equal(reads.snapshot, snapshotsBeforeRecovery + 1, 'Only the ordinary transient failure reconciles the snapshot.');
   assert.equal(requests.length, 1, 'Recovery never resubmits the accepted message.');
   assert.equal(await page.getByRole('alert').count(), 0, 'Retained session recovery does not display a transient technical error.');
   for (const query of retainedQueries) {
