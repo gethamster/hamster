@@ -4,7 +4,7 @@
 //! authorization context of the thread or team workspace it serves. Access
 //! admits only operator-pinned templates with their exact policies and asks Studio to approve
 //! each operation; the owner holds no gateway credential.
-use super::placement::{Authority, Create, Inbound, Phase, Placement, Sandbox};
+use super::placement::{Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox};
 use crate::openshell::{config, rpc::Rpc, wire};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -344,6 +344,8 @@ fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wi
     }
 }
 
+const WORKSPACE_ARCHIVE_LIMIT: usize = 1024 * 1024 * 1024 + 128 * 1024 * 1024;
+
 /// Exports a move's source, including one whose launcher predates the wrapped command.
 ///
 /// Sandboxes created before the owner wrapped their command in
@@ -570,6 +572,34 @@ impl Placement for SandboxAccess {
             .await
     }
 
+    async fn preflight_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
+        let mut size = 0usize;
+        let run = self
+            .stream(
+                source,
+                name,
+                id,
+                vec!["/usr/local/bin/kata-workspace".into(), "export".into()],
+                Vec::new(),
+                300,
+                &mut |bytes| {
+                    size = size.saturating_add(bytes.len());
+                    ensure!(
+                        size <= WORKSPACE_ARCHIVE_LIMIT,
+                        "sandbox helper output exceeds limit"
+                    );
+                    Ok(())
+                },
+            )
+            .await?;
+        ensure!(
+            run.exit_code == 0,
+            "workspace preflight exited {}: {}",
+            run.exit_code,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        Ok(())
+    }
     async fn transfer_workspace(
         &self,
         source: &Authority,
@@ -579,42 +609,252 @@ impl Placement for SandboxAccess {
         target_name: &str,
         target_id: &str,
     ) -> Result<()> {
-        let command = || vec!["/usr/local/bin/kata-workspace".into(), "export".into()];
-        let archive = self
-            .execute(
-                source,
-                source_name,
-                source_id,
-                // Quiescence exits the canonical main holder. Keep the export
-                // in this same admitted stream before the source completes.
-                source_export_command(),
-                Vec::new(),
-                1024 * 1024 * 1024,
-            )
-            .await?;
+        use crate::openshell::rpc::ExecEvents;
         use sha2::{Digest, Sha256};
-        let expected = Sha256::digest(&archive);
-        self.execute(
-            target,
-            target_name,
-            target_id,
-            vec!["/usr/local/bin/kata-workspace".into(), "import".into()],
-            archive,
-            1024 * 1024,
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        fn request(name: &str, command: Vec<String>, scope: Option<wire::Workspace>) -> wire::Exec {
+            wire::Exec {
+                sandbox: name.into(),
+                command,
+                workdir: "/sandbox".into(),
+                no_login_shell: true,
+                request_id: uuid::Uuid::new_v4().to_string(),
+                workspace_scope: scope,
+                execution_timeout: Some(wire::Duration {
+                    seconds: 300,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            }
+        }
+
+        async fn receive(
+            mut events: ExecEvents,
+            mut sender: Option<tokio::sync::mpsc::Sender<wire::Input>>,
+            limit: usize,
+            mut digest: Option<&mut Sha256>,
+            first_failure: &AtomicU8,
+            side: u8,
+        ) -> Result<usize> {
+            let fail = || {
+                let _ =
+                    first_failure.compare_exchange(0, side, Ordering::Relaxed, Ordering::Relaxed);
+            };
+            let mut failure: Option<anyhow::Error> = None;
+            let mut size = 0usize;
+            let mut stderr = Vec::new();
+            let mut status = None;
+            loop {
+                let event = match events.message().await {
+                    Ok(Some(event)) => event,
+                    Ok(None) => break,
+                    Err(drain) => {
+                        fail();
+                        return Err(match failure {
+                            Some(error) => error
+                                .context(format!("admitted response drain also failed: {drain:#}")),
+                            None => drain,
+                        });
+                    }
+                };
+                match event.payload {
+                    Some(wire::event::Payload::Stdout(bytes)) => {
+                        if first_failure.load(Ordering::Relaxed) != 0 {
+                            sender = None;
+                            continue;
+                        }
+                        match size.checked_add(bytes.data.len()) {
+                            Some(next) if next <= limit => size = next,
+                            _ => {
+                                fail();
+                                failure =
+                                    Some(anyhow::anyhow!("sandbox helper output exceeds limit"));
+                                sender = None;
+                                continue;
+                            }
+                        }
+                        if let Some(digest) = &mut digest {
+                            digest.update(&bytes.data);
+                        }
+                        if let Some(forward) = &sender {
+                            let forwarded = if bytes.data.len() <= 65536 {
+                                forward
+                                    .send(wire::Input {
+                                        payload: Some(wire::input::Payload::Stdin(bytes.data)),
+                                    })
+                                    .await
+                                    .context("workspace import stdin closed")
+                            } else {
+                                let mut result = Ok(());
+                                for chunk in bytes.data.chunks(65536) {
+                                    if first_failure.load(Ordering::Relaxed) != 0 {
+                                        break;
+                                    }
+                                    if let Err(error) = forward
+                                        .send(wire::Input {
+                                            payload: Some(wire::input::Payload::Stdin(
+                                                chunk.to_vec(),
+                                            )),
+                                        })
+                                        .await
+                                        .context("workspace import stdin closed")
+                                    {
+                                        result = Err(error);
+                                        break;
+                                    }
+                                }
+                                result
+                            };
+                            if let Err(error) = forwarded {
+                                fail();
+                                failure = Some(error);
+                            }
+                            if first_failure.load(Ordering::Relaxed) != 0 {
+                                sender = None;
+                            }
+                        }
+                    }
+                    Some(wire::event::Payload::Stderr(bytes)) => {
+                        if first_failure.load(Ordering::Relaxed) == 0 {
+                            let remaining = 4096 - stderr.len();
+                            stderr
+                                .extend_from_slice(&bytes.data[..bytes.data.len().min(remaining)]);
+                        }
+                    }
+                    Some(wire::event::Payload::Exit(exit)) => {
+                        status = Some(exit.exit_code);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            drop(sender);
+            let drained = status
+                .context("sandbox command returned no exit status")
+                .and_then(|status| {
+                    ensure!(
+                        status == 0,
+                        "sandbox command exited {}: {}",
+                        status,
+                        String::from_utf8_lossy(&stderr)
+                            .chars()
+                            .take(300)
+                            .collect::<String>()
+                    );
+                    Ok(size)
+                });
+            if drained.is_err() {
+                fail();
+            }
+            match (failure, drained) {
+                (Some(error), Err(drain)) => {
+                    Err(error.context(format!("admitted response drain also failed: {drain:#}")))
+                }
+                (Some(error), Ok(_)) => Err(error),
+                (None, result) => result,
+            }
+        }
+        const SOURCE_ERROR: u8 = 1;
+        const IMPORT_ERROR: u8 = 2;
+        let first_failure = AtomicU8::new(0);
+
+        let source_rpc = self.rpc(source, Some(source_id));
+        let (source_stdin, source_events) = source_rpc
+            .exec(request(
+                source_name,
+                source_export_command(),
+                self.rpc.scope(),
+            ))
+            .await?;
+        drop(source_stdin);
+        let target_rpc = self.rpc(target, Some(target_id));
+        let target_execution = target_rpc
+            .exec(request(
+                target_name,
+                vec!["/usr/local/bin/kata-workspace".into(), "import".into()],
+                self.rpc.scope(),
+            ))
+            .await;
+        let (target_stdin, target_events) = match target_execution {
+            Ok(execution) => execution,
+            Err(error) => {
+                return match receive(
+                    source_events,
+                    None,
+                    WORKSPACE_ARCHIVE_LIMIT,
+                    None,
+                    &first_failure,
+                    SOURCE_ERROR,
+                )
+                .await
+                {
+                    Ok(_) => Err(error),
+                    Err(drain) => {
+                        Err(error.context(format!("admitted source drain also failed: {drain:#}")))
+                    }
+                };
+            }
+        };
+        let mut expected = Sha256::new();
+        // Rpc::exec owns a channel of eight frames; the relay never queues an archive.
+        let (source_result, target_result) = tokio::join!(
+            receive(
+                source_events,
+                Some(target_stdin),
+                WORKSPACE_ARCHIVE_LIMIT,
+                Some(&mut expected),
+                &first_failure,
+                SOURCE_ERROR
+            ),
+            receive(
+                target_events,
+                None,
+                1024 * 1024,
+                None,
+                &first_failure,
+                IMPORT_ERROR
+            ),
+        );
+        // A local relay failure stops forwarding, but both admitted responses still drain.
+        let expected_bytes = match (
+            first_failure.load(Ordering::Relaxed),
+            source_result,
+            target_result,
+        ) {
+            (IMPORT_ERROR, Err(source), Err(target)) => {
+                return Err(
+                    target.context(format!("admitted source drain also failed: {source:#}"))
+                );
+            }
+            (_, Err(source), Err(target)) => {
+                return Err(
+                    source.context(format!("admitted importer drain also failed: {target:#}"))
+                );
+            }
+            (_, Err(error), _) | (_, _, Err(error)) => return Err(error),
+            (_, Ok(bytes), Ok(_)) => bytes,
+        };
+        let (stdin, events) = target_rpc
+            .exec(request(
+                target_name,
+                vec!["/usr/local/bin/kata-workspace".into(), "export".into()],
+                self.rpc.scope(),
+            ))
+            .await?;
+        drop(stdin);
+        let mut copied = Sha256::new();
+        let copied_bytes = receive(
+            events,
+            None,
+            WORKSPACE_ARCHIVE_LIMIT,
+            Some(&mut copied),
+            &first_failure,
+            IMPORT_ERROR,
         )
         .await?;
-        let copied = self
-            .execute(
-                target,
-                target_name,
-                target_id,
-                command(),
-                Vec::new(),
-                1024 * 1024 * 1024,
-            )
-            .await?;
         ensure!(
-            Sha256::digest(&copied) == expected,
+            copied_bytes == expected_bytes && copied.finalize() == expected.finalize(),
             "workspace transfer verification failed"
         );
         Ok(())
@@ -756,11 +996,7 @@ impl Placement for SandboxAccess {
             .map(|(sandbox, _)| sandbox)
     }
 
-    async fn create_with_start_image(
-        &self,
-        authority: &Authority,
-        spec: &Create<'_>,
-    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
+    async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted> {
         ensure!(
             super::placement::valid_name(spec.name) && !spec.command.is_empty(),
             "invalid placement {}",
@@ -793,14 +1029,38 @@ impl Placement for SandboxAccess {
             .map_err(|status| {
                 crate::openshell::rpc::status_error("OpenShell access returned", &status)
             })?;
-        let start_image = start_image(created.metadata());
+        // Access recomputes this header on replay; it is not the original receipt.
+        let replayed = created
+            .metadata()
+            .get("openshell-replayed")
+            .is_some_and(|value| value == "true");
+        let start_image = if replayed {
+            None
+        } else {
+            start_image(created.metadata())
+        };
         let id = created
             .into_inner()
             .sandbox
             .and_then(|sandbox| sandbox.metadata)
+            .filter(|meta| meta.name == spec.name && uuid::Uuid::parse_str(&meta.id).is_ok())
             .map(|meta| meta.id)
-            .filter(|id| !id.is_empty())
             .context("OpenShell create omitted the sandbox identity")?;
+        Ok(Admitted {
+            sandbox_id: id,
+            start_image,
+        })
+    }
+
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
+        let Admitted {
+            sandbox_id: id,
+            start_image,
+        } = self.admit_create(authority, spec).await?;
         self.wait_ready(authority, spec.name, &id).await?;
         Ok((
             Sandbox {
