@@ -37,7 +37,7 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
   const allowed = session.organizations.find(value => value.id === props.orgId)?.canManageOrganization;
   return <section aria-label="Releases" className="release-workspace">
     <PageHeader title="Releases" />
-    <PageTabs key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null })}
+    <PageTabs key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null })}
       items={[{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])]}
       panels={{
         changes: project && (allowed || project.canReadGit)

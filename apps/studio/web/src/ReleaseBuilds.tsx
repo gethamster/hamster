@@ -149,8 +149,8 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   useEffect(() => {
     if (repository) { remember(projectId, { repository }); return; }
     const stored = remembered(projectId).repository;
-    if (!selected && stored && data?.repositories?.some(item => item.repositoryId === stored)) navigateReleases(projectId, { view: 'builds', build: null, repository: stored });
-  }, [projectId, repository, selected, data]);
+    if (active && !selected && stored && data?.repositories?.some(item => item.repositoryId === stored)) navigateReleases(projectId, { view: 'builds', build: null, repository: stored }, true);
+  }, [projectId, repository, selected, data, active]);
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
   const close = () => { setNotice(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
