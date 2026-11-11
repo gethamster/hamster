@@ -445,14 +445,14 @@ invitation, change membership, or start a Discovery ask.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available invitation handoff. Nothing is sent or changed. |
-| create | `invitations?subject=<identity user ID>` | required: the teammate's name | Organization admin, on a local instance with its own identity service. Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `signInUrl` and `guidance`. No email is sent: the person sends the teammate `signInUrl`, and the invitation expires after seven days. The same account again renews its pending invitation. |
-| delete | `invitations/<invitationId>` | none | Organization admin, on a local instance. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
+| create | `invitations?subject=<identity user ID>` | required: the teammate's name | Organization admin, on an independent installation with its own identity service. Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `signInUrl` and `guidance`. No email is sent: the person sends the teammate `signInUrl`, and the invitation expires after seven days. The same account again renews its pending invitation. |
+| delete | `invitations/<invitationId>` | none | Organization admin, on an independent installation. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` sends nothing and is refused with `forbidden` and the `handoff` of
 `read invitations` when it needs a step only the person can take: without `subject`,
 because creating a new identity account needs the person's own Studio sign-in within the
-last five minutes, and on a hosted instance, where the account site holds invitations.
-`delete invitations/<invitationId>` on a hosted instance is refused the same way. Follow
+last five minutes, and on a provisioned hosted instance, where the account site holds invitations.
+`delete invitations/<invitationId>` on a provisioned hosted instance is refused the same way. Follow
 the refusal's `recovery`.
 
 Local agent instruction:
@@ -470,15 +470,21 @@ account or instance page. If its address is unavailable, the guidance names the
 account site without a link and returns `accountSiteNote`:
 "This instance has not supplied the account site's address."
 
-Local:
+Independent installations (guidance mode `local`):
+
+This includes local identity policy and capability-owned Standalone installations
+that retain their setup-token setting without a bootstrap subject, account-site
+origin or managed upstream provider ID. Standalone's identity mode remains
+`hosted`; invitation ownership does not open public signup. Provisioned hosted
+tenants retain the account-site handoff even when its public address is missing.
 
 1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
 2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.
 3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.
 4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
-5. Do not use Create an account on the login page to join this team. It creates a separate workspace.
+5. Do not use Create an account on the login page to join this team. Use the private invitation link.
 
-Hosted (federation tenant or hosted dedicated identity):
+Provisioned hosted tenants:
 
 1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.
 2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.

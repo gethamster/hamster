@@ -99,7 +99,7 @@ pub(super) fn invitation_handoff(
             "The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.".into(),
             "Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.".into(),
             "The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.".into(),
-            "Do not use Create an account on the login page to join this team. It creates a separate workspace.".into(),
+            "Do not use Create an account on the login page to join this team. Use the private invitation link.".into(),
         ]
     };
     let mut handoff = serde_json::json!({
@@ -576,8 +576,8 @@ impl SystemMcp {
     /// `members`, `invitations` and `grants` (`people.rs`), audited as agent operations. An
     /// invitation this connection may not issue or revoke is refused with the person's steps
     /// from `read invitations`, before anything is called: a new identity account needs the
-    /// person's own recent browser sign-in, and a hosted instance's account site owns its
-    /// invitations.
+    /// person's own recent browser sign-in, and a provisioned hosted instance's account site
+    /// owns its invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
         let handoff = match self.invitations() {
             Ok(handoff) => handoff,
@@ -636,8 +636,9 @@ impl SystemMcp {
 
     fn invitations(&self) -> Result<Value, AppError> {
         let identity = crate::auth::identity::IdentityConfig::from_env()?;
-        let hosted = identity.as_ref().is_some_and(|identity| identity.hosted)
-            || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
+        let hosted = identity.as_ref().is_some_and(|identity| {
+            !identity.permits_private_invitations(&self.state.config.federation)
+        }) || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
         let environment_origin = if hosted && configured_origin.is_none() {
             studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()

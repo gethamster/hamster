@@ -69,6 +69,19 @@ impl IdentityConfig {
     fn permits_owner_setup(&self) -> bool {
         !self.hosted || (self.bootstrap_subject.is_none() && self.setup_token_file.is_some())
     }
+
+    /// Whether this installation owns private-link invitations rather than an account site.
+    pub fn permits_private_invitations(
+        &self,
+        federation: &super::federation::config::FederationConfig,
+    ) -> bool {
+        !self.hosted
+            || (self.permits_owner_setup()
+                && federation.mode != super::federation::config::Mode::Tenant
+                && federation.dashboard_origin.is_none()
+                && env::var_os("STUDIO_FEDERATION_DASHBOARD_ORIGIN").is_none()
+                && env::var_os("STUDIO_ZITADEL_UPSTREAM_IDP_ID").is_none())
+    }
 }
 /// Centrally provisioned hosted instances retain only their bootstrap owner's
 /// installation authority. Operator-commissioned recovery administrators remain
@@ -1364,7 +1377,11 @@ pub(super) async fn complete(
     .fetch_optional(&mut *tx)
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
-    if z.config.hosted && !external && !recovery {
+    if z.config.hosted
+        && !external
+        && !recovery
+        && !z.config.permits_private_invitations(&s.config.federation)
+    {
         return Err(AppError::Forbidden);
     }
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);

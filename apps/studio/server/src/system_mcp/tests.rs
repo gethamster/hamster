@@ -554,6 +554,130 @@ async fn hosted_identity_handoff_without_an_account_address_does_not_invent_a_li
 }
 
 #[tokio::test]
+#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
+-> anyhow::Result<()> {
+    const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        for case in [
+            "commissioned",
+            "local",
+            "bootstrap",
+            "upstream",
+            "account",
+            "account_env",
+            "tenant",
+            "no_setup",
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
+                .args([
+                    "system_mcp::tests::commissioned_hosted_invitations_use_private_links_without_bot_credentials",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CASE, case)
+                .env("STUDIO_OIDC_ISSUER", "https://identity.example.com")
+                .env("STUDIO_ZITADEL_API_URL", "http://127.0.0.1:1")
+                .env("STUDIO_OIDC_CLIENT_ID", "invitation-test")
+                .env("STUDIO_ZITADEL_ORG_ID", "invitation-test")
+                .env("STUDIO_IDENTITY_MODE", if case == "local" { "local" } else { "hosted" })
+                .env_remove("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT")
+                .env_remove("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+                .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN")
+                .env_remove("STUDIO_IDENTITY_SETUP_TOKEN_FILE");
+            if case != "no_setup" {
+                child.env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", "/nonexistent/setup-token");
+            }
+            match case {
+                "bootstrap" => {
+                    child.env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "provisioned-owner");
+                }
+                "upstream" => {
+                    child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-idp");
+                }
+                "account_env" => {
+                    child.env("STUDIO_FEDERATION_DASHBOARD_ORIGIN", "https://accounts.example.com");
+                }
+                _ => {}
+            }
+            let output = child.output()?;
+            assert!(
+                output.status.success(),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        return Ok(());
+    };
+    let mut state = state().await?;
+    let config = Arc::make_mut(&mut state.config);
+    if case == "tenant" {
+        config.federation.mode = crate::auth::federation::config::Mode::Tenant;
+    }
+    if case == "account" {
+        config.federation.dashboard_origin = Some("https://accounts.example.com".into());
+    }
+    let hosted = !matches!(case.as_str(), "commissioned" | "local");
+    let grant = grant_for("claude-code");
+    let read = call_as(
+        state.clone(),
+        grant.clone(),
+        None,
+        "read",
+        json!({"path":"invitations"}),
+    )
+    .await?;
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    let handoff = &read["result"]["structuredContent"];
+    assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" }, "{read}");
+    if hosted {
+        assert_eq!(
+            *handoff,
+            server::invitation_handoff(
+                &state.config,
+                true,
+                matches!(case.as_str(), "account" | "account_env")
+                    .then_some("https://accounts.example.com"),
+            ),
+            "{read}",
+        );
+    } else {
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains(&format!("{ORIGIN}/#settings/people")), "{read}");
+        assert!(steps.contains("Create a new identity account"), "{read}");
+        assert!(steps.contains("private invitation link"), "{read}");
+        assert!(!steps.contains("account site"), "{read}");
+        assert!(!steps.contains("separate workspace"), "{read}");
+        assert!(handoff.get("accountSiteNote").is_none(), "{read}");
+    }
+    let refused = call_as(
+        state,
+        grant,
+        None,
+        "create",
+        json!({"path":"invitations","body":"teammate@example.com"}),
+    )
+    .await?;
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(error["code"], "forbidden", "{refused}");
+    assert_eq!(error["retryable"], false, "{refused}");
+    assert_eq!(error["handoff"], *handoff, "{refused}");
+    assert!(
+        error["message"].as_str().unwrap().contains(if hosted {
+            "account site"
+        } else {
+            "five minutes"
+        }),
+        "{refused}",
+    );
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_invitations", |pool| async move {

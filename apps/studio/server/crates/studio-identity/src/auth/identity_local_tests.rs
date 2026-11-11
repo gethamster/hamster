@@ -255,6 +255,267 @@ async fn postgres_standalone_first_owner_refuses_ineligible_installations() -> a
     Ok(())
 }
 
+const PRIVATE_INVITATION_CHILD: &str = "STUDIO_TEST_PRIVATE_INVITATION_CHILD";
+const PRIVATE_INVITATION_BINDING: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+async fn private_invitation_child(test: &str, case: &str) -> anyhow::Result<bool> {
+    if std::env::var_os(PRIVATE_INVITATION_CHILD).is_some() {
+        return Ok(false);
+    }
+    let fixture = signup_fixture_with_policy(true, case != "password_disabled").await?;
+    let config = &fixture.client.config;
+    let mut child = tokio::process::Command::new(std::env::current_exe()?);
+    child
+        .args(["--exact", test, "--ignored", "--nocapture"])
+        .env(PRIVATE_INVITATION_CHILD, case)
+        .env("STUDIO_OIDC_ISSUER", &config.issuer)
+        .env("STUDIO_ZITADEL_API_URL", &config.api_url)
+        .env("STUDIO_OIDC_CLIENT_ID", &config.client_id)
+        .env("STUDIO_ZITADEL_ORG_ID", &config.org_id)
+        .env("STUDIO_IDENTITY_MODE", "hosted")
+        .env("STUDIO_ZITADEL_PROJECT_ID", "")
+        .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", &config.service_token_file)
+        .env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", config.setup_token_file.as_ref().unwrap());
+    for name in [
+        "STUDIO_ZITADEL_SERVICE_KEY_FILE", "STUDIO_OIDC_CLIENT_SECRET_FILE",
+        "STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "STUDIO_ZITADEL_UPSTREAM_IDP_ID",
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+    ] {
+        child.env_remove(name);
+    }
+    match case {
+        "bootstrap" => { child.env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "upstream-owner"); }
+        "upstream" => { child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-provider"); }
+        "account_env" => { child.env("STUDIO_FEDERATION_DASHBOARD_ORIGIN", "https://account.example.test"); }
+        _ => {}
+    }
+    anyhow::ensure!(child.status().await?.success(), "{test}: {case} failed in isolated child");
+    Ok(true)
+}
+
+fn private_invitation_cookie(state: &AppState, response: &Response) -> String {
+    let name = super::super::cookie_name(state, "session");
+    response.headers().get_all(header::SET_COOKIE).iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .find(|value| value.starts_with(&format!("{name}=")))
+        .expect("successful sign-in must issue a session cookie").to_owned()
+}
+
+async fn private_invitation_request(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    session_cookie: Option<&str>,
+    body: Value,
+) -> anyhow::Result<Response> {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .method(method).uri(path)
+        .header(header::ORIGIN, &state.config.public_origin)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(cookie) = session_cookie {
+        let (_, token) = cookie.split_once('=').expect("session cookie has a value");
+        let csrf: String = sqlx::query_scalar("SELECT csrf_token FROM browser_sessions WHERE session_hash=$1")
+            .bind(super::super::hash(token)).fetch_one(&state.pool).await?;
+        request = request.header(header::COOKIE, cookie).header("x-studio-csrf", csrf);
+    } else {
+        request = request.header(header::COOKIE, format!(
+            "{}={PRIVATE_INVITATION_BINDING}", super::super::cookie_name(state, "login"),
+        ));
+    }
+    Ok(router().merge(super::super::identity_admin::router())
+        .with_state(state.clone())
+        .oneshot(request.body(axum::body::Body::from(serde_json::to_vec(&body)?))?).await?)
+}
+
+async fn private_invitation_json(response: Response) -> anyhow::Result<Value> {
+    let bytes = axum::body::to_bytes(response.into_body(), 16384).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn private_invitation_owner(state: &AppState, z: &ZitadelClient) -> anyhow::Result<(CurrentUser, Uuid, String)> {
+    let response = register(state, z, setup_input(
+        "owner@example.test", Some("disposable-first-owner-setup-token"),
+    )).await?;
+    let cookie = private_invitation_cookie(state, &response);
+    let owner = signup_session(state, response).await?;
+    let org = sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1")
+        .bind(owner.user_id).fetch_one(&state.pool).await?;
+    Ok((owner, org, cookie))
+}
+
+async fn private_invitation_link(state: &AppState, org: Uuid, cookie: &str, email: &str) -> anyhow::Result<Value> {
+    let response = private_invitation_request(state, "POST",
+        &format!("/api/v1/identity/{org}/invitations"), Some(cookie),
+        json!({"name":"Invited teammate","email":email}),
+    ).await?;
+    assert_eq!(response.status(), StatusCode::OK, "commissioned owner must create a private invitation");
+    let invitation = private_invitation_json(response).await?;
+    let link = invitation["signInUrl"].as_str().expect("invitation must return a private link");
+    assert!(link.starts_with(&format!("{}/#invite=", state.config.public_origin)));
+    let encoded = link.split_once("#invite=").expect("private payload belongs in the fragment").1;
+    let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
+    assert!(payload["subject"].as_str().is_some());
+    assert_eq!(payload["code"], "fixture-reset-code");
+    assert_eq!(payload["emailCode"], "fixture-email-code");
+    Ok(payload)
+}
+
+async fn private_invitation_accept(state: &AppState, payload: &Value) -> anyhow::Result<Response> {
+    private_invitation_request(state, "POST", "/auth/recovery/finish", None, json!({
+        "subject":payload["subject"],"code":payload["code"],"emailCode":payload["emailCode"],
+        "password":"fixture-current-password","loginToken":PRIVATE_INVITATION_BINDING,
+    })).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_private_invitation_accepts_and_returns_without_authority() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_accepts_and_returns_without_authority";
+    if private_invitation_child(TEST, "lifecycle").await? { return Ok(()); }
+    studio_db::test_util::isolated("private_invitation_lifecycle", |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let z = ZitadelClient::for_state(&state)?;
+        let (owner, org, cookie) = private_invitation_owner(&state, &z).await?;
+        let overview = private_invitation_request(&state, "GET", &format!("/api/v1/identity/{org}"), Some(&cookie), Value::Null).await?;
+        assert_eq!(overview.status(), StatusCode::OK);
+        assert_eq!(private_invitation_json(overview).await?["capabilities"]["inviteNewIdentity"], true);
+        let payload = private_invitation_link(&state, org, &cookie, "teammate@example.test").await?;
+        let subject = payload["subject"].as_str().unwrap();
+        let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE subject=$1 AND org_id=$2)")
+            .bind(subject).bind(org).fetch_one(&pool).await?;
+        assert!(pending);
+        let accepted = private_invitation_accept(&state, &payload).await?;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let teammate_cookie = private_invitation_cookie(&state, &accepted);
+        let user: Uuid = serde_json::from_value(private_invitation_json(accepted).await?["userId"].clone())?;
+        assert_ne!(user, owner.user_id);
+        let (_, session_token) = teammate_cookie.split_once('=').unwrap();
+        let (session_id, login_kind): (Uuid, String) = sqlx::query_as(
+            "SELECT id,login_kind FROM browser_sessions WHERE session_hash=$1",
+        ).bind(super::super::hash(session_token)).fetch_one(&pool).await?;
+        assert_eq!(login_kind, "oidc", "an invited teammate must use an ordinary identity session");
+        assert!(!installation_admin(&pool, &CurrentUser { user_id: user, session_id }, &z.config.issuer).await?);
+        let recovery: bool = sqlx::query_scalar("SELECT recovery FROM external_identities WHERE issuer=$1 AND subject=$2 AND user_id=$3")
+            .bind(&z.config.issuer).bind(subject).bind(user).fetch_one(&pool).await?;
+        assert!(!recovery, "invitation must not designate a recovery identity");
+        let admins: Vec<Uuid> = sqlx::query_scalar("SELECT e.user_id FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id")
+            .fetch_all(&pool).await?;
+        assert_eq!(admins, vec![owner.user_id]);
+        let memberships: Vec<Uuid> = sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1 AND active")
+            .bind(user).fetch_all(&pool).await?;
+        assert_eq!(memberships, vec![org], "invitation must join the owner's workspace, not create one");
+        let roles: Vec<String> = sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.subject_id=$1 AND g.org_id=$2 ORDER BY r.name")
+            .bind(user).bind(org).fetch_all(&pool).await?;
+        assert_eq!(roles, vec!["Editor", "Executor"]);
+        for action in ["read", "edit", "execute"] { state.authz.check(user, org, org, action).await?; }
+        assert!(state.authz.check(user, org, org, "manage_org").await.is_err());
+        let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE subject=$1")
+            .bind(subject).fetch_one(&pool).await?;
+        assert_eq!(pending, 0);
+        let restarted = ZitadelClient::new(z.config.clone())?;
+        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 0);
+        let returned = private_invitation_request(&state, "POST", "/auth/password", None, json!({
+            "loginName":"teammate@example.test","password":"fixture-current-password",
+            "loginToken":PRIVATE_INVITATION_BINDING,
+        })).await?;
+        assert_eq!(returned.status(), StatusCode::OK, "returning password login must not need a consumed invitation");
+        assert_ne!(private_invitation_cookie(&state, &returned), teammate_cookie);
+        assert_eq!(private_invitation_json(returned).await?["userId"], user.to_string());
+        let memberships: Vec<Uuid> = sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1")
+            .bind(user).fetch_all(&pool).await?;
+        assert_eq!(memberships, vec![org]);
+        let signup = private_invitation_request(&state, "POST", "/auth/signup", None, json!({
+            "email":"uninvited@example.test","password":"fixture-current-password",
+            "loginToken":PRIVATE_INVITATION_BINDING,
+        })).await?;
+        assert_eq!(signup.status(), StatusCode::FORBIDDEN, "private invitations must not open ordinary hosted signup");
+        let uninvited = z.request(HttpMethod::POST, "/v2/users/human", Some(json!({
+            "email":{"email":"provider-only@example.test"},"profile":{"givenName":"Uninvited"},
+        }))).await?;
+        assert!(matches!(complete(&state, &restarted, uninvited["userId"].as_str().unwrap(),
+            "fixture-session-proof", None, PRIVATE_INVITATION_BINDING).await, Err(AppError::Forbidden)));
+        sqlx::query("UPDATE memberships SET active=false WHERE user_id=$1").bind(user).execute(&pool).await?;
+        let suspended = private_invitation_request(&state, "POST", "/auth/password", None, json!({
+            "loginName":"teammate@example.test","password":"fixture-current-password",
+            "loginToken":PRIVATE_INVITATION_BINDING,
+        })).await?;
+        assert_eq!(suspended.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_password_policy() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_rejects_invalid_pending_and_password_policy";
+    if std::env::var_os(PRIVATE_INVITATION_CHILD).is_none() {
+        for case in ["expired", "revoked", "password_disabled"] { private_invitation_child(TEST, case).await?; }
+        return Ok(());
+    }
+    let case = std::env::var(PRIVATE_INVITATION_CHILD)?;
+    studio_db::test_util::isolated("private_invitation_denied", |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let z = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = private_invitation_owner(&state, &z).await?;
+        let payload = private_invitation_link(&state, org, &cookie, "denied@example.test").await?;
+        let subject = payload["subject"].as_str().unwrap();
+        match case.as_str() {
+            "expired" => { sqlx::query("UPDATE identity_invitations SET expires_at=now()-interval '1 second' WHERE subject=$1").bind(subject).execute(&pool).await?; }
+            "revoked" => { sqlx::query("UPDATE identity_invitations SET revoked_at=now() WHERE subject=$1").bind(subject).execute(&pool).await?; }
+            "password_disabled" => {}
+            _ => unreachable!(),
+        }
+        let response = private_invitation_accept(&state, &payload).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{case} must deny an unknown ordinary identity");
+        let created: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE subject=$1)")
+            .bind(subject).fetch_one(&pool).await?;
+        assert!(!created, "{case} must not create a Studio identity or membership");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_private_invitation_preserves_creation_boundaries() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_preserves_creation_boundaries";
+    if std::env::var_os(PRIVATE_INVITATION_CHILD).is_none() {
+        for case in ["stale", "non_admin", "bootstrap", "upstream", "account_env", "account_config", "tenant"] {
+            private_invitation_child(TEST, case).await?;
+        }
+        return Ok(());
+    }
+    let case = std::env::var(PRIVATE_INVITATION_CHILD)?;
+    studio_db::test_util::isolated("private_invitation_boundaries", |pool| async move {
+        let mut state = super::super::identity_tests::state(pool.clone()).await?;
+        let configured = ZitadelClient::for_state(&state)?;
+        // Commission the real owner before applying the centrally owned configuration.
+        let mut setup = configured.config.clone();
+        setup.bootstrap_subject = None;
+        let setup = ZitadelClient::new(setup)?;
+        let (owner, org, cookie) = private_invitation_owner(&state, &setup).await?;
+        match case.as_str() {
+            "stale" => { sqlx::query("UPDATE browser_sessions SET authentication_time=now()-interval '6 minutes' WHERE id=$1").bind(owner.session_id).execute(&pool).await?; }
+            "non_admin" => { sqlx::query("DELETE FROM identity_administrators").execute(&pool).await?; }
+            "account_config" => { Arc::make_mut(&mut state.config).federation.dashboard_origin = Some("https://account.example.test".into()); }
+            "tenant" => { Arc::make_mut(&mut state.config).federation.mode = super::super::federation::config::Mode::Tenant; }
+            _ => {}
+        }
+        let response = private_invitation_request(&state, "POST", &format!("/api/v1/identity/{org}/invitations"),
+            Some(&cookie), json!({"name":"Forbidden teammate","email":"forbidden@example.test"})).await?;
+        assert!(response.status().is_client_error(), "{case} must reject new-human invitations");
+        let users = configured.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
+        assert_eq!(users["result"].as_array().unwrap().len(), 1, "{case} must not create a provider human");
+        if case != "stale" {
+            let overview = private_invitation_request(&state, "GET", &format!("/api/v1/identity/{org}"), Some(&cookie), Value::Null).await?;
+            assert_eq!(overview.status(), StatusCode::OK);
+            assert_eq!(private_invitation_json(overview).await?["capabilities"]["inviteNewIdentity"], false, "{case}");
+        }
+        Ok(())
+    }).await
+}
+
 struct SignupFixture {
     client: ZitadelClient,
     users: Arc<tokio::sync::Mutex<Vec<Value>>>,
@@ -270,6 +531,10 @@ impl Drop for SignupFixture {
 }
 
 async fn signup_fixture(hosted: bool) -> anyhow::Result<SignupFixture> {
+    signup_fixture_with_policy(hosted, !hosted).await
+}
+
+async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::Result<SignupFixture> {
         let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
         let fixture = users.clone();
         let app = Router::new().fallback(move |request: axum::extract::Request| {
@@ -287,10 +552,19 @@ async fn signup_fixture(hosted: bool) -> anyhow::Result<SignupFixture> {
                         }
                         let id = Uuid::new_v4().to_string();
                         users.push(json!({"id":id,"email":body["email"]["email"],"name":body["profile"]["givenName"],"password":body.get("password").is_some()}));
-                        json!({"userId":id})
+                        json!({"userId":id,"emailCode":"fixture-email-code"})
                     }
-                    ("POST", "/v2/sessions") => json!({"sessionId":body["checks"]["user"]["userId"],"sessionToken":"fixture-session-proof"}),
-                    ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":!hosted,"allowExternalIdp":true}}),
+                    ("POST", "/v2/users") => json!({"result":*users}),
+                    ("POST", "/v2/sessions") => {
+                        let checks = &body["checks"];
+                        let user = users.iter().find(|user| {
+                            user["id"] == checks["user"]["userId"]
+                                || user["email"] == checks["user"]["loginName"]
+                        }).expect("session must identify a fixture user");
+                        assert_eq!(checks["password"]["password"], "fixture-current-password");
+                        json!({"sessionId":user["id"],"sessionToken":"fixture-session-proof"})
+                    }
+                    ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":allow_local,"allowExternalIdp":true}}),
                     _ if path.starts_with("/v2/sessions/") => {
                         let id = path.trim_start_matches("/v2/sessions/");
                         json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":id},"password":{"verifiedAt":chrono::Utc::now().to_rfc3339()}}}})
@@ -300,13 +574,26 @@ async fn signup_fixture(hosted: bool) -> anyhow::Result<SignupFixture> {
                         let configured = users.iter().find(|user| user["id"] == id).unwrap()["password"] == true;
                         json!({"authMethodTypes":if configured {vec!["AUTHENTICATION_METHOD_TYPE_PASSWORD"]} else {vec![]}})
                     }
+                    _ if method == axum::http::Method::POST && path.ends_with("/password_reset") => {
+                        assert_eq!(body, json!({"returnCode":{}}));
+                        json!({"verificationCode":"fixture-reset-code"})
+                    }
+                    _ if method == axum::http::Method::POST && path.ends_with("/email/verify") => {
+                        assert_eq!(body["verificationCode"], "fixture-email-code");
+                        json!({})
+                    }
                     _ if method == axum::http::Method::POST && path.ends_with("/password") => {
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/password");
                         let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
-                        if user["password"] == true && body["currentPassword"] != "fixture-current-password" {
-                            return (StatusCode::BAD_REQUEST, Json(json!({})));
+                        if body.get("verificationCode").is_some() {
+                            assert_eq!(body["verificationCode"], "fixture-reset-code");
+                            assert_eq!(body["newPassword"]["password"], "fixture-current-password");
+                        } else {
+                            if user["password"] == true && body["currentPassword"] != "fixture-current-password" {
+                                return (StatusCode::BAD_REQUEST, Json(json!({})));
+                            }
+                            assert_eq!(body["newPassword"]["password"], "fixture-next-password");
                         }
-                        assert_eq!(body["newPassword"]["password"], "fixture-next-password");
                         user["password"] = json!(true);
                         json!({})
                     }

@@ -6,7 +6,7 @@ export type IdentityMember = { id: string; name: string; email?: string; active:
 export type IdentityData = {
   issuer: string; mode: string; users: IdentityMember[]; providers: { id: string; name: string }[];
   invitations: { id: string; subject: string; expiresAt?: string }[];
-  capabilities?: { manageIdentity: boolean };
+  capabilities?: { manageIdentity: boolean; inviteNewIdentity: boolean };
 };
 
 /** Existing identity API shared by People account actions and organization sign-in configuration. */
