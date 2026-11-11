@@ -1,5 +1,5 @@
 //! The host polls a single sandbox through its authenticated OpenShell forward.
-use super::{ingress::Ingress, state::Record};
+use super::{drain::Drain, ingress::Ingress, placement::Placement, state::Record};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
@@ -271,6 +271,8 @@ pub(super) fn start(
     system_url: String,
     identity: system_identity::ServiceClient,
     ingress: Arc<Ingress>,
+    placement: Arc<dyn Placement>,
+    drain: Drain,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let binding: uuid::Uuid = record
         .binding_id
@@ -300,10 +302,17 @@ pub(super) fn start(
         };
         let workers = futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker()));
         if let Some(broker) = broker {
-            tokio::join!(
-                workers,
-                super::model_relay::run(&base, broker, &system_url, &identity, binding, generation)
-            );
+            let models = super::model_relay::run(super::model_relay::Relay {
+                base: &base,
+                broker,
+                system_url: &system_url,
+                identity: &identity,
+                binding,
+                generation,
+                access: &placement,
+                drain: &drain,
+            });
+            tokio::join!(workers, models);
         } else {
             workers.await;
         }

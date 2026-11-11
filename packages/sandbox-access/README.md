@@ -13,6 +13,16 @@ unprivileged user. Its per-sandbox in-memory read/write fences protect name
 replacement during active calls; multiple replicas require a distributed fence
 and shared transactional store before they can be enabled.
 
+Give the process more than 45 seconds to stop (`terminationGracePeriodSeconds: 60` on
+Kubernetes, `TimeoutStopSec=120` on a Standalone unit) and stop it with SIGTERM. On
+SIGTERM the service keeps serving every caller until the hosted model calls in progress
+have their responses, for at most 45 seconds, then exits. The lifecycle owner tells it
+about each call: `POST /v1/owner/model-calls` (an enrolled caller's token) answers 200
+with a body that stays open, and the call is in progress until the caller closes that
+request. After SIGTERM the route answers 503 `stopping`, so the owner sends no new call
+through a service that is about to exit. A hosted model call cannot be sent again; every
+other stream ends when the process exits and its caller reconnects.
+
 Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 
 ```json
