@@ -338,7 +338,7 @@ delivery thread or its agent.
 
 A send returns `messageId`, `replayed`, `guidance`, and `recipients` as `read teammates`
 gives them. Show `guidance`: a saved message does not show that the teammate read it, and
-for each teammate nothing alerts, it says why and what the person can do. To point at Studio work, put its path in the
+for each teammate whose agent did not get it, it says when they see it. To point at Studio work, put its path in the
 message, for example `threads/<threadId>`: the teammate reads it with their own permissions.
 
 ## messages
