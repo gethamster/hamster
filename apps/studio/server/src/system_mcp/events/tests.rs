@@ -852,8 +852,6 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let mut gone = owner.clone();
     gone.client_id = format!("dcr_{}", "z".repeat(43));
     assert_eq!(settings::help(&state, &gone).await?["client"], "other");
-    let refused = settings::configure(&state, &owner, webhook(&[]), &Sender::loopback()).await;
-    assert!(refused.is_err(), "an event kind is required");
     settings::configure(
         &state,
         &owner,
@@ -872,9 +870,11 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let seen = received(&callback, 2).await;
     assert_eq!(seen[0].1["name"], "webhook.test");
     assert_eq!(seen[0].0["authorization"], "Bearer routine-token");
+    // Teammates' messages always ride along with the chosen events.
     let held = store::held(&pool, owner.id).await?;
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0].1, "studio");
+    let events: Vec<&str> = held.iter().map(|h| h.0.as_str()).collect();
+    assert_eq!(events, [MESSAGE_UPDATED, THREAD_UPDATED], "{held:?}");
+    assert!(held.iter().all(|h| h.1 == "studio"), "{held:?}");
 
     step(&state, thread, "UPDATE team_work SET state='running',progress='Reading the code',updated_at=now() WHERE thread_id=$1").await?;
     let (headers, started) = nth(&callback, 2).await.expect("started");

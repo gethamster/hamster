@@ -1,11 +1,87 @@
 //! `message.updated`: a teammate's message arrived for the member (`received`), or a
 //! recipient acknowledged one the member sent (`acknowledged`). A reply is a new message, so
 //! it arrives as `received`. The status is `read messages/<messageId>` under the grant.
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// How much of the message the summary quotes; the payload carries the whole body.
 const QUOTE_CHARS: usize = 280;
+/// How much of each message a catch-up summary quotes, and how many messages it quotes.
+const DIGEST_QUOTE_CHARS: usize = 80;
+const DIGEST_QUOTED: usize = 5;
+
+/// When the message was sent, in words, once it is older than a live alert would be:
+/// "2 days ago". `None` for a message sent in the last two minutes.
+fn sent_ago(sent_at: &Value, now: DateTime<Utc>) -> Option<String> {
+    let sent = DateTime::parse_from_rfc3339(sent_at.as_str()?).ok()?;
+    let minutes = (now - sent.with_timezone(&Utc)).num_minutes();
+    let (count, unit) = match minutes {
+        ..2 => return None,
+        2..60 => (minutes, "minute"),
+        60..2880 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    Some(format!("{count} {unit}{plural} ago"))
+}
+
+fn quote(body: &Value, chars: usize) -> String {
+    let body = body.as_str().unwrap_or_default();
+    let more = if body.chars().count() > chars {
+        "…"
+    } else {
+        ""
+    };
+    format!("“{}{more}”", body.chars().take(chars).collect::<String>())
+}
+
+/// One event for the messages that waited for the member before their connection could hear
+/// message events, so a new webhook does not get one alert per old message. Each item is a
+/// `received` payload. The person answers them in their agent.
+pub fn digest(messages: &[Value], now: DateTime<Utc>) -> Value {
+    let senders: std::collections::BTreeSet<&str> = messages
+        .iter()
+        .filter_map(|m| m["from"]["name"].as_str())
+        .collect();
+    let quoted: Vec<String> = messages
+        .iter()
+        .take(DIGEST_QUOTED)
+        .map(|m| {
+            let from = m["from"]["name"].as_str().unwrap_or("A teammate");
+            let when = sent_ago(&m["sentAt"], now).unwrap_or_else(|| "just now".into());
+            format!("{from}, {when}: {}", quote(&m["body"], DIGEST_QUOTE_CHARS))
+        })
+        .collect();
+    let rest = messages.len().saturating_sub(DIGEST_QUOTED);
+    let more = if rest > 0 {
+        format!(" And {rest} more.")
+    } else {
+        String::new()
+    };
+    let teammates = if senders.len() == 1 {
+        "1 teammate".to_owned()
+    } else {
+        format!("{} teammates", senders.len())
+    };
+    let summary = format!(
+        "{} messages from {teammates} waited for you. {}.{more} To answer them, ask your agent to show your messages.",
+        messages.len(),
+        quoted.join(". "),
+    );
+    let items: Vec<Value> = messages
+        .iter()
+        .map(|m| json!({"messageId": m["messageId"], "from": m["from"], "body": m["body"], "sentAt": m["sentAt"]}))
+        .collect();
+    json!({
+        "change": "waiting",
+        "count": messages.len(),
+        "messages": items,
+        "summary": summary,
+        "readWith": {"tool": "read", "arguments": {"path": "messages?state=pending"}},
+        "untrusted": ["messages", "summary"],
+    })
+}
 
 /// A message as its reader last saw it: whether they received it, and who acknowledged it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,19 +162,16 @@ pub fn facts(change: &str, data: &Value) -> (String, bool, String, Option<(&'sta
         return (summary, true, read, None);
     }
     let from = data["from"]["name"].as_str().unwrap_or("A teammate");
-    let body = data["body"].as_str().unwrap_or_default();
-    let quote: String = body.chars().take(QUOTE_CHARS).collect();
-    let more = if body.chars().count() > QUOTE_CHARS {
-        "…"
-    } else {
-        ""
-    };
     let verb = if data["replyTo"].is_string() {
         "replied"
     } else {
         "sent you a message"
     };
-    let summary = format!("{from} {verb}: “{quote}{more}”");
+    // A message that reaches the member late says when it was sent.
+    let when = sent_ago(&data["sentAt"], Utc::now())
+        .map(|ago| format!(" {ago}"))
+        .unwrap_or_default();
+    let summary = format!("{from} {verb}{when}: {}", quote(&data["body"], QUOTE_CHARS));
     let answer = (data["yourState"] == "pending").then(|| {
         (
             "answerWith",
@@ -165,6 +238,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_late_message_says_when_it_was_sent() {
+        let now = Utc::now();
+        let at = |minutes: i64| json!((now - chrono::Duration::minutes(minutes)).to_rfc3339());
+        assert_eq!(sent_ago(&at(1), now), None);
+        assert_eq!(sent_ago(&at(5), now).as_deref(), Some("5 minutes ago"));
+        assert_eq!(sent_ago(&at(60), now).as_deref(), Some("1 hour ago"));
+        assert_eq!(sent_ago(&at(3 * 1440), now).as_deref(), Some("3 days ago"));
+        let mut data = payload("received", &status(Some("pending"), &[]));
+        data["sentAt"] = at(2 * 1440);
+        assert_eq!(
+            facts("received", &data).0,
+            "Ana sent you a message 2 days ago: “look at threads/x”"
+        );
+    }
+
+    #[test]
+    fn many_waiting_messages_are_one_summary() {
+        let now = Utc::now();
+        let messages: Vec<Value> = (0..7)
+            .map(|i| json!({"messageId": i.to_string(), "from": {"name": if i % 2 == 0 { "Ana" } else { "Ben" }}, "body": format!("note {i}"), "sentAt": (now - chrono::Duration::hours(3)).to_rfc3339()}))
+            .collect();
+        let data = digest(&messages, now);
+        assert_eq!(data["count"], 7);
+        assert_eq!(
+            data["summary"],
+            "7 messages from 2 teammates waited for you. Ana, 3 hours ago: “note 0”. Ben, 3 hours ago: “note 1”. Ana, 3 hours ago: “note 2”. Ben, 3 hours ago: “note 3”. Ana, 3 hours ago: “note 4”. And 2 more. To answer them, ask your agent to show your messages."
+        );
+    }
+
     use crate::{agent_access::Grant, error::AppError, team_messages};
     use chrono::{DateTime, Utc};
 
@@ -215,7 +318,7 @@ mod tests {
             sent["guidance"]
                 .as_str()
                 .unwrap()
-                .contains("Bob's agent does not get message alerts"),
+                .contains("Bob sees the message the next time they use their agent"),
             "{sent}"
         );
         assert_eq!(team_messages::pending(&pool, &bob).await?, 1);
@@ -317,6 +420,70 @@ mod tests {
             team_messages::changed(&pool, &bob, &[bob.project_id], None, before, 10).await?;
         let ids: Vec<String> = for_bob.iter().map(|(_, m, _)| m.to_string()).collect();
         assert!(ids.contains(&id) && ids.contains(&reply_id), "{ids:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_older_webhook_gets_the_messages_still_waiting() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("team_messages_late_webhook", late_webhook).await
+    }
+
+    async fn late_webhook(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use super::super::{MESSAGE_UPDATED, settings, tests};
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = super::super::roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let send = |key: &str, body: &str| json!({"operationId": key, "body": body, "memberId": bob.actor_id});
+        let waiting = run(&state, &ana, "messages.send", send("w", "Still waiting.")).await?;
+        let also = run(&state, &ana, "messages.send", send("w2", "Also waiting.")).await?;
+        let seen = run(&state, &ana, "messages.send", send("s", "Already seen.")).await?;
+        run(
+            &state,
+            &bob,
+            "messages.respond",
+            json!({"operationId": "a", "messageId": seen["messageId"]}),
+        )
+        .await?;
+
+        // Bob's webhook predates message events: it was saved for threads only, and has no
+        // message subscription. The sweep adds one; the two messages still waiting arrive as
+        // one catch-up event, and the acknowledged one is not news.
+        let (url, callback) = tests::listen(true).await;
+        let webhook = settings::Webhook {
+            url,
+            authorization: None,
+            events: vec![super::super::THREAD_UPDATED.to_owned()],
+        };
+        settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
+        sqlx::query("DELETE FROM mcp_event_subscriptions WHERE event=$1")
+            .bind(MESSAGE_UPDATED)
+            .execute(&pool)
+            .await?;
+        tests::sweep_and_settle(&state).await?;
+        tests::sweep_and_settle(&state).await?;
+        let events: Vec<Value> = tests::received(&callback, 2)
+            .await
+            .into_iter()
+            .map(|(_, body, _)| body)
+            .filter(|body| body["name"] == MESSAGE_UPDATED)
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let data = &events[0]["data"];
+        assert_eq!(data["change"], "waiting", "{data}");
+        let ids: Vec<&Value> = data["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| &m["messageId"])
+            .collect();
+        assert_eq!(ids, [&waiting["messageId"], &also["messageId"]], "{data}");
+        assert!(
+            data["summary"].as_str().unwrap().starts_with(
+                "2 messages from 1 teammate waited for you. Ana, just now: “Still waiting.”"
+            ),
+            "{data}"
+        );
         Ok(())
     }
 }
