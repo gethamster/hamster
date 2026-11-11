@@ -6,6 +6,8 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 
 `overview.json` owns “How it works”: summaries, optional journey-step links, a top row and zoom strips. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence.
 
+Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
+
 Journeys are written as Given/When/Then scenarios with a falsifier. They are not Gherkin files: nothing parses or runs them, and there is no serializer. A flow's `title` names it and its `story` says in one line who does what; then come its scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false. The scenario text stays in the flow JSON beside its screens, so a step's words, screens and recordings cannot drift apart.
 
 A flow is two layers that never share text: `{ id, title, story, done, steps, observed? }`.
