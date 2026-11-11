@@ -7,7 +7,7 @@ const contracts = readFileSync(new URL("../../docs/invite-eval-contracts.md", im
 const results = readFileSync(new URL("../../evals/invite/results.md", import.meta.url), "utf8");
 const flow = JSON.parse(readFileSync(new URL("./flows/13-invite.json", import.meta.url), "utf8"));
 const catalog = parseEvalCatalog(contracts, results);
-const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 23, 24, 29, 30]
+const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 23, 24, 29, 30, 33]
   .map(number => `INV-${String(number).padStart(2, "0")}`);
 const mechanism = /\bprovider\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
 const connection = /\b(?:account|instance) connection\b/i;
@@ -39,7 +39,11 @@ test("invite illustrations contain only real bot interactions in customer words"
       assert.ok(screen.conversation, step.id);
       const turns = screen.conversation.screens.flatMap(content => content.chat ?? []);
       assert.ok(turns.length >= 2, step.id);
+      const personTurns = turns.filter(turn => turn.from === "person");
+      assert.ok(personTurns.length > 0, step.id);
+      assert.ok(personTurns.every(turn => turn.text.trim()), step.id);
       for (const turn of turns) {
+        assert.ok(["person", "bot"].includes(turn.from), step.id);
         assert.doesNotMatch(turn.text, mechanism, step.id);
         assert.doesNotMatch(turn.text, connection, step.id);
         assert.doesNotMatch(turn.text, /I (?:pressed|clicked) Accept|the (?:account )?page (?:says|shows)|I cannot report/i, step.id);
@@ -49,17 +53,18 @@ test("invite illustrations contain only real bot interactions in customer words"
 });
 
 test("invitation result illustrations repeat the pinned account messages verbatim", () => {
-  const sent = "Invitation sent to marcus@tessera.dev.";
-  const bothSent = `${sent} Invitation sent to priya@tessera.dev.`;
+  const sent = "Invitation sent to marcus@tessera.dev as a Member.";
+  const bothSent = `${sent} Invitation sent to priya@tessera.dev as a Member.`;
   const expected = {
     "INV-01": bothSent,
     "INV-02": "marcus@tessera.dev already has an invitation waiting; I did not send another.",
     "INV-03": sent,
-    "INV-04": "marcus@tessera.dev is already in Tessera; they now have access to Tessera.",
+    "INV-04": "marcus@tessera.dev is already on your team; they now have access to Tessera.",
     "INV-16": "The invitation for marcus@tessera.dev is now for Admin. I did not send another email.",
-    "INV-19": bothSent,
-    "INV-23": "jordan@tessera.dev is already in Tessera and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already in Tessera; they now have access to Tessera. Invitation sent to priya@tessera.dev. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name.",
-    "INV-24": "marcus@tessera.dev is already in Tessera and has access to Tessera.",
+    "INV-19": `${sent} Invitation sent to priya@tessera.dev as an Admin.`,
+    "INV-23": "jordan@tessera.dev is already on your team and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already on your team; they now have access to Tessera. Invitation sent to priya@tessera.dev as a Member. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name.",
+    "INV-24": "marcus@tessera.dev is already on your team and has access to Tessera.",
+    "INV-33": sent,
   };
   for (const [id, message] of Object.entries(expected)) {
     const step = flow.steps.find(step => step.evals.includes(id));

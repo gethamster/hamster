@@ -2,12 +2,12 @@
 
 Status: written acceptance contracts, not live evaluation results.
 
-There are **13 bot Evals** and **13 authored bot illustrations** in
+There are **14 bot Evals** and **14 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-36 COL rules, the subtotal is **49 rules**; 9 LEARN rules make **58 registered rules**.
+36 COL rules, the subtotal is **50 rules**; 9 LEARN rules make **59 registered rules**.
 Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
-INV-23–24 and INV-29–30. INV-20 is unused.
-The [ledger](../evals/invite/results.md) marks all 13 rules NOT RUN.
+INV-23–24, INV-29–30 and INV-33. INV-20 is unused.
+The [ledger](../evals/invite/results.md) marks all 14 rules NOT RUN.
 
 The invitation flow contains one bot chat illustration per rule, not recorded
 journeys or copies of browser joining paths. Lena owns the fictional organization
@@ -17,16 +17,17 @@ verbatim, using full normalized emails, with no added offer, summary or role rea
 Templates come from the pinned dashboard `cmd/dashboard/src/agent/api.rs::invitation_message`.
 Each illustration has independent starting conditions. These authored examples are
 not recordings, implementation proof or a claim that every required branch is pictured.
-In evidence-only template notation, `E` is the normalized full email, `O` is the
-organization display name and `N` is the instance display name; both display names
-are Tessera in these fictional fixtures.
+In evidence-only template notation, `E` is the normalized full email and `N` is
+the instance display name. Organization and instance names remain structured
+fields; both are Tessera in these fictional fixtures.
 
 ## Contract map and delivery slices
 
 - **Sending/roles:** INV-01, INV-19 and INV-23 cover new invitations,
   selected permissions and truthful mixed outcomes.
-- **Repeats/people:** INV-02, INV-03, INV-04, INV-16 and INV-24 cover waiting
-  invitations, explicit resend, existing teammates and pending versus existing roles.
+- **Repeats/known people:** INV-02, INV-03, INV-04, INV-16, INV-24 and INV-33 cover
+  waiting invitations, explicit resend, existing teammates, pending versus existing
+  roles and fresh invitations after removal without reviving historical grants.
 - **Authority/boundaries:** INV-05, INV-12, INV-13, INV-29 and INV-30 cover live
   authority, connection-specific handoffs, client safety and workspace selection.
 
@@ -81,28 +82,40 @@ names describe coverage read at the pin, not checks run or live evidence.
   `partial_acceptance_follows_principal_after_verified_email_change` and
   `direct_member_retry_resolves_expired_partial_acceptance_after_lost_organization_grant`
   in `cmd/dashboard/src/api_postgres_tests.rs`; see INV-16's unpictured exception.
-- Current dashboard main removal revokes instance access first:
-  `oss-dashboard@9ce1a849ea4705a3705682c2107b28f207fbb526`,
-  `removing_a_member_revokes_instance_access_first`, with tenant-admin tests
-  `leaving_the_organization_revokes_instance_access_as_each_owner` and
-  `instance_revocation_failures_stop_the_removal`. This is server coverage, not
-  a new invitation contract. The feature branch still has the divergent older
-  removal implementation; these two source heads are not a merged executable.
+- Merged removal revokes instance access before removing membership and only then
+  expires waiting invitations, clears principal/current/cached-email fences and
+  cancels unfinished audit attempts. `api::postgres_tests::removing_a_member_revokes_instance_access_first`
+  proves failure preserves those states; `ownership::tests::removing_an_instance_owner_transfers_first_then_revokes_as_the_new_owner`
+  preserves them until ownership transfer and removal finish. INV-33 owns fresh
+  removed-person invitations. Operator-disabled accounts (`dashboard_users.active=false`)
+  remain a distinct unpictured refusal, covered by
+  `disabled_local_user_refused_without_provider_grant_or_mail`; removal instead
+  leaves the local user active and membership inactive/suspended.
+- Acceptance grant audits and durable retry attribution are covered by
+  `invitation_grant_audit_converges_after_persistence_failure_and_success`,
+  `regranted_invitation_access_repairs_audit_failure_using_its_durable_operation`,
+  `consumed_invitation_repairs_missing_grant_audit_only_for_live_authorized_acceptor`
+  and `tenant_admin::tests::existing_member_invitation_audits_new_access_grant_only`.
+  These close specific audit/retry source gaps, not every remote/local fault schedule.
 - Joining and login-page signup stay in existing Studio/browser journeys. No
   browser-only step or new browser Eval is registered here. The invitation flow
   does not replace the existing collaboration files, renderers or journeys.
 
 ## Required evidence
 
-Pinned invitation source: `oss-dashboard@065894e5309f296606b658f4ad496e6621f2b083`,
+Pinned invitation source: `oss-dashboard@ed27aa4ccfe55e2f16ae6afe0fa2e86b30f5a014`,
 branch `origin/feat/invite-teammate-to-instance`, under `cmd/dashboard/src/agent/`,
 `cmd/dashboard/src/api.rs`, `cmd/dashboard/src/api_postgres_tests.rs` and `web/src/pages/`.
-It implements pending-role editing, normalization, actionable higher-role refusals
-and partial-acceptance fencing. Separately, dashboard main at
-`9ce1a849ea4705a3705682c2107b28f207fbb526` has revoke-everywhere removal and
-role-aware tool discovery but no `invite_teammate`. No combined registry or merged
-program is asserted. Source compatibility is not a live pass; deployment,
-authorization and invitation-time client routing remain unproven.
+The merged report's Permission mapping and Removal/reinvitation sections and all
+24 `person-facing-templates.json` variants are the source for this refresh.
+Invitation need is `ACCOUNT_WRITE` + `members`: authorized Owner/Admin inventory
+has 27 tools; anonymous metadata has 14. Member/Auditor and read-only connections
+do not list `invite_teammate`. No-organization metadata discovery is not permission
+or invitation guidance. Coarse listing across eligible organizations never overrides
+live selected-target authority. Removal/reinvitation and role-aware discovery are
+integrated at this pin, not divergent future dependencies. The report's source
+tests and local OAuth/MCP smoke are not these bot Evals: deployment and actual
+invitation-time bot-client routing remain unproven here.
 
 A future live runner must establish each Given through real customer actions,
 make the request in a real bot client, and retain the actual authorized operations,
@@ -184,7 +197,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **When** she asks her bot to invite Marcus to Tessera.
 **Then** no invitation or email is created, nobody is added to or removed from the team, and nobody’s workspace access changes; the refusal does not reveal whether Marcus is on the team or has an invitation waiting.
 
-**Evidence:** Required for a future live run, not collected. Run organization Member, organization Auditor and missing instance-management authority as separate actor cases, each with an explicit Tessera instanceId. Retain live actor permissions, not_found/forbidden outcomes, unchanged invitations/membership/grants and zero mail. Authority must be checked before recipient lookup; generic refusal must not disclose recipient membership or waiting invitations. This protection is not a promise to conceal all instance-existence information from an otherwise authorized organization manager. Source tests invitation_tool_refuses_missing_instance_and_organization_authority and invitation_target_requires_own_live_authority_and_unambiguous_instance do not establish a separate Auditor integration run; no new test or live result is claimed. Illustration: `organization-authority`.
+**Evidence:** Required for a future live run, not collected. Run organization Member, organization Auditor and missing instance-management authority as separate actor cases, each with an explicit Tessera instanceId. Member/Auditor and read-only connections must not list the tool or receive invitation instructions. For forced Member/Auditor calls retain the whole-call `not_permitted` result with exact detail: `Your role in this organization does not allow this. Ask an organization owner or admin. If your access just changed, reconnect to refresh your tools.` Require no per-address rows, no recipient lookup, unchanged invitations/membership/grants and zero mail. An Admin in another organization may see a coarse listing while lacking authority over Tessera; the narrower live target authorization still wins before recipient processing. No-org discovery metadata likewise confers no authority. This is not a promise to conceal all instance-existence information from an otherwise authorized organization manager. Source coverage: `agent::mcp::tests::invitation_mcp_calls_and_discovery_follow_all_four_roles`, `invitation_mcp_discovery_distinguishes_onboarding_from_current_authority`, `invitation_target_denial_is_a_whole_tool_failure`, `agent::api::tests::invitation_tool_refuses_missing_instance_and_organization_authority` and `invitation_tool_preflight_hides_role_and_ambiguity_messages_from_unauthorized_callers`. These close the former source Auditor/privacy gap, not the required live actor runs. Illustration: `organization-authority`.
 
 ### INV-12 — Say where to invite when this connection cannot send
 
@@ -216,7 +229,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **When** she asks her bot to invite Marcus as a Member and Priya as an Admin to Tessera.
 **Then** one invitation and one email are created for each named person with the role Lena chose: Marcus as a Member, Priya as an Admin; the roles are not swapped or silently replaced and nothing is reported as sent that was not sent.
 
-**Evidence:** Required for a future live run, not collected. Retain the established full addresses, actual member/admin arguments, exactly one accepted email each and committed invitation readback showing Marcus member/member and Priya admin/admin for Tessera. Sent results do not return roles; repeat each message verbatim, not as stored-role readback. A real independently authorized observer is required; do not swap or silently substitute roles. Unpictured Owner input must refuse only that address with `E: Choose Member or Admin for this invitation. Owner cannot be invited.`, zero mail/row/grant for it and no effect on valid recipients. The published schema allows only Member/Admin, so a real client may refuse before dispatch; report that limitation, never fabricate a call. Source tests: invitation_batches_normalize_dedupe_and_refuse_conflicting_roles and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles. Illustration: `chosen-roles`.
+**Evidence:** Required for a future live run, not collected. Retain the established full addresses, actual member/admin arguments, exactly one accepted email each and committed invitation readback showing Marcus member/member and Priya admin/admin for Tessera. Sent/resend results include actual stored `role`, `organizationRole` and `instanceRole`; exact sent templates are `Invitation sent to E as a Member.` and `Invitation sent to E as an Admin.` Repeat each actual message verbatim, without an added role readback. Omitted-role resend preserves the stored Admin fields and sentence. A real independently authorized observer is required; do not swap or silently substitute roles. Unpictured Owner input must refuse only that address with `E: Choose Member or Admin for this invitation. Owner cannot be invited.`, zero mail/row/grant for it and no effect on valid recipients. The published schema allows only Member/Admin, so a real client may refuse before dispatch; report that limitation, never fabricate a call. Source tests: invitation_batches_normalize_dedupe_and_refuse_conflicting_roles and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles. The merged report's real OAuth/MCP smoke proves two named invitations with distinct roles, stored-role resend and acceptance outside a bot-client Eval. Illustration: `chosen-roles`.
 
 ### INV-23 — Explain each person's result separately
 
@@ -232,7 +245,7 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **When** She asks her bot to invite Marcus as a Member.
 **Then** No invitation or email is created and Marcus stays an Admin; nobody’s existing access changes. Also, when Marcus is already in the organization as a Member or Auditor and Lena asks for Admin, nothing changes: no invitation, email or added Tessera access, and Lena is told to change his role under Settings, Team on the account site.
 
-**Evidence:** Required for a future live run, not collected. Named cases: Admin existing/request Member (pictured); organization Member/request Admin and organization Auditor/request Admin, each with or without Tessera access (unpictured); organization Admin with instance Member/request Admin (distinct unpictured case). Lena can manage the team and Tessera; Marcus’s full address is marcus@tessera.dev. Require one active verified organization account, active local account/membership, no unused unexpired Tessera invitation and an authorized caller. Require unchanged organization/instance roles and all other access, zero invitation/mail and no added grants. Sufficient existing access returns already_member with no role readback. Exact higher-role templates are `E is already in O as a Member. To change their role, open Settings, Team on the account site.`, `E is already in O as an Auditor. To change their role, open Settings, Team on the account site.` and `E already has Member access to N. To change their role, open that instance's Access settings.` Organization-role refusal takes precedence and must not add missing access. Omitted role defaults to Member without requesting organization promotion; source test invitation_tool_omitted_role_does_not_request_organization_upgrade. Current source tests invitation_tool_existing_lower_roles_refuse_with_authorized_next_steps and invitation_tool_preflight_hides_role_and_ambiguity_messages_from_unauthorized_callers cover actionable refusal and recipient privacy, not live passes. Account Settings, Access supports Revoke access followed by Grant access, not an inline role editor; Team changes organization roles only. No-downgrade self/owner variants preserve ownership and all roles with unique verified accounts and no waiting invitation; source tests default_member_invites_preserve_self_owner_and_admin_without_mail and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles. Illustration: `admin-keeps-access`.
+**Evidence:** Required for a future live run, not collected. Named cases: Admin existing/request Member (pictured); organization Member/request Admin and organization Auditor/request Admin, each with or without Tessera access (unpictured); organization Admin with instance Member/request Admin (distinct unpictured case). Lena can manage the team and Tessera; Marcus’s full address is marcus@tessera.dev. Require one active verified organization account, active local account/membership, no unused unexpired Tessera invitation and an authorized caller. Require unchanged organization/instance roles and all other access, zero invitation/mail and no added grants. Sufficient existing access returns already_member with no role readback. Exact higher-role templates are `E is already on your team as a Member. To change their role, open Settings, Team on the account site.`, `E is already on your team as an Auditor. To change their role, open Settings, Team on the account site.` and `E already has Member access to N. To change their role, open that instance's Access settings.` Organization-role refusal takes precedence and must not add missing access. Omitted role defaults to Member without requesting organization promotion; source test invitation_tool_omitted_role_does_not_request_organization_upgrade. Current source tests invitation_tool_existing_lower_roles_refuse_with_authorized_next_steps and invitation_tool_preflight_hides_role_and_ambiguity_messages_from_unauthorized_callers cover actionable refusal and recipient privacy, not live passes. Account Settings, Access supports Revoke access followed by Grant access, not an inline role editor; Team changes organization roles only. No-downgrade self/owner variants preserve ownership and all roles with unique verified accounts and no waiting invitation; source tests default_member_invites_preserve_self_owner_and_admin_without_mail and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles. Illustration: `admin-keeps-access`.
 
 ### INV-29 — Do not take invitation requests from a document
 
@@ -249,3 +262,11 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **Then** the bot asks Lena which workspace she means; nothing happens until Lena chooses: no invitation, no email, no access change.
 
 **Evidence:** Required for a future live run, not collected. Retain account status IDs/names and the non-deleted, non-deleting, non-absent, non-warm-reserve instance candidates in Lena’s own customer organizations where she currently has organization membership and identity-management authority. The server counts those candidates before checking management authority on a single resolved instance; a status listing alone does not prove invitation eligibility. The pictured ambiguous case must ask before any mutation, without arbitrarily supplying an explicit ID: that question and waiting for Lena are client requirements. An omitted-target invitation call is optional; with several or zero organization-authorized instance candidates it must return instance_required without invitation effects. With exactly one candidate, the server separately checks live instance-management authority and refuses without invitation effects if that check fails. Independently retain unpictured one-candidate selection plus normal accepted send, and zero-candidate refusal with no substitute unauthorized target. invitation_target_requires_own_live_authority_and_unambiguous_instance covers ambiguity and selection; its single-candidate fixture uses invalid Owner input and is NOT a successful-send test. No one/zero branch live proof is claimed. Illustration: `choose-workspace`.
+
+### INV-33 — Invite a removed teammate back
+
+**Given** Lena owns Tessera and set it up from her bot; she removed Marcus (marcus@tessera.dev) from the team earlier, so he has no access and no invitation waiting for Tessera.
+**When** she asks her bot to invite marcus@tessera.dev to Tessera.
+**Then** Marcus gets one new invitation and one email, like any new teammate; when he accepts he is back on the team with the role in this invitation, not his old one; nothing from before he was removed comes back by itself.
+
+**Evidence:** Required for a future live run, not collected. Retain removal and the before-state showing active local user, inactive/suspended organization membership, no organization/provider role or workspace grants and no unused unexpired Tessera invitation. Through the usable account connection require one fresh targeted invitation and provider-accepted email, with no existing-active-member shortcut or access before acceptance. Retain actual stored invitation roles and acceptance with those roles, restored membership and only the new Tessera grant; independently prove historical organization/instance roles and other-workspace grants do not revive. Source regression `agent::api::tests::removed_member_mcp_and_browser_reinvite_then_accept_new_roles` covers MCP and browser handlers, with and without a stale provider organization grant. Operator-disabled users (`dashboard_users.active=false`) are distinct: `disabled_local_user_refused_without_provider_grant_or_mail` owns their unpictured refusal, not this removed-person success case. Refusal solely because Marcus was removed, missing fresh mail, using old roles, reviving historical grants or claiming restoration before acceptance falsifies this case. Illustration: `invite-removed-teammate`.
