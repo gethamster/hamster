@@ -106,20 +106,22 @@ impl Reach {
             Some((
                 "not_connected",
                 format!(
-                    "{name} has no agent connected to this project, so nothing alerts them. Tell them directly."
+                    "{name} has no agent connected to this project, so {name} cannot see the message."
                 ),
             ))
         } else if !self.listening {
             Some((
                 "no_message_events",
                 format!(
-                    "{name}'s agent does not get message alerts, so nothing alerts them. Tell them directly, or ask them to tell their agent to alert them when a teammate messages them."
+                    "{name} sees the message the next time they use their agent with Supabuild. To reach them sooner, ask them to have their agent tell them when a teammate messages them."
                 ),
             ))
         } else if self.failing {
             Some((
                 "delivery_failing",
-                format!("Studio could not deliver {name}'s last alert. Tell them directly."),
+                format!(
+                    "Supabuild could not reach {name}'s agent recently, so {name} may see the message only the next time they use their agent with Supabuild."
+                ),
             ))
         } else {
             None
@@ -315,10 +317,10 @@ async fn receipt(
         .collect();
     let recipients: Vec<Value> = reach.iter().map(Reach::json).collect();
     let guidance = if unalerted.is_empty() {
-        "Studio saved the message and alerted each recipient's agent. This does not show that they read it. read messages/<messageId> shows each answer.".to_owned()
+        "Supabuild sent the message to each recipient's agent. This does not show that they read it. read messages/<messageId> shows each answer.".to_owned()
     } else {
         format!(
-            "Studio saved the message. {} read messages/<messageId> shows each answer.",
+            "Supabuild sent the message. {} read messages/<messageId> shows each answer.",
             unalerted.join(" ")
         )
     };
