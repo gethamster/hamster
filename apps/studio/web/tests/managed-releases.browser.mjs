@@ -168,6 +168,41 @@ try{
  await page.reload();
  await page.waitForURL(/repository=example%2Fother$/);
  await page.locator('[aria-label="Filter build status"]',{hasText:'Build passed'}).first().waitFor();
+ builds[0] = {...builds[0], change:{...builds[0].change,
+  title:"Merge remote-tracking branch 'origin/main' into feat/invite-flow-scenarios",
+  author:'Jeremiah Harvey'}};
+ repositories=[...repositories,...['openshell','adam','signals','openshell-kata','zitadel','releases','delivery'].map(name=>({repositoryId:`example/${name}`,name:`example/${name}`}))];
+ await page.reload();
+ await page.getByRole('table',{name:'Build history',exact:true}).waitFor();
+ await page.evaluate(()=>document.documentElement.classList.add('dark'));
+ for (const width of [1280,720,390]) {
+  await page.setViewportSize({width,height:1000});
+  const repositoryPicker=page.getByRole('combobox',{name:'Repository',exact:true});
+  await repositoryPicker.click();
+  const popup=page.locator('.pill-picker-popup[aria-label="Repository"]');
+  await popup.waitFor();
+  const bounds=await popup.boundingBox();
+  assert.ok(bounds.width < 400,'Repository menu fits its contents');
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width,'Repository menu stays in the viewport');
+  if(process.env.RELEASES_MENU_SCREENSHOT && width===1280)await page.screenshot({path:process.env.RELEASES_MENU_SCREENSHOT,animations:'disabled'});
+  await page.keyboard.press('Escape');
+  await popup.waitFor({state:'hidden'});
+  const layout=await page.getByRole('table',{name:'Build history',exact:true}).evaluate(table=>({
+   viewport:window.innerWidth,pageWidth:document.documentElement.scrollWidth,
+   scrollWidth:table.parentElement.scrollWidth,clientWidth:table.parentElement.clientWidth,
+   cells:[...table.querySelectorAll('td')].map(cell=>getComputedStyle(cell).whiteSpace),
+   title:getComputedStyle(table.querySelector('.release-table-title')).whiteSpace,
+  }));
+  assert.ok(layout.pageWidth <= layout.viewport,'Only the table scrolls horizontally');
+  assert.ok(layout.scrollWidth > layout.clientWidth,'Long build rows scroll horizontally');
+  assert.ok(layout.cells.every(value=>value==='nowrap'));
+  assert.equal(layout.title,'nowrap');
+  if(process.env.RELEASES_LAYOUT_SCREENSHOT && width===1280)await page.screenshot({path:process.env.RELEASES_LAYOUT_SCREENSHOT,animations:'disabled'});
+  if(process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT && width===390)await page.screenshot({path:process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT,animations:'disabled'});
+ }
+ await page.getByRole('combobox',{name:'Repository',exact:true}).click();
+ await page.getByRole('option',{name:'example/app',exact:true}).click();
+ await page.waitForURL(/repository=example%2Fapp$/);
  assert.deepEqual(errors,[]);
  console.log('Release configuration, stale writes, separate publication status, project isolation, and narrow layout passed.');
 }finally{await browser.close();await server.close();}

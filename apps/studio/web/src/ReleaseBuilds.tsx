@@ -179,14 +179,17 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? buildTitle(detail.build) : 'Build details'}</h2><div className="release-metadata">{detail && <Badge variant={detail.build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[detail.build.state]}</Badge>}<code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
       {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !error && <LoadingPulse label="Loading build…" />}
     </> : <>
-      {(data?.repositories?.length ?? 0) > 1 && <PillPicker ariaLabel="Repository" value={repository ?? ''} onChange={id => {
-        setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
-        remember(projectId, { repository: id || null });
-        navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
-      }} options={[{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))]} />}
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
         { ariaLabel: 'Filter build status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses, options: Object.entries(stateLabel).map(([value, label]) => ({ value, label })) },
-      ]} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
+      ]} pickers={(data?.repositories?.length ?? 0) > 1 ? [{
+        ariaLabel: 'Repository', value: repository ?? '',
+        onChange: id => {
+          setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
+          remember(projectId, { repository: id || null });
+          navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
+        },
+        options: [{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))],
+      }] : undefined} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
       {!data && !error && <LoadingPulse label="Loading builds…" />}
       {data && !data.available && (repository || (data.repositories?.length ?? 0) <= 1) && <EmptyList message="Releases aren’t configured for this project." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
