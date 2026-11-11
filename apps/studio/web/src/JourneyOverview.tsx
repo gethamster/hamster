@@ -20,14 +20,13 @@ export type OverviewData = {
   proofDateLabel: string;
   actors: { id: string; label: string }[];
   proofStates: { id: string; label: string; mark: string }[];
-  borderLegend: { built: string; unbuilt: string };
-  proofNote: string;
+  borderLegend: { built?: string; unbuilt: string };
   steps?: OverviewBox[];
   loop?: { from: string; to: string; label: string };
   strips: {
     id: string;
     title: string;
-    subtitle: string;
+    subtitle?: string;
     zoom?: string;
     entersAt?: string;
     endsAt?: string;
@@ -40,11 +39,11 @@ export type OverviewData = {
 
 const overview = overviewData as OverviewData;
 
-function OverviewBox({ box, href }: { box: OverviewBox; href?: string }) {
+function OverviewBox({ box, href, number }: { box: OverviewBox; href?: string; number?: number }) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
   const proof = box.built ? overview.proofStates.find(proof => proof.id === box.proof) : undefined;
   const content = <>
-    <span className="overview-box-meta"><span>{box.id}</span><span className="sr-only">{actor.label}</span>
+    <span className="overview-box-meta"><span>{number}</span><span className="sr-only">{box.id}</span><span className="sr-only">{actor.label}</span>
       {proof && <span className="overview-proof" data-proof={proof.id} role="img" aria-label={proof.label} title={proof.label}>{proof.mark}</span>}
     </span>
     <span className="overview-box-label">{box.label}</span>
@@ -75,15 +74,14 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
             {overview.proofStates.map(proof => <span key={proof.id}><span className="overview-proof" data-proof={proof.id} aria-hidden="true">{proof.mark}</span>{proof.label}</span>)}
           </div>
           <div className="overview-border-key">
-            <span><i data-built="true" aria-hidden="true" />{overview.borderLegend.built}</span>
-            <span><i data-built="false" aria-hidden="true" />{overview.borderLegend.unbuilt}</span>
+            {overview.borderLegend.built && <span><i data-built="true" aria-hidden="true" />{overview.borderLegend.built}</span>}
+            {overview.borderLegend.unbuilt && <span><i data-built="false" aria-hidden="true" />{overview.borderLegend.unbuilt}</span>}
           </div>
-          <p className="overview-proof-note">{overview.proofNote}</p>
         </div>
         {steps?.length ? <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
           <div className="overview-row-content">
             <ol className="overview-row overview-main-row" aria-label={overview.title}>
-              {steps.map(box => <OverviewBox key={box.id} box={box} href={links[box.id]} />)}
+              {steps.map((box, index) => <OverviewBox key={box.id} box={box} href={links[box.id]} number={index + 1} />)}
             </ol>
             {hasLoop && <div className="overview-loop" data-direction={fromIndex < toIndex ? "forward" : "backward"} style={{
               marginLeft: anchorMargin(Math.min(fromIndex, toIndex)),
@@ -94,8 +92,8 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
         <div className="overview-strips">
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`}>
             <header className="overview-strip-heading">
-              <h3 id={`overview-strip-${strip.id}`}><span>{strip.id}</span>{strip.title}</h3>
-              <p>{strip.subtitle}</p>
+              <h3 id={`overview-strip-${strip.id}`}>{strip.title}</h3>
+              {strip.subtitle && <p>{strip.subtitle}</p>}
               {strip.zoom && <span className="overview-zoom">{strip.zoom}</span>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}

@@ -51,6 +51,25 @@ try {
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
   const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
+  assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
+    (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
+  assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
+    OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
+  assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
+    id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
+  }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
+  for (const strip of OVERVIEW.strips) {
+    const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
+    assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
+    assert.equal(await section.locator('h3').textContent(), strip.title);
+    assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
+  }
+  assert.deepEqual(await overview.locator('.overview-border-key > span').evaluateAll(entries => entries.map(entry => ({
+    built: entry.querySelector('i').dataset.built, label: entry.textContent,
+  }))), Object.entries(OVERVIEW.borderLegend).filter(([, label]) => label).map(([state, label]) => ({
+    built: String(state === 'built'), label,
+  })));
+  assert.equal(await overview.locator('.overview-proof-note').count(), 0);
   const linkedBox = overviewBoxes.find(box => box.link);
   assert.ok(linkedBox, 'overview has an authored journey link');
   const linkedFlow = JSON.parse(readFileSync(new URL(linkedBox.link.file, flowsDir), 'utf8'));

@@ -127,12 +127,6 @@
   border-top-style: dashed;
 }
 
-.journeys-overview .overview-proof-note {
-  flex-basis: 100%;
-  color: var(--brand-muted);
-  max-width: 100%;
-}
-
 .journeys-overview .overview-row-scroll {
   min-width: 0;
   overflow-x: auto;

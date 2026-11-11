@@ -1,7 +1,7 @@
 {
   "entryName": "How it works",
-  "title": "How a team gets a change shipped",
-  "subtitle": "The whole path, start to end. Each chart below zooms into one part.",
+  "title": "How it works",
+  "subtitle": "From a first prompt to a merged change.",
   "proofAsOf": "2026-11-11",
   "proofDateLabel": "Proof as of Nov 11, 2026",
   "actors": [
@@ -40,10 +40,8 @@
     }
   ],
   "borderLegend": {
-    "built": "Solid: in the product today",
-    "unbuilt": "Dashed: not there yet"
+    "unbuilt": "Dashed: not built yet"
   },
-  "proofNote": "Borders show implementation, not hosted proof. Marks cover the evidenced part: hosted invited signup, repository connection and one Member invitation; local merge, not deployment.",
   "loop": {
     "from": "A8",
     "to": "A5",
@@ -129,7 +127,7 @@
     },
     {
       "id": "A8",
-      "label": "Approve and ship",
+      "label": "Approve and merge",
       "actor": "you",
       "built": true,
       "proof": "local",
@@ -219,9 +217,6 @@
             "step": "save-tesseras-first-rule"
           }
         }
-      ],
-      "notes": [
-        "Your bot: the AI assistant you already use."
       ]
     },
     {
@@ -298,7 +293,7 @@
         },
         {
           "id": "C7",
-          "label": "Teammate reads the team’s rules",
+          "label": "Their bot checks what the team decided",
           "actor": "teammate",
           "built": true,
           "proof": "local",
@@ -311,8 +306,7 @@
     },
     {
       "id": "D",
-      "title": "From a request to a shipped change",
-      "subtitle": "Done, approved, merged and deployed are four different things.",
+      "title": "From a request to a merged change",
       "zoom": "Zooms into 5, 7 and 8",
       "boxes": [
         {
@@ -346,7 +340,7 @@
         },
         {
           "id": "D4",
-          "label": "Preview/walkthrough if available",
+          "label": "Preview or walkthrough",
           "actor": "system",
           "built": true,
           "proof": "unproven",
@@ -357,7 +351,7 @@
         },
         {
           "id": "D5",
-          "label": "Approve the reviewed change",
+          "label": "Approve the change",
           "actor": "you",
           "built": true,
           "proof": "local",
@@ -442,7 +436,7 @@
         },
         {
           "id": "E5",
-          "label": "Choice saved as a team rule",
+          "label": "Choice saved for the team",
           "actor": "bot",
           "built": true,
           "proof": "local",
@@ -453,7 +447,7 @@
         },
         {
           "id": "E6",
-          "label": "Authorized bots can read the shared team rule",
+          "label": "Teammates' bots can read it",
           "actor": "system",
           "built": true,
           "proof": "local",
@@ -462,22 +456,16 @@
             "step": "recover-the-same-knowledge-from-another-client"
           }
         }
-      ],
-      "notes": [
-        "Only the question. No private history.",
-        "Meanwhile you choose: wait, or keep building."
       ]
     }
   ],
   "catchesTitle": "Where it catches today",
   "catches": [
-    "B: Account and workspace bot connections are separate.",
-    "B: Fresh funding, workspace setup and project access remain unproven.",
-    "B/C: After verifying email, sign in again to continue.",
-    "C: Joining gives access, not permission to approve code.",
-    "C6: A new teammate connecting their own bot remains unproven.",
-    "7: Delivery needs a coding subscription.",
-    "7: Hosted work can stall; no free build slots are available.",
-    "D/E: Previews are optional; merge is not deployment; ask approved teammates."
+    "Account and workspace bot connections are separate.",
+    "After verifying email, sign in again to continue.",
+    "Joining gives access, not permission to approve code.",
+    "Delivery needs a coding subscription.",
+    "Hosted: Chief's workspace does not start until an operator rolls one service and enlarges the sandbox pool.",
+    "Previews are optional. A merge is not a deployment."
   ]
 }
