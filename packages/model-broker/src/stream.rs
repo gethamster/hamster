@@ -53,40 +53,65 @@ pub(crate) fn relay(
         // Set once the provider's own failure event has reached the client.
         let mut reported = false;
         let mut failure_code = "incomplete_stream";
+        let started = std::time::Instant::now();
+        // Which side ended the stream, for the log line below. The stored outcome
+        // `cancelled` covers both a client that went away and the broker's own watchdog.
+        const CLIENT: &str = "the client closed the response";
+        const WATCHDOG: &str = "the broker stopped it: deadline or authorization";
+        let mut ended_by = "the provider";
         let outcome = loop {
-            let chunk = tokio::select! { biased; _=send.closed()=>break Outcome::Cancelled, _=cancel.cancelled()=>break Outcome::Cancelled,chunk=upstream.next()=>chunk, };
+            let chunk = tokio::select! { biased; _=send.closed()=>{ended_by=CLIENT;break Outcome::Cancelled}, _=cancel.cancelled()=>{ended_by=WATCHDOG;break Outcome::Cancelled},chunk=upstream.next()=>chunk, };
             let Some(chunk) = chunk else {
                 break if usage.receipt().is_some() {
                     Outcome::Completed
                 } else {
+                    ended_by = "the provider ended the body with no usage receipt";
                     Outcome::Unknown
                 };
             };
             let Ok(chunk) = chunk else {
+                ended_by = "the connection to the provider failed";
                 break Outcome::Unknown;
             };
             bytes = bytes.saturating_add(chunk.len() as u64);
             if bytes > lease.max_output_bytes {
                 failure_code = "output_budget_exceeded";
+                ended_by = "the broker stopped it: output byte reservation exceeded";
                 break Outcome::Failed;
             }
             if usage.push(&chunk, &lease.provider).is_err() {
                 failure_code = "stream_decode";
+                ended_by = "the broker stopped it: it could not read a provider event";
                 break Outcome::Failed;
             }
             timing.chunk(usage.first_content);
             let downstream_started = std::time::Instant::now();
-            if tokio::select! {biased;_=cancel.cancelled()=>true,result=send.send(Ok(chunk))=>result.is_err(),}
-            {
+            let stopped = tokio::select! {biased;_=cancel.cancelled()=>Some(WATCHDOG),result=send.send(Ok(chunk))=>result.is_err().then_some(CLIENT),};
+            if let Some(side) = stopped {
+                ended_by = side;
                 break Outcome::Cancelled;
             }
             timing.downstream(downstream_started.elapsed());
             if usage.failed {
                 reported = true;
                 failure_code = "provider_error";
+                ended_by = "the provider reported an error";
                 break Outcome::Failed;
             }
         };
+        if !matches!(outcome, Outcome::Completed) {
+            // The client only sees a body that broke off, and Studio stores the outcome
+            // without the side that caused it.
+            tracing::warn!(
+                call_id = %lease.call_id,
+                provider = %lease.provider,
+                ended_by,
+                output_bytes = bytes,
+                max_output_bytes = lease.max_output_bytes,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "hosted model stream ended early"
+            );
+        }
         cancel.cancel();
         watchdog.abort();
         // Close upstream before settlement: an accounting outage cannot extend execution.

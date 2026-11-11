@@ -189,6 +189,10 @@ impl Rpc {
         })
     }
     async fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
+        let token = self.identity.bearer().await?;
+        self.request_as(value, operation, &token)
+    }
+    fn request_as<T>(&self, value: T, operation: &str, token: &str) -> Result<Request<T>> {
         let mut request = Request::new(value);
         if let Some(runtime) = self.runtime {
             request
@@ -196,10 +200,7 @@ impl Rpc {
                 .insert("x-openshell-runtime", runtime.as_str().parse()?);
         }
         for (name, value) in [
-            (
-                "authorization",
-                format!("Bearer {}", self.identity.bearer().await?),
-            ),
+            ("authorization", format!("Bearer {token}")),
             ("x-studio-actor-id", self.context.actor_id.clone()),
             (
                 "x-studio-organization-id",
@@ -399,9 +400,11 @@ impl Rpc {
                 payload: Some(wire::forward::Payload::Data(bytes.to_vec())),
             }
         }));
-        let request = self
-            .request(frames, &uuid::Uuid::new_v4().to_string())
-            .await?;
+        // Sandbox access rechecks an open stream with the token that opened it and ends
+        // the stream when that token expires, so a stream gets one with most of its
+        // lifetime left, not the cached one a request may use until its last 15 seconds.
+        let token = self.identity.stream_bearer().await?;
+        let request = self.request_as(frames, &uuid::Uuid::new_v4().to_string(), &token)?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(

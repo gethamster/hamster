@@ -248,6 +248,31 @@ refusal gets 403, and a token step Studio or the identity service did not answer
 timeout, a broken reply) also gets 503, because the owner cannot tell a restarting
 Studio from a lost reply; a relayed reservation can therefore be retried (see above).
 
+The owner reaches the guest relay through sandbox access `ForwardTcp` streams, one for
+each connection. Sandbox access ends a stream at its first authorization check after the
+token that opened it expires, which is 300 seconds at most after the stream opened
+(`packages/sandbox-access/README.md`). A poll that loses its stream polls again. A
+response upload that loses its stream loses the call, so the owner sends each upload on
+a new connection, whose stream opens with a token that has at least four fifths of its
+lifetime left (240 seconds by default). A response that streams for longer than that is
+still interrupted. A restart of sandbox access or of the owner also ends the streams in
+progress. The probe that tells the owner the guest's consumer is gone stops the broker
+call only on the guest's own answer, or after five probes in a row got none.
+
+Each hop writes the reason a response was interrupted, because the model client only
+reads a body that broke off:
+
+| Where | Line | Says |
+|---|---|---|
+| Owner service log | `model relay request failed` | The hop that ended the response (`the model broker ended the response body`, `the connection to the guest relay through the sandbox tunnel ended`, `the guest relay answered ...`), milliseconds and bytes |
+| Model broker service log | `hosted model stream ended early` | `ended_by` (the client, the provider, the broker's deadline or authorization check, the output byte reservation), bytes and milliseconds |
+| Sandbox access service log | `open stream ended: its authorization recheck failed` (warn), `open stream ended: the token that opened it is no longer accepted` (debug) | Seconds the stream was open and the reason |
+| Sandbox output | `relayed model response ended before it was complete`, `hosted model stream interrupted` | The guest relay's and the model client's view |
+
+The owner and the broker write warnings and errors to standard error; `RUST_LOG` changes
+the level. Studio also stores the broker's outcome for each call in
+`model_call_permits.completion`.
+
 For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
 this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker
 authority. The owner uses the existing `SYSTEM_AGENT_MODEL_BROKER_*` settings.

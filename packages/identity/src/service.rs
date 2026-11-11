@@ -37,7 +37,8 @@ pub struct ServiceClient {
     authority: Authority,
     principal: Principal,
     config: Arc<Config>,
-    cached: Arc<Mutex<Option<Token>>>,
+    /// The current token and when this process fetched it, in Unix seconds.
+    cached: Arc<Mutex<Option<(Token, u64)>>>,
 }
 
 impl ServiceClient {
@@ -123,20 +124,44 @@ impl ServiceClient {
         Ok(self.access_token().await?.expose().to_owned())
     }
 
+    /// Obtain a bearer token for a stream that stays open after its request.
+    ///
+    /// A service that rechecks an open stream with the token that opened it (sandbox
+    /// access does) ends the stream when that token expires. A token from [`Self::bearer`]
+    /// can have 15 seconds left. This one has at least four fifths of the configured
+    /// lifetime left, so with the default 300 seconds a stream lasts 240 seconds or more.
+    ///
+    /// # Errors
+    /// Rejects unavailable identity services, changed subjects and insecure credential files.
+    pub async fn stream_bearer(&self) -> Result<String, Error> {
+        let needed = self.config.max_lifetime_seconds.saturating_mul(4) / 5;
+        Ok(self.token_valid_for(needed).await?.expose().to_owned())
+    }
+
     /// Obtain the verified token and its issuer-authenticated expiry.
     ///
     /// # Errors
     /// Rejects unavailable identity services and invalid private credentials.
     pub async fn access_token(&self) -> Result<Token, Error> {
+        self.token_valid_for(0).await
+    }
+
+    /// The cached token while it is valid for `needed` more seconds, else a new one.
+    async fn token_valid_for(&self, needed: u64) -> Result<Token, Error> {
         let mut cached = self.cached.lock().await;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::Unavailable)?
             .as_secs();
-        if let Some(token) = cached
-            .as_ref()
-            .filter(|token| token.expires_at() > now.saturating_add(15))
-        {
+        if let Some((token, _)) = cached.as_ref().filter(|(token, fetched_at)| {
+            reusable(
+                token.expires_at(),
+                *fetched_at,
+                now,
+                needed,
+                self.config.max_lifetime_seconds,
+            )
+        }) {
             return Ok(token.clone());
         }
         let secret = String::from_utf8(private_file(&self.config.client_secret_file, 8192)?)
@@ -154,9 +179,24 @@ impl ServiceClient {
             )
             .await?;
         let value = token.clone();
-        *cached = Some(token);
+        *cached = Some((token, now));
         Ok(value)
     }
+}
+
+/// A cached token stops serving single requests this long before it expires.
+const REQUEST_MARGIN_SECONDS: u64 = 15;
+
+/// Whether a cached token still serves a caller that needs `needed` more seconds of it.
+///
+/// It must outlive the request margin and have `needed` seconds left. An issuer may
+/// issue less than the configured lifetime, so that no token ever has `needed` seconds:
+/// a token fetched within the last fifth of the configured lifetime is then reused, and
+/// a caller that asks for a long-lived token fetches at most one per that interval.
+fn reusable(expires_at: u64, fetched_at: u64, now: u64, needed: u64, lifetime: u64) -> bool {
+    let remaining = expires_at.saturating_sub(now);
+    remaining > REQUEST_MARGIN_SECONDS
+        && (remaining >= needed || now.saturating_sub(fetched_at) < lifetime / 5)
 }
 
 fn private_file(path: &Path, maximum: u64) -> Result<Vec<u8>, Error> {
@@ -223,6 +263,38 @@ mod tests {
             token,
             "unexpired credential is reused"
         );
+    }
+
+    /// With the default 300-second lifetime: a request reuses a token until 15 seconds
+    /// before it expires, and a stream only while 240 seconds are left. An issuer that
+    /// issues 60-second tokens still gets one fetch a minute, not one for each stream.
+    #[test]
+    fn a_stream_token_has_most_of_its_lifetime_left() {
+        let (fetched, lifetime) = (1_000, 300);
+        let expires = fetched + lifetime;
+        for (age, needed, reused) in [
+            (0, 0, true),
+            (284, 0, true),
+            (285, 0, false),
+            (0, 240, true),
+            (60, 240, true),
+            (61, 240, false),
+            (299, 240, false),
+        ] {
+            assert_eq!(
+                reusable(expires, fetched, fetched + age, needed, lifetime),
+                reused,
+                "age {age}, needed {needed}"
+            );
+        }
+        let short = fetched + 60;
+        for (age, reused) in [(0, true), (44, true), (45, false), (59, false)] {
+            assert_eq!(
+                reusable(short, fetched, fetched + age, 240, lifetime),
+                reused,
+                "60-second token at age {age}"
+            );
+        }
     }
 
     #[test]
