@@ -478,11 +478,8 @@ export function McpAppsIndex() {
   });
   useLayoutEffect(() => {
     if (!view?.overviewStep) return;
-    const frame = requestAnimationFrame(() => {
-      const card = document.querySelector<HTMLElement>(`[data-overview-box="${CSS.escape(view.overviewStep!)}"]`);
-      if (card) { latestCard.current = card; card.scrollIntoView({ block: "nearest", inline: "nearest" }); }
-    });
-    return () => cancelAnimationFrame(frame);
+    const card = document.querySelector<HTMLElement>(`[data-overview-box="${CSS.escape(view.overviewStep)}"]`);
+    if (card) { latestCard.current = card; card.scrollIntoView({ block: "nearest", inline: "nearest" }); }
   }, [view?.overviewStep]);
   useLayoutEffect(() => { content.current?.scrollTo(0, 0); }, [view?.tab, view?.sub, view?.flow, view?.step, view?.eval]);
   if (!view) return null;

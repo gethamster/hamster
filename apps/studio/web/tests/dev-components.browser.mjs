@@ -382,7 +382,7 @@ try {
     assert.equal(await page.locator('[inert]').count(), 0, `${id}: no background inerting`);
     assert.equal(await page.locator('[class*="backdrop"]:visible, [data-slot="dialog-overlay"]:visible').count(), 0,
       `${id}: no modal backdrop`);
-    assert.ok(await cardFor(id).evaluate(card => {
+    const selection = await cardFor(id).evaluate(card => {
       const bounds = card.getBoundingClientRect();
       const viewport = card.closest('.journey-canvas-viewport').getBoundingClientRect();
       const panel = document.querySelector('[data-overview-step-panel]').getBoundingClientRect();
@@ -390,9 +390,11 @@ try {
       const top = Math.max(viewport.top, 0), bottom = Math.min(viewport.bottom, innerHeight);
       const x = (Math.max(bounds.left, left) + Math.min(bounds.right, right)) / 2;
       const y = (Math.max(bounds.top, top) + Math.min(bounds.bottom, bottom)) / 2;
-      return bounds.left >= left - 1 && bounds.right <= right + 1 && bounds.top >= top - 1 && bounds.bottom <= bottom + 1 &&
-        card.contains(document.elementFromPoint(x, y));
-    }), `${id}: selected card stays visible and pointer-interactive beside panel`);
+      const hit = document.elementFromPoint(x, y);
+      return { visible: bounds.left >= left - 1 && bounds.right <= right + 1 && bounds.top >= top - 1 && bounds.bottom <= bottom + 1 &&
+        card.contains(hit), bounds: bounds.toJSON(), viewport: viewport.toJSON(), panel: panel.toJSON(), hit: hit?.tagName };
+    });
+    assert.ok(selection.visible, `${id}: selected card stays visible and pointer-interactive beside panel: ${JSON.stringify(selection)}`);
     return panel;
   };
   for (const theme of ['light', 'dark']) {
