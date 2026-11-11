@@ -4187,6 +4187,118 @@ async fn prior_allocation_cleanup_requires_confirmed_absence() {
     );
 }
 
+async fn finish_retained_cleanup(h: &mut Harness, env: &Value) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h
+            .owner
+            .retained_cleanup
+            .as_ref()
+            .is_some_and(|pending| !pending.task.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    h.owner.reconcile_replaced_workspace_compute(env).await;
+}
+
+#[tokio::test]
+async fn thirty_nine_retained_workspaces_are_paced_and_do_not_delay_startup() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let current = h.owner.store.get(&key).unwrap().clone();
+    let mut old = Vec::new();
+    for index in 0..39 {
+        let name = format!("tw-retained-{index}");
+        let id = format!("retained-{index}");
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(name.clone(), (id.clone(), Phase::Stopped));
+        old.push(
+            serde_json::to_value(Record {
+                name,
+                sandbox_id: Some(id),
+                ..current.clone()
+            })
+            .unwrap(),
+        );
+    }
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: old,
+            ..record
+        })
+        .unwrap();
+    let env = active_workspace();
+    h.owner.config.retain_replaced_workspaces = true;
+    h.owner.delete_replaced(&key).await;
+    assert!(
+        h.placement.calls().is_empty(),
+        "readiness must not rescan retained allocations"
+    );
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    let count = h.placement.sandbox_authorities.lock().unwrap().len();
+    for _ in 0..20 {
+        h.owner.reconcile_replaced_workspace_compute(&env).await;
+    }
+    assert_eq!(
+        h.placement.sandbox_authorities.lock().unwrap().len(),
+        count,
+        "the global interval caps historical calls"
+    );
+    let mut wake = env.clone();
+    wake["phase"] = json!("suspended");
+    h.owner.converge(&wake).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !h.placement.calls().contains(&"start tw-project1".into()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("historical cleanup must not delay Chief wake");
+    for _ in 1..39 {
+        h.owner.next_retained_cleanup = Instant::now();
+        h.owner.reconcile_replaced_workspace_compute(&env).await;
+        finish_retained_cleanup(&mut h, &env).await;
+    }
+    let count = h.placement.sandbox_authorities.lock().unwrap().len();
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            generation: Some(12),
+            ..record
+        })
+        .unwrap();
+    h.owner.next_retained_cleanup = Instant::now();
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    assert_eq!(
+        h.placement.sandbox_authorities.lock().unwrap().len(),
+        count,
+        "a generation change must not rescan stopped predecessors"
+    );
+    assert_eq!(h.owner.retained_checks.len(), 39);
+    // A later observed restart is stopped by the periodic revalidation.
+    for until in h.owner.retained_checks.values_mut() {
+        *until = Instant::now();
+    }
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .get_mut("tw-retained-0")
+        .unwrap()
+        .1 = Phase::Ready;
+    h.owner.next_retained_cleanup = Instant::now();
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    assert!(h.placement.calls().contains(&"stop tw-retained-0".into()));
+}
+
 fn retained_workspace_predecessor(h: &mut Harness) -> String {
     let key = standard_workspace(h);
     let old = h.owner.store.get(&key).unwrap().clone();
@@ -4387,11 +4499,15 @@ async fn denied_workspace_predecessor_stop_does_not_skip_later_predecessors() {
     let mut env = active_workspace();
     env["phase"] = json!("lost");
 
-    assert!(h.owner.converge(&env).await.is_err());
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    h.owner.next_retained_cleanup = Instant::now();
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
     assert_eq!(
         h.placement.calls(),
         ["stop tw-project1", "stop tw-project1-2"],
-        "a denied first stop must not skip later retained compute or permit Create"
+        "a denied predecessor must not skip later background cleanup"
     );
     assert_eq!(
         h.placement.sandboxes.lock().unwrap().get("tw-project1"),
@@ -4467,15 +4583,9 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
         Some(&("authoritative-source-4".into(), Phase::Ready)),
         "an uncommitted transfer's authoritative source must remain available"
     );
-    let statuses = start_statuses(&_system).await;
-    let failed = statuses
-        .iter()
-        .find(|body| body["status"] == "failed")
-        .unwrap();
-    assert_eq!(failed["failureClass"], "capacity");
     assert!(
-        failed["nextAttemptAt"].is_null(),
-        "the successor itself remains parked"
+        start_statuses(&_system).await.is_empty(),
+        "historical cleanup must not fail the current workspace"
     );
     let saved: BTreeMap<String, Record> =
         serde_json::from_slice(&std::fs::read(_root.path().join("owner-state.json")).unwrap())
@@ -4580,14 +4690,14 @@ async fn emptied_retained_records_retire_an_inflight_stop_without_suppressing_co
     *h.placement.stop_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
     let mut env = active_workspace();
     env["phase"] = json!("lost");
-    assert!(!h.owner.reconcile_replaced_workspace_compute(&env).await);
-    assert!(h.owner.replaced_stops.contains_key(&key));
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    assert!(h.owner.retained_cleanup.is_some());
     h.owner.delete_replaced(&key).await;
     assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
     assert!(
-        !h.owner.replaced_stops.contains_key(&key),
-        "ready cleanup must not leave an orphan task suppressing convergence outcomes"
+        h.owner.retained_cleanup.is_none(),
+        "ready cleanup must retire its orphaned task"
     );
     *h.placement.create_refused.lock().unwrap() = true;
     assert!(h.owner.converge(&env).await.is_err());
@@ -4621,6 +4731,7 @@ async fn retained_workspace_cleanup_adopts_legacy_authority_before_provider_call
             h.owner.reconcile_replaced_workspace_compute(&env).await,
             "legacy authority adoption must precede the retained cleanup gate"
         );
+        finish_retained_cleanup(&mut h, &env).await;
         let adopted =
             workspace_authority(&env, crate::openshell::runtime::Runtime::Docker).unwrap();
         assert_eq!(
@@ -4645,39 +4756,15 @@ async fn retained_workspace_cleanup_adopts_legacy_authority_before_provider_call
 }
 
 #[tokio::test]
-async fn cleanup_failure_does_not_report_retry_before_the_workspace_backoff_deadline() {
-    let mut h = Harness::thread(
-        Some(Phase::Ready),
-        vec![lifecycle("workspace_start_status", 200)],
-    )
-    .await;
+async fn historical_cleanup_failure_does_not_change_workspace_start_status() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     retained_workspace_predecessor(&mut h);
-    let minimum_retry = chrono::Utc::now() + chrono::Duration::minutes(25);
-    h.owner
-        .backoff
-        .failed("project-1", Instant::now() + Duration::from_secs(25 * 60));
     *h.placement.stop_refused.lock().unwrap() = true;
-    let mut env = active_workspace();
-    env["phase"] = json!("lost");
-    assert!(!h.owner.reconcile_replaced_workspace_compute(&env).await);
-    let statuses = h.sent("workspace_start_status").await;
-    let failure = statuses
-        .iter()
-        .find(|body| body["status"] == "failed")
-        .unwrap();
-    assert_eq!(failure["failureClass"], "capacity");
-    let reported =
-        chrono::DateTime::parse_from_rfc3339(failure["nextAttemptAt"].as_str().unwrap()).unwrap();
-    assert!(
-        reported >= minimum_retry,
-        "cleanup's short retry must not hide the workspace's longer retry deadline"
-    );
-    assert!(
-        h.owner
-            .backoff
-            .retry_in("workspace:project-1:replaced", Instant::now())
-            < Duration::from_secs(10)
-    );
+    let env = active_workspace();
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
+    assert!(h.sent("workspace_start_status").await.is_empty());
+    assert!(h.owner.retained_checks.is_empty());
 }
 
 #[tokio::test]
@@ -4687,6 +4774,7 @@ async fn changed_retained_predecessors_cannot_reuse_a_cached_stop_confirmation()
     let mut env = active_workspace();
     env["phase"] = json!("lost");
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
     h.owner
         .store
         .update(&key, |mut record| {
@@ -4712,15 +4800,12 @@ async fn changed_retained_predecessors_cannot_reuse_a_cached_stop_confirmation()
         Some(&("older-2".into(), Phase::Ready))
     );
     gate.notify_one();
-    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    tokio::task::yield_now().await;
+    assert!(h.owner.stop_replaced_workspace_compute(&key).await.unwrap());
     assert_eq!(
-        h.owner
-            .next_check
-            .keys()
-            .filter(|cached| cached.starts_with("workspace:project-1:replaced:"))
-            .count(),
-        1,
-        "a replacement confirmation must purge its obsolete fingerprint"
+        h.owner.retained_checks.len(),
+        2,
+        "each stopped allocation keeps its own confirmation"
     );
     assert!(h.owner.converge(&env).await.is_err());
     assert_eq!(
@@ -4736,6 +4821,7 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
     let mut env = active_workspace();
     env["phase"] = json!("lost");
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
     h.owner
         .store
         .update(&key, |record| Record {
@@ -4771,15 +4857,6 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
         })
         .unwrap();
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
-    assert_eq!(
-        h.owner
-            .next_check
-            .keys()
-            .filter(|cached| cached.starts_with("workspace:project-1:replaced:"))
-            .count(),
-        0,
-        "empty retained state must retire its cached confirmation too"
-    );
 }
 
 #[path = "promotion_retry_tests.rs"]

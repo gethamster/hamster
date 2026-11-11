@@ -136,6 +136,9 @@ struct Owner {
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
+    retained_cleanup: Option<cleanup::RetainedStops>,
+    retained_checks: HashMap<String, Instant>,
+    next_retained_cleanup: Instant,
     /// Failed start publications reconcile on every desired-state poll, even when
     /// provider work is backed off or parked.
     workspace_start_status: HashMap<String, Value>,
@@ -154,6 +157,9 @@ impl Drop for Owner {
             pending.task.abort();
         }
         for pending in self.workspace_steps.values() {
+            pending.task.abort();
+        }
+        if let Some(pending) = &self.retained_cleanup {
             pending.task.abort();
         }
         for pending in self.replaced_stops.values() {
@@ -482,6 +488,9 @@ impl Owner {
             booting: HashMap::new(),
             workspace_steps: HashMap::new(),
             replaced_stops: HashMap::new(),
+            retained_cleanup: None,
+            retained_checks: HashMap::new(),
+            next_retained_cleanup: Instant::now(),
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
             config,
@@ -564,24 +573,12 @@ impl Owner {
                             .to_owned();
                         let state = format!("{}:{}", env["phase"], env["generation"]);
                         let workspace_key = workspace_key(&subject);
-                        let cleanup_ready = if env["kind"] == "workspace" {
+                        if env["kind"] == "workspace" {
                             self.publish_workspace_start_status(&env).await;
-                            self.reconcile_replaced_workspace_compute(&env).await
-                        } else {
-                            true
-                        };
+                            self.reconcile_replaced_workspace_compute(&env).await;
+                        }
                         let pending = env["kind"] == "workspace"
                             && self.workspace_steps.contains_key(&workspace_key);
-                        if !cleanup_ready
-                            && !pending
-                            && env["want"] == "run"
-                            && matches!(
-                                env["phase"].as_str(),
-                                Some("requested" | "lost" | "suspended")
-                            )
-                        {
-                            continue;
-                        }
                         if !pending
                             && (self.backoff.parked(&subject, &state)
                                 || !self.backoff.ready(&subject, Instant::now()))
@@ -1057,21 +1054,21 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if workspace
+            && let Some(record) = self.store.records.get(&key)
+            && record.sandbox_id.as_deref().is_some_and(|id| {
+                record
+                    .replaced
+                    .iter()
+                    .any(|old| old["sandboxId"].as_str() == Some(id))
+            })
+        {
+            bail!("retained predecessor is still the current workspace");
+        }
         if self.settle_provider_refresh(env, &key).await? {
             return Ok(());
         }
         self.adopt_environment_authority(env, &key)?;
-        if workspace
-            && !self.workspace_steps.contains_key(&key)
-            && matches!(
-                env["phase"].as_str(),
-                Some("requested" | "lost" | "suspended")
-            )
-        {
-            if !self.stop_replaced_workspace_compute(&key).await? {
-                return Ok(());
-            }
-        }
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
         }
@@ -2133,6 +2130,10 @@ impl Owner {
 
     /// Replaced workspace environments are deleted once a successor serves.
     async fn delete_replaced(&mut self, key: &str) {
+        if self.config.retain_replaced_workspaces {
+            // Retained disks are stopped through the paced background cleanup.
+            return;
+        }
         let Ok(record) = self.store.get(key).cloned() else {
             return;
         };
@@ -2143,15 +2144,6 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
-            if self.config.retain_replaced_workspaces {
-                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
-                    && self.placement.stop(authority, &old.name, id).await.is_ok()
-                {
-                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
-                }
-                kept.push(value);
-                continue;
-            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
