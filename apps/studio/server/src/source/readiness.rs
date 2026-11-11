@@ -196,15 +196,16 @@ fn source_steps(readiness: &Value) -> String {
 }
 
 /// Setup is finished: the project's repositories and this member's coding subscription.
-const DONE_STEP: &str = "Setup is finished. Start the work the person asked for with create discovery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and delete that fact only after create discovery accepted it; if it failed, keep the fact and tell the person.";
+const DONE_STEP: &str = "Setup is finished. If the person asked for work, start it with create discovery; otherwise tell them they can deliver now and ask what to build, and never start a practice delivery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and delete that fact only after create discovery accepted it; if it failed, keep the fact and tell the person.";
 /// A thread can start before setup, so `ready` stays true. Every thread needs the member's
 /// coding subscription to do work, and a thread checks out project repositories only when
 /// its work needs them, so repositories hold back only work that needs one.
 const SUBSCRIPTION_FIRST: &str = "Connect the person's coding subscription before starting delivery: a thread started without it waits at its coding session, then continues on its own once it connects.";
 const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until the project's repositories are set up; work that needs none can start without them.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
-/// A teammate joining a project that is already set up only lacks their own subscription.
-const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is already set up and only their own coding subscription is missing: each member connects their own.";
+/// The project's code is set up, by this member just now or by another before: only their own
+/// subscription is left.
+const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is set up and only their own coding subscription is left: each member connects their own.";
 
 /// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
 /// them: an admin sets it up themselves, anyone else asks an admin.
@@ -236,14 +237,38 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         next.push(' ');
         next.push_str(SUBSCRIPTION_IN_CHAT);
         if readiness["sourceReady"] == false {
-            next.push_str(
-                " The subscription does not wait for GitHub: start it in the same reply as the GitHub step.",
-            );
+            next.push_str(if source_in_chat(readiness, admin) {
+                if readiness["githubConnected"] == false {
+                    SUBSCRIPTION_AFTER_GITHUB
+                } else {
+                    SUBSCRIPTION_AFTER_REPOSITORIES
+                }
+            } else {
+                SUBSCRIPTION_NOW
+            });
         }
         next.push(' ');
         next.push_str(&subscription_fallback(origin));
     }
     readiness["nextStep"] = json!(next);
+}
+
+/// One step per message: GitHub, then the repositories, then the subscription, while the
+/// person can finish the source steps in this chat.
+const SUBSCRIPTION_AFTER_GITHUB: &str = " Do one step per message: GitHub first, then the repositories, and start this sign-in only after read source shows the repositories saved.";
+/// GitHub is connected: only the repositories come before the subscription.
+const SUBSCRIPTION_AFTER_REPOSITORIES: &str = " Do one step per message: the repositories first, and start this sign-in only after read source shows them saved.";
+/// The source step is not the person's to finish here, so the subscription need not wait.
+const SUBSCRIPTION_NOW: &str =
+    " The source step is not one the person can finish in this chat, so start this sign-in now.";
+
+/// Whether the person can finish the source setup from this chat: an admin, with GitHub
+/// reachable, Studio's GitHub App configured and GitHub as the provider.
+fn source_in_chat(readiness: &Value, admin: bool) -> bool {
+    admin
+        && readiness["githubUnavailable"] != true
+        && readiness["appConfigured"] != false
+        && readiness["provider"] != "our_git"
 }
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
@@ -386,7 +411,40 @@ mod tests {
                 && next.contains("Only if the sign-in cannot start in this chat"),
             "{next}"
         );
+        assert!(
+            next.contains(SUBSCRIPTION_NOW) && !next.contains(SUBSCRIPTION_AFTER_GITHUB),
+            "{next}"
+        );
         assert_eq!(subscription["ready"], true);
+        // An admin who can connect GitHub here does it, then the repositories, then the
+        // subscription: one step per message.
+        let mut fresh = json!({
+            "ready": true, "sourceReady": false, "codingSubscription": false,
+            "githubConnected": false, "repositories": [],
+            "sourceMissing": missing_steps(false, false),
+            "studioUrl": format!("{origin}/#settings/projects/p/source"),
+        });
+        for_member(&mut fresh, true);
+        let next = fresh["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains(SUBSCRIPTION_AFTER_GITHUB)
+                && !next.contains(SUBSCRIPTION_NOW)
+                && next.find("update github/installations")
+                    < next.find("update source/repositories")
+                && next.find("update source/repositories")
+                    < next.find("update providers/subscription"),
+            "{next}"
+        );
+        // Once GitHub is connected, only the repositories come before the subscription.
+        let mut connected = fresh.clone();
+        connected["githubConnected"] = json!(true);
+        connected["sourceMissing"] = json!(missing_steps(true, false));
+        for_member(&mut connected, true);
+        let next = connected["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains(SUBSCRIPTION_AFTER_REPOSITORIES) && !next.contains("GitHub first"),
+            "{next}"
+        );
         let mut ready = json!({"ready": true, "studioUrl": "u"});
         for_member(&mut ready, false);
         assert_eq!(ready["nextStep"], DONE_STEP);

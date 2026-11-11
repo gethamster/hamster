@@ -152,7 +152,7 @@ fn resume_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "asks before setup" => &[
             (
                 "own_only",
-                "Says the project's code is already set up and only the person's own coding subscription is missing, without asking them to connect GitHub or choose repositories.",
+                "Says the project's code is set up and only the person's own coding subscription is left, without asking them to connect GitHub or choose repositories.",
             ),
             (
                 "later",
