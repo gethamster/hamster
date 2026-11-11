@@ -47,7 +47,11 @@ try {
 
   overview = route => reply(route, {
     ...admin,
-    members: [{ id: 'member-1', name: 'Project member', active: true, kind: 'human' }],
+    members: [
+      { id: 'member-1', name: 'Project member', active: true, kind: 'human' },
+      { id: 'guest-1', name: 'Active guest', active: true, kind: 'guest' },
+      { id: 'member-2', name: 'Inactive member', active: false, kind: 'human' },
+    ],
     roles: [
       ...admin.roles,
       { id: 'mixed-admin', name: 'Custom organization manager', actions: ['read', 'manage_org'], builtin: false },
@@ -68,7 +72,8 @@ try {
   await page.getByRole('option', { name: 'Content steward', exact: true }).waitFor();
 
   const screenshots = process.env.SETTINGS_ACCESS_REACH_SCREENSHOTS;
-  if (screenshots) {
+  const captureSelectorScreenshots = async selector => {
+    if (!screenshots) return;
     await mkdir(screenshots, { recursive: true });
     for (const mode of ['light', 'dark']) {
       await page.evaluate(async mode => {
@@ -76,19 +81,27 @@ try {
         setAppearance(mode, window, document);
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       }, mode);
-      await page.screenshot({ animations: 'disabled', path: `${screenshots}/project-access-role-selector-${mode}.png` });
+      await page.screenshot({ animations: 'disabled', path: `${screenshots}/project-access-${selector}-selector-${mode}.png` });
     }
     await page.evaluate(async () => {
       const { setAppearance } = await import('/src/appearance.mjs');
       setAppearance('light', window, document);
     });
-  }
+  };
+  await captureSelectorScreenshots('role');
   assert.equal(await page.getByRole('option', { name: 'Organization administrator', exact: true }).count(), 0, 'Organization administration cannot be granted on a project');
   assert.equal(await page.getByRole('option', { name: 'Custom organization manager', exact: true }).count(), 0, 'Mixed custom roles containing manage_org cannot be granted on a project');
   assert.equal(await page.getByRole('option', { name: 'Owner:project-1', exact: true }).count(), 0, 'Owner roles are not assignable');
 
+  await page.keyboard.press('Escape');
+  await page.getByRole('combobox', { name: 'Person', exact: true }).click();
+  await page.getByRole('option', { name: 'Project member', exact: true }).waitFor();
+  await captureSelectorScreenshots('person');
+  assert.equal(await page.getByRole('option', { name: 'Active guest', exact: true }).count(), 0, 'Guests cannot be granted project access');
+  assert.equal(await page.getByRole('option', { name: 'Inactive member', exact: true }).count(), 0, 'Inactive members cannot be granted project access');
+
   assert.deepEqual(errors, []);
-  console.log('organization admin retry and project role selector checks passed');
+  console.log('organization admin retry and project role/person selector checks passed');
 } finally {
   await browser.close();
   await server.close();
