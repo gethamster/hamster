@@ -445,7 +445,7 @@ instructions a Studio-configured routine is given.
   `read help` reports a connection's webhooks and the steps its client needs. While a
   connection has no webhook and its client cannot subscribe itself, it also returns a
   `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT)
+  a yes (create a webhook routine, then `update webhook`). `read /` writes the required setup (`## Setup still missing`) before this offer, and the offer waits until setup is done. Setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
   and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
   and `read help` tells the person to ask from a Work chat or a dot. Until it holds a
