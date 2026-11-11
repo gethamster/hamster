@@ -228,7 +228,11 @@
           "label": "Teammate connects their bot",
           "actor": "teammate",
           "built": true,
-          "proof": "unproven"
+          "proof": "unproven",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcus-connects-bot"
+          }
         },
         {
           "id": "C7",
