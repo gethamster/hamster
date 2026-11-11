@@ -16,7 +16,6 @@ export type MapLegendPresent = {
 export const JOURNEY_PARTS: readonly JourneyPart[];
 export const PROOF_STATES: readonly { readonly id: ProofState; readonly label: string; readonly filled: 0 | 1 | 2 }[];
 export const MAP_STATE_NAMES: {
-  blocked: "Blocked on hosted now";
   notBuilt: "Not built";
   notLiveYet: "Not live yet";
   localOrSelfHostedOnly: "Local or self-hosted only";
@@ -32,4 +31,4 @@ export const OPERATION_KINDS: {
 export function getJourneyPart(id: JourneyPartId): JourneyPart;
 export function JourneyTag(props: { part: JourneyPartId; showLabel?: boolean }): ReactElement;
 export function ProofScale(props: { state: ProofState }): ReactElement;
-export function MapLegend(props: { present: MapLegendPresent; proofAsOf?: string }): ReactElement | null;
+export function MapLegend(props: { present: MapLegendPresent }): ReactElement | null;
