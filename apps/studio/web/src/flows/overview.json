@@ -18,6 +18,10 @@
     {
       "id": "teammate",
       "label": "A teammate"
+    },
+    {
+      "id": "teammate-bot",
+      "label": "A teammate's bot"
     }
   ],
   "steps": [
@@ -88,7 +92,7 @@
     {
       "id": "A7",
       "part": "request-to-merged-change",
-      "label": "Deliver the change",
+      "label": "The change is built",
       "actor": "system",
       "built": true,
       "proof": "local"
@@ -115,7 +119,7 @@
       "boxes": [
         {
           "id": "B1",
-          "label": "Ask your bot to set up Hamster OSS",
+          "label": "Paste the setup prompt",
           "actor": "you",
           "built": true,
           "proof": "unproven",
@@ -231,7 +235,6 @@
           "id": "D3",
           "label": "Built in a sandbox",
           "actor": "system",
-          "blockedOnHosted": true,
           "built": true,
           "proof": "local"
         },
@@ -321,7 +324,7 @@
         {
           "id": "C7",
           "label": "Bot retrieves guidance for the work",
-          "actor": "bot",
+          "actor": "teammate-bot",
           "built": true,
           "proof": "local",
           "link": {
@@ -384,7 +387,7 @@
         },
         {
           "id": "E5",
-          "label": "Record an adopted choice as reference",
+          "label": "An adopted choice is recorded as reference",
           "actor": "system",
           "breakBefore": true,
           "built": true,
@@ -397,7 +400,7 @@
         {
           "id": "E6",
           "label": "Other authorized bots retrieve the reference",
-          "actor": "bot",
+          "actor": "teammate-bot",
           "built": true,
           "proof": "local",
           "link": {

@@ -119,7 +119,7 @@ try {
   })), overviewBoxes.map(box => {
     const actor = OVERVIEW.actors.find(actor => actor.id === box.actor).label;
     const proof = PROOF_STATES.find(proof => proof.id === box.proof);
-    const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
+    const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
     return {
       id: box.id,
       tag: box.link ? 'A' : 'DIV',
@@ -136,7 +136,7 @@ try {
   }));
   assert.equal(await overview.locator('.overview-box-actor').evaluateAll(words =>
     new Set(words.map(word => getComputedStyle(word).color)).size), 1,
-    'actor, Optional and blocker words share the same muted ink');
+    'actor and Optional words share the same muted ink');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
   for (const box of linkedBoxes) {

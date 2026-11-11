@@ -32,11 +32,11 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
   for (const box of boxes) {
     assert.ok(box.id?.trim(), "box id");
     assert.ok(box.label?.trim(), `${box.id}: label`);
-    assert.ok(["you", "bot", "system", "teammate"].includes(box.actor), `${box.id}: actor`);
+    assert.ok(["you", "bot", "system", "teammate", "teammate-bot"].includes(box.actor), `${box.id}: actor`);
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
     else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof scale`);
-    for (const flag of ["blockedOnHosted", "optional", "outsidePath", "breakBefore"]) {
+    for (const flag of ["optional", "outsidePath", "breakBefore"]) {
       if (box[flag] !== undefined) assert.equal(typeof box[flag], "boolean", `${box.id}: ${flag} flag`);
     }
     if (box.link) {

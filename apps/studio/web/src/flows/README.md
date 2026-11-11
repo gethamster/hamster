@@ -40,14 +40,13 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Rule | Map language |
 | --- | --- |
 | Journey part | Colour only Getting in, Bringing the team in, Request to merged change, Ask and decide, and Operating the instance, mapped in that order to `--chart-1` through `--chart-5` via `--map-part-1` through `--map-part-5`. Use the canonical names and `JourneyTag`. |
-| Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
+| Actor | Print You, Your bot, The system, A teammate or A teammate's bot as muted words, not coloured badges. |
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
-| Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
 | Optional | Use `optional: true` for skippable actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
-| Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
-| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind, availability or blocker words already printed on items. |
+| Annotation limit | At most two discrete annotations per item: actor or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
+| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind or availability words already printed on items. |
 
 Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained, not a report of test results.
 

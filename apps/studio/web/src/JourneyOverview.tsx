@@ -13,7 +13,6 @@ type OverviewBox = {
   actor: string;
   built: boolean;
   proof: ProofState | null;
-  blockedOnHosted?: boolean;
   optional?: boolean;
   outsidePath?: boolean;
   breakBefore?: boolean;
@@ -49,7 +48,7 @@ function partStyle(part: JourneyPartId): CSSProperties {
 
 function OverviewBox({ box, href, number, part }: { box: OverviewBox; href?: string; number?: number; part?: JourneyPartId }) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
-  const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
+  const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
   const content = <>
     <span className="overview-box-meta"><span>{number}</span><span className="sr-only">{box.id}</span>
       {box.built && box.proof && <ProofScale state={box.proof} />}
