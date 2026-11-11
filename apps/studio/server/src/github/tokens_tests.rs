@@ -527,6 +527,21 @@ fn a_token_that_outlived_its_repositories_is_deleted_first_and_stays_due() {
     assert!(due(stale, now));
 }
 
+#[test]
+fn a_failed_rotation_waits_unless_its_token_is_stale() {
+    let _alone = WRITTEN.lock();
+    let now = chrono::Utc::now();
+    let (failed, stale) = (Uuid::new_v4(), Uuid::new_v4());
+    record(failed, Some(Written::Expires(now)));
+    record(stale, Some(Written::Stale));
+    back_off(failed, now);
+    back_off(stale, now);
+    assert!(!due(failed, now));
+    assert!(due(failed, now + FAILED_RECHECK));
+    assert!(matches!(recorded(stale), Some(Written::Stale)));
+    assert!(due(stale, now));
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_unlinking_deletes_the_stored_token_before_a_mint_that_fails() -> anyhow::Result<()>
