@@ -271,7 +271,10 @@ fn effect(operation: &str) -> Effect {
         | "changes.list"
         | "changes.get"
         | "providers.subscription.status"
-        | "webhook.get" => Effect::Read,
+        | "webhook.get"
+        | "teammates.list"
+        | "messages.list"
+        | "messages.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
@@ -291,6 +294,9 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
+        // A message word for word to teammates: it starts no agent turn and steers no thread.
+        | "messages.send"
+        | "messages.respond"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -359,7 +365,15 @@ fn search_and_read_split_queries_from_lookups() {
             .all(|route| route.body == Body::None && route.requires.is_none()),
         "read takes no body and needs no query"
     );
-    assert_eq!(routes(Verb::Message), ["team.message", "chief.start"]);
+    assert_eq!(
+        routes(Verb::Message),
+        [
+            "team.message",
+            "chief.start",
+            "messages.send",
+            "messages.send"
+        ]
+    );
     assert_eq!(
         routes(Verb::Create),
         [
@@ -385,7 +399,8 @@ fn search_and_read_split_queries_from_lookups() {
             "providers.subscription.start",
             "providers.subscription.code",
             "webhook.save",
-            "memory.remember"
+            "memory.remember",
+            "messages.respond"
         ]
     );
     assert_eq!(
@@ -1088,6 +1103,55 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "memory.forget",
             json!({"operationId":"forget-1","factId":D,"expectedVersion":3}),
         ),
+        (
+            Verb::Read,
+            "teammates".into(),
+            None,
+            "teammates.list",
+            json!({}),
+        ),
+        (
+            Verb::Message,
+            format!("teammates/{T}?key=note-1"),
+            Some("Please look at the checkout thread."),
+            "messages.send",
+            json!({"operationId":"note-1","memberId":T,"body":"Please look at the checkout thread."}),
+        ),
+        (
+            Verb::Message,
+            format!("teammates?key=note-2&to={T},{Q}"),
+            Some("Merged the cart fix."),
+            "messages.send",
+            json!({"operationId":"note-2","recipientIds":[T,Q],"body":"Merged the cart fix."}),
+        ),
+        (
+            Verb::Read,
+            "messages?box=sent&state=pending&limit=5&offset=10".into(),
+            None,
+            "messages.list",
+            json!({"box":"sent","state":"pending","limit":5,"offset":10}),
+        ),
+        (
+            Verb::Read,
+            format!("messages/{D}"),
+            None,
+            "messages.get",
+            json!({"messageId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("messages/{D}?key=reply-1"),
+            Some("Looking now."),
+            "messages.respond",
+            json!({"operationId":"reply-1","messageId":D,"body":"Looking now."}),
+        ),
+        (
+            Verb::Update,
+            format!("messages/{D}?key=ack-1"),
+            None,
+            "messages.respond",
+            json!({"operationId":"ack-1","messageId":D}),
+        ),
     ];
     let mut operations: Vec<&str> = Vec::new();
     for (verb, path, body, operation, expected) in cases {
@@ -1240,7 +1304,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         assert_eq!(unknown["code"], "not_found", "{entity}");
         assert_eq!(unknown["ontology"], section("How to call"));
         assert!(unknown["message"].as_str().unwrap().ends_with(
-            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations or projects."
+            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations, projects, teammates or messages."
         ));
     }
 }

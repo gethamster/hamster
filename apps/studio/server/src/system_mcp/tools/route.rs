@@ -154,6 +154,14 @@ const FACT: Seg = Seg::Id {
     name: "factId",
     arg: "factId",
 };
+const MEMBER: Seg = Seg::Id {
+    name: "memberId",
+    arg: "memberId",
+};
+const MESSAGE: Seg = Seg::Id {
+    name: "messageId",
+    arg: "messageId",
+};
 const CHANGE: Seg = Seg::Name {
     name: "changeId",
     arg: "changeId",
@@ -178,7 +186,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 53] = [
+pub(super) static ROUTES: [Route; 59] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
@@ -598,6 +606,38 @@ pub(super) static ROUTES: [Route; 53] = [
         requires: Some("version"),
         ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
     },
+    // Direct messages between members, word for word: no agent turn and no thread.
+    base(&[Seg::Lit("teammates")], "teammates.list"),
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(&[Seg::Lit("teammates"), MEMBER], "messages.send")
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::List("to", "recipientIds")],
+        requires: Some("to"),
+        ..base(&[Seg::Lit("teammates")], "messages.send")
+    },
+    Route {
+        query: &[
+            Query::Text("box", "box"),
+            Query::Text("state", "state"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        ..base(&[Seg::Lit("messages")], "messages.list")
+    },
+    base(&[Seg::Lit("messages"), MESSAGE], "messages.get"),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("body"),
+        ..base(&[Seg::Lit("messages"), MESSAGE], "messages.respond")
+    },
 ];
 
 impl Route {
@@ -824,7 +864,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations or projects."
+                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations, projects, teammates or messages."
             ),
             r#"For inviting a teammate or questions about people, members or access, read invitations. It gives instructions, not a people directory. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],

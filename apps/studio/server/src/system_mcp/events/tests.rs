@@ -196,6 +196,7 @@ fn every_event_is_listed_for_webhook_delivery() {
             DISCOVERY_UPDATED,
             THREAD_UPDATED,
             DECISION_REQUESTED,
+            MESSAGE_UPDATED,
             SETUP_UPDATED
         ]
     );
@@ -985,7 +986,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(saved["webhook"]["host"], "127.0.0.1");
     assert_eq!(saved["webhook"]["authorization"], true);
     let events = saved["webhook"]["events"].as_array().unwrap().len();
-    assert_eq!(events, 3, "every kind by default: {saved}");
+    assert_eq!(events, 4, "every kind by default: {saved}");
     let seen = received(&other, 1).await;
     assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
     let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
@@ -995,7 +996,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     refuser.statuses.lock().unwrap().push(401);
     let refused = mcp(&state, &owner, "webhook.save", json!({"url": refusing})).await;
     assert!(refused.is_err());
-    assert_eq!(store::held(&pool, owner.id).await?.len(), 3);
+    assert_eq!(store::held(&pool, owner.id).await?.len(), 4);
     mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())

@@ -451,6 +451,12 @@ impl SystemMcp {
                         tracing::warn!(?error, "System MCP read / could not read event help")
                     }
                 }
+                match crate::team_messages::pending(&self.state.pool, &access.grant).await {
+                    Ok(pending) => tools::with_messages(&mut result, pending),
+                    Err(error) => {
+                        tracing::warn!(?error, "System MCP read / could not count waiting messages")
+                    }
+                }
                 match source::readiness(&self.state, &access.grant).await {
                     Ok(source) => tools::with_source(&mut result, &source),
                     Err(error) => {
