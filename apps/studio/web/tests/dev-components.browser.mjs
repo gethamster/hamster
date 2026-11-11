@@ -512,8 +512,8 @@ try {
   const scenarioCount = ['collaboration', 'invite', 'learning', 'team', 'permission'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
-  assert.equal(PERMISSION.length, 12);
-  assert.equal(scenarioCount, 80);
+  assert.equal(PERMISSION.length, 4);
+  assert.equal(scenarioCount, 72);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -541,23 +541,28 @@ try {
   assert.match(page.url(), /view=evals&eval=TEAM-01$/);
   console.log('PASS: Evals search opens the separate TEAM contract');
 
-  await page.getByRole('textbox', { name: 'Search evals' }).fill('PERM-12');
+  await page.getByRole('textbox', { name: 'Search evals' }).fill('PERM-04');
   assert.equal(await evals.locator('.nav-row').count(), 1);
   await evals.locator('.nav-row').click();
-  await page.getByRole('heading', { name: PERMISSION[11].title, exact: true }).waitFor();
-  assert.match(page.url(), /view=evals&eval=PERM-12$/);
+  await page.getByRole('heading', { name: PERMISSION[3].title, exact: true }).waitFor();
+  assert.match(page.url(), /view=evals&eval=PERM-04$/);
 
   for (const scenario of [...INVITES, ...LEARNING, ...TEAM, ...PERMISSION]) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
     const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
     await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
     assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), 'NOT RUN');
-    assert.ok((await artboard.innerText()).includes('written and not yet run'));
     assert.doesNotMatch(await artboard.innerText(), /validated system behavior|recorded live evaluation evidence|Recorded evidence/);
     assert.equal(await artboard.getByRole('link', { name: 'Read the validated evidence ledger' }).count(), 0);
     const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
     if (scenario.id.startsWith('PERM-')) {
       assert.equal(steps.length, 0, `${scenario.id}: contract only, no authored journey`);
+      assert.ok((await artboard.innerText()).includes('Written contract, not yet run'));
+      assert.doesNotMatch(await artboard.innerText(), /Illustrated interaction|Conversations illustrate|Conversations are illustrations/);
+      assert.equal(await artboard.getByRole('heading', { name: 'Explore the interaction', exact: true }).count(), 0);
+      assert.equal(await artboard.locator(`ol[aria-label="${scenario.id} interactions"]`).count(), 0, `${scenario.id}: no empty interaction lane`);
+      assert.equal(await artboard.locator('section.journey-overall[aria-label="Demonstrations and evidence"] > ul').count(), 0,
+        `${scenario.id}: no empty interaction links`);
       await artboard.getByText(scenario.note, { exact: true }).waitFor();
       const sharedRules = artboard.locator('details').filter({ has: page.locator('summary', { hasText: 'Required shared permission rules' }) });
       assert.equal(await sharedRules.count(), 1, `${scenario.id}: owning contract rules are reachable`);
@@ -565,19 +570,25 @@ try {
         `${scenario.id}: shared rules stay inside the existing evidence column`);
       assert.equal(await sharedRules.evaluate(details => details.open), false);
       await sharedRules.locator('summary').click();
-      await sharedRules.getByRole('heading', { name: 'Setup and grading', exact: true }).waitFor({ state: 'visible' });
-      await sharedRules.getByRole('heading', { name: 'Evidence required for every scenario', exact: true }).waitFor({ state: 'visible' });
+      await sharedRules.getByRole('heading', { name: 'Setup, grading and evidence', exact: true }).waitFor({ state: 'visible' });
       const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Contracts\n', 1)[0];
       for (const [, heading] of preamble.matchAll(/^## (.+)$/gm)) {
         assert.ok(await sharedRules.getByRole('heading', { name: heading, exact: true }).isVisible(), `${scenario.id}: ${heading}`);
       }
       const commonText = await sharedRules.innerText();
-      assert.match(commonText, /stored-action oracle/);
-      assert.match(commonText, /same-identity/);
+      assert.match(commonText, /literal oracle/);
+      assert.match(commonText, /same identity\/scope/);
       assert.match(commonText, /independent.*readback/);
+      assert.match(commonText, /postgres_builtin_role_definitions/);
+      assert.match(commonText, /policy::tests::all_account_role_actions_match_the_approved_matrix/);
+      assert.match(commonText, /postgres_admitted_teammates_use_real_day_one_handlers/);
+      assert.equal(await sharedRules.getByRole('table').count(), 2, `${scenario.id}: Studio and ACCOUNT permission matrices`);
       assert.equal(await sharedRules.getByRole('heading', { name: 'Contracts', exact: true }).count(), 0);
     } else {
       assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
+      assert.ok((await artboard.innerText()).includes('Illustrated interaction, written and not yet run'));
+      assert.ok((await artboard.innerText()).includes('Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts.'));
+      assert.equal(await artboard.getByRole('heading', { name: 'Explore the interaction', exact: true }).count(), 1);
     }
     assert.equal(await artboard.locator('.journey-scenario').count(), steps.length + 1);
     assert.equal(await artboard.locator('figure').count(), steps.flatMap(step => step.screens).length);
@@ -593,7 +604,7 @@ try {
           `${scenario.id}: client frames switch and Studio stays in place`);
       }
     }
-    console.log(`PASS: ${scenario.id} shows its written interaction as Not run without validation claims`);
+    console.log(`PASS: ${scenario.id} shows its written ${steps.length ? 'interaction' : 'contract'} as Not run without validation claims`);
   }
 
   const catalog = parseEvalCatalog(

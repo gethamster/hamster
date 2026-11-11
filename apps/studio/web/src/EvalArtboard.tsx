@@ -38,16 +38,19 @@ export function EvalStatus({ status, compact = false }: { status: Status; compac
 
 export function EvalArtboard({ scenario, demonstrations = [], children }: { scenario: EvalScenario; demonstrations?: { title: string; href: string }[]; children?: ReactNode }) {
   const unrun = scenario.status === "NOT RUN";
-  return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${unrun ? "Illustrated interaction, written and not yet run" : "Illustrated interaction with recorded live evaluation evidence"}`} overall={unrun ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
-    {children}
+  const hasInteraction = demonstrations.length > 0;
+  return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${hasInteraction ? unrun ? "Illustrated interaction, written and not yet run" : "Illustrated interaction with recorded live evaluation evidence" : "Written contract, not yet run"}`} overall={unrun ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
+    {hasInteraction && children}
     <section className="journey-overall" aria-label="Demonstrations and evidence">
       {scenario.id.startsWith("PERM-") && <details>
         <summary>Required shared permission rules</summary>
         <MarkdownView content={permissionSharedRules} frontmatter={false} compact />
       </details>}
-      <h3>Explore the interaction</h3>
-      <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
-      <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>
+      {hasInteraction && <>
+        <h3>Explore the interaction</h3>
+        <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
+        <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>
+      </>}
       {unrun ? <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>}
     </section>
   </JourneyArtboard>;

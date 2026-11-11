@@ -31,17 +31,16 @@ test("historical evidence tables cannot replace the current checklist status", (
   assert.equal(parseEvalCatalog(definition, ledger)[0].status, "PARTIAL");
 });
 
-test("permission contracts register twelve unrun role conversations without fabricated evidence", () => {
+test("permission contracts register four unrun role conversations without fabricated evidence", () => {
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
   const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
   const scenarios = parseEvalCatalog(definition, ledger);
   assert.deepEqual(scenarios.map(scenario => scenario.id),
-    Array.from({ length: 12 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
-  const roles = ["Organization administrator", "Content steward", "Viewer", "Commenter", "Editor",
-    "Reviewer", "Executor", "Release manager", "ACCOUNT Owner", "ACCOUNT Admin", "ACCOUNT Member", "ACCOUNT Auditor"];
+    Array.from({ length: 4 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
+  const roles = ["Organization administrator", "Executor", "ACCOUNT Admin", "ACCOUNT Auditor"];
   for (const [index, scenario] of scenarios.entries()) {
     assert.ok(scenario.title.includes(roles[index]), scenario.id);
-    for (const field of ["given", "when", "then", "evidence", "note"]) {
+    for (const field of ["given", "when", "then", "note"]) {
       assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
     }
     assert.equal(scenario.status, "NOT RUN", scenario.id);
@@ -56,7 +55,9 @@ test("every permission entry exposes its owning contract's shared rules", () => 
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
   const sharedRules = definition.split("\n## Contracts\n", 1)[0];
   assert.ok(sharedRules.length < definition.length, "shared rules end before the scenario contracts");
-  for (const rule of ["## Setup and grading", "stored-action oracle", "## Evidence required for every scenario", "same-identity"]) {
+  for (const rule of ["## Setup, grading and evidence", "literal oracle", "same identity/scope",
+    "| Studio role |", "| ACCOUNT role |", "postgres_builtin_role_definitions",
+    "policy::tests::all_account_role_actions_match_the_approved_matrix", "postgres_admitted_teammates_use_real_day_one_handlers"]) {
     assert.ok(sharedRules.includes(rule), rule);
   }
   const artboard = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
@@ -69,7 +70,7 @@ test("all five eval families have unique registered IDs", () => {
   const scenarios = families.flatMap(family => parseEvalCatalog(
     readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), "utf8"),
     readFileSync(new URL(`../../evals/${family}/results.md`, import.meta.url), "utf8")));
-  assert.equal(scenarios.length, 80);
+  assert.equal(scenarios.length, 72);
   assert.equal(new Set(scenarios.map(scenario => scenario.id)).size, scenarios.length);
   const registration = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
   assert.ok(registration.includes('import permissionContracts from "../../docs/permission-eval-contracts.md?raw"'));
