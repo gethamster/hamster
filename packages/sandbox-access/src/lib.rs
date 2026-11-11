@@ -1,5 +1,6 @@
 //! Private tenant authorization and streaming transport for the OpenShell gateway.
 pub mod config;
+pub mod drain;
 mod federation;
 pub mod fences;
 mod fixed_profiles;
@@ -19,6 +20,7 @@ mod snapshot;
 mod source_credentials;
 pub mod start_image;
 pub mod store;
+mod stream_token;
 mod templates;
 mod thread_image;
 
@@ -32,6 +34,8 @@ mod test_fixture;
 mod live_identity;
 #[cfg(test)]
 mod local_dogfood;
+#[cfg(test)]
+mod stream_token_tests;
 
 /// Unmodified OpenShell v0.1.6 wire contracts.
 #[allow(clippy::all, rustdoc::invalid_html_tags)]
@@ -76,6 +80,8 @@ pub struct App {
     pub limits: limits::Limits,
     pub fences: fences::Fences,
     pub github_apps: github::TenantApps,
+    /// Hosted model calls in progress, which a stop waits for.
+    pub drain: drain::Drain,
 }
 
 impl App {
@@ -152,6 +158,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
+        .route("/v1/owner/model-calls", post(drain::hold))
         .route(
             route::APP,
             get(github::identity)
@@ -171,6 +178,24 @@ pub fn router(app: App) -> Router {
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .layer(axum::middleware::from_fn(platform_telemetry::observe_http))
         .with_state(app)
+}
+
+/// Serves `app` on `listener` until `stop` resolves (the platform's stop request, see
+/// [`drain::stop_requests`]) and the hosted model calls in progress have their
+/// responses ([`drain`]). A stop request does not close the listener: every caller is
+/// served during that wait, for at most [`drain::BOUND`]. Returning then ends the
+/// streams still open, as any exit does.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: App,
+    stop: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    let drain = app.drain.clone();
+    let serve = axum::serve(listener, router(app));
+    tokio::select! {
+        served = async { serve.await } => served,
+        () = drain::stopped(&drain, stop) => Ok(()),
+    }
 }
 
 /// A deliberately terse public error that never includes provider details or tokens.

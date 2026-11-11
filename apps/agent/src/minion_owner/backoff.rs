@@ -64,6 +64,29 @@ pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
         .is_some()
 }
 
+/// An attempt that ended in a wait the owner expects to pass: a deletion the
+/// provider is still carrying out, or a name it has just freed. The next attempt
+/// follows after `delay` and the wait is not counted as a failure, so a replacement
+/// interrupted by an owner restart does not double its retry delay at every step.
+#[derive(Debug)]
+pub(super) struct Waiting {
+    pub delay: Duration,
+    pub state: &'static str,
+}
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.state)
+    }
+}
+
+impl std::error::Error for Waiting {}
+
+/// The delay an attempt asked for when it ended in an expected wait.
+pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
+    error.downcast_ref::<Waiting>().map(|waiting| waiting.delay)
+}
+
 impl Backoff {
     /// A backoff whose delay doubles from 5s to `cap`.
     pub(super) fn capped(cap: Duration) -> Self {
@@ -121,6 +144,14 @@ impl Backoff {
         delay
     }
 
+    /// Paces the next attempt after an expected wait, keeping the subject's failures.
+    pub(super) fn wait(&mut self, subject: &str, now: Instant, delay: Duration) -> Duration {
+        let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n);
+        self.subjects
+            .insert(subject.to_owned(), (failures, now + delay));
+        delay
+    }
+
     /// Ends the subject's current delay, as if it had passed, keeping its failures.
     #[cfg(test)]
     pub(super) fn elapse(&mut self, subject: &str) {
@@ -143,6 +174,36 @@ pub(super) fn jitter() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 2026-11-11: an owner restart left each replacement a target to delete.
+    /// "Deletion still in flight" and "deletion confirmed" were counted as failures,
+    /// so the fresh target was created four minutes after a one-minute deletion.
+    #[test]
+    fn an_expected_wait_keeps_its_own_delay_and_adds_no_failure() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(5));
+        let waiting = anyhow::Error::from(Waiting {
+            delay: Duration::from_secs(10),
+            state: "recorded sandbox deletion is still in flight",
+        });
+        assert_eq!(
+            format!("{waiting:#}"),
+            "recorded sandbox deletion is still in flight"
+        );
+        assert!(!permanent(&waiting) && !refused_by_caller(&waiting));
+        for _ in 0..6 {
+            let delay = super::waiting(&waiting).unwrap();
+            assert_eq!(backoff.wait("p", now, delay), Duration::from_secs(10));
+            assert!(!backoff.ready("p", now + Duration::from_secs(9)));
+            assert!(backoff.ready("p", now + Duration::from_secs(10)));
+        }
+        assert_eq!(backoff.wait("p", now, Duration::ZERO), Duration::ZERO);
+        assert!(backoff.ready("p", now));
+        // The next real failure is the second, not the ninth.
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
+        assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
+    }
 
     #[test]
     fn failures_double_to_a_cap_and_success_resets() {

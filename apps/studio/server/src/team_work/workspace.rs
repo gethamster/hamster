@@ -265,7 +265,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             }
             match input["status"].as_str() {
                 Some("starting") => {
-                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=now(),start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,updated_at=now() WHERE project_id=$1")
+                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=now(),start_failure_class=NULL,start_retry_at=NULL,updated_at=now() WHERE project_id=$1")
                         .bind(project).execute(&mut *tx).await?;
                 }
                 Some("failed") => {
@@ -295,7 +295,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                             return Err(AppError::Invalid("Provide an RFC3339 retry time.".into()));
                         }
                     };
-                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=NULL,start_failure_class=$2,start_failed_at=now(),start_retry_at=$3,updated_at=now() WHERE project_id=$1")
+                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=NULL,start_failure_class=$2,start_retry_at=$3,updated_at=now() WHERE project_id=$1")
                         .bind(project).bind(class).bind(retry_at).execute(&mut *tx).await?;
                 }
                 _ => {
@@ -340,7 +340,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                 .bind(project).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
             json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})
         }
@@ -351,7 +351,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                 ));
             }
             sqlx::query(
-                "UPDATE team_workspaces SET phase='active',start_attempt_at=NULL,start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,updated_at=now() WHERE project_id=$1",
+                "UPDATE team_workspaces SET phase='active',start_attempt_at=NULL,start_failure_class=NULL,start_retry_at=NULL,updated_at=now() WHERE project_id=$1",
             )
             .bind(project)
             .execute(&mut *tx)
@@ -382,7 +382,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                     "Only an acknowledged generation can be recorded as stopped.".into(),
                 ));
             }
-            sqlx::query("UPDATE team_workspaces SET phase='suspended',suspended_at=now(),start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,start_attempt_at=NULL,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='suspended',suspended_at=now(),start_failure_class=NULL,start_retry_at=NULL,start_attempt_at=NULL,updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
             json!({"suspended":true,"projectId":project,"generation":generation})
         }

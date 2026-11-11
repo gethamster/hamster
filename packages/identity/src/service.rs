@@ -124,18 +124,39 @@ impl ServiceClient {
         Ok(self.access_token().await?.expose().to_owned())
     }
 
-    /// Obtain a bearer token for a stream that stays open after its request.
+    /// Obtain a token for a stream that stays open after its request.
     ///
-    /// A service that rechecks an open stream with the token that opened it (sandbox
-    /// access does) ends the stream when that token expires. A token from [`Self::bearer`]
-    /// can have 15 seconds left. This one has at least four fifths of the configured
-    /// lifetime left, so with the default 300 seconds a stream lasts 240 seconds or more.
+    /// A service that rechecks an open stream with the stream's token (sandbox access
+    /// does) ends the stream when that token expires. A token from [`Self::bearer`] can
+    /// have 15 seconds left. This one has at least four fifths of the configured lifetime
+    /// left, so with the default 300 seconds a stream lasts 240 seconds or more before
+    /// its caller must present a newer token ([`Self::next_stream_token`]).
     ///
     /// # Errors
     /// Rejects unavailable identity services, changed subjects and insecure credential files.
-    pub async fn stream_bearer(&self) -> Result<String, Error> {
+    pub async fn stream_token(&self) -> Result<Token, Error> {
         let needed = self.config.max_lifetime_seconds.saturating_mul(4) / 5;
-        Ok(self.token_valid_for(needed).await?.expose().to_owned())
+        self.token_valid_for(needed).await
+    }
+
+    /// Wait until a stream that presents `current` is due a newer token, then obtain one.
+    ///
+    /// The wait is one third of the lifetime `current` has left (80 to 100 seconds with
+    /// the default 300-second token). The stream's service can therefore lose one renewal
+    /// and still get the next before `current` expires. While the identity service gives
+    /// no newer token, this asks again every 5 seconds and does not return; the caller
+    /// drops the future when its stream ends.
+    pub async fn next_stream_token(&self, current: &Token) -> Token {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        tokio::time::sleep(renew_after(current.expires_at().saturating_sub(now))).await;
+        loop {
+            match self.stream_token().await {
+                Ok(token) if token.expires_at() > current.expires_at() => return token,
+                _ => tokio::time::sleep(RENEWAL_RETRY).await,
+            }
+        }
     }
 
     /// Obtain the verified token and its issuer-authenticated expiry.
@@ -182,6 +203,17 @@ impl ServiceClient {
         *cached = Some((token, now));
         Ok(value)
     }
+}
+
+/// The shortest wait before a stream presents a newer token.
+const RENEWAL_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a caller waits before it asks again for a newer stream token.
+const RENEWAL_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a stream keeps a token that has `remaining` seconds left before its caller
+/// presents a newer one: a third of that time, so two renewals fit before it expires.
+fn renew_after(remaining: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(remaining / 3).max(RENEWAL_FLOOR)
 }
 
 /// A cached token stops serving single requests this long before it expires.
@@ -294,6 +326,22 @@ mod tests {
                 reused,
                 "60-second token at age {age}"
             );
+        }
+    }
+
+    /// A stream renews after a third of what its token has left: with the default
+    /// lifetime the first renewal comes 80 to 100 seconds in, and a second one fits
+    /// before the opening token expires. A token about to expire is not renewed in a
+    /// tight loop.
+    #[test]
+    fn a_stream_token_is_renewed_after_a_third_of_what_it_has_left() {
+        for (remaining, wait) in [(300, 100), (240, 80), (60, 20), (6, 2), (3, 2), (0, 2)] {
+            assert_eq!(renew_after(remaining).as_secs(), wait, "{remaining} left");
+        }
+        for remaining in [240, 300] {
+            let first = renew_after(remaining).as_secs();
+            let second = first + renew_after(240).as_secs();
+            assert!(second < remaining, "two renewals fit in {remaining}");
         }
     }
 

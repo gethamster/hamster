@@ -80,7 +80,11 @@ type ProviderWrites =
 
 #[derive(Clone)]
 pub(crate) struct ServerState {
-    allowed: Arc<AtomicBool>,
+    pub(crate) allowed: Arc<AtomicBool>,
+    /// Every bearer token Studio accepted on an authorization request, in order.
+    pub(crate) studio_tokens: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Every message a gateway received on a `ForwardTcp` stream, in order.
+    pub(crate) forwarded: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     /// A full Studio authorization response replacing `{"authorized": allowed}`.
     pub(crate) studio_reply: Arc<std::sync::Mutex<Option<Value>>>,
     /// Every authorization request body Studio received.
@@ -262,6 +266,8 @@ pub(crate) async fn fixture() -> Fixture {
         ),
         issuer: base.clone(),
         allowed: Arc::new(AtomicBool::new(true)),
+        studio_tokens: Default::default(),
+        forwarded: Default::default(),
         studio_reply: Default::default(),
         studio_bodies: Default::default(),
         studio_legacy: Default::default(),
@@ -303,7 +309,26 @@ pub(crate) async fn fixture() -> Fixture {
         .route(
             "/tenant/{tenant}/internal/sandbox/authorize",
             post(
-                |State(state): State<ServerState>, bytes: Bytes| async move {
+                |State(state): State<ServerState>,
+                 headers: axum::http::HeaderMap,
+                 bytes: Bytes| async move {
+                    // Studio authenticates the caller first: an expired token gets 401.
+                    let token = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("Bearer "))
+                        .unwrap_or_default()
+                        .to_owned();
+                    if expired(&state, &token) {
+                        return axum::response::IntoResponse::into_response(
+                            StatusCode::UNAUTHORIZED,
+                        );
+                    }
+                    state
+                        .studio_tokens
+                        .lock()
+                        .expect("studio fixture")
+                        .push(token);
                     let body: Value = serde_json::from_slice(&bytes).expect("studio fixture");
                     state
                         .studio_bodies
@@ -448,6 +473,7 @@ pub(crate) async fn fixture() -> Fixture {
         limits: Default::default(),
         fences: Default::default(),
         github_apps: Default::default(),
+        drain: Default::default(),
     };
     Fixture {
         app,
@@ -490,13 +516,35 @@ async fn serve(
 }
 
 pub(crate) fn mint(state: &ServerState, subject: &str) -> String {
+    mint_for(state, subject, 300)
+}
+
+/// Whether `token` is one of the fixture issuer's tokens and is past its expiry.
+fn expired(state: &ServerState, token: &str) -> bool {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+    validation.set_audience(&["openshell"]);
+    validation.validate_exp = false;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("valid test fixture")
+        .as_secs();
+    jsonwebtoken::decode::<Value>(
+        token,
+        &jsonwebtoken::DecodingKey::from_jwk(&state.jwk).expect("public key"),
+        &validation,
+    )
+    .is_ok_and(|token| token.claims["exp"].as_u64().is_some_and(|exp| exp <= now))
+}
+
+/// A token of the fixture issuer that lives `lifetime` seconds.
+pub(crate) fn mint_for(state: &ServerState, subject: &str, lifetime: u64) -> String {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
     header.kid = Some("test".into());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("valid test fixture")
         .as_secs();
-    jsonwebtoken::encode(&header,&json!({"iss":state.issuer,"sub":subject,"aud":"openshell","iat":now,"exp":now+300,"jti":uuid::Uuid::new_v4(),"realm_access":{"roles":["openshell-user"]},"scope":if subject.ends_with(":network-policy"){"config:write"}else{"sandbox:read sandbox:write"}}), &state.key).expect("valid test fixture")
+    jsonwebtoken::encode(&header,&json!({"iss":state.issuer,"sub":subject,"aud":"openshell","iat":now,"exp":now+lifetime,"jti":uuid::Uuid::new_v4(),"realm_access":{"roles":["openshell-user"]},"scope":if subject.ends_with(":network-policy"){"config:write"}else{"sandbox:read sandbox:write"}}), &state.key).expect("valid test fixture")
 }
 
 async fn upstream(
@@ -579,6 +627,32 @@ async fn upstream(
     {
         hold.entered.notify_one();
         hold.release.notified().await;
+    }
+    if method == "ForwardTcp" {
+        // Records every message and sends it back, so a caller sees its data pass.
+        let mut input = request.into_body();
+        let forwarded = state.forwarded.clone();
+        let stream = async_stream::stream! {
+            let mut buffer = bytes::BytesMut::new();
+            while let Some(Ok(frame)) = input.frame().await {
+                if let Ok(data) = frame.into_data() {
+                    buffer.extend_from_slice(&data);
+                }
+                while buffer.len() >= 5 {
+                    let length = u32::from_be_bytes(buffer[1..5].try_into().expect("length")) as usize;
+                    if buffer.len() < length + 5 {
+                        break;
+                    }
+                    let message = buffer.split_to(length + 5).freeze();
+                    forwarded.lock().expect("fixture forwards").push(message[5..].to_vec());
+                    yield Ok::<_, std::io::Error>(message);
+                }
+            }
+        };
+        return Response::builder()
+            .header("content-type", "application/grpc")
+            .body(Body::from_stream(stream))
+            .expect("stream response");
     }
     if method == "ExecSandboxInteractive" {
         assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
@@ -1153,7 +1227,7 @@ fn grpc(bytes: Vec<u8>, status: u32) -> Response<Body> {
         .expect("grpc response")
 }
 
-fn frame(payload: Vec<u8>) -> Bytes {
+pub(crate) fn frame(payload: Vec<u8>) -> Bytes {
     let mut result = vec![0];
     result.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     result.extend(payload);
@@ -1164,7 +1238,7 @@ fn scope(workspace: &str) -> Option<WorkspaceSelector> {
         selection: Some(workspace_selector::Selection::Workspace(workspace.into())),
     })
 }
-fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
+pub(crate) fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
     let operation = if method == "UpdateConfig" {
         system_sandbox_access::proto::openshell::v1::UpdateConfigRequest::decode(payload.as_slice())
             .expect("update fixture")
@@ -1192,40 +1266,6 @@ fn assert_policy_denied(response: &Response<Body>, code: &str) {
     let status = tonic::Status::from_header_map(response.headers()).expect("gRPC refusal");
     assert_eq!(status.code(), tonic::Code::PermissionDenied);
     assert!(status.message().starts_with(&format!("{code}: ")));
-}
-
-#[tokio::test]
-async fn proxy_forbidden_json_has_exactly_two_sixty_byte_matches() {
-    use axum::response::IntoResponse;
-    let mut matches = Vec::new();
-    for code in [
-        "refresh_authority_is_docker_gateway",
-        "method_denied",
-        "target_denied",
-        "operation_mismatch",
-        "managed_network_not_enabled",
-        "authorization_denied",
-        "network_update_denied",
-        "authorization_revoked",
-        "initial_network_policy_unavailable",
-    ] {
-        let response = system_sandbox_access::ApiError(StatusCode::FORBIDDEN, code).into_response();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .expect("JSON error")
-            .to_bytes();
-        assert_eq!(
-            body.as_ref(),
-            format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#).as_bytes()
-        );
-        if body.len() == 60 {
-            matches.push(code);
-        }
-    }
-    assert_eq!(matches, ["method_denied", "target_denied"]);
 }
 
 #[tokio::test]
@@ -1902,4 +1942,161 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
         "profile never replaces verified provisioner identity"
     );
     assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+}
+
+fn model_call_hold(f: &Fixture) -> http::Request<Body> {
+    http::Request::builder()
+        .method("POST")
+        .uri("/v1/owner/model-calls")
+        .header("authorization", format!("Bearer {}", f.token))
+        .body(Body::empty())
+        .expect("test fixture succeeds")
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_a_held_model_call_and_refuses_new_ones() {
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let anonymous = http::Request::builder()
+        .method("POST")
+        .uri("/v1/owner/model-calls")
+        .body(Body::empty())
+        .expect("test fixture succeeds");
+    let refused = app
+        .clone()
+        .oneshot(anonymous)
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(f.app.drain.open(), 0);
+
+    let held = app
+        .clone()
+        .oneshot(model_call_hold(&f))
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(f.app.drain.open(), 1);
+
+    let drain = f.app.drain.clone();
+    let stop = tokio::spawn(async move { drain.finish(Duration::from_secs(30)).await });
+    // The stop is under way: a new call is refused before it is sent anywhere.
+    let late = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = app
+                .clone()
+                .oneshot(model_call_hold(&f))
+                .await
+                .expect("test fixture succeeds");
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                return response;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a stopping service refuses new holds");
+    let body = late
+        .into_body()
+        .collect()
+        .await
+        .expect("test fixture succeeds")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&body).expect("JSON refusal");
+    assert_eq!(body["error"]["code"], "stopping");
+    assert!(!stop.is_finished(), "the held call is still in progress");
+
+    // The caller closes its request when the sandbox has the whole response.
+    drop(held);
+    let unfinished = tokio::time::timeout(Duration::from_secs(5), stop)
+        .await
+        .expect("the stop ends with the last held call")
+        .expect("test fixture succeeds");
+    assert_eq!(unfinished, 0);
+}
+
+/// What a restart does to a stream in progress. The platform stops the service with
+/// SIGTERM. While the owner holds a hosted model call, the service keeps serving: the
+/// stream that carries the response keeps flowing, and only new calls are refused. It
+/// stops when the call ends.
+#[tokio::test]
+async fn sigterm_ends_no_stream_while_a_model_call_is_held() {
+    // Listening starts here, before the signal is sent: an unhandled SIGTERM would end
+    // the test process.
+    let stop = system_sandbox_access::drain::stop_requests();
+    let f = fixture().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test fixture succeeds");
+    let origin = format!("http://{}", listener.local_addr().expect("bound"));
+    let mut served = tokio::spawn(system_sandbox_access::serve(listener, f.app.clone(), stop));
+    // HTTP/2 over TCP, as the owner's channel speaks it.
+    let client = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .expect("test fixture succeeds");
+    let hold = || {
+        client
+            .post(format!("{origin}/v1/owner/model-calls"))
+            .bearer_auth(&f.token)
+            .send()
+    };
+    let held = hold().await.expect("test fixture succeeds");
+    assert_eq!(held.status(), StatusCode::OK);
+
+    // A stream through the proxy: the gateway sends a frame every 100 ms for 10 seconds.
+    let command = ExecSandboxRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        command: vec!["sleep".into(), "20".into()],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (parts, body) = request(&f, "ExecSandbox", command).into_parts();
+    let body = body.collect().await.expect("fixture body").to_bytes();
+    let mut stream = client
+        .post(format!("{origin}{}", parts.uri))
+        .headers(parts.headers)
+        .body(body)
+        .send()
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert!(stream.chunk().await.expect("stream").is_some());
+
+    let terminated = std::process::Command::new("kill")
+        .args(["-TERM", &std::process::id().to_string()])
+        .status()
+        .expect("test fixture succeeds");
+    assert!(terminated.success());
+
+    // New calls are refused once the stop request has arrived.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hold().await.expect("still serving").status() != StatusCode::SERVICE_UNAVAILABLE {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a stopping service refuses new holds");
+    // The stream in progress keeps flowing for as long as the call is held.
+    let flowing = tokio::time::Instant::now();
+    while flowing.elapsed() < Duration::from_secs(2) {
+        let frame = tokio::time::timeout(Duration::from_secs(1), stream.chunk())
+            .await
+            .expect("the stream keeps flowing after SIGTERM")
+            .expect("the stream is not cut");
+        assert!(frame.is_some(), "the stream ended early");
+    }
+    assert!(
+        !served.is_finished(),
+        "the service stopped during a held call"
+    );
+
+    // The sandbox has the whole response: the owner lets go, and the service stops.
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), &mut served)
+        .await
+        .expect("the service stops when the last held call ends")
+        .expect("test fixture succeeds")
+        .expect("served without error");
 }

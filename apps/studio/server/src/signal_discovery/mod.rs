@@ -37,15 +37,14 @@ pub(crate) fn router() -> Router<AppState> {
         )
 }
 
-async fn suggestions(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, project)): Path<(Uuid, Uuid)>,
-) -> AppResult<Response> {
-    state
-        .authz
-        .check(user.user_id, org, project, "read")
-        .await?;
+/// Discovery's suggested threads from the project's Signals evidence, newest first.
+pub(crate) async fn suggestions_for(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Value> {
+    state.authz.check(actor, org, project, "read").await?;
     let jobs = sqlx::query_as::<_, Job>(
         "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
          ORDER BY created_at DESC,id DESC LIMIT 100",
@@ -56,9 +55,19 @@ async fn suggestions(
     .await?;
     let mut items = Vec::with_capacity(jobs.len());
     for job in jobs {
-        items.push(projection_for(&state, user.user_id, &job).await?);
+        items.push(projection_for(state, actor, &job).await?);
     }
-    Ok(private(json!({"items":items})))
+    Ok(json!({"items":items}))
+}
+
+async fn suggestions(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        suggestions_for(&state, user.user_id, org, project).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -76,10 +85,24 @@ async fn start_suggestion(
     if input.operation_id.is_nil() {
         return Err(AppError::Invalid("Provide a Thread operation ID.".into()));
     }
+    Ok(private(
+        start_suggested(&state, user.user_id, org, project, id).await?,
+    ))
+}
+
+/// Starts the thread Discovery suggested, as the member's own `create`. Starting a started
+/// suggestion returns it unchanged.
+pub(crate) async fn start_suggested(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, project, "create")
+        .check_in_tx(&mut tx, actor, org, project, "create")
         .await?;
     let job = sqlx::query_as::<_, Job>(
         "SELECT * FROM signals_discovery_jobs WHERE id=$1 AND org_id=$2 AND project_id=$3
@@ -93,7 +116,7 @@ async fn start_suggestion(
     .ok_or(AppError::NotFound)?;
     if job.state == "started" {
         tx.commit().await?;
-        return Ok(private(projection_for(&state, user.user_id, &job).await?));
+        return projection_for(state, actor, &job).await;
     }
     if job.state != "suggested" {
         return Err(AppError::Conflict(
@@ -103,23 +126,21 @@ async fn start_suggestion(
 
     // Reserve the actor before asking workspace creation to perform its own durable transaction.
     // A lost response is reconciled under the same actor and operation even on another replica.
-    let starter = job.start_actor_id.unwrap_or(user.user_id);
+    let starter = job.start_actor_id.unwrap_or(actor);
     sqlx::query("UPDATE signals_discovery_jobs SET start_actor_id=$2 WHERE id=$1")
         .bind(id)
         .bind(starter)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    if starter != user.user_id {
+    if starter != actor {
         return Err(AppError::Conflict(
             "A project member already started this Thread operation.".into(),
         ));
     }
-    start_thread(&state, &job, starter).await?;
-    let completed = load_job(&state, id).await?;
-    Ok(private(
-        projection_for(&state, user.user_id, &completed).await?,
-    ))
+    start_thread(state, &job, starter).await?;
+    let completed = load_job(state, id).await?;
+    projection_for(state, actor, &completed).await
 }
 
 fn private(value: Value) -> Response {

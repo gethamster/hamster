@@ -59,7 +59,9 @@ class TenantChart(unittest.TestCase):
         owner = result.stdout.split('kind: StatefulSet\nmetadata:\n  name: minion-owner', 1)[1]
         for required in ('key: sandbox-owner.json', 'value: /run/system-identity/sandbox-owner.json',
                          '- --sandbox-access', '/etc/owner-policies/thread-minion.yaml', 'medium: Memory',
-                         'minion-owner.team-1h31c.svc.cluster.local:8082/'):
+                         'minion-owner.team-1h31c.svc.cluster.local:8082/',
+                         # Longer than the 45 seconds the owner waits for hosted model calls on a stop.
+                         'terminationGracePeriodSeconds: 60'):
             self.assertIn(required, owner)
         for forbidden in ('studio.json', 'runtime.json', 'service-key.json', 'tls.key', 'STUDIO_CODING'):
             self.assertNotIn(forbidden, owner)

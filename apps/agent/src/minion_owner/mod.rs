@@ -12,6 +12,7 @@ mod config;
 #[cfg(test)]
 mod deletion_tests;
 mod delivery;
+mod drain;
 #[cfg(test)]
 mod exec_status_tests;
 mod ingress;
@@ -20,6 +21,7 @@ mod placement;
 mod preparation;
 mod presence;
 mod promotion;
+mod promotion_transfer;
 mod providers;
 mod readiness;
 #[cfg(test)]
@@ -49,7 +51,14 @@ use tokio::task::JoinHandle;
 pub fn main(arguments: &[String]) -> i32 {
     log_warnings();
     let outcome = Config::parse(arguments).and_then(|config| {
-        tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config).await?.run().await })
+        let runtime = tokio::runtime::Runtime::new()?;
+        let outcome = runtime.block_on(async {
+            let stop = drain::stop_requests();
+            Owner::new(config).await?.serve(stop).await
+        });
+        // The exit must not wait for a background task that never ends.
+        runtime.shutdown_background();
+        outcome
     });
     match outcome {
         Ok(()) => 0,
@@ -84,6 +93,8 @@ struct Owner {
     /// declined by the gateway or Access, so a failed probe learned nothing.
     refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
+    /// The model relay workers with a hosted call in hand, which a stop waits for.
+    drain: drain::Drain,
     ingress: Arc<ingress::Ingress>,
     routes: route::Routes,
     model_broker: bool,
@@ -135,7 +146,12 @@ struct Owner {
     booting: HashMap<String, Booting>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
+    /// A transfer keeps its source authoritative while other environments converge.
+    promotions: HashMap<String, promotion_transfer::Pending>,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
+    retained_cleanup: Option<cleanup::RetainedStops>,
+    retained_checks: HashMap<String, Instant>,
+    next_retained_cleanup: Instant,
     /// Failed start publications reconcile on every desired-state poll, even when
     /// provider work is backed off or parked.
     workspace_start_status: HashMap<String, Value>,
@@ -153,7 +169,13 @@ impl Drop for Owner {
         for pending in self.deletions.values() {
             pending.task.abort();
         }
+        for pending in self.promotions.values() {
+            pending.task.abort();
+        }
         for pending in self.workspace_steps.values() {
+            pending.task.abort();
+        }
+        if let Some(pending) = &self.retained_cleanup {
             pending.task.abort();
         }
         for pending in self.replaced_stops.values() {
@@ -469,6 +491,7 @@ impl Owner {
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
+            drain: drain::Drain::default(),
             routes,
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
@@ -481,7 +504,11 @@ impl Owner {
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             workspace_steps: HashMap::new(),
+            promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
+            retained_cleanup: None,
+            retained_checks: HashMap::new(),
+            next_retained_cleanup: Instant::now(),
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
             config,
@@ -513,7 +540,38 @@ impl Owner {
         .await
     }
 
+    /// Runs the owner until `stop` resolves (the platform's stop request, see
+    /// `drain::stop_requests`). A stop request ends nothing at once: convergence,
+    /// tunnels and callbacks keep running while the model relay workers finish the
+    /// hosted calls they have in hand, for at most `drain::BOUND`. Exiting then ends
+    /// what is left, as any exit does.
+    async fn serve(mut self, stop: impl Future<Output = ()>) -> Result<()> {
+        let drain = self.drain.clone();
+        let stopped = async {
+            stop.await;
+            let started = Instant::now();
+            tracing::warn!(
+                bound_seconds = drain::BOUND.as_secs(),
+                "stop requested: waiting for hosted model calls in progress"
+            );
+            (drain.finish(drain::BOUND).await, started.elapsed())
+        };
+        let (unfinished, waited) = tokio::select! {
+            result = self.converge_forever() => return result,
+            stopped = stopped => stopped,
+        };
+        self.store.record(json!({"event": "stopped",
+            "unfinishedModelCalls": unfinished, "waitedMs": waited.as_millis() as u64}));
+        Ok(())
+    }
+
+    /// The convergence loop alone, without the stop handling of [`Self::serve`].
+    #[cfg(test)]
     async fn run(mut self) -> Result<()> {
+        self.converge_forever().await
+    }
+
+    async fn converge_forever(&mut self) -> Result<()> {
         // Convergence must not start while the issuer is starting.
         while let Err(error) = self.config.identity.access_token().await {
             self.store
@@ -549,6 +607,17 @@ impl Owner {
                                 subject.as_deref() == Some(key.as_str())
                             })
                     });
+                    self.promotions.retain(|key, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                let subject = if env["kind"] == "workspace" {
+                                    env["projectId"].as_str().map(workspace_key)
+                                } else {
+                                    env["threadId"].as_str().map(str::to_owned)
+                                };
+                                subject.as_deref() == Some(key.as_str())
+                            })
+                    });
                     self.workspace_steps.retain(|_, pending| {
                         !pending.task.is_finished()
                             || environments.iter().any(|env| {
@@ -564,24 +633,19 @@ impl Owner {
                             .to_owned();
                         let state = format!("{}:{}", env["phase"], env["generation"]);
                         let workspace_key = workspace_key(&subject);
-                        let cleanup_ready = if env["kind"] == "workspace" {
+                        if env["kind"] == "workspace" {
                             self.publish_workspace_start_status(&env).await;
-                            self.reconcile_replaced_workspace_compute(&env).await
-                        } else {
-                            true
-                        };
-                        let pending = env["kind"] == "workspace"
-                            && self.workspace_steps.contains_key(&workspace_key);
-                        if !cleanup_ready
-                            && !pending
-                            && env["want"] == "run"
-                            && matches!(
-                                env["phase"].as_str(),
-                                Some("requested" | "lost" | "suspended")
-                            )
-                        {
-                            continue;
+                            self.reconcile_replaced_workspace_compute(&env).await;
                         }
+                        let key = if env["kind"] == "workspace" {
+                            &workspace_key
+                        } else {
+                            &subject
+                        };
+                        let pending = self.promotions.contains_key(key)
+                            || self.deletions.contains_key(key)
+                            || (env["kind"] == "workspace"
+                                && self.workspace_steps.contains_key(key));
                         if !pending
                             && (self.backoff.parked(&subject, &state)
                                 || !self.backoff.ready(&subject, Instant::now()))
@@ -610,9 +674,11 @@ impl Owner {
                             self.publish_workspace_start_status(&env).await;
                         }
                         let result = self.converge(&env).await;
-                        if env["kind"] != "workspace"
-                            || (!self.workspace_steps.contains_key(&workspace_key)
-                                && !self.replaced_stops.contains_key(&workspace_key))
+                        if !self.promotions.contains_key(key)
+                            && !self.deletions.contains_key(key)
+                            && (env["kind"] != "workspace"
+                                || (!self.workspace_steps.contains_key(key)
+                                    && !self.replaced_stops.contains_key(key)))
                         {
                             let (phase, generation) = if env["kind"] == "workspace" {
                                 self.workspace_start_fence(
@@ -676,6 +742,8 @@ impl Owner {
                 let retry = if permanent {
                     self.backoff.park(subject, &format!("{phase}:{generation}"));
                     Duration::ZERO
+                } else if let Some(delay) = backoff::waiting(&error) {
+                    self.backoff.wait(subject, Instant::now(), delay)
                 } else {
                     self.backoff.failed(subject, Instant::now())
                 };
@@ -1057,21 +1125,29 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if self.settle_promotion(env, &key).await? {
+            return Ok(());
+        }
+        if !workspace && self.replaced_stops.contains_key(&key) {
+            if let Err(error) = self.stop_replaced_workspace_compute(&key).await {
+                self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
+            }
+        }
+        if workspace
+            && let Some(record) = self.store.records.get(&key)
+            && record.sandbox_id.as_deref().is_some_and(|id| {
+                record
+                    .replaced
+                    .iter()
+                    .any(|old| old["sandboxId"].as_str() == Some(id))
+            })
+        {
+            bail!("retained predecessor is still the current workspace");
+        }
         if self.settle_provider_refresh(env, &key).await? {
             return Ok(());
         }
         self.adopt_environment_authority(env, &key)?;
-        if workspace
-            && !self.workspace_steps.contains_key(&key)
-            && matches!(
-                env["phase"].as_str(),
-                Some("requested" | "lost" | "suspended")
-            )
-        {
-            if !self.stop_replaced_workspace_compute(&key).await? {
-                return Ok(());
-            }
-        }
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
         }
@@ -1535,6 +1611,7 @@ impl Owner {
             )
             .await?;
         }
+        self.discard_thread_promotion(thread, &record).await?;
         self.unforward(thread).await;
         let stopped = self
             .placement
@@ -1558,6 +1635,7 @@ impl Owner {
     async fn retire(&mut self, work: &Value) -> Result<()> {
         let thread = text(work, "threadId")?;
         if let Some(record) = self.store.records.get(thread).cloned() {
+            self.discard_thread_promotion(thread, &record).await?;
             self.unforward(thread).await;
             if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
                 self.placement
@@ -2067,7 +2145,11 @@ impl Owner {
                     })?;
                     self.delete_before_reallocation(&key, &authority, &record.name, &found.id)
                         .await?;
-                    bail!("earlier allocation deleted; retrying a fresh physical name");
+                    return Err(backoff::Waiting {
+                        delay: Duration::ZERO,
+                        state: "earlier allocation deleted; retrying a fresh physical name",
+                    }
+                    .into());
                 }
                 _ => {
                     let found = lookup.context("reconciled sandbox vanished")?;
@@ -2133,6 +2215,10 @@ impl Owner {
 
     /// Replaced workspace environments are deleted once a successor serves.
     async fn delete_replaced(&mut self, key: &str) {
+        if self.config.retain_replaced_workspaces {
+            // Retained disks are stopped through the paced background cleanup.
+            return;
+        }
         let Ok(record) = self.store.get(key).cloned() else {
             return;
         };
@@ -2143,15 +2229,6 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
-            if self.config.retain_replaced_workspaces {
-                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
-                    && self.placement.stop(authority, &old.name, id).await.is_ok()
-                {
-                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
-                }
-                kept.push(value);
-                continue;
-            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
@@ -2616,6 +2693,8 @@ impl Owner {
             self.config.system_url.clone(),
             self.config.identity.clone(),
             self.ingress.clone(),
+            self.placement.clone(),
+            self.drain.clone(),
         )?;
         self.relays.insert(key.to_owned(), task);
         Ok(())

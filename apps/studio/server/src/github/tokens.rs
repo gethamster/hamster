@@ -410,6 +410,18 @@ async fn forget_token(access: &SandboxAccess, org: Uuid, project: Uuid) -> AppRe
     }
 }
 
+/// How long a project whose rotation failed goes unchecked, so a failing
+/// GitHub or sandbox access is not asked again every tick.
+const FAILED_RECHECK: chrono::Duration = chrono::Duration::minutes(5);
+
+/// After a failed rotation, wait [`FAILED_RECHECK`] before the next one. A
+/// stale project stays due: its stored token still reaches removed repositories.
+fn back_off(project: Uuid, now: chrono::DateTime<chrono::Utc>) {
+    if !matches!(recorded(project), Some(Written::Stale)) {
+        record(project, Some(Written::Waiting(now + FAILED_RECHECK)));
+    }
+}
+
 /// After a member links or a manager connects, every waiting project is
 /// checked on the next tick instead of waiting out its recheck. Projects with
 /// a stored token keep it until it nears expiry.
@@ -647,10 +659,21 @@ pub async fn rotate_due(state: &AppState) -> AppResult<()> {
         if due(project, now)
             && let Err(error) = rotate_project(state, org, project).await
         {
+            back_off(project, now);
             tracing::warn!(%project, %error, "GitHub installation token rotation pending");
         }
     }
     Ok(())
+}
+
+/// Sandbox access is refusing for load, so the remaining members would be
+/// refused too.
+fn exhausted(error: &crate::sandbox_access::Error) -> bool {
+    matches!(
+        error,
+        crate::sandbox_access::Error::Status(tonic::Code::ResourceExhausted)
+            | crate::sandbox_access::Error::Http { status: 429, .. }
+    )
 }
 
 /// Providers written before this installation ran normal sandboxes exist only in the
@@ -695,10 +718,16 @@ pub async fn mirror_member_providers(state: &AppState) -> AppResult<()> {
                     .await,
             );
         }
+        let mut stop = false;
         for result in mirrored {
             if let Err(error) = result {
+                stop |= exhausted(&error);
                 tracing::warn!(%member, %error, "member provider reference pending");
             }
+        }
+        // The rest wait for the next hourly pass.
+        if stop {
+            break;
         }
     }
     Ok(())

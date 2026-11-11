@@ -1,9 +1,13 @@
 //! Journaled cleanup of a known allocation before its name can advance.
 use super::{Owner, Record, placement::Authority, state::PendingDeletion};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::Digest;
 use std::time::Duration;
 use tokio::task::JoinHandle;
+
+/// How often the owner looks at a deletion the provider is still carrying out: one
+/// lookup each time. A Podman sandbox that ignores SIGTERM takes 45 to 90 seconds.
+const DELETION_POLL: Duration = Duration::from_secs(10);
 
 pub(super) struct Pending {
     attempt: PendingDeletion,
@@ -12,20 +16,68 @@ pub(super) struct Pending {
 
 pub(super) struct RetainedStops {
     check_key: String,
+    owner_key: String,
     pub task: JoinHandle<Result<()>>,
 }
 
-fn retained_check_key(key: &str, record: &Record) -> String {
-    let encoded = serde_json::to_vec(&(
-        &record.name,
-        &record.sandbox_id,
-        &record.authority,
-        &record.promotion,
-        &record.generation,
-        &record.replaced,
-    ))
-    .expect("retained JSON values serialize");
-    format!("{key}:replaced:{:x}", sha2::Sha256::digest(encoded))
+// A stopped predecessor is revalidated through the paced background sweep.
+const RETAINED_RECHECK: Duration = Duration::from_secs(10 * 60);
+// At most twelve historical allocations a minute; an already stopped allocation
+// needs one lookup, while a stop normally needs four calls including verification.
+const RETAINED_INTERVAL: Duration = Duration::from_secs(5);
+
+struct RetainedTarget {
+    name: String,
+    id: String,
+    authority: Authority,
+    check_key: String,
+    current: bool,
+}
+
+impl RetainedTarget {
+    fn from_record(current: &Record, value: &serde_json::Value) -> Result<Option<Self>> {
+        let old: Record = serde_json::from_value(value.clone())?;
+        let Some(id) = old.sandbox_id else {
+            return Ok(None);
+        };
+        let protected =
+            old.name == current.name || current.sandbox_id.as_deref() == Some(id.as_str());
+        let authority = old
+            .authority
+            .or_else(|| current.authority.clone())
+            .context("retained workspace authority missing")?;
+        let bytes = serde_json::to_vec(&(&old.name, &id, &authority))?;
+        Ok(Some(Self {
+            name: old.name,
+            id,
+            authority,
+            check_key: format!("retained:{:x}", sha2::Sha256::digest(bytes)),
+            current: protected,
+        }))
+    }
+
+    async fn stop(self, placement: std::sync::Arc<dyn super::placement::Placement>) -> Result<()> {
+        let Some(found) = placement.sandbox(&self.authority, &self.name).await? else {
+            return Ok(());
+        };
+        if found.id != self.id {
+            return Ok(());
+        }
+        ensure!(
+            !self.current,
+            "retained predecessor is still the current workspace"
+        );
+        if found.phase != super::placement::Phase::Stopped {
+            let stopped = placement
+                .stop(&self.authority, &self.name, &self.id)
+                .await?;
+            ensure!(
+                stopped.id == self.id && stopped.phase == super::placement::Phase::Stopped,
+                "retained workspace stop is not confirmed"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Select the next physical allocation without changing the logical generation.
@@ -50,67 +102,49 @@ pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
 }
 
 impl Owner {
-    /// Retained disks do not need live compute. Only committed predecessors are
-    /// eligible; a promotion's authoritative source remains the current record.
+    /// Stop the immediate predecessor before allocating its successor. Historical
+    /// predecessors are reclaimed separately and cannot delay this transition.
     pub(super) async fn stop_replaced_workspace_compute(&mut self, key: &str) -> Result<bool> {
-        let Some(record) = self.store.records.get(key) else {
+        self.settle_retained_cleanup().await;
+        if self
+            .store
+            .records
+            .get(key)
+            .is_none_or(|record| record.replaced.is_empty())
+        {
+            if let Some(pending) = self.replaced_stops.remove(key) {
+                pending.task.abort();
+            }
+            return Ok(true);
+        }
+        let record = self.store.get(key)?;
+        let value = record.replaced.last().expect("retained predecessor exists");
+        let Some(target) = RetainedTarget::from_record(record, value)? else {
             return Ok(true);
         };
-        if !self.replaced_stops.contains_key(key) {
-            if record.replaced.is_empty() {
-                return Ok(true);
-            }
-            let check_key = retained_check_key(key, record);
-            if self
-                .next_check
-                .get(&check_key)
-                .is_some_and(|at| std::time::Instant::now() < *at)
-            {
-                return Ok(true);
-            }
-            let prefix = format!("{key}:replaced:");
-            self.next_check
-                .retain(|cached, _| !cached.starts_with(&prefix));
-            let record = record.clone();
-            let placement = self.placement.clone();
-            self.store.record(serde_json::json!({
-                "event":"workspace_replaced_stop_requested", "subject":key,
-            }));
-            let task = tokio::spawn(async move {
-                for value in &record.replaced {
-                    let old: Record = serde_json::from_value(value.clone())?;
-                    let Some(id) = old.sandbox_id.as_deref() else {
-                        continue;
-                    };
-                    ensure!(
-                        old.name != record.name && record.sandbox_id.as_deref() != Some(id),
-                        "retained predecessor is still the current workspace"
-                    );
-                    let authority = old
-                        .authority
-                        .as_ref()
-                        .or(record.authority.as_ref())
-                        .context("retained workspace authority missing")?;
-                    let Some(found) = placement.sandbox(authority, &old.name).await? else {
-                        continue;
-                    };
-                    ensure!(found.id == id, "retained workspace identity changed");
-                    if found.phase == super::placement::Phase::Stopped {
-                        continue;
-                    }
-                    let stopped = placement.stop(authority, &old.name, id).await?;
-                    ensure!(
-                        stopped.id == id && stopped.phase == super::placement::Phase::Stopped,
-                        "retained workspace stop is not confirmed"
-                    );
-                }
-                Ok(())
-            });
-            self.replaced_stops
-                .insert(key.to_owned(), RetainedStops { check_key, task });
+        let expected = target.check_key.clone();
+        if !target.current && self.retained_checked(&target.check_key) {
+            return Ok(true);
         }
-        // Match deletion reconciliation: keep fast acknowledgements on this pass,
-        // but leave a slow idempotent stop in flight without blocking other work.
+        if self
+            .retained_cleanup
+            .as_ref()
+            .is_some_and(|pending| pending.check_key == target.check_key)
+        {
+            return Ok(false);
+        }
+        if !self.replaced_stops.contains_key(key) {
+            let check_key = target.check_key.clone();
+            let placement = self.placement.clone();
+            self.replaced_stops.insert(
+                key.to_owned(),
+                RetainedStops {
+                    check_key,
+                    owner_key: key.to_owned(),
+                    task: tokio::spawn(target.stop(placement)),
+                },
+            );
+        }
         let pending = self
             .replaced_stops
             .get_mut(key)
@@ -125,111 +159,124 @@ impl Owner {
             .remove(key)
             .context("retained stop missing")?;
         result.context("retained stop task failed")??;
-        self.store.record(serde_json::json!({
-            "event":"workspace_replaced_stopped", "subject":key,
-        }));
-        let current = self
-            .store
-            .records
-            .get(key)
-            .is_some_and(|record| pending.check_key == retained_check_key(key, record));
-        if current {
-            self.next_check.insert(
-                pending.check_key,
-                std::time::Instant::now() + super::CHECK_INTERVAL,
-            );
-        }
-        Ok(current)
+        self.retained_checks.insert(
+            pending.check_key.clone(),
+            std::time::Instant::now() + RETAINED_RECHECK,
+        );
+        Ok(pending.check_key == expected)
     }
 
-    /// Use the existing owner retry pacing independently of a parked successor.
+    fn retained_checked(&self, key: &str) -> bool {
+        self.retained_checks
+            .get(key)
+            .is_some_and(|until| std::time::Instant::now() < *until)
+    }
+
+    async fn settle_retained_cleanup(&mut self) {
+        if !self
+            .retained_cleanup
+            .as_ref()
+            .is_some_and(|pending| pending.task.is_finished())
+        {
+            return;
+        }
+        let pending = self
+            .retained_cleanup
+            .take()
+            .expect("finished retained cleanup");
+        let result = pending
+            .task
+            .await
+            .context("retained cleanup task failed")
+            .and_then(|result| result);
+        match result {
+            Ok(()) => {
+                self.backoff.succeeded(&pending.check_key);
+                self.retained_checks.insert(
+                    pending.check_key,
+                    std::time::Instant::now() + RETAINED_RECHECK,
+                );
+            }
+            Err(error) => {
+                self.backoff
+                    .failed(&pending.check_key, std::time::Instant::now());
+                self.store.record(serde_json::json!({"event":"retained_cleanup_pending", "error":error.to_string()}));
+            }
+        }
+    }
+
+    /// Pace historical cleanup across the owner, independently of user work.
     pub(super) async fn reconcile_replaced_workspace_compute(
         &mut self,
         env: &serde_json::Value,
     ) -> bool {
+        self.settle_retained_cleanup().await;
+        if let Some(pending) = &self.retained_cleanup
+            && self
+                .store
+                .records
+                .get(&pending.owner_key)
+                .is_none_or(|record| record.replaced.is_empty())
+        {
+            self.retained_cleanup
+                .take()
+                .expect("orphaned cleanup")
+                .task
+                .abort();
+        }
+        self.retained_checks
+            .retain(|_, until| std::time::Instant::now() < *until);
+        if self.retained_cleanup.is_some() || std::time::Instant::now() < self.next_retained_cleanup
+        {
+            return true;
+        }
         let Some(project) = env["projectId"].as_str() else {
             return true;
         };
         let key = super::state::workspace_key(project);
-        if self
-            .store
-            .records
-            .get(&key)
-            .is_none_or(|record| record.replaced.is_empty())
-        {
-            if let Some(pending) = self.replaced_stops.remove(&key) {
-                pending.task.abort();
-                self.backoff.succeeded(&format!("{key}:replaced"));
-            }
-            let prefix = format!("{key}:replaced:");
-            self.next_check
-                .retain(|cached, _| !cached.starts_with(&prefix));
-            return true;
-        }
-        let subject = format!("{key}:replaced");
-        let check_key = retained_check_key(
-            &key,
-            self.store
-                .records
-                .get(&key)
-                .expect("retained workspace exists"),
-        );
-        let now = std::time::Instant::now();
-        if self.next_check.get(&check_key).is_some_and(|at| now < *at) {
-            return true;
-        }
-        let state = format!("{}:{}", env["phase"], env["generation"]);
-        if self.backoff.parked(&subject, &state) || !self.backoff.ready(&subject, now) {
-            return false;
-        }
-        let result = match self.adopt_environment_authority(env, &key) {
-            Ok(()) => match self.stop_replaced_workspace_compute(&key).await {
-                Ok(false) => return false,
-                Ok(true) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        };
-        let stopped = result.is_ok();
-        let failure = self.settled(
-            &subject,
-            &env["want"],
-            &env["phase"],
-            &env["generation"],
-            result,
-        );
-        if !stopped
-            && env["want"] == "run"
-            && matches!(
-                env["phase"].as_str(),
-                Some("requested" | "lost" | "suspended" | "starting")
-            )
-            && let Some((class, mut retry_at)) = failure
-        {
-            if self.backoff.parked(project, &state) {
-                retry_at = None;
-            } else if retry_at.is_some() {
-                let now = std::time::Instant::now();
-                let retry = self
-                    .backoff
-                    .retry_in(project, now)
-                    .max(self.backoff.retry_in(&subject, now));
-                retry_at = Some(
-                    (chrono::Utc::now()
-                        + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
-                    .to_rfc3339(),
-                );
-            }
-            self.queue_workspace_start_failure(
-                project,
-                &env["phase"],
-                &env["generation"],
-                class,
-                retry_at,
+        if let Err(error) = self.adopt_environment_authority(env, &key) {
+            self.store.record(
+                serde_json::json!({"event":"retained_cleanup_pending", "error":error.to_string()}),
             );
-            self.publish_workspace_start_status(env).await;
+            return true;
         }
-        stopped
+        let Some(record) = self.store.records.get(&key) else {
+            return true;
+        };
+        for value in &record.replaced {
+            let target = match RetainedTarget::from_record(record, value) {
+                Ok(Some(target)) => target,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.store.record(serde_json::json!({"event":"retained_cleanup_pending", "error":error.to_string()}));
+                    continue;
+                }
+            };
+            if (!target.current && self.retained_checked(&target.check_key))
+                || !self
+                    .backoff
+                    .ready(&target.check_key, std::time::Instant::now())
+                || self
+                    .replaced_stops
+                    .values()
+                    .any(|pending| pending.check_key == target.check_key)
+            {
+                continue;
+            }
+            let check_key = target.check_key.clone();
+            let placement = self.placement.clone();
+            self.retained_cleanup = Some(RetainedStops {
+                check_key,
+                owner_key: key.clone(),
+                task: tokio::spawn(target.stop(placement)),
+            });
+            self.next_retained_cleanup = std::time::Instant::now() + RETAINED_INTERVAL;
+            // Keep fast cleanup results available to a foreground transition.
+            tokio::task::yield_now().await;
+            self.settle_retained_cleanup().await;
+            break;
+        }
+        true
     }
 
     /// Reconcile cleanup of an earlier allocation without deleting the current one.
@@ -279,38 +326,36 @@ impl Owner {
                 "another cleanup remains pending"
             );
         }
-        match self.placement.sandbox(authority, name).await? {
-            None => {
-                if let Some(pending) = self.deletions.remove(key) {
-                    pending.task.abort();
-                }
-                self.store.update(key, |r| Record {
-                    pending_deletion: None,
-                    ..r
-                })?;
-                return Ok(());
-            }
-            Some(found) => ensure!(found.id == id, "cleanup target identity changed"),
-        }
-        let attempt = match pending {
-            Some(attempt) if !attempt.acknowledged => attempt,
-            _ => PendingDeletion {
-                name: name.into(),
-                sandbox_id: id.into(),
-                request_id: uuid::Uuid::new_v4().to_string(),
-                acknowledged: false,
-            },
-        };
-        self.store.update(key, |r| Record {
-            pending_deletion: Some(attempt.clone()),
-            ..r
-        })?;
-        if let Some(pending) = self.deletions.get(key) {
+        let attempt = if let Some(inflight) = self.deletions.get(key) {
             ensure!(
-                pending.attempt == attempt,
+                pending.as_ref() == Some(&inflight.attempt),
                 "cleanup request identity changed"
             );
+            inflight.attempt.clone()
         } else {
+            match self.placement.sandbox(authority, name).await? {
+                None => {
+                    self.store.update(key, |r| Record {
+                        pending_deletion: None,
+                        ..r
+                    })?;
+                    return Ok(());
+                }
+                Some(found) => ensure!(found.id == id, "cleanup target identity changed"),
+            }
+            let attempt = match pending {
+                Some(attempt) if !attempt.acknowledged => attempt,
+                _ => PendingDeletion {
+                    name: name.into(),
+                    sandbox_id: id.into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    acknowledged: false,
+                },
+            };
+            self.store.update(key, |r| Record {
+                pending_deletion: Some(attempt.clone()),
+                ..r
+            })?;
             let placement = self.placement.clone();
             let authority = authority.clone();
             let request = attempt.clone();
@@ -331,7 +376,8 @@ impl Owner {
                     task,
                 },
             );
-        }
+            attempt
+        };
         // Keep ordinary fast acknowledgements on this pass, but retain a slow RPC
         // under its original journaled identity while other environments converge.
         // Timing out this borrowed handle does not cancel the provider operation.
@@ -342,7 +388,13 @@ impl Owner {
         let result = match tokio::time::timeout(Duration::from_millis(100), &mut pending.task).await
         {
             Ok(result) => result,
-            Err(_) => bail!("recorded sandbox deletion is still in flight"),
+            Err(_) => {
+                return Err(super::backoff::Waiting {
+                    delay: DELETION_POLL,
+                    state: "recorded sandbox deletion is still in flight",
+                }
+                .into());
+            }
         };
         self.deletions.remove(key);
         let result = result.context("cleanup task failed")?;
@@ -389,6 +441,10 @@ impl Owner {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        bail!("recorded sandbox deletion is still pending")
+        Err(super::backoff::Waiting {
+            delay: DELETION_POLL,
+            state: "recorded sandbox deletion is still pending",
+        }
+        .into())
     }
 }

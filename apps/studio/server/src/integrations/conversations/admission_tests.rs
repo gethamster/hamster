@@ -237,7 +237,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "starting workspace received no runtime I/O"
     );
     // A failed workspace start does not reject input Studio has already saved.
-    sqlx::query("UPDATE team_workspaces SET phase='requested',start_failure_class='capacity',start_failed_at=now(),start_retry_at=NULL WHERE project_id=$1")
+    sqlx::query("UPDATE team_workspaces SET phase='requested',start_failure_class='capacity',start_retry_at=NULL WHERE project_id=$1")
         .bind(project)
         .execute(&pool)
         .await?;
@@ -295,7 +295,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(replay["result"], failed["result"]);
     assert!(harness.created.lock().unwrap().is_empty());
     assert!(harness.messages.lock().unwrap().is_empty());
-    sqlx::query("UPDATE team_workspaces SET start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL WHERE project_id=$1")
+    sqlx::query("UPDATE team_workspaces SET start_failure_class=NULL,start_retry_at=NULL WHERE project_id=$1")
         .bind(project)
         .execute(&pool)
         .await?;

@@ -1478,12 +1478,15 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         &json!({"action":"workspace_ready","projectId":project,"generation":1}),
     )
     .await?;
-    let start_failure: (Option<String>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) =
-        sqlx::query_as("SELECT start_failure_class,start_failed_at,start_retry_at FROM team_workspaces WHERE project_id=$1")
-            .bind(project).fetch_one(pool).await?;
+    let start_failure: (Option<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT start_failure_class,start_retry_at FROM team_workspaces WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
     assert_eq!(
         start_failure,
-        (None, None, None),
+        (None, None),
         "activation and readiness clear the failure"
     );
     assert!(matches!(

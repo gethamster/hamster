@@ -207,6 +207,7 @@ const REPLACED: [(&str, &str); 14] = [
 ];
 
 mod route;
+use super::signals;
 pub(super) use route::percent_encode;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
@@ -242,6 +243,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
         || json!({"type":"string","enum":["accepted","proposed","historical","reference"]});
     let strings = || json!({"type":"array","items":{"type":"string"}});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    // A telemetry read: the page's time window and its filters, each one bounded string.
+    let filters = |sets: &[&[&str]]| {
+        let properties: serde_json::Map<String, Value> = crate::telemetry::WINDOW
+            .iter()
+            .chain(sets.iter().flat_map(|set| set.iter()))
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    json!({"type":"string","minLength":1,"maxLength":2048}),
+                )
+            })
+            .collect();
+        object(Value::Object(properties), &[])
+    };
     vec![
         (
             "chief.start",
@@ -446,6 +461,59 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::setup::PROJECT_CREATE,
             object(json!({"body": text()}), &["body"]),
+        ),
+        (signals::SOURCES, object(json!({}), &[])),
+        (signals::TRACES, filters(&[crate::telemetry::TRACE_QUERY])),
+        (signals::TRACE, {
+            let mut schema = filters(&[crate::telemetry::TRACE_DETAIL_QUERY]);
+            schema["properties"]["traceId"] =
+                json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
+            schema["required"] = json!(["traceId"]);
+            schema
+        }),
+        (signals::METRICS, filters(&[crate::telemetry::METRIC_QUERY])),
+        (signals::SERIES, {
+            let mut schema = filters(&[crate::telemetry::SERIES_QUERY]);
+            schema["required"] = json!(["name"]);
+            schema
+        }),
+        (signals::ERRORS, filters(&[crate::telemetry::ERROR_QUERY])),
+        (signals::INFERENCE, object(json!({}), &[])),
+        (signals::ISSUES, object(json!({}), &[])),
+        (
+            signals::ISSUE,
+            object(json!({"issueId":uuid()}), &["issueId"]),
+        ),
+        (signals::CREDENTIALS, object(json!({}), &[])),
+        (
+            signals::REVOKE,
+            object(
+                json!({"credentialId":uuid(),"operationId":key()}),
+                &["credentialId", "operationId"],
+            ),
+        ),
+        (signals::SUGGESTIONS, object(json!({}), &[])),
+        (
+            signals::START,
+            object(json!({"suggestionId":uuid()}), &["suggestionId"]),
+        ),
+        (
+            signals::INCIDENTS,
+            object(
+                json!({"status":{"type":"string","enum":["open","recovered","closed"]}}),
+                &[],
+            ),
+        ),
+        (
+            signals::INCIDENT,
+            object(json!({"incidentId":uuid()}), &["incidentId"]),
+        ),
+        (
+            signals::CLOSE,
+            object(
+                json!({"incidentId":uuid(),"operationId":key(),"reason":{"type":"string","minLength":1,"maxLength":2048}}),
+                &["incidentId", "operationId", "reason"],
+            ),
         ),
         ("webhook.get", object(json!({}), &[])),
         (
@@ -919,16 +987,26 @@ pub fn thread_next_step(status: &Value) -> String {
     }
 }
 
-/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
-pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result. While
+/// `setup_missing`, the offer waits until setup is done: the first delivery needs GitHub and a
+/// coding subscription, and updates are worth little before then.
+pub fn with_suggestion(result: &mut Value, suggestion: &Value, setup_missing: bool) {
     if suggestion.is_null() {
         return;
     }
     if let Some(ask) = suggestion["ask"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
+        let (heading, when) = if setup_missing {
+            (
+                "After setup",
+                "Once the setup above is complete, and not before, ask the person",
+            )
+        } else {
+            ("Ask the person first", "Ask the person")
+        };
         result["content"][0]["text"] = json!(format!(
-            "{text}\n## Ask the person first\n\nThis connection does not receive Supabuild updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}\n## {heading}\n\nThis connection does not receive Supabuild updates yet. {when} this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
@@ -954,13 +1032,17 @@ pub fn with_messages(result: &mut Value, pending: i64) {
 }
 
 /// Show the member's coding subscription setup before they ask for delivery.
-pub fn with_source(result: &mut Value, source: &Value) {
+/// Whether the member's setup still lacks the code or their coding subscription.
+pub fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
-    let missing = source["ready"] == false
+    source["ready"] == false
         || source["sourceReady"] == false
-        || source["codingSubscription"] == false;
-    if !missing {
+        || source["codingSubscription"] == false
+}
+
+pub fn with_source(result: &mut Value, source: &Value) {
+    if !setup_missing(source) {
         return;
     }
     if let Some(next) = source["nextStep"].as_str()
@@ -1018,6 +1100,25 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "relatedWork",
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
+        // Telemetry carries what the project's own software and its users sent.
+        o if o.starts_with("signals.") || o.starts_with("incidents.") => &[
+            "items",
+            "spans",
+            "series",
+            "attributes",
+            "issue",
+            "finding",
+            "occurrences",
+            "incidents",
+            "investigations",
+            "resolutions",
+            "incident",
+            "work",
+            "summary",
+            "title",
+            "evidence",
+            "closure_reason",
+        ],
         "questions" => &["question", "answer"],
         "inputRequests" => &["prompt", "options"],
         _ => &[],

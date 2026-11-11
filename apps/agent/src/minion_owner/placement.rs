@@ -1,7 +1,7 @@
 //! The provider-neutral surface through which the owner places whole thread and
 //! team environments. OpenShell through sandbox-access is the one implementation;
 //! another provider implements the same operations.
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -171,6 +171,17 @@ pub trait Placement: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+    /// Tells the placement service that one hosted model call is in progress, from
+    /// before the call is sent to the model broker until its response has reached the
+    /// sandbox, so that a stop of the service waits for the call. The call is in
+    /// progress until the returned hold is dropped.
+    /// - `Ok(None)`: there is no hold to take (a placement without the service, or a
+    ///   service that gave neither a hold nor a refusal). The call goes ahead.
+    /// - `Err`: the service is stopping or did not answer. The response could not reach
+    ///   the sandbox, so the call must not be sent.
+    async fn hold_model_call(&self) -> Result<Option<super::model_relay::ModelCallHold>> {
+        Ok(None)
+    }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
     /// Admits a create and returns its authoritative identity without waiting for Ready.
     async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted>;
@@ -319,7 +330,34 @@ pub async fn start(
 ) -> Result<()> {
     match placement.start(authority, name, id).await {
         Err(error) if start_needs_stop(&error) => {
-            placement.stop(authority, name, id).await?;
+            let current = placement
+                .sandbox(authority, name)
+                .await?
+                .context("sandbox is missing")?;
+            ensure!(current.id == id, "sandbox identity changed");
+            if matches!(
+                current.phase,
+                Phase::Provisioning | Phase::Starting | Phase::Ready
+            ) {
+                return placement.start(authority, name, id).await;
+            }
+            if let Err(error) = placement.stop(authority, name, id).await {
+                // An automatic restart can begin after the lookup. Only a state
+                // refusal can be resolved by observing that same sandbox start.
+                if error
+                    .downcast_ref::<tonic::Status>()
+                    .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
+                    && let Ok(Some(current)) = placement.sandbox(authority, name).await
+                    && current.id == id
+                    && matches!(
+                        current.phase,
+                        Phase::Provisioning | Phase::Starting | Phase::Ready
+                    )
+                {
+                    return placement.start(authority, name, id).await;
+                }
+                return Err(error);
+            }
             placement.start(authority, name, id).await
         }
         started => started,

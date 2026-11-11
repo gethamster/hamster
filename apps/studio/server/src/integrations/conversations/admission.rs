@@ -169,7 +169,7 @@ pub(super) async fn pending(
 /// Durable timestamps and leases survive Studio restart and concurrent dispatchers.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT o.org_id,o.resource_id,o.actor_id,o.operation_id,o.request,o.state FROM backend_operations o WHERE o.action='agent_message' AND o.request->>'browserAdmission'='true' AND o.state IN ('pending','dispatching','unknown') AND (o.lease_until IS NULL OR o.lease_until<=now()) AND NOT EXISTS(SELECT 1 FROM backend_operations prior WHERE prior.resource_id=o.resource_id AND prior.action='agent_message' AND prior.request->>'browserAdmission'='true' AND prior.state NOT IN ('complete','rejected') AND ((prior.request->>'queuedAt')::timestamptz,prior.operation_id)<((o.request->>'queuedAt')::timestamptz,o.operation_id)) ORDER BY o.updated_at,o.operation_id FOR UPDATE OF o SKIP LOCKED LIMIT 1")
+    let row = sqlx::query("SELECT o.org_id,o.resource_id,o.actor_id,o.operation_id,o.request FROM backend_operations o WHERE o.action='agent_message' AND o.request->>'browserAdmission'='true' AND o.state IN ('pending','dispatching','unknown') AND (o.lease_until IS NULL OR o.lease_until<=now()) AND NOT EXISTS(SELECT 1 FROM backend_operations prior WHERE prior.resource_id=o.resource_id AND prior.action='agent_message' AND prior.request->>'browserAdmission'='true' AND prior.state NOT IN ('complete','rejected') AND ((prior.request->>'queuedAt')::timestamptz,prior.operation_id)<((o.request->>'queuedAt')::timestamptz,o.operation_id)) ORDER BY o.updated_at,o.operation_id FOR UPDATE OF o SKIP LOCKED LIMIT 1")
         .fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(false);

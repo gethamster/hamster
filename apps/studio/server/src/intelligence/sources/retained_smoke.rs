@@ -192,6 +192,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let goal = knowledge::project(&mut read, goal_id).await?;
     read.commit().await?;
     let mut ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    let mut policy_check = pool.begin().await?;
+    assert!(matches!(
+        knowledge::guard(&state, &mut policy_check, &ctx, org, "read", false).await,
+        Err(AppError::Conflict(_))
+    ));
+    policy_check.rollback().await?;
+    ctx = super::super::browser_context(&state, actor, org, Some(org)).await?;
     ctx.conversation_id = Some(conversation);
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;

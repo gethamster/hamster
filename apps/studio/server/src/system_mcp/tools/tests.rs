@@ -76,7 +76,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         assert!(!message.contains("Retry your message"), "{message}");
         assert!(error["recovery"].as_str().unwrap().contains("not queued"), "{response}");
 
-        sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL WHERE project_id=$1")
+        sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class=NULL,start_retry_at=NULL WHERE project_id=$1")
             .bind(project).execute(&pool).await?;
         let lost = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(!lost.to_string().contains("is starting"), "{lost}");
@@ -86,14 +86,14 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
             .bind(chief).fetch_one(&pool).await?;
         assert_eq!(queued, 0, "a routing refusal creates no accepted request");
 
-        sqlx::query("UPDATE team_workspaces SET phase='stopping',generation=1,start_failure_class='capacity',start_failed_at=now(),start_retry_at='2099-01-01T00:00:00Z',start_attempt_at=now() WHERE project_id=$1")
+        sqlx::query("UPDATE team_workspaces SET phase='stopping',generation=1,start_failure_class='capacity',start_retry_at='2099-01-01T00:00:00Z',start_attempt_at=now() WHERE project_id=$1")
             .bind(project).execute(&pool).await?;
         crate::team_work::workspace::lifecycle(&state, "workspace_stopped",
             &json!({"projectId":project,"generation":1})).await?;
         let waking = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(waking.to_string().contains("waking"), "{waking}");
         assert_eq!(waking.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        let clean_wake: bool = sqlx::query_scalar("SELECT wake_requested_at IS NOT NULL AND start_failure_class IS NULL AND start_failed_at IS NULL AND start_retry_at IS NULL AND start_attempt_at IS NULL FROM team_workspaces WHERE project_id=$1")
+        let clean_wake: bool = sqlx::query_scalar("SELECT wake_requested_at IS NOT NULL AND start_failure_class IS NULL AND start_retry_at IS NULL AND start_attempt_at IS NULL FROM team_workspaces WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert!(clean_wake, "a planned stop clears stale start status and permits the next wake");
         Ok(())
@@ -274,7 +274,22 @@ fn effect(operation: &str) -> Effect {
         | "webhook.get"
         | "teammates.list"
         | "messages.list"
-        | "messages.get" => Effect::Read,
+        | "messages.get"
+        | "signals.sources"
+        | "signals.traces"
+        | "signals.trace"
+        | "signals.metrics"
+        | "signals.series"
+        | "signals.errors"
+        | "signals.inference"
+        | "signals.issue"
+        | "signals.issues"
+        | "signals.suggestions"
+        | "signals.credentials"
+        | "incidents.list"
+        | "incidents.get" => Effect::Read,
+        // Starts the thread Discovery suggested from the project's Signals.
+        "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
@@ -297,6 +312,8 @@ fn effect(operation: &str) -> Effect {
         // A message word for word to teammates: it starts no agent turn and steers no thread.
         | "messages.send"
         | "messages.respond"
+        | "incidents.close"
+        | "signals.revoke"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -382,7 +399,8 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
             "projects.create",
-            "memory.remember"
+            "memory.remember",
+            "signals.start"
         ]
     );
     assert_eq!(
@@ -400,7 +418,9 @@ fn search_and_read_split_queries_from_lookups() {
             "providers.subscription.code",
             "webhook.save",
             "memory.remember",
-            "messages.respond"
+            "messages.respond",
+            "signals.revoke",
+            "incidents.close"
         ]
     );
     assert_eq!(
@@ -417,17 +437,36 @@ fn search_and_read_split_queries_from_lookups() {
 #[test]
 fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None);
-    with_suggestion(&mut result, &Value::Null);
+    with_suggestion(&mut result, &Value::Null, false);
     assert!(result["structuredContent"].get("suggestion").is_none());
     let offer = json!({"ask": "Do you want Studio updates in this chat?"});
-    with_suggestion(&mut result, &offer);
+    with_suggestion(&mut result, &offer, false);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
+    assert!(text.contains("## Ask the person first"), "{text}");
     assert!(
         text.ends_with("> Do you want Studio updates in this chat?\n"),
         "{text}"
     );
     assert_eq!(result["structuredContent"]["suggestion"], offer);
+}
+
+#[test]
+fn read_root_offers_updates_after_setup_while_setup_is_missing() {
+    let mut result = ontology(None);
+    let offer = json!({"ask": "Do you want Studio updates in this chat?"});
+    with_suggestion(&mut result, &offer, true);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    // GitHub and the coding subscription come first; the offer waits for them.
+    assert!(
+        text.contains("## After setup") && text.contains("and not before"),
+        "{text}"
+    );
+    assert!(!text.contains("## Ask the person first"), "{text}");
+    assert!(setup_missing(&json!({"sourceReady": false})));
+    assert!(!setup_missing(
+        &json!({"ready": true, "sourceReady": true, "codingSubscription": true})
+    ));
 }
 
 #[test]
@@ -1151,6 +1190,88 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "messages.respond",
             json!({"operationId":"ack-1","messageId":D}),
+        ),
+        (Verb::Read, "signals".into(), None, "signals.sources", json!({})),
+        (
+            Verb::Read,
+            "signals/traces?start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z&status=error&min_duration_ms=100".into(),
+            None,
+            "signals.traces",
+            json!({"start":"2026-01-01T00:00:00Z","end":"2026-01-02T00:00:00Z","status":"error","min_duration_ms":"100"}),
+        ),
+        (
+            Verb::Read,
+            "signals/traces/0af7651916cd43dd8448eb211c80319c?start=a&end=b&cursor=c".into(),
+            None,
+            "signals.trace",
+            json!({"traceId":"0af7651916cd43dd8448eb211c80319c","start":"a","end":"b","cursor":"c"}),
+        ),
+        (
+            Verb::Read,
+            "signals/metrics?start=a&end=b&q=latency".into(),
+            None,
+            "signals.metrics",
+            json!({"start":"a","end":"b","q":"latency"}),
+        ),
+        (
+            Verb::Read,
+            "signals/metrics/series?name=http.duration&start=a&end=b&group_by=route".into(),
+            None,
+            "signals.series",
+            json!({"name":"http.duration","start":"a","end":"b","group_by":"route"}),
+        ),
+        (
+            Verb::Read,
+            "signals/errors?start=a&end=b&service=api".into(),
+            None,
+            "signals.errors",
+            json!({"start":"a","end":"b","service":"api"}),
+        ),
+        (Verb::Read, "signals/inference".into(), None, "signals.inference", json!({})),
+        (Verb::Read, "signals/issues".into(), None, "signals.issues", json!({})),
+        (
+            Verb::Read,
+            format!("signals/issues/{D}"),
+            None,
+            "signals.issue",
+            json!({"issueId":D}),
+        ),
+        (Verb::Read, "signals/credentials".into(), None, "signals.credentials", json!({})),
+        (
+            Verb::Update,
+            format!("signals/credentials/{D}/revocation?key=revoke-1"),
+            None,
+            "signals.revoke",
+            json!({"credentialId":D,"operationId":"revoke-1"}),
+        ),
+        (Verb::Read, "signals/suggestions".into(), None, "signals.suggestions", json!({})),
+        (
+            Verb::Create,
+            format!("signals/suggestions/{D}/thread"),
+            None,
+            "signals.start",
+            json!({"suggestionId":D}),
+        ),
+        (
+            Verb::Read,
+            "incidents?status=open".into(),
+            None,
+            "incidents.list",
+            json!({"status":"open"}),
+        ),
+        (
+            Verb::Read,
+            format!("incidents/{D}"),
+            None,
+            "incidents.get",
+            json!({"incidentId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("incidents/{D}/closure?key=close-1"),
+            Some("Fixed by the cache release."),
+            "incidents.close",
+            json!({"incidentId":D,"operationId":"close-1","reason":"Fixed by the cache release."}),
         ),
     ];
     let mut operations: Vec<&str> = Vec::new();
@@ -2136,4 +2257,25 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     assert!(!shown(
         json!({"ready": true, "sourceReady": true, "codingSubscription": true, "nextStep": next})
     ));
+}
+
+/// Each Signals path takes exactly the filters the Signals page's endpoint accepts, so a
+/// filter added to the page fails here until the MCP route and ontology take it too.
+#[test]
+fn signals_routes_take_the_pages_filters() {
+    use crate::{system_mcp::signals, telemetry};
+    for (operation, page) in [
+        (signals::TRACES, telemetry::TRACE_QUERY),
+        (signals::TRACE, telemetry::TRACE_DETAIL_QUERY),
+        (signals::METRICS, telemetry::METRIC_QUERY),
+        (signals::SERIES, telemetry::SERIES_QUERY),
+        (signals::ERRORS, telemetry::ERROR_QUERY),
+    ] {
+        let route = ROUTES.iter().find(|r| r.operation == operation).unwrap();
+        let mut taken: Vec<&str> = route.query.iter().map(Query::name).collect();
+        let mut accepted: Vec<&str> = telemetry::WINDOW.iter().chain(page).copied().collect();
+        taken.sort_unstable();
+        accepted.sort_unstable();
+        assert_eq!(taken, accepted, "{operation}");
+    }
 }

@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
         .with(platform_telemetry::ErrorLayer)
         .init();
     platform_telemetry::start("sandbox-access");
+    let stop = system_sandbox_access::drain::stop_requests();
     let path = std::env::var_os("SANDBOX_ACCESS_CONFIG")
         .map(PathBuf::from)
         .context("SANDBOX_ACCESS_CONFIG must name the private configuration file")?;
@@ -39,12 +40,9 @@ async fn main() -> anyhow::Result<()> {
         limits: Default::default(),
         fences: Default::default(),
         github_apps: Default::default(),
+        drain: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
-    axum::serve(listener, system_sandbox_access::router(app))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    system_sandbox_access::serve(listener, app, stop).await?;
     Ok(())
 }

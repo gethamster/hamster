@@ -13,6 +13,16 @@ unprivileged user. Its per-sandbox in-memory read/write fences protect name
 replacement during active calls; multiple replicas require a distributed fence
 and shared transactional store before they can be enabled.
 
+Give the process more than 45 seconds to stop (`terminationGracePeriodSeconds: 60` on
+Kubernetes, `TimeoutStopSec=120` on a Standalone unit) and stop it with SIGTERM. On
+SIGTERM the service keeps serving every caller until the hosted model calls in progress
+have their responses, for at most 45 seconds, then exits. The lifecycle owner tells it
+about each call: `POST /v1/owner/model-calls` (an enrolled caller's token) answers 200
+with a body that stays open, and the call is in progress until the caller closes that
+request. After SIGTERM the route answers 503 `stopping`, so the owner sends no new call
+through a service that is about to exit. A hosted model call cannot be sent again; every
+other stream ends when the process exits and its caller reconnects.
+
 Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 
 ```json
@@ -296,9 +306,7 @@ request values, tokens, or private configuration; dynamic parser/configuration
 errors use a fixed protocol diagnostic instead. These responses do not relax
 method, target, template, or policy checks. Other HTTP errors retain their existing
 behavior. REST errors remain `{"error":{"code":"…","message":"…"}}` with their
-original HTTP status. In that JSON format, both `method_denied` and
-`target_denied` serialize to exactly 60 bytes; byte count alone does not identify
-which policy check refused a request.
+original HTTP status.
 
 System's `/internal/sandbox/authorize` endpoint requires the registered runtime
 service principal and configured deployment tenant ID. It resolves the project
@@ -315,15 +323,14 @@ Studio connection. An independent per-call watchdog checks enrollment and
 Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
 cancels both request and response directions on failure. The watchdog presents
-the token that opened the call, and a caller's token lives 300 seconds at most.
-An open stream therefore ends at the first check after that token expires: a
-ForwardTcp stream lasts no longer than the time its token had left when it opened.
-A client that needs a long stream opens it with a new token
-(`ServiceClient::stream_bearer`) and expects it to end. A check that ends a
-stream logs the tenant, the method, the sandbox, the seconds the stream was open
-and the reason: `open stream ended: the token that opened it is no longer accepted`
-at debug level for Studio's 401, and `open stream ended: its authorization recheck
-failed` at warn level for any other reason (a refusal, no answer in five seconds). A bounded response
+the call's current token, and a caller's token lives 300 seconds at most. A call
+ends at the first check after its token expires, unless its caller replaced the
+token in time (see [Stream token renewal](#stream-token-renewal)). A check that
+ends a stream logs the tenant, the method, the sandbox, the seconds the stream was
+open, the number of newer tokens it took (`renewals`) and the reason:
+`open stream ended: its token is no longer accepted` at debug level for Studio's
+401, and `open stream ended: its authorization recheck failed` at warn level for
+any other reason (a refusal, no answer in five seconds). A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
 600/minute per tenant and caller role (runtime and owner) for ForwardTcp
 streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
@@ -341,6 +348,52 @@ header deadline. The independent authorization watchdog remains active throughou
 the wait and cancels it on revocation; a longer lifecycle deadline does not
 extend credentials or suppress authority checks. Clients should allow a small
 margin beyond the proxy deadline to receive its bounded failure response.
+
+### Stream token renewal
+
+A `ForwardTcp` stream can stay open after the token that opened it expires. Its
+caller sends a newer token inside the stream before the old one expires.
+
+- Sandbox access answers every `ForwardTcp` call with the response header
+  `x-system-stream-renewal: 1`. A sandbox access older than this rule sends no such
+  header.
+- A caller that read the header sends a renewal frame when its token is due: a
+  `TcpForwardFrame` whose only field is number 50001, a string that holds the newer
+  token. OpenShell's own frame uses fields 1 and 2.
+- Sandbox access consumes the frame. The gateway never receives it.
+- Sandbox access takes the newer token only when it is a valid token of the same
+  registered principal that opened the stream, and Studio authorizes the stream's
+  operation with it. It asks Studio at once. From then on the watchdog presents the
+  newer token.
+- A token that sandbox access does not take is dropped, with the warning
+  `open stream kept its token: the newer one was not accepted` and the reason. The
+  stream keeps the token it has and ends when that token expires. A stream takes
+  at most one newer token a second.
+- The frame travels in order with the stream's data. If the sandbox reads none of
+  that data for longer than the token has left, sandbox access does not reach the
+  frame and the stream ends.
+
+Renewal changes only which token the watchdog presents. Studio still decides at
+every check, so a stream whose authorization is revoked ends within one check, 25
+seconds at most. A caller whose identity is withdrawn at the issuer gets no newer
+token, so its streams end within 300 seconds.
+
+The two sides can be at different versions:
+
+| Caller | Sandbox access | Result |
+|---|---|---|
+| Sends renewals | Older | No header, so the caller sends no renewal frame. The older sandbox access would end the stream on that frame. The stream ends when its opening token expires: 240 to 300 seconds for a caller that opens with `ServiceClient::stream_token`. |
+| Older | Takes renewals | The caller sends no frame. The stream ends when its opening token expires. |
+| Sends renewals | Takes renewals | The stream stays open until one side closes it, Studio revokes it, or sandbox access restarts. |
+
+`system-agent` sends renewals on every `ForwardTcp` stream it opens: the lifecycle
+owner's tunnels to a sandbox (model relay, callback polls) and the runtime's
+tunnels to a thread agent. It renews after one third of the lifetime its token has
+left (80 to 100 seconds with a 300-second token), so sandbox access can lose one
+renewal and still get the next in time. The preview runtime
+(`packages/sandbox-preview`) sends none yet: one of its streams, such as a
+WebSocket, ends when its opening token expires. `ExecSandbox` and
+`ExecSandboxInteractive` streams take no renewal and keep the 300-second bound.
 
 ## Owner placements and member credentials
 

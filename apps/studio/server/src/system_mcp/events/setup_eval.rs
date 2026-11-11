@@ -113,10 +113,12 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
     let call = match tools::route(verb, input) {
         Ok(tools::Resolved::Ontology) => {
             let mut result = tools::ontology(None);
+            let readiness = source::readiness(state, grant).await;
+            let setup_missing = readiness.as_ref().is_ok_and(tools::setup_missing);
             if let Ok(help) = settings::help(state, grant).await {
-                tools::with_suggestion(&mut result, &help["suggestion"]);
+                tools::with_suggestion(&mut result, &help["suggestion"], setup_missing);
             }
-            if let Ok(readiness) = source::readiness(state, grant).await {
+            if let Ok(readiness) = readiness {
                 tools::with_source(&mut result, &readiness);
             }
             return tools::for_era(result, true);

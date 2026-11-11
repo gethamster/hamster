@@ -243,12 +243,8 @@ pub async fn observe_http(request: Request, next: Next) -> Response {
             .and_then(|value| value.to_str().ok())
             .filter(|status| *status != "0")
         {
-            failure(
-                "platform_error",
-                &format!("grpc_{status}"),
-                "grpc",
-                "gRPC operation failed",
-            );
+            let (outcome, message) = grpc_outcome(status);
+            failure(outcome, &format!("grpc_{status}"), "grpc", message);
         }
         let observation = ACTIVE
             .try_with(|active| {
@@ -268,6 +264,19 @@ pub async fn observe_http(request: Request, next: Next) -> Response {
         Response::from_parts(parts, axum::body::Body::new(observed))
     })
     .await
+}
+
+/// Expected gateway answers are rejections; the rest are platform faults.
+///
+/// Only NOT_FOUND (presence lookups) and ALREADY_EXISTS (idempotent creates)
+/// are expected. Callers are already authorized before the gateway is reached,
+/// and some calls carry the platform's own token, so INVALID_ARGUMENT,
+/// PERMISSION_DENIED and UNAUTHENTICATED from upstream mean a platform fault.
+fn grpc_outcome(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "5" | "6" => ("rejected", "gRPC request rejected"),
+        _ => ("platform_error", "gRPC operation failed"),
+    }
 }
 
 struct ObservedBody {
@@ -312,13 +321,15 @@ impl HttpBody for ObservedBody {
                         .and_then(|value| value.to_str().ok())
                         .filter(|status| *status != "0")
                     {
-                        observation.outcome = "platform_error".into();
+                        let (outcome, message) = grpc_outcome(status);
+                        observation.outcome = outcome.into();
                         observation.error_code = format!("grpc_{status}");
                         observation.error_type = "grpc".into();
-                        observation.message = Some("gRPC operation failed".into());
+                        observation.message = Some(message.into());
                     }
                 }
-                if this.body.is_end_stream() {
+                // Trailers are the final frame; servers stop polling once they are sent.
+                if frame.is_trailers() || this.body.is_end_stream() {
                     this.finish();
                 }
             }
