@@ -203,8 +203,9 @@ const DONE_STEP: &str = "Setup is finished. If the person asked for work, start 
 const SUBSCRIPTION_FIRST: &str = "Connect the person's coding subscription before starting delivery: a thread started without it waits at its coding session, then continues on its own once it connects.";
 const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until the project's repositories are set up; work that needs none can start without them.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
-/// A teammate joining a project that is already set up only lacks their own subscription.
-const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is already set up and only their own coding subscription is missing: each member connects their own.";
+/// The project's code is set up, by this member just now or by another before: only their own
+/// subscription is left.
+const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is set up and only their own coding subscription is left: each member connects their own.";
 
 /// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
 /// them: an admin sets it up themselves, anyone else asks an admin.
