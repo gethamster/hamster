@@ -4,7 +4,7 @@ The recorded runs are the baseline: what the product did on each platform when i
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every numbered flow file here, so adding or editing a flow needs no code.
 
-`overview.json` owns “How it works”: an optional overview row and return loop, any number of strips with optional `entersAt`/`endsAt` labels, and direct journey-step links. Its proof marks are maintained by hand with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence. The detailed journeys remain the source for each step; B5 and D3 have no direct page step and deliberately have no link.
+`overview.json` owns “How it works”: summaries, optional journey-step links, a top row and zoom strips. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence.
 
 `mcp-surface.json` is the source-derived capability atlas at
 `#dev/components?view=tools`, not a journey. Like `bots.json`, it is excluded
@@ -40,9 +40,10 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
 | Hosted blocker | Replace the visible actor with the danger-tone words Blocked on hosted now; retain the actor in accessible text or a tooltip. |
+| Optional | Use `optional: true` for conditional actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
-| Annotation limit | At most two discrete annotations per item: actor or blocker plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
+| Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
 | Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind, availability or blocker words already printed on items. Put the proof-as-of date last. |
 
 Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained with a proof-as-of date, not a report of test results.

@@ -37,7 +37,9 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
     else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof scale`);
-    if (box.blockedOnHosted !== undefined) assert.equal(typeof box.blockedOnHosted, "boolean", `${box.id}: hosted availability flag`);
+    for (const flag of ["blockedOnHosted", "optional", "outsidePath", "breakBefore"]) {
+      if (box[flag] !== undefined) assert.equal(typeof box[flag], "boolean", `${box.id}: ${flag} flag`);
+    }
     if (box.link) {
       assert.ok(FILES.includes(box.link.file), `${box.id}: journey file ${box.link.file}`);
       assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: authored step ${box.link.step}`);

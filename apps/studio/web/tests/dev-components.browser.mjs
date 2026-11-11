@@ -76,10 +76,24 @@ try {
   });
   assert.equal(await overview.locator('.map-legend time').textContent(), `Proof as of ${proofDate}`);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
+  assert.equal(await overview.locator('.overview-loop').count(), 0);
+  const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
+  assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
+    connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
+    separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
+  }))), overviewRows.flatMap(row => row.map((box, index) => {
+    const next = row[index + 1];
+    return {
+      connector: Boolean(next && !box.optional && !box.outsidePath && !next.optional && !next.outsidePath && !next.breakBefore),
+      separated: Boolean(box.breakBefore || box.outsidePath),
+    };
+  })));
   assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(items => items.map(item => {
     const actor = item.querySelector('.overview-box-actor');
     return {
       id: item.dataset.overviewBox,
+      tag: item.tagName,
+      descendantAnchors: item.querySelectorAll('a').length,
       actor: actor.firstChild.textContent,
       actorTitle: actor.getAttribute('title'),
       accessibleActor: actor.querySelector('.sr-only')?.textContent ?? null,
@@ -92,11 +106,14 @@ try {
   })), overviewBoxes.map(box => {
     const actor = OVERVIEW.actors.find(actor => actor.id === box.actor).label;
     const proof = PROOF_STATES.find(proof => proof.id === box.proof);
+    const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
     return {
       id: box.id,
-      actor: box.blockedOnHosted ? MAP_STATE_NAMES.blocked : actor,
-      actorTitle: box.blockedOnHosted ? actor : null,
-      accessibleActor: box.blockedOnHosted ? ` · ${actor}` : null,
+      tag: box.link ? 'A' : 'DIV',
+      descendantAnchors: 0,
+      actor: word ?? actor,
+      actorTitle: word ? actor : null,
+      accessibleActor: word ? ` · ${actor}` : null,
       proof: box.built ? [{
         state: proof.id,
         label: proof.label,
@@ -104,19 +121,24 @@ try {
       }] : [],
     };
   }));
-  const linkedBox = overviewBoxes.find(box => box.link);
-  assert.ok(linkedBox, 'overview has an authored journey link');
-  const linkedFlow = JSON.parse(readFileSync(new URL(linkedBox.link.file, flowsDir), 'utf8'));
-  const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === linkedBox.link.step);
-  const linkedStep = linkedFlow.steps[linkedStepIndex];
-  await overview.locator(`[data-overview-box="${linkedBox.id}"]`).click();
-  const linkedView = parseIndexHash(new URL(page.url()).hash);
-  assert.equal(linkedView.flow, linkedFlow.id);
-  assert.equal(linkedView.step, linkedStepIndex + 1);
-  await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true })
-    .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true }).waitFor();
+  const linkedBoxes = overviewBoxes.filter(box => box.link);
+  assert.ok(linkedBoxes.length, 'overview has authored journey links');
+  for (const box of linkedBoxes) {
+    await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+    const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
+    const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === box.link.step);
+    const linkedStep = linkedFlow.steps[linkedStepIndex];
+    await overview.locator(`[data-overview-box="${box.id}"]`).click();
+    const linkedView = parseIndexHash(new URL(page.url()).hash);
+    assert.equal(linkedView.flow, linkedFlow.id, `${box.id}: linked journey`);
+    assert.equal(linkedView.step, linkedStepIndex + 1, `${box.id}: linked step`);
+    await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true })
+      .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true }).waitFor();
+    await index.locator('.nav-row').first().click();
+    await overview.waitFor();
+  }
   await index.locator(`button[title="${FLOWS[0].id}"]`).click();
-  console.log(`PASS: Journeys defaults to ${OVERVIEW.entryName}, shows ${overviewBoxes.length} boxes, and opens an authored step from ${linkedBox.id}`);
+  console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} boxes, ${overviewBoxes.length - linkedBoxes.length} plain cards, and opens all ${linkedBoxes.length} authored links`);
   const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];

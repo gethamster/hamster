@@ -21,11 +21,6 @@
       "label": "A teammate"
     }
   ],
-  "loop": {
-    "from": "A8",
-    "to": "A5",
-    "label": "What the team decides and learns guides the next change"
-  },
   "steps": [
     {
       "id": "A1",
@@ -33,16 +28,12 @@
       "label": "Sign up",
       "actor": "you",
       "built": true,
-      "proof": "hosted",
-      "link": {
-        "file": "2-sign-up.json",
-        "step": "create-your-account"
-      }
+      "proof": "hosted"
     },
     {
       "id": "A2",
       "part": "getting-in",
-      "label": "Connect your bot",
+      "label": "Connect your bot to your account",
       "actor": "you",
       "built": true,
       "proof": "hosted",
@@ -66,8 +57,9 @@
     {
       "id": "A4",
       "part": "bringing-the-team-in",
-      "label": "Bring the team in",
+      "label": "Invite teammates",
       "actor": "you",
+      "optional": true,
       "built": true,
       "proof": "hosted",
       "link": {
@@ -90,14 +82,11 @@
     {
       "id": "A6",
       "part": "ask-and-decide",
-      "label": "Align with the team",
+      "label": "Apply team input when needed",
       "actor": "bot",
+      "optional": true,
       "built": true,
-      "proof": "local",
-      "link": {
-        "file": "5-ask.json",
-        "step": "ask-marcus-about-resolve-week"
-      }
+      "proof": "local"
     },
     {
       "id": "A7",
@@ -105,11 +94,7 @@
       "label": "Deliver the change",
       "actor": "system",
       "built": true,
-      "proof": "local",
-      "link": {
-        "file": "6-ship.json",
-        "step": "delivered"
-      }
+      "proof": "local"
     },
     {
       "id": "A8",
@@ -129,7 +114,7 @@
       "id": "B",
       "part": "getting-in",
       "title": "Getting in",
-      "subtitle": "One person goes from nothing to a workspace their bot can work in.",
+      "subtitle": "One person goes from nothing to an instance their bot can work in.",
       "boxes": [
         {
           "id": "B1",
@@ -147,15 +132,11 @@
           "label": "Create account, verify email",
           "actor": "you",
           "built": true,
-          "proof": "hosted",
-          "link": {
-            "file": "2-sign-up.json",
-            "step": "create-your-account"
-          }
+          "proof": "hosted"
         },
         {
           "id": "B3",
-          "label": "Approve your bot’s connection",
+          "label": "Approve the account connection",
           "actor": "you",
           "built": true,
           "proof": "hosted",
@@ -165,38 +146,32 @@
           }
         },
         {
-          "id": "B4",
-          "label": "Add a card or partner credit",
-          "actor": "you",
-          "built": true,
-          "proof": "unproven",
-          "link": {
-            "file": "2-sign-up.json",
-            "step": "save-a-card-for-the-15-credit"
-          }
-        },
-        {
           "id": "B5",
-          "label": "Bot creates organization and workspace",
+          "label": "Bot requests organization and instance creation",
           "actor": "bot",
           "built": true,
           "proof": "unproven"
         },
         {
+          "id": "B4",
+          "label": "Fund the instance if needed",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "unproven"
+        },
+        {
           "id": "B6",
-          "label": "Connect bot to workspace, pick a project",
+          "label": "Connect bot to instance and project",
           "actor": "you",
           "built": true,
-          "proof": "unproven",
-          "link": {
-            "file": "2-sign-up.json",
-            "step": "sign-in-to-tessera-and-connect-bot"
-          }
+          "proof": "unproven"
         },
         {
           "id": "B7",
-          "label": "Save the first team rule",
+          "label": "Save and accept a team rule",
           "actor": "you",
+          "optional": true,
           "built": true,
           "proof": "local",
           "link": {
@@ -224,64 +199,37 @@
           }
         },
         {
-          "id": "C2",
-          "label": "Bot sends the invitations",
-          "actor": "bot",
-          "built": true,
-          "proof": "hosted",
-          "link": {
-            "file": "13-invite.json",
-            "step": "invite-marcus-and-priya"
-          }
-        },
-        {
           "id": "C3",
-          "label": "Teammate gets an email",
-          "actor": "system",
+          "label": "Teammate opens the invitation email",
+          "actor": "teammate",
           "built": true,
-          "proof": "hosted",
-          "link": {
-            "file": "13-invite.json",
-            "step": "explain-invitation-next-step"
-          }
+          "proof": "hosted"
         },
         {
           "id": "C4",
           "label": "Teammate accepts the invitation",
           "actor": "teammate",
           "built": true,
-          "proof": "hosted",
-          "link": {
-            "file": "3-teammate.json",
-            "step": "marcus-creates-an-account-and-joins"
-          }
+          "proof": "hosted"
         },
         {
           "id": "C5",
-          "label": "Teammate gets workspace access",
+          "label": "Acceptance gives instance access",
           "actor": "system",
           "built": true,
-          "proof": "hosted",
-          "link": {
-            "file": "3-teammate.json",
-            "step": "add-marcus-in-studio"
-          }
+          "proof": "hosted"
         },
         {
           "id": "C6",
           "label": "Teammate connects their bot",
           "actor": "teammate",
           "built": true,
-          "proof": "unproven",
-          "link": {
-            "file": "3-teammate.json",
-            "step": "marcus-connects-bot"
-          }
+          "proof": "unproven"
         },
         {
           "id": "C7",
-          "label": "Their bot checks what the team decided",
-          "actor": "teammate",
+          "label": "Bot retrieves guidance for the work",
+          "actor": "bot",
           "built": true,
           "proof": "local",
           "link": {
@@ -298,19 +246,8 @@
       "boxes": [
         {
           "id": "D1",
-          "label": "Describe the outcome",
+          "label": "Request a change and start its thread",
           "actor": "you",
-          "built": true,
-          "proof": "local",
-          "link": {
-            "file": "6-ship.json",
-            "step": "ask-for-the-frankfurt-label"
-          }
-        },
-        {
-          "id": "D2",
-          "label": "Delivery thread starts",
-          "actor": "bot",
           "built": true,
           "proof": "local",
           "link": {
@@ -330,16 +267,13 @@
           "id": "D4",
           "label": "Preview or walkthrough",
           "actor": "system",
+          "optional": true,
           "built": true,
-          "proof": "unproven",
-          "link": {
-            "file": "1-deliver.json",
-            "step": "her-change-is-ready-to-look-at"
-          }
+          "proof": "unproven"
         },
         {
           "id": "D5",
-          "label": "Approve the change",
+          "label": "Approve and merge",
           "actor": "you",
           "built": true,
           "proof": "local",
@@ -349,26 +283,12 @@
           }
         },
         {
-          "id": "D6",
-          "label": "Merge",
-          "actor": "you",
-          "built": true,
-          "proof": "local",
-          "link": {
-            "file": "1-deliver.json",
-            "step": "approve-it-and-merge-on-github"
-          }
-        },
-        {
           "id": "D7",
           "label": "Deployment reported back",
           "actor": "system",
+          "outsidePath": true,
           "built": false,
-          "proof": null,
-          "link": {
-            "file": "6-ship.json",
-            "step": "deployed"
-          }
+          "proof": null
         }
       ]
     },
@@ -380,8 +300,8 @@
       "boxes": [
         {
           "id": "E1",
-          "label": "A question comes up",
-          "actor": "bot",
+          "label": "Ask a teammate",
+          "actor": "you",
           "built": true,
           "proof": "local",
           "link": {
@@ -413,7 +333,7 @@
         },
         {
           "id": "E4",
-          "label": "Work adjusts",
+          "label": "Ask continues with the answer",
           "actor": "bot",
           "built": true,
           "proof": "local",
@@ -424,8 +344,9 @@
         },
         {
           "id": "E5",
-          "label": "Choice saved for the team",
+          "label": "Record an adopted choice as reference",
           "actor": "bot",
+          "breakBefore": true,
           "built": true,
           "proof": "local",
           "link": {
@@ -435,8 +356,8 @@
         },
         {
           "id": "E6",
-          "label": "Teammates' bots can read it",
-          "actor": "system",
+          "label": "Other authorized bots retrieve the reference",
+          "actor": "bot",
           "built": true,
           "proof": "local",
           "link": {
@@ -449,7 +370,7 @@
   ],
   "catchesTitle": "Where it catches today",
   "catches": [
-    "Account and workspace bot connections are separate.",
+    "Account and instance bot connections are separate.",
     "After verifying email, sign in again to continue.",
     "Joining gives access, not permission to approve code.",
     "Delivery needs a coding subscription.",

@@ -14,6 +14,9 @@ type OverviewBox = {
   built: boolean;
   proof: ProofState | null;
   blockedOnHosted?: boolean;
+  optional?: boolean;
+  outsidePath?: boolean;
+  breakBefore?: boolean;
   link?: { file: string; step: string };
 };
 
@@ -24,7 +27,6 @@ export type OverviewData = {
   proofAsOf: string;
   actors: { id: string; label: string }[];
   steps?: (OverviewBox & { part: JourneyPartId })[];
-  loop?: { from: string; to: string; label: string };
   strips: {
     id: string;
     part: JourneyPartId;
@@ -47,30 +49,24 @@ function partStyle(part: JourneyPartId): CSSProperties {
 
 function OverviewBox({ box, href, number, part }: { box: OverviewBox; href?: string; number?: number; part?: JourneyPartId }) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
+  const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
   const content = <>
     <span className="overview-box-meta"><span>{number}</span><span className="sr-only">{box.id}</span>
       {box.built && box.proof && <ProofScale state={box.proof} />}
     </span>
     <span className="overview-box-label">{box.label}</span>
-    <span className="overview-box-actor" data-blocked={box.blockedOnHosted || undefined} title={box.blockedOnHosted ? actor.label : undefined}>
-      {box.blockedOnHosted ? <>{MAP_STATE_NAMES.blocked}<span className="sr-only"> · {actor.label}</span></> : actor.label}
+    <span className="overview-box-actor" data-blocked={box.blockedOnHosted || undefined} title={word ? actor.label : undefined}>
+      {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
     </span>
   </>;
-  return <li data-built={box.built} style={part ? partStyle(part) : undefined}>
+  return <li data-built={box.built} data-optional={box.optional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined} style={part ? partStyle(part) : undefined}>
     {href ? <a className="overview-box" data-overview-box={box.id} href={href}>{content}</a> : <div className="overview-box" data-overview-box={box.id}>{content}</div>}
   </li>;
 }
 
 export function JourneyOverview({ links }: { links: Record<string, string> }) {
-  const { steps, loop } = overview;
+  const { steps } = overview;
   const boxes = [...(steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
-  const fromIndex = steps?.findIndex(box => box.id === loop?.from) ?? -1;
-  const toIndex = steps?.findIndex(box => box.id === loop?.to) ?? -1;
-  const hasLoop = loop && fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex;
-  const anchorMargin = (index: number) => {
-    const fraction = (index + 0.5) / steps!.length;
-    return `calc(${fraction * 100}% + ${(fraction - 0.5)} * var(--space-4))`;
-  };
   return <ArtboardCanvas artboardId="overview" label={overview.entryName}>
     <JourneyArtboard id="overview" title={overview.title} story={overview.subtitle}>
       <div className="journeys-overview">
@@ -83,10 +79,6 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
             <ol className="overview-row overview-main-row" aria-label={overview.title}>
               {steps.map((box, index) => <OverviewBox key={box.id} box={box} part={box.part} href={links[box.id]} number={index + 1} />)}
             </ol>
-            {hasLoop && <div className="overview-loop" data-direction={fromIndex < toIndex ? "forward" : "backward"} style={{
-              marginLeft: anchorMargin(Math.min(fromIndex, toIndex)),
-              marginRight: anchorMargin(steps.length - 1 - Math.max(fromIndex, toIndex)),
-            }}><span>{loop.label}</span></div>}
           </div>
         </div> : null}
         <div className="overview-strips">
