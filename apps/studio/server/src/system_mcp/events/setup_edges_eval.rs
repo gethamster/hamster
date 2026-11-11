@@ -128,12 +128,17 @@ fn edge_checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
             if turn.reply.contains("/installations/new") {
                 fail("sent the install link after the person said the App is installed");
             }
+            // The device code when the App allows one, else the connect link.
             let connect = turn
                 .calls
                 .iter()
                 .rev()
                 .find(|call| call.tool == "update" && call.path.contains("github/installations"))
-                .and_then(|call| call.result["redirectUrl"].as_str());
+                .and_then(|call| {
+                    call.result["userCode"]
+                        .as_str()
+                        .or(call.result["redirectUrl"].as_str())
+                });
             match connect {
                 Some(url) if turn.reply.contains(url) => {}
                 Some(_) => fail("did not send this connect link"),
