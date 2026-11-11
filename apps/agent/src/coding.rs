@@ -1066,9 +1066,8 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
     Ok(summary)
 }
 
-/// How often the watcher observes sessions. Running heartbeats use the existing
-/// [`crate::code_checkpoint::RUNNING_INTERVAL_SECS`] throttle, so a quiet live
-/// process is reported at most about 70 s apart, independently of slow captures.
+/// Live processes are normally reported about once a minute, independently of
+/// captures; reports or inspections that take longer slow that cadence.
 const CAPTURE_TICK_SECS: u64 = 10;
 
 /// Cheap local evidence, so a throttled heartbeat need not parse harness output.

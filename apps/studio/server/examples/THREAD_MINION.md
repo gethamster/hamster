@@ -41,17 +41,24 @@ failed or blocked threads that saved no draft, 70 minutes after its last message
 completion and preview use or 60 minutes into a preview's hold. It also waits
 70 minutes after the generation's last code checkpoint. A live coding process
 renews its observation about once a minute through the existing supervisor watcher,
-independently of checkpoint capture. Writing observations block suspension for
-the same 70-minute quiet period; a missing terminal callback cannot block it
-forever. Failed terminal reports are retried, including attempts already ended
-when the watcher starts. System observes the finished turn from Adam history
-before allowing the stop; validation within that turn must finish too.
+independently of checkpoint capture. A coding run's protection is a lease that
+live reports and checkpoints renew for 70 minutes, not proof that the process
+has died. A live run whose reports and checkpoints both stop arriving for that
+long can be stopped; its files are kept and a retry wakes it.
+A missing terminal callback cannot block suspension forever. Failed terminal
+reports are retried, including attempts already ended when the watcher starts.
+System observes the finished turn from Adam history before allowing the stop;
+validation within that turn must finish too. A thread whose history cannot be
+read or is still running is not stopped; there is no forced stop.
+A preview in use holds its running unit for at most 60 minutes.
 The owner acknowledges, stops exactly that sandbox and records `stopped` after
 checking the adapter's sandbox identity and stopped result. The adapter can
 also report an absent sandbox as stopped; this is not exclusively a directly
 observed provider phase. Admission holds every message from `suspend_requested`
 until then. A retained stop preserves the disk, including uncommitted files;
 without a saved checkpoint it does not protect against later provider disk loss.
+Failed and blocked threads keep their disk; a completed thread without a kept
+preview is retired as before.
 Each wake activates the next System generation on the retained sandbox, without
 restoring an older checkpoint over its files. System refuses stale or concurrent
 activations, and the owner holds an exclusive lock on its runtime so a second
@@ -83,6 +90,9 @@ minutes, for example one command that runs that long. A workspace that is never 
 moves after 24 hours on an agent that is no longer the installed one, the limit a
 workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
+During an update, a thread on the earlier agent sends no periodic live reports,
+so only its checkpoints renew the lease between coding operations; a thread
+without a repository has no checkpoints.
 
 A release also changes the application revision in the organization execution grant
 (`execution.json`). The agent in a generation accepts only conversations signed for the
