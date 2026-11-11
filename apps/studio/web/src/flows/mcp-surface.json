@@ -2061,7 +2061,7 @@
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project; acting on a proposal also requires your own approve permission.",
       "journeyParts": [
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -2558,7 +2558,7 @@
       "object": "Following delivery",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires current read permission on each thread within the connection’s scope, not organization admin status.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -2605,7 +2605,7 @@
       "journeyParts": [
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -3035,7 +3035,7 @@
       "journeyParts": [
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -3445,7 +3445,7 @@
       "journeyParts": [
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -3588,7 +3588,7 @@
       "journeyParts": [
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -3746,7 +3746,7 @@
       "object": "Asking Chief",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the routed question’s named respondent with current route and source permissions may view it.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -3793,7 +3793,7 @@
       "journeyParts": [
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -3925,7 +3925,7 @@
         "bringing-the-team-in",
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -4052,7 +4052,7 @@
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeyParts": [
         "request-to-merged-change",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -4100,7 +4100,7 @@
         "bringing-the-team-in",
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -4284,7 +4284,7 @@
       "journeyParts": [
         "getting-in",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -4446,7 +4446,7 @@
       "journeyParts": [
         "getting-in",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -4609,7 +4609,7 @@
         "getting-in",
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -4947,7 +4947,7 @@
       "journeyParts": [
         "request-to-merged-change",
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5110,7 +5110,7 @@
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require organization admin authority.",
       "journeyParts": [
         "request-to-merged-change",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5462,7 +5462,7 @@
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only this grant’s client classification, held event subscriptions and webhooks are accessible; admin and access-management permissions are not required.",
       "journeyParts": [
         "getting-in",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5508,7 +5508,7 @@
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may access only the current connection’s webhook, not another connection’s webhook.",
       "journeyParts": [
         "getting-in",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5554,7 +5554,7 @@
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may change only the current connection’s webhook.",
       "journeyParts": [
         "getting-in",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5633,7 +5633,7 @@
       "object": "Using team vocabulary",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5726,7 +5726,7 @@
       "object": "Remembering private facts",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5804,7 +5804,7 @@
       "object": "Remembering private facts",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5863,7 +5863,7 @@
       "object": "Remembering private facts",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -5903,7 +5903,7 @@
       "object": "Remembering private facts",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -6431,7 +6431,7 @@
       "name": "events/subscribe",
       "description": "Starts or refreshes a grant-owned webhook subscription after proving callback control.",
       "journeyParts": [
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -6482,7 +6482,7 @@
       "description": "Reports ask progress, input needed, completion or failure.",
       "journeyParts": [
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -6551,7 +6551,7 @@
       "description": "Reports delivery progress, questions, results and Source state.",
       "journeyParts": [
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -6610,7 +6610,7 @@
       "description": "Reports readable proposals waiting for this member and subsequent decisions.",
       "journeyParts": [
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {
@@ -6712,7 +6712,7 @@
       "description": "Displays one decision in the shared Studio MCP App view.",
       "journeyParts": [
         "ask-and-decide",
-        "operating-the-workspace"
+        "operating-the-instance"
       ],
       "journeySteps": [
         {

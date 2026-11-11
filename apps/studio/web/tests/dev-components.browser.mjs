@@ -476,6 +476,13 @@ try {
       }));
     assert.deepEqual(failures, [], `${width}px: names stay on one line with at most two signals`);
   }
+  const operatingPart = JOURNEY_PARTS.at(-1);
+  const operatingOperations = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(operatingPart.id));
+  assert.ok(operatingOperations.length > 0, 'the fifth journey part has operations');
+  await tools.getByRole('button', { name: operatingPart.name, exact: true }).click();
+  assert.equal(await operationButtons.count(), operatingOperations.length);
+  assert.ok(await tools.getByRole('img', { name: operatingPart.name, exact: true }).count() > 0, 'the fifth part retains visible marks');
+  await tools.getByRole('button', { name: /^All operations/ }).click();
   const notReferenced = item => !item.journeySteps.length && !item.evalRules.length;
   const unreferencedOperations = MCP_SURFACE.operations.filter(notReferenced);
   const unreferencedAncillary = MCP_SURFACE.ancillary.filter(notReferenced);
