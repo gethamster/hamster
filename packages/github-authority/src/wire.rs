@@ -14,6 +14,10 @@ pub mod route {
     /// App in its place ([`OwnApp`]), `DELETE` it to return to the platform App.
     pub const APP: &str = "/v1/github/app";
     pub const LINK: &str = "/v1/github/link";
+    /// `POST` starts a member's device authorization ([`super::DeviceRequest`]).
+    pub const DEVICE: &str = "/v1/github/device";
+    /// `POST` asks once whether the member approved it ([`super::DeviceLinkRequest`]).
+    pub const DEVICE_LINK: &str = "/v1/github/device/link";
     pub const LINKS: &str = "/v1/github/links";
     pub const MEMBER: &str = "/v1/github/links/{member}";
     pub const REPOSITORIES: &str = "/v1/github/links/{member}/installations/{id}/repositories";
@@ -91,6 +95,8 @@ refusals! {
     /// A running sandbox still uses the member's credential, so it was not
     /// removed and the member stays linked.
     CredentialAttached => "github_credential_attached",
+    /// The member has not approved the device authorization yet: ask again later.
+    DevicePending => "github_device_pending",
 }
 
 impl Refusal {
@@ -104,9 +110,10 @@ impl Refusal {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             // Not 422: axum answers that for a body it cannot read.
-            Self::CodeRefused | Self::AppConnected | Self::CredentialAttached => {
-                StatusCode::CONFLICT
-            }
+            Self::CodeRefused
+            | Self::AppConnected
+            | Self::CredentialAttached
+            | Self::DevicePending => StatusCode::CONFLICT,
             Self::InvalidRequest | Self::AppRefused => StatusCode::BAD_REQUEST,
             Self::CredentialStoreFailed => StatusCode::BAD_GATEWAY,
         }
@@ -190,6 +197,33 @@ pub struct Linked {
     /// The installation GitHub named is not one the member can push in.
     pub forbidden: bool,
     pub reach: Reach,
+}
+
+/// `POST /v1/github/device`.
+#[derive(Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeviceRequest {
+    pub member: Uuid,
+}
+
+/// A started device authorization: what the member enters and where. The
+/// device code stays where the App is held; `handle` names it.
+#[derive(Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeviceStarted {
+    pub handle: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+/// `POST /v1/github/device/link`: answers [`Linked`], or [`Refusal::DevicePending`].
+#[derive(Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeviceLinkRequest {
+    pub handle: String,
+    pub member: Uuid,
 }
 
 /// A member a request stands on for one repository. Names the member, never

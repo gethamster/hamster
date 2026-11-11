@@ -577,6 +577,16 @@ as proof of a link.
   to connect. An installation GitHub cannot answer for fails the link, so a
   relink never shrinks the stored reach on a passing error. Studio mirrors the
   provider to the normal gateway.
+- `POST /v1/github/device` (`{"member"}`) starts a member's GitHub device
+  authorization, after it imports the same profiles. It answers the `userCode` the
+  member enters at `verificationUri`, and a `handle`. The device code stays in this
+  service's memory, bound to the tenant, member and App: whoever holds it gets the
+  member's token once they approve. A restart forgets it, and the member starts
+  again. GitHub refuses it (403 `github_refused`) while the App's device flow is off.
+  `POST /v1/github/device/link` (`{"handle","member"}`) asks GitHub once. It answers
+  409 `github_device_pending` until the member approves, then links them exactly as
+  `POST /v1/github/link` does. An expired, denied or unknown handle, or one from
+  another tenant or member, is 409 `github_code_refused`.
   `DELETE /v1/github/links/{member}` removes the member's provider from the
   tenant's gateways, then forgets the member and all they reached, under the
   same lock. A provider that is not there is removed. While a running sandbox

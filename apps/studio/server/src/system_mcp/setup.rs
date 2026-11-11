@@ -26,7 +26,7 @@ pub(super) async fn execute(
     match operation {
         GITHUB_CONNECT => {
             require_admin(state, grant).await?;
-            crate::github::begin_install(state, grant.actor_id, grant.org_id).await
+            crate::github::begin_install(state, grant.actor_id, grant.org_id, true).await
         }
         SUBSCRIPTION_START => {
             crate::providers::start_for_member(

@@ -304,21 +304,37 @@ pub(super) async fn install(
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Response> {
-    Ok(no_store(begin_install(&state, user.user_id, org).await?))
+    Ok(no_store(
+        begin_install(&state, user.user_id, org, false).await?,
+    ))
 }
 
 /// Starts connecting the GitHub App installations this member can access.
 /// `installUrl` is GitHub's install page, which does not call Studio back.
 /// `redirectUrl` is the connect flow, which does.
-pub(crate) async fn begin_install(state: &AppState, member: Uuid, org: Uuid) -> AppResult<Value> {
+/// With `device`, for the person's agent, also a device code (`userCode` at
+/// `verificationUri`) when the App's holder can start one: the person enters it on
+/// GitHub, and no browser has to be signed in to Studio.
+pub(crate) async fn begin_install(
+    state: &AppState,
+    member: Uuid,
+    org: Uuid,
+    device: bool,
+) -> AppResult<Value> {
     let app = GitHubApp::current().await?;
     state.authz.check(member, org, org, "manage_org").await?;
     let flow = start(state, &app, member, Some(org), None).await?;
-    Ok(json!({
+    let mut started = json!({
         "installUrl": app.install_url(),
         "redirectUrl": app.authorize_url(&flow, app.redirect_uri()?),
         "expiresInMinutes": FLOW_MINUTES,
-    }))
+    });
+    if device && let Some(code) = super::device::start(state, &app, member, org).await {
+        started.as_object_mut().into_iter().for_each(|fields| {
+            fields.extend(code.as_object().cloned().unwrap_or_default());
+        });
+    }
+    Ok(started)
 }
 
 #[derive(Deserialize)]
@@ -353,13 +369,11 @@ pub(super) async fn callback(
     let location = match result {
         Ok(Next::Done) => format!("/?githubConnected=1{scope}"),
         Ok(Next::Authorize(url)) => url,
-        Err(AppError::Conflict(_)) => format!("/?githubConnectionError=conflict{scope}"),
-        Err(AppError::Forbidden) => format!("/?githubConnectionError=forbidden{scope}"),
-        Err(AppError::LoginExpired) => format!("/?githubConnectionError=expired{scope}"),
-        Err(AppError::NotFound) => format!("/?githubConnectionError=not-installed{scope}"),
         Err(error) => {
-            tracing::warn!(%error, "GitHub connection failed");
-            format!("/?githubConnectionError=failed{scope}")
+            if failure_code(&error) == "failed" {
+                tracing::warn!(%error, "GitHub connection failed");
+            }
+            format!("/?githubConnectionError={}{scope}", failure_code(&error))
         }
     };
     if let Some(detail) = location
@@ -372,7 +386,9 @@ pub(super) async fn callback(
         tokio::spawn(async move {
             crate::system_mcp::setup::notify(&state, member, "github", false, &detail).await;
         });
-    } else if location.contains("githubConnected=1") {
+    } else if location.contains("githubConnected=1") && !scope.is_empty() {
+        // Only an organization's installations connect GitHub for setup: a member
+        // linking their own account connects no installation.
         let state = state.clone();
         let member = user.user_id;
         tokio::spawn(async move {
@@ -382,13 +398,24 @@ pub(super) async fn callback(
     Redirect::to(&location).into_response()
 }
 
+/// The callback's code for a failed connect, which [`failure_detail`] explains.
+pub(super) fn failure_code(error: &AppError) -> &'static str {
+    match error {
+        AppError::Conflict(_) => "conflict",
+        AppError::Forbidden => "forbidden",
+        AppError::LoginExpired => "expired",
+        AppError::NotFound => "not-installed",
+        _ => "failed",
+    }
+}
+
 /// What the person's agent tells them after a failed connect: the next step, not a code.
-fn failure_detail(code: &str) -> String {
+pub(super) fn failure_detail(code: &str) -> String {
     match code {
-        "not-installed" => "This GitHub user has write access to no repository the App is installed on. Install it with installUrl on an account where they can push, or give them write access to one of its repositories, then open a new redirectUrl from update github/installations. If they asked an organization owner to install it, open a new redirectUrl from update github/installations once the owner approves.",
-        "expired" => "The connect link was already used or expired (it works once, for 10 minutes). Get a new one with update github/installations.",
+        "not-installed" => "This GitHub user has write access to no repository the App is installed on. Install it with installUrl on an account where they can push, or give them write access to one of its repositories. Then call update github/installations again and send the new userCode, or the new redirectUrl when there is no userCode. If they asked an organization owner to install it, do this once the owner approves.",
+        "expired" => "The GitHub code or connect link expired or was already used. Call update github/installations again and send the new userCode, or the new redirectUrl when there is no userCode.",
         "forbidden" => "This GitHub user needs write access to at least one repository in that installation, or the member is not an organization admin.",
-        _ => "GitHub did not finish connecting. Get a new link with update github/installations and try again.",
+        _ => "GitHub did not finish connecting. Call update github/installations again and try again.",
     }
     .to_owned()
 }
@@ -465,9 +492,21 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
             organization,
         )
         .await?;
-    record_link(&state.pool, user.user_id, &linked).await?;
+    finish_link(state, user.user_id, org, &linked).await?;
+    Ok(Next::Done)
+}
+
+/// Record the member's fresh link, then, for an organization's flow, connect the
+/// installations they can push in.
+pub(super) async fn finish_link(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    linked: &wire::Linked,
+) -> AppResult<()> {
+    record_link(&state.pool, member, linked).await?;
     tokens::recheck_waiting();
-    tracing::info!(member = %user.user_id, "linked GitHub account");
+    tracing::info!(%member, "linked GitHub account");
     if let Some(org) = org {
         if linked.forbidden {
             return Err(AppError::Forbidden);
@@ -477,10 +516,10 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
         }
         for found in &linked.installations {
             let id = i64::try_from(found.id).map_err(|_| AppError::Forbidden)?;
-            record_installation(state, user.user_id, org, id, &found.account).await?;
+            record_installation(state, member, org, id, &found.account).await?;
         }
     }
-    Ok(Next::Done)
+    Ok(())
 }
 
 /// The member's account and what GitHub listed them reaching; a relink

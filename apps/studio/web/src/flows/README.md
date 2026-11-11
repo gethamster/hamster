@@ -4,18 +4,31 @@ The recorded runs are the baseline: what the product did on each platform when i
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every numbered flow file here, so adding or editing a flow needs no code.
 
-`overview.json` owns “How it works”: summaries, optional journey-step links, a top row and zoom strips. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence.
+`overview.json` owns “How it works”: optional journey-step links and strips. Strip headings come from the canonical journey-part registry, not duplicate title data. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained, are not test results, and distinguish implementation from hosted or local evidence.
 
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
-B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
+B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation.
+
+Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price, adds credit, then the system creates the instance before project creation and bot connection. This fresh organization needs funding for customer compute: an eligible first card can provide starter credit without a cash charge, or a code can provide credit instead. Existing sufficient organization credit avoids a new funding action on a returning path; it does not make funding optional on this fresh path. The credit link opens the concrete eligible-card example, not the code alternative.
+
+GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent connections: B8 keeps its existing repository example, while B10 opens the concrete Claude coding-subscription example. The normal coding sign-in can instead use Codex or Cursor; the example’s Given scopes its provider. GitHub is the fresh hosted path shown here, not a universal requirement for every source configuration or every kind of work.
+
+Ask and decide keeps the question-and-answer path separate from proposing and accepting a decision. After the gap, E7 links Jordan’s proposal, E8 links Marcus’s review and acceptance, and E9 links Priya’s later lookup through her bot in `4-decide.json`. The last card promises finding accepted guidance, not automatic application to later work: that scenario shows retrieval, not a build using the decision. All three remain Not proven yet against their linked scenarios.
 
 **Overview proof**
 
 | Cards | Mark | Retained evidence and limit |
 | --- | --- | --- |
-| A3, Connect the repo | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
-| A8 and D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+| B8, GitHub connection | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
+| D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+| B9, Your bot saves the chosen repositories | Not proven yet | The retained local Our Git setup does not demonstrate saving a hosted GitHub project selection. |
+| B10, Connect your coding subscription | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 651–655, record an operator-authorized local Codex credential import, not the person completing provider sign-in; later use of that connection does not prove this sign-in step. |
+| B11, Your instance is created | Not proven yet | [`2-sign-up.json`](2-sign-up.json), `tesseras-instance-is-ready`, explicitly creates the instance and polls `get_instance` until ready, so it is a truthful link. No `observed` entry records this step; the hosted Grok funding run stops at the empty Stripe form, and the instance-connection run uses an existing instance. Existing readiness is not a fresh creation run. |
+| D8, A pull request is opened | Not proven yet | [`6-ship.json`](6-ship.json) has no pull-request-opening step: `delivered` starts with the pull request already delivered and then opens its thread card. D8 therefore stays unlinked. Its recorded runs stop at the initial request or encounter an existing blocked thread; they do not show a pull request opening. |
+| E7, Propose a decision for a teammate | Not proven yet | [`4-decide.json`](4-decide.json), `jordan-proposes-the-frankfurt-hold`: the Nov 10 ChatGPT test-instance recording saves a scope rather than the intended decision; Work and dots start with an already accepted hold and report a fresh proposal only after a follow-up. The Nov 9 hosted Claude recording visibly shows a Proposal, but the owner stands in for Jordan and the proposal is not locked to Marcus. None proves the scenario’s proposer, decider, rule link and permission boundary together. |
+| E8, Your teammate reviews and accepts it | Not proven yet | [`4-decide.json`](4-decide.json), `marcus-accepts-it-on-the-card`: the Nov 9 hosted ChatGPT recording visibly changes the card to Accepted guidance, but the owner stands in for Marcus, so it cannot prove Marcus’s receipt. Work’s retained hosted recording shows unchanged cards after Accept and then only a typed acceptance claim; the test-instance cards time out or are absent. |
+| E9, A teammate’s bot finds the accepted decision | Not proven yet | [`4-decide.json`](4-decide.json), `anyone-can-find-what-was-decided`: Nov 10 ChatGPT, Work and dots return the accepted rollback rule but omit the Frankfurt hold; Nov 9 hosted Grok gives text without a card or Marcus’s acceptance, and the hosted Claude recordings report duplicate rules. These are partial retrieval evidence, not the linked scenario’s hold accepted by Marcus plus its rollback rule. |
 
 An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
 
@@ -30,16 +43,15 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Rule | Map language |
 | --- | --- |
 | Journey part | Colour only Getting in, Bringing the team in, Request to merged change, Ask and decide, and Operating the instance, mapped in that order to `--chart-1` through `--chart-5` via `--map-part-1` through `--map-part-5`. Use the canonical names and `JourneyTag`. |
-| Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
+| Actor | Print You, Your bot, The system, A teammate or A teammate's bot as muted words, not coloured badges. |
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
-| Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
-| Optional | Use `optional: true` for conditional actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
+| Optional | Use `optional: true` for skippable actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
-| Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
-| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind, availability or blocker words already printed on items. Put the proof-as-of date last. |
+| Annotation limit | At most two discrete annotations per item: actor or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
+| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind or availability words already printed on items. |
 
-Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained with a proof-as-of date, not a report of test results.
+Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained, not a report of test results.
 
 ## Our journey: `title`, `story`, `done` and `steps`
 
