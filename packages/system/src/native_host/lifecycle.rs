@@ -503,16 +503,22 @@ pub(super) fn transition_catalog(
         services.iter().all(|name| names.contains(name)),
         "unknown selected host service"
     );
-    let selected = services.to_vec(); // Empty means controller-only, never all services.
+    let selected = names
+        .iter()
+        .filter(|name| services.contains(name))
+        .cloned()
+        .collect::<Vec<_>>(); // Empty means controller-only, never all services.
     let installed = catalog(&config)?;
     ensure!(
         installed["profile"]["artifacts"] == previous["profile"]["artifacts"]
             || installed["profile"]["artifacts"] == raw["profile"]["artifacts"],
         "host differs from migration journal"
     );
-    let removed = units::names(previous)?
-        .into_iter()
+    let previous_names = units::names(previous)?;
+    let removed = previous_names
+        .iter()
         .filter(|name| !names.contains(name))
+        .cloned()
         .collect::<std::collections::BTreeSet<_>>();
     ensure!(
         removed == *retired,
@@ -545,12 +551,16 @@ pub(super) fn transition_catalog(
     if needs_prepare {
         host::prepare_updates(&config, source)?;
     }
-    for name in units::names(previous)?
+    for name in previous_names
         .iter()
         .rev()
-        .filter(|name| retired.contains(*name))
+        .filter(|name| retired.contains(*name) || selected.contains(*name))
     {
         let filename = format!("system-native-{name}.service");
+        if !retired.contains(name) {
+            systemctl(&["stop", &filename])?;
+            continue;
+        }
         let file = directory.join(&filename);
         if file.exists() {
             systemctl(&["stop", &filename])?;
@@ -570,9 +580,6 @@ pub(super) fn transition_catalog(
                 "retired unit is active without its owned definition"
             );
         }
-    }
-    for name in selected.iter().rev() {
-        systemctl(&["stop", &format!("system-native-{name}.service")])?;
     }
     let rendered = host::render(&config, source)?;
     config::private_json(&config.state_dir.join("host-catalog.json"), &rendered)?;
