@@ -318,12 +318,69 @@ pub(crate) async fn add_source_changes(
             Vec::new()
         }
     };
+    let mut changes = changes;
+    match submitters(state, thread).await {
+        Ok(submissions) => attribute(&mut changes, &submissions),
+        Err(error) => {
+            tracing::warn!(%thread, %error, "Thread Source change attribution could not be read");
+        }
+    }
     status["sourceChange"] = if changes.len() == 1 {
         changes[0].clone()
     } else {
         Value::Null
     };
     status["sourceChanges"] = json!(changes);
+}
+
+/// One review request on a thread's branch: its head commit, who asked for the review and
+/// who approved it.
+struct Submitter {
+    head: String,
+    requested_by: Option<String>,
+    approved_by: Option<String>,
+    approved_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The thread's Our Git review requests, oldest first.
+async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+        .bind(thread)
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Submitter {
+            head: row.get("head_sha"),
+            requested_by: row.get("requested_by"),
+            approved_by: row.get("approved_by"),
+            approved_at: row.get("approved_at"),
+        })
+        .collect())
+}
+
+/// Name who asked for each change to be reviewed and who approved it. A thread's status is
+/// the delivery agent's own account of its work, and its branch can also carry commits a
+/// member pushed and a review that member approved: without the names a reader sees
+/// "no edits" beside a merged change and cannot tell where the merge came from.
+fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
+    for change in changes {
+        let Some(submission) = change["headSha"]
+            .as_str()
+            .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
+        else {
+            continue;
+        };
+        if let Some(name) = &submission.requested_by {
+            change["requestedBy"] = json!(name);
+        }
+        if let Some(name) = &submission.approved_by {
+            change["approvedBy"] = json!(name);
+        }
+        if let Some(at) = submission.approved_at {
+            change["approvedAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+    }
 }
 
 pub(crate) async fn external(
@@ -2049,6 +2106,40 @@ fn observed_failure(history: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 11 November 2026: a member pushed commits to a thread's branch and approved
+    /// their own review. The thread said "no edits" and its status showed a merged change
+    /// with no name on it.
+    #[test]
+    fn a_change_names_who_requested_and_approved_its_review() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-11T00:54:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let submissions = [
+            Submitter {
+                head: "542a63f8".into(),
+                requested_by: Some("Andrew Somervell".into()),
+                approved_by: None,
+                approved_at: None,
+            },
+            Submitter {
+                head: "6f795290".into(),
+                requested_by: Some("Andrew Somervell".into()),
+                approved_by: Some("Andrew Somervell".into()),
+                approved_at: Some(at),
+            },
+        ];
+        let mut changes = vec![
+            json!({"id":"submission:1","headSha":"6f795290","state":"merged"}),
+            json!({"id":"thread:2","headSha":"0000000","state":"open"}),
+        ];
+        attribute(&mut changes, &submissions);
+        assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
+        // A branch nobody asked to have reviewed carries no names.
+        assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
+    }
     #[test]
     fn ended_names_the_states_the_sql_ended_list_holds() {
         // Every state migration 0116's check allows.
