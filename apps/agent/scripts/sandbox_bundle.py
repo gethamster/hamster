@@ -10,6 +10,8 @@ verifies before it runs anything from the bundle.
 Layout (paths inside the archive, rooted at the delivered directory):
   bin/system-agent           the agent executable (Linux, the sandbox architecture)
   bin/system-minion-entry    apps/agent/sandbox/entry.sh
+  bin/oss-verdict            the oss-verdict executable, when the build was given one
+  licenses/oss-verdict/LICENSE   its license, beside it
   delivery/{compile,discovery}   Delivery definitions (thread sandboxes)
   discovery/{compile,discovery}  Discovery definitions (team workspace)
   app/                       the example application a thread starts with
@@ -64,7 +66,16 @@ def required_contract(agent):
     return int(text)
 
 
-def contents(binary, agent, delivery, discovery, model_provider, model_id):
+def verdict_files(directory):
+    """`oss-verdict` and its `LICENSE` from a verified oss-verdict build output."""
+    binary, license_file = directory / "oss-verdict", directory / "LICENSE"
+    for path in (binary, license_file):
+        require(path.is_file() and not path.is_symlink(), f"oss-verdict input lacks {path.name}")
+    return {"bin/oss-verdict": (binary.read_bytes(), 0o555),
+            "licenses/oss-verdict/LICENSE": (license_file.read_bytes(), 0o444)}
+
+
+def contents(binary, agent, delivery, discovery, model_provider, model_id, verdict=None):
     require(MODEL.fullmatch(model_provider) and MODEL.fullmatch(model_id), "Invalid model profile")
     contract = required_contract(agent)
     files = {
@@ -77,6 +88,8 @@ def contents(binary, agent, delivery, discovery, model_provider, model_id):
     files.update(definitions(delivery, "delivery"))
     files.update(definitions(discovery, "discovery"))
     files.update(tree(agent / "sandbox/app", "app"))
+    if verdict is not None:
+        files.update(verdict_files(verdict))
     sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, (data, _) in sorted(files.items()))
     files["SHA256SUMS"] = (sums.encode(), 0o444)
     return files
@@ -102,9 +115,9 @@ def archive(files):
     return compressed.getvalue()
 
 
-def build(binary, agent, delivery, discovery, model_provider, model_id, output):
+def build(binary, agent, delivery, discovery, model_provider, model_id, output, verdict=None):
     """Write OUTPUT/agent.tar.gz and OUTPUT/agent.json; returns the record."""
-    files = contents(binary, agent, delivery, discovery, model_provider, model_id)
+    files = contents(binary, agent, delivery, discovery, model_provider, model_id, verdict)
     data = archive(files)
     record = {"schemaVersion": 1, "contract": required_contract(agent),
               "digest": hashlib.sha256(files["SHA256SUMS"][0]).hexdigest(),
@@ -155,12 +168,14 @@ def main():
     make.add_argument("--model-provider", required=True)
     make.add_argument("--model-id", required=True)
     make.add_argument("--output", type=pathlib.Path, required=True)
+    make.add_argument("--verdict", type=pathlib.Path,
+                      help="a verified oss-verdict build output holding oss-verdict and LICENSE")
     check = commands.add_parser("verify")
     check.add_argument("directory", type=pathlib.Path)
     args = parser.parse_args()
     if args.command == "build":
         record = build(args.binary, args.agent, args.delivery, args.discovery,
-                       args.model_provider, args.model_id, args.output)
+                       args.model_provider, args.model_id, args.output, args.verdict)
     else:
         record = verify(args.directory)
     print(json.dumps(record, sort_keys=True))

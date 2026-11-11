@@ -8,6 +8,7 @@
   "source_argument": "source-identity",
   "inputs_argument": "source-inputs",
   "variables_argument": "variables",
+  "artifact_inputs_argument": "artifact-inputs",
   "publication": {
     "function": "publish-agent",
     "variables_argument": "variables",

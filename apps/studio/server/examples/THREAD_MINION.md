@@ -97,6 +97,9 @@ to place the agent bundle the release packaged beside the owner
 (`<package>/sandbox/agent.tar.gz`, built by `apps/agent/scripts/sandbox_bundle.py`)
 in `/sandbox/.system-agent`, read-only, verifies every file against the bundle
 digest and the contract, and runs the delivered entry (`apps/agent/sandbox/entry.sh`).
+When the Agent build was given an `oss-verdict` artifact input, the bundle also holds
+that executable at `/sandbox/.system-agent/bin/oss-verdict`. It is not on the
+validation `PATH`, so a scope names it by that full path.
 The bundle stays in `/sandbox` across restarts and is uploaded again only when the
 installed digest differs. A restarted or replacement sandbox therefore always runs the
 agent installed now, and a new or woken thread starts with it at once. A running thread

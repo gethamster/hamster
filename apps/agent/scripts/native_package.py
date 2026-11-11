@@ -387,11 +387,17 @@ def stage_sandbox(stage, app, env, args):
 
     Compiles the in-sandbox definitions with the sandbox's own execution profile in the
     staged source (the binary links that exact root) and moves them out before the host
-    definitions compile there."""
+    definitions compile there. With `--verdict`, the bundle also carries that verified
+    oss-verdict executable, which must be for this package's platform."""
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import sandbox_bundle
     local = dict(env, SYSTEM_AGENT_PROFILE="local", SYSTEM_AGENT_SANDBOX_BACKEND="process")
     binary = stage / "bin/system-agent"
+    verdict = pathlib.Path(args.verdict).resolve() if args.verdict else None
+    if verdict is not None:
+        require((verdict / "oss-verdict").is_file()
+                and binary_platform(verdict / "oss-verdict") == binary_platform(binary),
+                "oss-verdict executable is not for this package's platform")
     with tempfile.TemporaryDirectory(prefix="system-sandbox-") as temporary:
         compiled = pathlib.Path(temporary)
         run([str(binary), "adam-compile", str(app / "delivery")], cwd=app,
@@ -400,7 +406,7 @@ def stage_sandbox(stage, app, env, args):
         run([str(binary), "adam-compile", str(app)], cwd=app, env=local, stdout=subprocess.DEVNULL)
         shutil.move(app / ".adam", compiled / "discovery")
         sandbox_bundle.build(binary, app, compiled / "delivery", compiled / "discovery",
-                             args.model_provider, args.model_id, stage / "sandbox")
+                             args.model_provider, args.model_id, stage / "sandbox", verdict)
 
 
 def verify_sandbox(root, manifest, executable=True):
@@ -456,6 +462,8 @@ def build(args):
     require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                             "modelProvider": args.model_provider, "modelId": args.model_id,
                             "contextWindowTokens": args.context_window}), "Invalid packaged model execution identity")
+    require(not args.verdict or platform.system() == "Linux",
+            "Only a Linux package delivers a sandbox agent, so only it takes --verdict")
     root = pathlib.Path(__file__).resolve().parent.parent
     files = source_files(root)
     source_hash = source_digest(files)
@@ -790,6 +798,8 @@ def main():
     package.add_argument("--stage-dir", help="persistent stage, one per execution configuration and target directory")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
+    package.add_argument("--verdict", help="a verified oss-verdict build output (oss-verdict and LICENSE) "
+                                           "to deliver in the sandbox agent; Linux packages only")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("studio", "local"), default="studio")
     package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "openrouter", "tuara", "vertex"), default="chatgpt")

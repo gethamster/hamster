@@ -148,16 +148,19 @@ class SystemBuild:
 
     @function
     async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
-                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
-        entries = await agent.output(source, source_inputs, source_identity, platform, variables).directory('/output').entries()
+                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                         artifact_inputs: dagger.Directory | None = None) -> str:
+        entries = await agent.output(source, source_inputs, source_identity, platform, variables,
+                                     artifact_inputs).directory('/output').entries()
         if not any(name.endswith('.tar.gz') for name in entries):
             raise ValueError('Agent package is missing')
         return json.dumps({'native_package_verified': True})
 
     @function
     def build_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
-                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
-        return agent.release(source, source_inputs, source_identity, platform, variables)
+                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                    artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
+        return agent.release(source, source_inputs, source_identity, platform, variables, artifact_inputs)
 
     @function
     async def publish_agent(self, platform: str, artifacts: dagger.Directory, execution: str,
