@@ -105,15 +105,16 @@ pub(super) async fn prepare(
     Ok(metadata(id, &route, notified))
 }
 
-/// Whether the teammate's bot is alerted to the question: one of their live connections in
-/// the project has a `discovery.updated` webhook or subscription covering this ask.
+/// Whether the teammate's bot is alerted to the question: one of their live connections that
+/// covers the project has a `discovery.updated` webhook or subscription that observes this ask
+/// (every covered project, this project by name, or this ask in the connection's home project).
 pub(super) async fn notified(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND (s.arguments->>'invocationId' IS NULL OR s.arguments->>'invocationId'=$4) AND (s.expires_at IS NULL OR s.expires_at>now()))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND (s.arguments->>'invocationId' IS NULL OR s.arguments->>'invocationId'=$4) AND CASE WHEN s.arguments->>'project' IS NOT NULL THEN s.arguments->>'project'=$3::text ELSE s.arguments->>'invocationId' IS NULL OR c.project_id=$3 END AND (s.expires_at IS NULL OR s.expires_at>now()))")
         .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).bind(route.conversation_id.to_string()).fetch_one(&mut *conn).await?)
 }
 
 pub(super) async fn connected(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
         .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).fetch_one(&mut *conn).await?)
 }
 
@@ -174,7 +175,7 @@ pub(super) async fn authorized(
         ));
     }
     if let Some(grant) = ctx.external_grant_id {
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.actor_id=$2 AND c.org_id=$3 AND c.project_id=$4 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
+        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.actor_id=$2 AND c.org_id=$3 AND agent_connection_covers(c.id,$4) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
             .bind(grant).bind(ctx.actor_id).bind(org).bind(route.project_id).fetch_one(&mut *conn).await?;
         if !valid {
             return Err(AppError::Forbidden);

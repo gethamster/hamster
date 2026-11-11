@@ -37,8 +37,8 @@ const DECISIVE: [&str; 9] = [
 ];
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run. A key
-/// belongs to its connection, which reaches one project, so the project is part of the ID:
-/// the same key sent to another project starts that project's own ask.
+/// belongs to the project its call acts in, so the project is part of the ID: the same key
+/// sent to another project starts that project's own ask.
 fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     crate::integrations::operations::validate_operation(key)?;
     let digest = format!(

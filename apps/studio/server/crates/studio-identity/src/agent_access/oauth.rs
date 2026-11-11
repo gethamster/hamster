@@ -86,6 +86,9 @@ pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Respons
 pub(super) struct Consent {
     pub request: AuthorizationRequest,
     pub project_id: Option<Uuid>,
+    /// Further projects of the same organization the connection also covers.
+    #[serde(default)]
+    pub also_project_ids: Vec<Uuid>,
     pub approve: bool,
 }
 pub(super) async fn authorize(
@@ -123,6 +126,7 @@ pub(super) async fn authorize(
         )
         .await?;
     connections::insert(&mut tx, &grant, &client.name, None).await?;
+    connections::cover(&state, &mut tx, &grant, &input.also_project_ids).await?;
     sqlx::query("DELETE FROM agent_authorization_codes WHERE expires_at<=now()")
         .execute(&mut *tx)
         .await?;

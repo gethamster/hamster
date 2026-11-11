@@ -419,6 +419,104 @@ fn read_root_is_the_ontology() {
     }
 }
 
+/// A `projects/<project>/` prefix names where a call acts and leaves the rest of the path,
+/// with its query and body, for that project's own routes.
+#[test]
+fn a_project_prefix_names_where_a_call_acts() {
+    let scope = |verb, path: &str| project_scope(verb, &json!({"path": path}));
+    for home in [
+        "threads",
+        "/",
+        "source/project",
+        "knowledge/projects/notes.md",
+    ] {
+        assert!(matches!(scope(Verb::Read, home), Ok(Scope::Home)), "{home}");
+    }
+    for listed in ["projects", "/projects/", "projects?"] {
+        assert!(
+            matches!(scope(Verb::Read, listed), Ok(Scope::Projects)),
+            "{listed}"
+        );
+    }
+    for (path, project, inner) in [
+        ("projects/api/threads", "api", "threads"),
+        ("/projects/api/threads/", "api", "threads"),
+        (
+            "projects/api/discovery?key=ask-1",
+            "api",
+            "discovery?key=ask-1",
+        ),
+        (
+            "projects/my%20app/knowledge?q=a%2Fb",
+            "my app",
+            "knowledge?q=a%2Fb",
+        ),
+        ("projects/api", "api", "/"),
+        ("projects/api/", "api", "/"),
+    ] {
+        let Ok(Scope::Project {
+            reference,
+            arguments,
+        }) = project_scope(Verb::Create, &json!({"path": path, "body": "Build it"}))
+        else {
+            panic!("{path} names a project");
+        };
+        assert_eq!(reference, project, "{path}");
+        assert_eq!(arguments["path"], inner, "{path}");
+        assert_eq!(arguments["body"], "Build it", "{path}");
+    }
+    // The rest routes exactly as the same call in the home project does.
+    let Ok(Scope::Project { arguments, .. }) = scope(Verb::Read, "projects/api/threads") else {
+        panic!("a project path");
+    };
+    let Ok(Resolved::Call(call)) = route(Verb::Read, &arguments) else {
+        panic!("threads routes");
+    };
+    assert_eq!(call.operation(), "threads.list");
+
+    let refusal = |verb, arguments: Value| match project_scope(verb, &arguments) {
+        Err(refused) => refused["structuredContent"]["error"].clone(),
+        Ok(_) => panic!("{arguments} is refused"),
+    };
+    let wrong_verb = refusal(Verb::Create, json!({"path": "projects"}));
+    assert_eq!(wrong_verb["code"], "method_not_allowed");
+    assert_eq!(wrong_verb["allow"], json!(["read"]));
+    assert_eq!(wrong_verb["ontology"], section("projects"));
+    assert_eq!(
+        refusal(Verb::Read, json!({"path": "projects?limit=2"}))["code"],
+        "invalid_input"
+    );
+    assert_eq!(
+        refusal(
+            Verb::Read,
+            json!({"path": "projects/api/projects/web/threads"})
+        )["code"],
+        "invalid_input"
+    );
+    assert_eq!(
+        refusal(Verb::Read, json!({"path": "projects/%zz/threads"}))["code"],
+        "invalid_input"
+    );
+}
+
+/// A call that named its project says so in its result, in the text and the structure.
+#[test]
+fn a_scoped_result_names_its_project() {
+    let project =
+        json!({"id": "p", "slug": "api", "name": "API", "home": false, "path": "projects/api/"});
+    let named = in_project(result(json!({"threads": []}), false), &project);
+    assert_eq!(named["structuredContent"]["project"], project);
+    assert_eq!(
+        named["content"][0]["text"],
+        named["structuredContent"].to_string()
+    );
+    // A list has no field to carry it, and a result's own `project` is kept.
+    let list = in_project(result(json!([1]), false), &project);
+    assert_eq!(list["structuredContent"], json!([1]));
+    let own = in_project(result(json!({"project": "mine"}), false), &project);
+    assert_eq!(own["structuredContent"]["project"], "mine");
+}
+
 #[test]
 fn the_ontology_and_the_routes_match_both_ways() {
     // A row is `| verb | `path[?query]` | body | what it does |`; its path without the query.
@@ -459,7 +557,8 @@ fn the_ontology_and_the_routes_match_both_ways() {
         // Every route's operation has a compiled schema.
         let _ = validator(route.operation);
     }
-    for (verb, path, _) in &rows {
+    // `projects` is the project prefix, resolved before routing (`project_scope`).
+    for (verb, path, _) in rows.iter().filter(|(_, path, _)| path != "projects") {
         assert!(
             ROUTES
                 .iter()
@@ -1041,7 +1140,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         assert_eq!(unknown["code"], "not_found", "{entity}");
         assert_eq!(unknown["ontology"], section("How to call"));
         assert!(unknown["message"].as_str().unwrap().ends_with(
-            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory or invitations."
+            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations or projects."
         ));
     }
 }

@@ -8,6 +8,8 @@ export type AgentConnection = {
   orgId: string;
   projectId: string;
   projectName: string;
+  /** The further projects this connection covers, beside its first project. */
+  alsoProjects: { id: string; name: string }[];
   createdAt: string;
   expiresAt: string;
   lastUsedAt: string | null;
@@ -22,7 +24,9 @@ export type AgentAccess = { connection: AgentConnection; token: string };
 const base = '/api/v1/agent-connections';
 
 export const loadAgentConnections = (signal?: AbortSignal) => request<AgentConnectionsData>(base, { signal });
-export const createAgentAccess = (projectId: string, clientId: AgentProvider, label: string) => post<AgentAccess>(base, { projectId, clientId, label });
+export const createAgentAccess = (projectId: string, alsoProjectIds: string[], clientId: AgentProvider, label: string) => post<AgentAccess>(base, { projectId, alsoProjectIds, clientId, label });
+export const setAgentConnectionProjects = (id: string, alsoProjectIds: string[]) =>
+  request<{ connection: AgentConnection }>(`${base}/${encodeURIComponent(id)}/projects`, { method: 'PUT', body: JSON.stringify({ alsoProjectIds }) });
 export const renameAgentConnection = (id: string, label: string) =>
   request<{ connection: AgentConnection }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ label }) });
 export const reconnectAgentAccess = (id: string) => post<AgentAccess>(`${base}/${encodeURIComponent(id)}/reconnect`, {});

@@ -211,7 +211,7 @@ pub(super) use route::percent_encode;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
     CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
-    route,
+    Scope, project_scope, route,
 };
 #[cfg(test)]
 use route::{Query, ROUTES};
@@ -1057,6 +1057,38 @@ pub fn change_operation(
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&hash.finalize()[..16]);
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
+/// A project as results name it: `path` is the prefix that reaches it from any connection
+/// that covers it.
+pub fn project_summary(project: &crate::agent_access::CoveredProject) -> Value {
+    json!({
+        "id": project.id,
+        "slug": project.slug,
+        "name": project.name,
+        "home": project.home,
+        "path": format!("projects/{}/", percent_encode(&project.slug)),
+    })
+}
+
+/// A result of a call that named its project, saying which project it acted in. Paths the
+/// result gives are relative to that project: `project.path` goes before them.
+pub fn in_project(mut result: Value, project: &Value) -> Value {
+    let before = result["structuredContent"].to_string();
+    let Some(content) = result["structuredContent"].as_object_mut() else {
+        return result;
+    };
+    if content.contains_key("project") {
+        return result;
+    }
+    content.insert("project".into(), project.clone());
+    let after = result["structuredContent"].to_string();
+    if let Some(text) = result["content"][0]["text"].as_str()
+        && text == before
+    {
+        result["content"][0]["text"] = json!(after);
+    }
+    result
 }
 
 /// Connection-era clients (before 2026-07-28) require structured content to be an object,
