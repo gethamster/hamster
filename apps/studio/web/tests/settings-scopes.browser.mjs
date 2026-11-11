@@ -14,16 +14,19 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project' }, { id: 'project-2', orgId: 'org-1', name: 'Second project' }];
 const member = { id: 'member-1', name: 'Fixture member', active: true, kind: 'human' };
+let members = [member];
+let roles = [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }];
 const grantRequests = [];
 const grants = [];
+const revokedGrants = [];
 let cappedResources = false;
 let session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects };
 const reads = [];
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, session));
 await page.route('**/api/v1/admin/organizations/org-1', route => reply(route, {
-  units: [], projects: session.projects, groups: [], members: [member], audit: [], actions: ['read', 'manage_access'],
-  roles: [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }],
+  units: [], projects: session.projects, groups: [], members, audit: [], actions: ['read', 'manage_access'],
+  roles,
   resources: cappedResources
     ? Array.from({ length: 500 }, (_, index) => ({ id: `document-${index}`, name: `Document ${index}`, kind: 'document', projectId: 'project-2' }))
     : session.projects.map(project => ({ id: project.id, name: project.name, kind: 'project', projectId: project.id })),
@@ -39,7 +42,18 @@ await page.route('**/api/v1/admin/organizations/org-1/grants', route => {
   grants.push(grant);
   return reply(route, grant);
 });
+await page.route('**/api/v1/admin/organizations/org-1/grants/*', route => {
+  assert.equal(route.request().method(), 'DELETE');
+  const id = new URL(route.request().url()).pathname.split('/').at(-1);
+  const index = grants.findIndex(grant => grant.id === id);
+  assert.notEqual(index, -1, `Revoke must name an existing grant: ${id}`);
+  assert.equal(grants[index].resource_id, 'project-2');
+  revokedGrants.push(grants[index]);
+  grants.splice(index, 1);
+  return reply(route, {});
+});
 await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route => {
+  assert.equal(route.request().method(), 'GET');
   const path = new URL(route.request().url()).pathname;
   reads.push(path);
   const project = session.projects.find(project => path.endsWith(`/resources/${project.id}/access`));
@@ -76,6 +90,7 @@ try {
         setAppearance(mode, window, document);
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       }, mode);
+      await page.mouse.move(1000, 180);
       await page.screenshot({ animations: 'disabled', path: `${screenshots}/${prefix}-${mode}.png` });
     }
     await page.evaluate(async () => {
@@ -133,31 +148,89 @@ try {
   await access.getByRole('button', { name: 'Add access', exact: true }).click();
   await choose(access.getByRole('combobox', { name: 'Person', exact: true }), member.name);
   await choose(access.getByRole('combobox', { name: 'Role', exact: true }), 'Reader');
+  const accessReadsBeforeAdd = reads.length;
   await access.getByRole('button', { name: 'Save access', exact: true }).click();
   await access.getByText('Fixture member · Reader', { exact: true }).waitFor();
   assert.deepEqual(grantRequests, [{
     resourceId: 'project-2', subjectType: 'user', subjectId: member.id, roleId: 'reader',
     effect: 'allow', delegable: false, expiresAt: null,
   }]);
-  await access.getByText('Allowed · Direct access', { exact: true }).waitFor();
+  assert.deepEqual(reads.slice(accessReadsBeforeAdd).filter(path => path.endsWith('/access')), [
+    '/api/v1/admin/organizations/org-1/resources/project-2/access',
+  ]);
+  const readerRow = access.getByRole('listitem').filter({ has: page.getByText('Fixture member · Reader', { exact: true }) });
+  await readerRow.getByText('Allowed · Direct access', { exact: true }).waitFor();
   assert.equal(await access.getByRole('combobox', { name: 'Person', exact: true }).count(), 0);
+  const createdGrant = { ...grants[0] };
+  assert.equal(createdGrant.resource_id, 'project-2');
+  const accessReadsBeforeRevoke = reads.length;
+  await readerRow.getByRole('button', { name: 'Revoke Reader for Fixture member', exact: true }).click();
+  const confirmation = readerRow.getByRole('region', { name: 'Revoke Reader for Fixture member', exact: true });
+  await confirmation.getByText('Revoke Reader for Fixture member? You cannot undo this.', { exact: true }).waitFor();
+  await confirmation.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await readerRow.waitFor({ state: 'detached' });
+  assert.deepEqual(revokedGrants, [createdGrant]);
+  assert.deepEqual(reads.slice(accessReadsBeforeRevoke).filter(path => path.endsWith('/access')), [
+    '/api/v1/admin/organizations/org-1/resources/project-2/access',
+  ]);
+  assert.equal(grants.some(grant => grant.id === createdGrant.id), false);
   // The all-kind resource directory can fill before the selected project appears.
   cappedResources = true;
-  session = { ...session, projects: [{ ...projects[1], name: 'System' }] };
+  roles = [
+    { id: 'organization-administrator', name: 'Organization administrator', actions: ['manage_org'], builtin: true },
+    { id: 'content-steward', name: 'Content steward', actions: ['read', 'create', 'comment', 'edit', 'review', 'approve', 'execute', 'release', 'git_read', 'git_write', 'git_merge', 'manage_access', 'delegate'], builtin: true },
+    { id: 'viewer', name: 'Viewer', actions: ['read'], builtin: true },
+    { id: 'commenter', name: 'Commenter', actions: ['read', 'comment'], builtin: true },
+    { id: 'editor', name: 'Editor', actions: ['read', 'comment', 'edit', 'create'], builtin: true },
+    { id: 'reviewer', name: 'Reviewer', actions: ['read', 'comment', 'review', 'approve'], builtin: true },
+    { id: 'executor', name: 'Executor', actions: ['read', 'execute'], builtin: true },
+    { id: 'release-manager', name: 'Release manager', actions: ['read', 'release'], builtin: true },
+  ];
+  members = [
+    { id: 'member-alex', name: 'Alex Morgan', active: true, kind: 'human' },
+    { id: 'member-priya', name: 'Priya Shah', active: true, kind: 'human' },
+    { id: 'member-daniel', name: 'Daniel Ortiz', active: true, kind: 'human' },
+    { id: 'owner', name: 'Maya Chen', active: true, kind: 'human' },
+    member,
+  ];
+  const rosterRoles = ['Viewer', 'Editor', 'Reviewer', 'Content steward'];
+  for (const [index, roleName] of rosterRoles.entries()) {
+    const role = roles.find(role => role.name === roleName);
+    grants.push({
+      id: `system-grant-${index + 1}`, resource_id: 'project-2', subject_type: 'user', subject_id: members[index].id,
+      roleName, effect: 'allow', actions: role.actions, depth: 0, delegable: false, expires_at: null,
+    });
+  }
+  session = { ...session, user: { ...session.user, name: 'Maya Chen' }, projects: [{ ...projects[1], name: 'System' }] };
   const accessReadsBeforeCap = reads.length;
-  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=project-2#settings/access`);
-  await switcher.waitFor();
+  await open('project-2');
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
   assert.equal(await switcher.textContent(), 'System');
-  await access.getByText('Open a project to manage its access.', { exact: true })
-    .or(access.getByRole('button', { name: 'Add access', exact: true })).first().waitFor();
-  await captureAccess('capped-access');
+  await organization.getByRole('button', { name: 'Access', exact: true }).click();
   await access.getByRole('heading', { name: 'System', exact: true }).waitFor();
+  assert.equal(await organization.getByRole('button', { name: 'Access', exact: true }).getAttribute('aria-current'), 'page');
+  assert.notEqual(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Appearance', exact: true }).getAttribute('aria-current'), 'page');
+  for (const [index, roleName] of rosterRoles.entries()) {
+    const row = access.getByRole('listitem').filter({ has: page.getByText(`${members[index].name} · ${roleName}`, { exact: true }) });
+    await row.getByText('Allowed · Direct access', { exact: true }).waitFor();
+    await row.getByRole('button', { name: `Revoke ${roleName} for ${members[index].name}`, exact: true }).waitFor();
+  }
+  await captureAccess('capped-access');
+  await captureAccess('access-roles');
   await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
   await access.getByRole('button', { name: 'Change parent', exact: true }).waitFor();
   assert.deepEqual(reads.slice(accessReadsBeforeCap).filter(path => path.endsWith('/access')), [
     '/api/v1/admin/organizations/org-1/resources/project-2/access',
   ]);
   assert.equal(await access.getByText('Open a project to manage its access.', { exact: true }).count(), 0);
+  await access.getByRole('button', { name: 'Add access', exact: true }).click();
+  await choose(access.getByRole('combobox', { name: 'Person', exact: true }), member.name);
+  await access.getByRole('combobox', { name: 'Role', exact: true }).click();
+  for (const roleName of rosterRoles) await page.getByRole('option', { name: roleName, exact: true }).waitFor();
+  await captureAccess('access-change-role');
+  await page.keyboard.press('Escape');
+  await access.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await access.getByRole('combobox', { name: 'Person', exact: true }).count(), 0);
   cappedResources = false;
   session = { ...session, projects };
   await open('project-2');
