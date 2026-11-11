@@ -288,7 +288,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
       </>}
       {projectId && <>
       {!data.projects.some(project => project.id === projectId) && <SettingsStatus label="Project unavailable" />}
-      {data.installations.length === 0 && <div className="grid gap-2">
+      {(data.installations.length === 0 || data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === 'installation_not_connected' || r.waiting === 'installation_gone'))) && <div className="grid gap-2">
         <p className="text-sm text-muted-foreground">Install {appName} on the GitHub account that owns your code. Then connect it here.</p>
         {installActions}
       </div>}

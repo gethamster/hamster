@@ -141,7 +141,7 @@ async fn execute_with(
     result["available"] = json!(repositories);
     // Reach is what GitHub listed for the member when they last connected.
     result["availableNote"] = json!(
-        "These are the repositories the member could push to when they last authorized GitHub. To refresh them, call update github/installations, send redirectUrl, then read source/repositories again."
+        "These are the repositories the member could push to when they last authorized GitHub. To refresh them, call update github/installations, send userCode with verificationUri when returned (otherwise redirectUrl), then read source/repositories again."
     );
     result["refreshStep"] = crate::source::readiness::github_connection_step(true);
     if must_link {
@@ -343,7 +343,7 @@ async fn granted(
     }
 }
 
-const ADMIN_CONNECT: &str = "Call update github/installations. Send redirectUrl to authorize GitHub, then read source/repositories again.";
+const ADMIN_CONNECT: &str = "Call update github/installations. Send userCode with verificationUri when returned (otherwise redirectUrl) to authorize GitHub, then read source/repositories again.";
 
 /// A project's selected repository: id, base branch, full name, installation.
 type Selection = (i64, String, String, i64);
@@ -353,19 +353,19 @@ fn step(why: crate::github::repositories::Waiting) -> &'static str {
     use crate::github::repositories::Waiting;
     match why {
         Waiting::InstallationNotConnected => {
-            "an organization admin who can push to one of its repositories calls update github/installations, opens redirectUrl, then reads source/repositories again"
+            "an organization admin who can push to one of its repositories calls update github/installations, sends userCode with verificationUri when returned (otherwise redirectUrl), then reads source/repositories again"
         }
         Waiting::InstallationGone => {
-            "GitHub no longer has the App installed there; an organization admin calls update github/installations, sends installUrl then redirectUrl, and reads source/repositories again"
+            "GitHub no longer has the App installed there; an organization admin calls update github/installations, sends installUrl then userCode with verificationUri when returned (otherwise redirectUrl), and reads source/repositories again"
         }
         Waiting::BinderGone => {
             "the member who chose it is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again"
         }
         Waiting::BinderNotLinked => {
-            "the member who chose it connects their own GitHub account; an organization admin can use update github/installations then redirectUrl, while other members use personal GitHub settings"
+            "the member who chose it connects their own GitHub account; an organization admin can use update github/installations then userCode with verificationUri when returned (otherwise redirectUrl), while other members use personal GitHub settings"
         }
         Waiting::BinderMustReconnect => {
-            "the member who chose it authorizes GitHub again; an organization admin can use update github/installations then redirectUrl, while other members use personal GitHub settings"
+            "the member who chose it authorizes GitHub again; an organization admin can use update github/installations then userCode with verificationUri when returned (otherwise redirectUrl), while other members use personal GitHub settings"
         }
     }
 }
@@ -440,7 +440,7 @@ fn resolve(
                 .ok_or_else(|| match must_link {
                     true => AppError::Invalid(ADMIN_CONNECT.into()),
                     false => AppError::Invalid(format!(
-                        "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories. To refresh access, call update github/installations, send redirectUrl, then read source/repositories again."
+                        "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories. To refresh access, call update github/installations, send userCode with verificationUri when returned (otherwise redirectUrl), then read source/repositories again."
                     )),
                 })?;
             Ok(Selected {
@@ -511,6 +511,8 @@ mod tests {
             Waiting::BinderMustReconnect,
         ] {
             assert!(step(why).contains("update github/installations"));
+            assert!(step(why).contains("userCode with verificationUri"));
+            assert!(step(why).contains("otherwise redirectUrl"));
         }
         let binder = waiting_step(Waiting::BinderMustReconnect);
         assert_eq!(binder["actor"], "repository_binder");
@@ -521,7 +523,7 @@ mod tests {
         assert_eq!(binder["otherwise"]["toolAvailable"], false);
         let refused = resolve(&[("acme/missing".into(), None)], &[], false).err();
         assert!(
-            matches!(&refused, Some(AppError::Invalid(message)) if message.contains("update github/installations") && message.contains("redirectUrl"))
+            matches!(&refused, Some(AppError::Invalid(message)) if message.contains("update github/installations") && message.contains("userCode with verificationUri") && message.contains("otherwise redirectUrl"))
         );
         let (status, message) = super::super::tools::failure(refused.unwrap());
         let result = with_recovery(super::super::tools::error(

@@ -377,7 +377,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
                 "call update github/installations. When it returns userCode, send in one message installUrl (leave it out if they say the App is already installed) and userCode with verificationUri: they install the App on the account that owns the code, then enter the code on GitHub. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Their browser needs no Studio sign-in, and Studio connects GitHub by itself once they approve. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
             );
         } else if readiness["githubMemberAuthorized"] == false {
-            how.push("call update github/installations, send redirectUrl to authorize this member, then read source/repositories again".to_owned());
+            how.push("call update github/installations, send userCode with verificationUri when returned (otherwise redirectUrl) to authorize this member, then read source/repositories again".to_owned());
         }
         if readiness["repositories"]
             .as_array()
