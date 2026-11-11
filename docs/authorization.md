@@ -29,10 +29,12 @@ A Zitadel `tenant_admin` grant authorizes both organization administration and
 content operations, including agent execution, within that tenant. System
 projects it into its existing organization-administrator and content-steward
 permissions automatically; administrators do not need a separate content grant.
-The `tenant_member` grant remains read-only until additional resource access is
-granted. Removing or downgrading the identity grant removes its projected
-permissions, while local suspensions and independently authored grants remain
-authoritative.
+The `tenant_member` grant projects to Editor and Executor at the organization
+root, matching self-hosted invited contributors: read, comment, edit, create and
+execute. It does not grant approval, release, Git merge, access management,
+organization management or delegation. Removing the identity grant removes its
+projected permissions; downgrading it retains only the new role's permissions.
+Local suspensions and independently authored grants and denies remain authoritative.
 
 Internal access tokens use Ed25519 signatures, explicit issuer and audience,
 `iat`, `exp` and `jti`, and a maximum lifetime of five minutes. Receivers verify
