@@ -314,7 +314,16 @@ The proxy uses only the enrolled tenant certificate to verify its private
 Studio connection. An independent per-call watchdog checks enrollment and
 Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
-cancels both request and response directions on failure. A bounded response
+cancels both request and response directions on failure. The watchdog presents
+the token that opened the call, and a caller's token lives 300 seconds at most.
+An open stream therefore ends at the first check after that token expires: a
+ForwardTcp stream lasts no longer than the time its token had left when it opened.
+A client that needs a long stream opens it with a new token
+(`ServiceClient::stream_bearer`) and expects it to end. A check that ends a
+stream logs the tenant, the method, the sandbox, the seconds the stream was open
+and the reason: `open stream ended: the token that opened it is no longer accepted`
+at debug level for Studio's 401, and `open stream ended: its authorization recheck
+failed` at warn level for any other reason (a refusal, no answer in five seconds). A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
 600/minute per tenant and caller role (runtime and owner) for ForwardTcp
 streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.

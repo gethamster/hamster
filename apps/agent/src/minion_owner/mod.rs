@@ -47,6 +47,7 @@ use std::{
 use tokio::task::JoinHandle;
 
 pub fn main(arguments: &[String]) -> i32 {
+    log_warnings();
     let outcome = Config::parse(arguments).and_then(|config| {
         tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config).await?.run().await })
     });
@@ -57,6 +58,20 @@ pub fn main(arguments: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Sends the owner's `tracing` events to standard error, warnings and errors unless
+/// `RUST_LOG` says otherwise. Standard output stays the JSON event journal. Without a
+/// subscriber every warning in this process was dropped: the relays' failures (which
+/// hop, how long) never reached the service log.
+fn log_warnings() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .try_init();
 }
 
 struct Owner {

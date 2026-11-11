@@ -3,7 +3,7 @@ use crate::{
     model_broker::Config,
     model_relay::{INPUT_LIMIT, OUTPUT_LIMIT, Request},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{sync::Arc, time::Duration};
 
 pub(super) async fn run(
@@ -14,25 +14,37 @@ pub(super) async fn run(
     binding: uuid::Uuid,
     generation: i64,
 ) {
-    let Ok(http) = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .pool_max_idle_per_host(1)
-        .build()
-    else {
+    let (Ok(http), Ok(uploads)) = (client(1), client(0)) else {
         return;
     };
     // These connections share the sandbox's bounded OpenShell relay slots
     // with callbacks, transcript streams, and ordinary agent requests.
     let workers = (0..2).map(|_| {
         worker(
-            base, &broker, system_url, identity, binding, generation, &http,
+            base, &broker, system_url, identity, binding, generation, &http, &uploads,
         )
     });
     futures::future::join_all(workers).await;
 }
 
+/// A client for the guest relay that keeps at most `idle` connections for reuse.
+///
+/// Each connection is one tunnel stream, and sandbox access ends a stream when the token
+/// that opened it expires, up to 300 seconds later. A poll that loses its connection
+/// polls again, so polls reuse one. A response upload that loses its connection loses a
+/// model call that cannot be sent again, so uploads reuse none (`idle` 0): each opens a
+/// new stream, with a token that has most of its lifetime left
+/// (`ServiceClient::stream_bearer`).
+fn client(idle: usize) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .pool_max_idle_per_host(idle)
+        .build()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn worker(
     base: &str,
     broker: &Config,
@@ -41,6 +53,7 @@ async fn worker(
     binding: uuid::Uuid,
     generation: i64,
     http: &reqwest::Client,
+    uploads: &reqwest::Client,
 ) {
     let mut retry_seconds = 1u64;
     loop {
@@ -65,7 +78,13 @@ async fn worker(
                 continue;
             }
             Err(error) => {
-                tracing::warn!(%error, retry_seconds, "model relay poll unavailable");
+                // One failed poll is expected every few minutes: sandbox access ends the
+                // poll's tunnel stream when the stream's token expires.
+                if retry_seconds == 1 {
+                    tracing::debug!(%error, "model relay poll ended; polling again");
+                } else {
+                    tracing::warn!(%error, retry_seconds, "model relay poll unavailable");
+                }
                 tokio::time::sleep(Duration::from_secs(retry_seconds)).await;
                 retry_seconds = (retry_seconds * 2).min(30);
                 continue;
@@ -83,7 +102,7 @@ async fn worker(
         )
         .await
         {
-            Ok(()) => forward(http, base, broker, request).await,
+            Ok(()) => forward(http, uploads, base, broker, request).await,
             Err(error) => Err(Failure::before_send(error)),
         };
         if let Err(failure) = result {
@@ -184,8 +203,43 @@ async fn fail(http: &reqwest::Client, base: &str, id: uuid::Uuid, failure: Failu
         .await;
 }
 
+/// Probes in a row that may go unanswered before the owner stops waiting for the broker.
+/// Each takes up to 3 seconds, one second apart.
+const UNANSWERED_PROBES: u32 = 5;
+
+/// Resolves when the guest no longer waits for request `id`: with the guest's own answer,
+/// or after [`UNANSWERED_PROBES`] probes in a row got none. One unanswered probe says
+/// nothing about the consumer: sandbox access ends the probe's tunnel stream when the
+/// stream's token expires, and the next probe opens a new one.
+async fn consumer_gone(http: &reqwest::Client, base: &str, id: uuid::Uuid) -> &'static str {
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+    let mut unanswered = 0;
+    loop {
+        timer.tick().await;
+        let probe = http
+            .get(format!("{base}/_model/pending/{id}"))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+        match probe {
+            Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => unanswered = 0,
+            Ok(_) => return "model consumer disconnected before headers",
+            Err(_) => {
+                unanswered += 1;
+                if unanswered >= UNANSWERED_PROBES {
+                    return "sandbox did not answer while the model broker was called";
+                }
+            }
+        }
+    }
+}
+
 async fn forward(
     http: &reqwest::Client,
+    uploads: &reqwest::Client,
     base: &str,
     broker: &Config,
     request: Request,
@@ -217,23 +271,6 @@ async fn forward(
         .body(request.body)
         .timeout(Duration::from_secs(30 * 60))
         .send();
-    let cancelled = async {
-        let mut timer = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(1),
-            Duration::from_secs(1),
-        );
-        loop {
-            timer.tick().await;
-            let active = http
-                .get(format!("{base}/_model/pending/{id}"))
-                .timeout(Duration::from_secs(3))
-                .send()
-                .await;
-            if !active.is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT) {
-                break;
-            }
-        }
-    };
     // Only a connection never made proves the broker did not receive the request.
     let response = tokio::select! {
         response = upstream => response.map_err(|error| if error.is_connect() {
@@ -241,53 +278,90 @@ async fn forward(
         } else {
             Failure::Uncertain(error.into())
         })?,
-        () = cancelled => return Err(Failure::Uncertain(anyhow::anyhow!(
-            "model consumer disconnected before headers"
-        ))),
+        reason = consumer_gone(http, base, id) => return Err(Failure::Uncertain(anyhow::anyhow!(reason))),
     };
-    async {
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .context("model response content type")?;
-        ensure!(
-            matches!(content_type, "text/event-stream" | "application/json"),
-            "unsupported model response"
-        );
-        let content_type = content_type.to_owned();
-        use futures::TryStreamExt;
-        let mut total = 0usize;
-        let stream = response
-            .bytes_stream()
-            .map_err(std::io::Error::other)
-            .and_then(move |bytes| {
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .filter(|v| matches!(*v, "text/event-stream" | "application/json"))
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::Uncertain(anyhow::anyhow!("unsupported model response")))?;
+    // The broker's side of the relayed body: the bytes it gave and the error that ended
+    // it, if any. An upload that fails with no error here was ended on the sandbox side.
+    let started = std::time::Instant::now();
+    let relayed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let broker_error = Arc::new(std::sync::Mutex::new(None::<String>));
+    let ended = {
+        let slot = broker_error.clone();
+        move |error: String| {
+            slot.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert(error);
+        }
+    };
+    use futures::TryStreamExt;
+    let stream = response
+        .bytes_stream()
+        .map_err({
+            let ended = ended.clone();
+            move |error| {
+                ended(format!("the model broker ended the response body: {error}"));
+                std::io::Error::other(error)
+            }
+        })
+        .and_then({
+            let relayed = relayed.clone();
+            move |bytes| {
+                let total = relayed.load(std::sync::atomic::Ordering::Relaxed);
                 let valid = bytes.len() <= OUTPUT_LIMIT.saturating_sub(total);
-                total = total.saturating_add(bytes.len());
+                relayed.store(
+                    total.saturating_add(bytes.len()),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if !valid {
+                    ended("the model response is larger than the relay limit".to_owned());
+                }
                 futures::future::ready(if valid {
                     Ok(bytes)
                 } else {
                     Err(std::io::Error::other("model response too large"))
                 })
-            });
-        let response = http
-            .post(format!("{base}/_model/reply/{id}"))
-            .header("x-model-status", status.to_string())
-            .header("content-type", content_type)
-            .body(reqwest::Body::wrap_stream(stream))
-            .timeout(Duration::from_secs(30 * 60))
-            .send()
-            .await?;
-        ensure!(
-            response.status().is_success(),
-            "guest model consumer disconnected"
-        );
-        Ok(())
-    }
-    .await
-    .map_err(Failure::Uncertain)
+            }
+        });
+    let upload = uploads
+        .post(format!("{base}/_model/reply/{id}"))
+        .header("x-model-status", status.to_string())
+        .header("content-type", content_type)
+        .body(reqwest::Body::wrap_stream(stream))
+        .timeout(Duration::from_secs(30 * 60))
+        .send()
+        .await;
+    let broker_error = broker_error
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    // Which hop ended a response that was under way, after how long and how many bytes.
+    // The guest's model client only sees a body that broke off.
+    let cause = match (upload, broker_error) {
+        (Ok(response), None) if response.status().is_success() => return Ok(()),
+        (_, Some(broker)) => broker,
+        (Ok(response), None) => format!(
+            "the guest relay answered {}: its model consumer stopped reading",
+            response.status().as_u16()
+        ),
+        (Err(error), None) => format!(
+            "the connection to the guest relay through the sandbox tunnel ended: {:#}",
+            anyhow::Error::from(error)
+        ),
+    };
+    Err(Failure::Uncertain(anyhow::anyhow!(
+        "model response interrupted after {} ms and {} bytes: {cause}",
+        started.elapsed().as_millis(),
+        relayed.load(std::sync::atomic::Ordering::Relaxed),
+    )))
 }
 
 #[cfg(test)]
@@ -334,9 +408,15 @@ mod tests {
             permit,
             body: "{}".into(),
         };
-        forward(&reqwest::Client::new(), &guest.uri(), &config, request)
-            .await
-            .unwrap();
+        forward(
+            &reqwest::Client::new(),
+            &reqwest::Client::new(),
+            &guest.uri(),
+            &config,
+            request,
+        )
+        .await
+        .unwrap();
         let replies = guest.received_requests().await.unwrap();
         assert_eq!(replies[0].body, b"data: first\n\ndata: [DONE]\n\n");
         assert!(!replies[0].headers.contains_key("authorization"));
@@ -352,9 +432,15 @@ mod tests {
             body: "{}".into(),
         };
         assert!(
-            forward(&reqwest::Client::new(), &guest.uri(), &config, hostile)
-                .await
-                .is_err()
+            forward(
+                &reqwest::Client::new(),
+                &reqwest::Client::new(),
+                &guest.uri(),
+                &config,
+                hostile
+            )
+            .await
+            .is_err()
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
     }
@@ -382,7 +468,13 @@ mod tests {
         };
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            forward(&reqwest::Client::new(), &guest.uri(), &config, request),
+            forward(
+                &reqwest::Client::new(),
+                &reqwest::Client::new(),
+                &guest.uri(),
+                &config,
+                request,
+            ),
         )
         .await;
         assert!(
@@ -536,7 +628,7 @@ mod tests {
                 let url = guest.url.clone();
                 async move {
                     let http = reqwest::Client::new();
-                    worker(&url, &config, &studio, &identity, binding, 1, &http).await;
+                    worker(&url, &config, &studio, &identity, binding, 1, &http, &http).await;
                 }
             });
             let (status, _) = tokio::time::timeout(Duration::from_secs(10), guest.consumer)
@@ -641,7 +733,7 @@ mod tests {
                 .unwrap();
             let id = request.id;
             let config = Config::plain(url, "a".repeat(64));
-            let failure = forward(&http, &guest.url, &config, request)
+            let failure = forward(&http, &http, &guest.url, &config, request)
                 .await
                 .unwrap_err();
             fail(&http, &guest.url, id, failure).await;
@@ -650,6 +742,182 @@ mod tests {
         }
         assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 1);
         broker.abort();
+    }
+
+    /// A guest relay that counts its connections. It answers every request 204 on a
+    /// kept-alive connection, except that the first `silent` probes of a pending request
+    /// get their connection closed with no answer, as when sandbox access ends the
+    /// probe's tunnel stream, and an upload is cut off after its first bytes while
+    /// `cuts_uploads` is set.
+    struct CountingGuest {
+        url: String,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+        serve: tokio::task::JoinHandle<()>,
+    }
+    async fn counting_guest(silent: usize, cuts_uploads: bool) -> CountingGuest {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let serve = tokio::spawn({
+            let connections = connections.clone();
+            async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let probes = probes.clone();
+                    tokio::spawn(async move {
+                        let mut seen = Vec::new();
+                        let mut buffer = [0u8; 4096];
+                        loop {
+                            let Ok(read @ 1..) = socket.read(&mut buffer).await else {
+                                return;
+                            };
+                            seen.extend_from_slice(&buffer[..read]);
+                            let text = String::from_utf8_lossy(&seen).into_owned();
+                            let Some(head) = text.find("\r\n\r\n") else {
+                                continue;
+                            };
+                            let upload = text.starts_with("POST");
+                            if upload && cuts_uploads && text.len() > head + 4 {
+                                return;
+                            }
+                            if upload && !text.ends_with("0\r\n\r\n") {
+                                continue;
+                            }
+                            if text.starts_with("GET /_model/pending")
+                                && probes.fetch_add(1, Ordering::SeqCst) < silent
+                            {
+                                return;
+                            }
+                            let answer = "HTTP/1.1 204 No Content\r\n\r\n";
+                            if socket.write_all(answer.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            seen.clear();
+                        }
+                    });
+                }
+            }
+        });
+        CountingGuest {
+            url,
+            connections,
+            serve,
+        }
+    }
+    fn relayed(id: uuid::Uuid) -> Request {
+        Request {
+            id,
+            path: "/openai/v1/responses".into(),
+            permit: "p".repeat(64),
+            body: "{}".into(),
+        }
+    }
+    async fn answering_broker(delay: Duration) -> MockServer {
+        let broker = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/openai/v1/responses"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_raw("data: [DONE]\n\n", "text/event-stream"),
+            )
+            .mount(&broker)
+            .await;
+        broker
+    }
+
+    /// Sandbox access ends a tunnel stream when the token that opened it expires. A
+    /// response upload must not ride a connection the polls opened minutes ago: each
+    /// upload opens its own, while polls keep reusing one.
+    #[tokio::test]
+    async fn each_response_upload_opens_its_own_connection() {
+        use std::sync::atomic::Ordering;
+        let broker = answering_broker(Duration::ZERO).await;
+        let guest = counting_guest(0, false).await;
+        let config = Config::plain(broker.uri(), "a".repeat(64));
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        for _ in 0..2 {
+            let polled = http
+                .get(format!("{}/_model/next", guest.url))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(polled.status(), 204);
+        }
+        assert_eq!(guest.connections.load(Ordering::SeqCst), 1, "polls share");
+        for uploaded in 1..=2 {
+            forward(
+                &http,
+                &uploads,
+                &guest.url,
+                &config,
+                relayed(uuid::Uuid::new_v4()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(guest.connections.load(Ordering::SeqCst), 1 + uploaded);
+        }
+        guest.serve.abort();
+    }
+
+    /// A probe that gets no answer says nothing about the consumer, so the call the
+    /// broker is working on is kept. Only the guest's own answer, or no answer at all
+    /// for several probes in a row, stops it.
+    #[tokio::test]
+    async fn an_unanswered_probe_does_not_stop_the_call() {
+        let broker = answering_broker(Duration::from_millis(2500)).await;
+        let guest = counting_guest(2, false).await;
+        let config = Config::plain(broker.uri(), "a".repeat(64));
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        forward(
+            &http,
+            &uploads,
+            &guest.url,
+            &config,
+            relayed(uuid::Uuid::new_v4()),
+        )
+        .await
+        .expect("the response was relayed after two unanswered probes");
+        assert_eq!(broker.received_requests().await.unwrap().len(), 1);
+        guest.serve.abort();
+    }
+
+    /// The failure of a response that was under way names the hop that ended it.
+    #[tokio::test]
+    async fn an_interrupted_response_names_the_hop_that_ended_it() {
+        use crate::model_broker::stream_fixture::{Ending, broker};
+        let (http, uploads) = (client(1).unwrap(), client(0).unwrap());
+        let (dropping, _) = broker(Ending::Drops).await;
+        let whole = answering_broker(Duration::ZERO).await;
+        for (broker, cuts_uploads, hop) in [
+            (dropping, false, "the model broker ended the response body"),
+            (whole.uri(), true, "through the sandbox tunnel ended"),
+        ] {
+            let guest = counting_guest(0, cuts_uploads).await;
+            let config = Config::plain(broker, "a".repeat(64));
+            let failure = forward(
+                &http,
+                &uploads,
+                &guest.url,
+                &config,
+                relayed(uuid::Uuid::new_v4()),
+            )
+            .await
+            .unwrap_err();
+            let Failure::Uncertain(error) = failure else {
+                panic!("an interrupted response has an unknown outcome: {failure:?}");
+            };
+            let message = format!("{error:#}");
+            assert!(
+                message.starts_with("model response interrupted after ") && message.contains(hop),
+                "{message}"
+            );
+            guest.serve.abort();
+        }
     }
 
     /// After the broker's response headers the relayed call is under way. A body that
@@ -685,7 +953,8 @@ mod tests {
                         }
                         let request: Request = next.json().await.unwrap();
                         let id = request.id;
-                        if let Err(failure) = forward(&http, &guest, &config, request).await {
+                        if let Err(failure) = forward(&http, &http, &guest, &config, request).await
+                        {
                             fail(&http, &guest, id, failure).await;
                         }
                     }

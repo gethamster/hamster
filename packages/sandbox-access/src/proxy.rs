@@ -280,18 +280,39 @@ pub async fn forward(
     let watch_context = context.clone();
     let watch_operation = operation.clone();
     let watch_token = token.clone();
+    let watch_method = method.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(
             watch_app.config.authorization_recheck_seconds.min(25),
         ));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
+        let opened = std::time::Instant::now();
         loop {
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
                     let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
-                    if !matches!(check,Ok(Ok(_))){watch_cancel.cancel();break;}
+                    let (reason, expired) = match check {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(error)) => (
+                            format!("{error:#}"),
+                            error.downcast_ref::<Denied>().is_some_and(|denied| denied.0 == reqwest::StatusCode::UNAUTHORIZED),
+                        ),
+                        Err(_) => ("Studio did not answer in 5 seconds".to_owned(), false),
+                    };
+                    // The recheck presents the token that opened the stream. A caller's
+                    // token lives 300 seconds at most, so every stream open longer than
+                    // that ends here with Studio's 401: expected, and logged at debug
+                    // level. Any other reason ends streams that should have stayed open.
+                    let open_seconds = opened.elapsed().as_secs();
+                    if expired {
+                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, %reason, "open stream ended: the token that opened it is no longer accepted");
+                    } else {
+                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, %reason, "open stream ended: its authorization recheck failed");
+                    }
+                    watch_cancel.cancel();
+                    break;
                 }
             }
         }
@@ -657,7 +678,9 @@ pub async fn authorize(
         }
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
-    ensure!(status.is_success(), "authorization denied");
+    if !status.is_success() {
+        return Err(Denied(status).into());
+    }
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
     ensure!(
         result.get("authorized") == Some(&json!(true)),
@@ -665,6 +688,17 @@ pub async fn authorize(
     );
     Ok(())
 }
+
+/// Studio answered an authorization request with an error status. A 401 says Studio no
+/// longer accepts the caller's token, which is how an expired one reads.
+#[derive(Debug)]
+pub struct Denied(pub reqwest::StatusCode);
+impl std::fmt::Display for Denied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "authorization denied ({})", self.0)
+    }
+}
+impl std::error::Error for Denied {}
 
 /// Send one authorization request and read its bounded response.
 async fn post_authorization(
