@@ -961,7 +961,6 @@ fn reliable_native_transition_uses_each_catalog_order_with_interleaved_retiremen
                 .iter()
                 .map(|name| vec!["start".to_owned(), format!("system-native-{name}.service")]),
         );
-        eprintln!("forward {next_selected_order:?}: {events:?}");
         assert_eq!(events, expected);
         assert!(
             !config
@@ -997,7 +996,6 @@ fn reliable_native_transition_uses_each_catalog_order_with_interleaved_retiremen
                 .iter()
                 .map(|name| vec!["start".to_owned(), format!("system-native-{name}.service")]),
         );
-        eprintln!("rollback {next_selected_order:?}: {events:?}");
         assert_eq!(events, expected);
     }
     Ok(())

@@ -35,12 +35,6 @@ fn reliable_native_resume_retries_after_abrupt_apply_exit_while_paused() -> Resu
     );
     let engine = fixture.engine();
     assert!(!engine.state.path("quiesced.json")?.exists());
-    eprintln!(
-        "interrupted resume: pending={:?}, stopped={}, calls={:?}",
-        engine.state.read::<Value>("resume-pending.json")?,
-        fixture.host.stopped.get(),
-        fixture.host.calls.borrow(),
-    );
     assert_eq!(engine.poll()?["status"], "ready");
     assert!(!fixture.host.stopped.get());
     assert_eq!(serde_json::to_value(engine.state.selection()?)?, before);
@@ -81,10 +75,6 @@ fn reliable_native_resume_replays_durable_boundaries_even_after_ack() -> Result<
         desired(&fixture, 3, "resume", "replacement")?;
         let before = fixture.host.calls.borrow().len();
         assert_eq!(fixture.engine().poll()?["status"], "ready");
-        eprintln!(
-            "resume boundary fenced={fenced} stopped={stopped} acknowledged={acknowledged}: {:?}",
-            &fixture.host.calls.borrow()[before..],
-        );
         assert_eq!(fixture.host.calls.borrow().len(), before + 1);
         assert!(!fixture.host.stopped.get());
         assert!(!engine.state.path("quiesced.json")?.exists());
