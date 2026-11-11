@@ -14,7 +14,9 @@ Sandboxes owns the execution and deployment Docker daemons, workspace mounting a
 
 Both environment images include the static `kata-workspace` executable from
 `oss-openshell-kata` at `4399b31a01457811076ae8fa5021945bb3c3be64`. The build verifies
-its `openshell-kata-workspace/1` protocol before packaging it. The lifecycle owner
+its `openshell-kata-workspace/1` protocol before packaging it. The managed build
+(`.dagger/environments.json`) instead passes `WORKSPACE_HELPER=external` and installs
+the helper from its `kata` source input, which its check verifies the same way. The lifecycle owner
 uses this executable for workspace transfer and recovery during image updates;
 it is required in both the source and destination environment.
 

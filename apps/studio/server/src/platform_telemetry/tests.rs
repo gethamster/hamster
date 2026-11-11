@@ -44,3 +44,25 @@ async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -
         Ok(())
     }).await
 }
+
+#[test]
+fn source_revision_prefers_the_sidecar_and_falls_back_to_the_compiled_stamp() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        capture::resolved_revision(Some(&format!("{sha}\n")), Some("compiled")).as_deref(),
+        Some(sha)
+    );
+    assert_eq!(
+        capture::resolved_revision(Some(" \n"), Some("compiled")).as_deref(),
+        Some("compiled")
+    );
+    assert_eq!(
+        capture::resolved_revision(None, Some("compiled")).as_deref(),
+        Some("compiled")
+    );
+    assert_eq!(capture::resolved_revision(None, Some("")), None);
+    assert_eq!(
+        capture::resolved_revision(Some("a b"), None).as_deref(),
+        Some("a_b")
+    );
+}
