@@ -750,7 +750,12 @@ async fn upstream(
         return match method.as_str() {
             "GetWorkspace" => {
                 let request = v::GetWorkspaceRequest::decode(&body[5..]).expect("get workspace");
-                let workspace = state.workspaces.lock().await.get(&request.name).cloned();
+                let workspace = state
+                    .workspaces
+                    .lock()
+                    .await
+                    .get(&format!("{}/{}", gateway.0, request.name))
+                    .cloned();
                 match workspace {
                     Some(workspace) => grpc(
                         v::GetWorkspaceResponse {
@@ -777,7 +782,7 @@ async fn upstream(
                     .workspaces
                     .lock()
                     .await
-                    .insert(request.name, workspace.clone());
+                    .insert(format!("{}/{}", gateway.0, request.name), workspace.clone());
                 grpc(
                     v::CreateWorkspaceResponse {
                         workspace: Some(workspace),
@@ -1025,7 +1030,11 @@ async fn upstream(
                 {
                     return grpc(Vec::new(), 9);
                 }
-                state.workspaces.lock().await.remove(&request.name);
+                state
+                    .workspaces
+                    .lock()
+                    .await
+                    .remove(&format!("{}/{}", gateway.0, request.name));
                 grpc(
                     v::DeleteWorkspaceResponse {
                         outcome: v::DeletionOutcome::Completed as i32,
