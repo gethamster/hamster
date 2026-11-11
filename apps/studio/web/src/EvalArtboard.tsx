@@ -11,12 +11,15 @@ import learningContracts from "../../docs/learning-eval-contracts.md?raw";
 import learningResults from "../../evals/learning/results.md?raw";
 import teamContracts from "../../docs/team-eval-contracts.md?raw";
 import teamResults from "../../evals/team/results.md?raw";
+import permissionContracts from "../../docs/permission-eval-contracts.md?raw";
+import permissionResults from "../../evals/permission/results.md?raw";
 
 export const EVALS = [
   ...parseEvalCatalog(contracts, results, evidenceSections),
   ...parseEvalCatalog(inviteContracts, inviteResults),
   ...parseEvalCatalog(learningContracts, learningResults),
   ...parseEvalCatalog(teamContracts, teamResults),
+  ...parseEvalCatalog(permissionContracts, permissionResults),
 ];
 const STATUS = {
   PASS: { label: "Passed", Icon: CircleCheck },

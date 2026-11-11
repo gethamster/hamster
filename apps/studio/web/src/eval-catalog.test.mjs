@@ -30,3 +30,37 @@ test("historical evidence tables cannot replace the current checklist status", (
   const ledger = "## Scenario checklist\n\n| COL-01 | PARTIAL | Current evidence |\n\n## Older run\n\n| COL-01 | FAIL | Superseded evidence |\n";
   assert.equal(parseEvalCatalog(definition, ledger)[0].status, "PARTIAL");
 });
+
+test("permission contracts register twelve unrun role conversations without fabricated evidence", () => {
+  const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
+  const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
+  const scenarios = parseEvalCatalog(definition, ledger);
+  assert.deepEqual(scenarios.map(scenario => scenario.id),
+    Array.from({ length: 12 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
+  const roles = ["Organization administrator", "Content steward", "Viewer", "Commenter", "Editor",
+    "Reviewer", "Executor", "Release manager", "ACCOUNT Owner", "ACCOUNT Admin", "ACCOUNT Member", "ACCOUNT Auditor"];
+  for (const [index, scenario] of scenarios.entries()) {
+    assert.ok(scenario.title.includes(roles[index]), scenario.id);
+    for (const field of ["given", "when", "then", "evidence", "note"]) {
+      assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
+    }
+    assert.equal(scenario.status, "NOT RUN", scenario.id);
+    assert.deepEqual(scenario.records, [], scenario.id);
+  }
+  assert.match(ledger, /No model-backed runs have been performed/);
+  assert.match(ledger, /cost money/);
+  assert.match(ledger, /live stack/);
+});
+
+test("all five eval families have unique registered IDs", () => {
+  const families = ["collaboration", "invite", "learning", "team", "permission"];
+  const scenarios = families.flatMap(family => parseEvalCatalog(
+    readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), "utf8"),
+    readFileSync(new URL(`../../evals/${family}/results.md`, import.meta.url), "utf8")));
+  assert.equal(scenarios.length, 80);
+  assert.equal(new Set(scenarios.map(scenario => scenario.id)).size, scenarios.length);
+  const registration = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
+  assert.ok(registration.includes('import permissionContracts from "../../docs/permission-eval-contracts.md?raw"'));
+  assert.ok(registration.includes('import permissionResults from "../../evals/permission/results.md?raw"'));
+  assert.ok(registration.includes("...parseEvalCatalog(permissionContracts, permissionResults)"));
+});
