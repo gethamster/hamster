@@ -20,6 +20,40 @@ async fn owner(state: &AppState, project: Uuid, action: &str, generation: i64) -
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
 async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Result<()> {
+    diagnostic_workspace_case("existing").await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_diagnostic_explicit_ensure_missing() -> anyhow::Result<()> {
+    diagnostic_workspace_case("ensure_missing").await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_diagnostic_explicit_ensure_retained_unallocated() -> anyhow::Result<()> {
+    diagnostic_workspace_case("ensure_retained").await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_diagnostic_silent_running_turn_stays_active() -> anyhow::Result<()> {
+    diagnostic_workspace_case("running").await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_diagnostic_completed_turn_sleeps() -> anyhow::Result<()> {
+    diagnostic_workspace_case("completed").await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_diagnostic_running_turn_ceiling_sleeps() -> anyhow::Result<()> {
+    diagnostic_workspace_case("ceiling").await
+}
+
+async fn diagnostic_workspace_case(case: &'static str) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
@@ -71,6 +105,19 @@ async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Re
         assert_eq!(workspace::ensure_all(&state).await?, 0);
         assert_eq!(desired_of(&state, ordinary).await?, wants("run", "requested"));
         assert_eq!(snapshot(&pool, diagnostic).await?, None);
+        if matches!(case, "ensure_missing" | "ensure_retained") {
+            if case == "ensure_retained" {
+                owner(&state, diagnostic, "workspace_ensure", 0).await?;
+                sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE project_id=$1")
+                    .bind(diagnostic).execute(&pool).await?;
+                assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "suspended"));
+            }
+            owner(&state, diagnostic, "workspace_ensure", 0).await?;
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "requested"),
+                "explicit ensure must survive unused-diagnostic reconciliation and request allocation");
+            assert!(!snapshot(&pool, diagnostic).await?.unwrap()["wake_requested_at"].is_null());
+            return Ok(());
+        }
         sqlx::query("UPDATE projects SET name='Renamed diagnostic' WHERE id=$1")
             .bind(diagnostic).execute(&pool).await?;
         let conversation = crate::integrations::conversations::ensure(
@@ -205,6 +252,43 @@ async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Re
         let route: Uuid = sqlx::query_scalar("SELECT id FROM team_workspace_bindings WHERE project_id=$1 AND generation=$2 AND state='active'")
             .bind(diagnostic).bind(generation).fetch_one(&pool).await?;
         crate::integrations::conversations::transcripts::bind(&pool, conversation, "producing-chief", Some(route)).await?;
+        if matches!(case, "running" | "completed" | "ceiling") {
+            let started = chrono::Utc::now() - chrono::Duration::minutes(if case == "ceiling" { 31 } else { 16 });
+            let mut events = vec![
+                json!({"type":"message.received","meta":{"id":"silent-input","at":started.to_rfc3339()},
+                    "data":{"message":"Perform the requested work."}}),
+                json!({"type":"turn.started","meta":{"id":"silent-start","at":started.to_rfc3339()},
+                    "data":{"sequence":1,"turnId":"silent-turn"}}),
+            ];
+            if case == "completed" {
+                events.push(json!({"type":"turn.completed","meta":{"id":"silent-complete","at":started.to_rfc3339()},
+                    "data":{"sequence":1,"turnId":"silent-turn"}}));
+                events.push(json!({"type":"session.waiting","meta":{"id":"silent-waiting","at":started.to_rfc3339()},"data":{}}));
+            }
+            harness.sessions.lock().unwrap().insert("producing-chief".into(), events.clone());
+            // Copy through the genuine bounded HTTP stream before aging the activity clock.
+            crate::integrations::conversations::transcripts::sync_project(&state, diagnostic).await?;
+            let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index")
+                .bind(conversation).fetch_all(&pool).await?;
+            assert_eq!(stored, events, "stored history retains canonical event meta.at and turn state");
+            // An ended generation's recent unfinished turn must not protect the current one.
+            sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT conversation_id,generation,0,$2 FROM conversation_sessions WHERE conversation_id=$1 AND harness_session_id='prior-ended'")
+                .bind(conversation).bind(json!({"type":"turn.started","meta":{"id":"stale-start","at":chrono::Utc::now().to_rfc3339()},
+                    "data":{"sequence":1,"turnId":"stale-turn"}})).execute(&pool).await?;
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1")
+                .bind(ordinary).execute(&pool).await?;
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
+                .bind(diagnostic).execute(&pool).await?;
+            let before = snapshot(&pool, diagnostic).await?.unwrap();
+            let should_sleep = matches!(case, "completed" | "ceiling");
+            assert_eq!(workspace::idle_one(&state).await?, should_sleep,
+                "silent {case}: only a current unfinished turn within its fixed ceiling protects compute");
+            let after = snapshot(&pool, diagnostic).await?.unwrap();
+            assert_eq!(after["phase"], if should_sleep { "idle" } else { "active" });
+            assert_eq!(after["last_activity_at"], before["last_activity_at"], "observing a turn cannot renew activity or its ceiling");
+            assert_eq!(harness.bounded_reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+            return Ok(());
+        }
         sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
             .bind(diagnostic).execute(&pool).await?;
         let quiet_clock = snapshot(&pool, diagnostic).await?.unwrap()["last_activity_at"].clone();

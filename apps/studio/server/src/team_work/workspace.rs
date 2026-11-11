@@ -130,10 +130,7 @@ async fn route_with_demand(
         return Err(AppError::Forbidden);
     }
     let phase = if diagnostic && demand {
-        // A retained row without a sandbox needs provisioning, not an in-place wake.
-        // This also handles unused-row reconciliation racing the initial ensure.
-        sqlx::query_scalar::<_, String>("UPDATE team_workspaces SET phase=CASE WHEN phase='suspended' AND sandbox_id IS NULL THEN 'requested' ELSE phase END,wake_requested_at=COALESCE(wake_requested_at,now()) WHERE project_id=$1 RETURNING phase")
-            .bind(project).fetch_one(&mut *tx).await?
+        diagnostic_demand(&mut *tx, project).await?
     } else {
         phase
     };
@@ -239,6 +236,14 @@ async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// Record explicit demand without reviving a generation whose binding was retired.
+async fn diagnostic_demand<'e>(db: impl sqlx::PgExecutor<'e>, project: Uuid) -> AppResult<String> {
+    // A retained row without a sandbox needs provisioning, not an in-place wake.
+    // The row lock also serializes this with unused-row reconciliation.
+    Ok(sqlx::query_scalar("UPDATE team_workspaces w SET phase=CASE WHEN w.phase='suspended' AND w.sandbox_id IS NULL THEN 'requested' ELSE w.phase END,wake_requested_at=COALESCE(w.wake_requested_at,now()),last_activity_at=CASE WHEN w.phase='active' THEN now() ELSE w.last_activity_at END FROM projects p WHERE p.id=w.project_id AND p.id=$1 AND p.archived_at IS NULL AND p.backend_project_id='system-operations' RETURNING w.phase")
+        .bind(project).fetch_one(db).await?)
+}
+
 /// Seconds between sweeps that request ordinary project team workspaces.
 pub const ENSURE_INTERVAL_SECONDS: u64 = 10;
 
@@ -266,6 +271,11 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     if action == "workspace_ensure" {
         let project = id(input, "projectId")?;
         ensure(state, project).await?;
+        let diagnostic: bool = sqlx::query_scalar("SELECT backend_project_id IS NOT DISTINCT FROM 'system-operations' FROM projects WHERE id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        if diagnostic {
+            diagnostic_demand(&state.pool, project).await?;
+        }
         return Ok(json!({"projectId":project}));
     }
     let project = id(input, "projectId")?;
@@ -531,8 +541,8 @@ fn idle_after() -> Option<i64> {
         .filter(|v: &i64| *v >= 5)
 }
 
-/// Mark one quiet active workspace idle. Every workspace callback during a turn
-/// refreshes activity, so a turn in progress keeps it active.
+/// Mark one quiet active workspace idle after copying its transcripts. A current
+/// Chief turn protects silent execution only within a fixed ceiling from its start.
 ///
 /// Conversation transcripts are copied into Studio first (ADR 0008), so stopping compute
 /// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
@@ -554,12 +564,39 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
         }
         tracing::error!(%project, %error, "sleeping a workspace whose transcripts could not be copied");
     }
+    if running_chief_turn(state, project).await? {
+        return Ok(false);
+    }
+    // Concurrent demand or newly copied events refresh the durable activity clock.
+    // Recheck it with the phase atomically, rather than trusting the candidate read.
     let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',wake_requested_at=NULL,updated_at=now() WHERE project_id=$1 AND phase='active' AND last_activity_at<now()-make_interval(secs=>$2)")
         .bind(project)
         .bind(quiet.unwrap_or(900.0))
         .execute(&state.pool)
         .await?;
     Ok(changed.rows_affected() > 0)
+}
+
+async fn running_chief_turn(state: &AppState, project: Uuid) -> AppResult<bool> {
+    let histories: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('events',jsonb_agg(e.event ORDER BY e.harness_index)) FROM agent_conversations c JOIN conversation_sessions s ON s.conversation_id=c.id AND s.state='active' AND s.harness_session_id=c.harness_session_id JOIN team_workspaces w ON w.project_id=c.project_id AND w.org_id=c.org_id JOIN team_workspace_bindings b ON b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND b.id=s.route_binding JOIN LATERAL (SELECT harness_index FROM conversation_events WHERE conversation_id=c.id AND generation=s.generation AND event->>'type'='turn.started' ORDER BY harness_index DESC LIMIT 1) started ON true JOIN conversation_events e ON e.conversation_id=c.id AND e.generation=s.generation AND e.harness_index>=started.harness_index WHERE c.project_id=$1 AND c.application_id='system-agent' AND NOT EXISTS(SELECT 1 FROM team_work t WHERE t.conversation_id=c.id) AND e.event->>'type' IN ('turn.started','turn.completed','turn.failed','session.waiting','session.failed','session.completed') GROUP BY c.id,s.generation")
+        .bind(project).fetch_all(&state.pool).await?;
+    // Adam has no whole-turn deadline (session expiry waits for the turn to settle).
+    // Use the model relay's longest receive/transfer timeout as a bounded idle hold.
+    let cutoff = chrono::Utc::now() - chrono::Duration::minutes(30);
+    Ok(histories.iter().any(|history| {
+        observed_lifecycle(history, 0) == "running"
+            && history["events"]
+                .as_array()
+                .and_then(|events| {
+                    events
+                        .iter()
+                        .rev()
+                        .find(|event| event["type"] == "turn.started")
+                })
+                .and_then(|event| event["meta"]["at"].as_str())
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .is_some_and(|at| at > cutoff)
+    }))
 }
 
 /// A verified workspace callback is activity for idle accounting.
