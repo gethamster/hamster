@@ -7,8 +7,14 @@ import { JourneyArtboard } from "./JourneyArtboard";
 import evidenceSections from "./collaboration-evidence.json";
 import inviteContracts from "../../docs/invite-eval-contracts.md?raw";
 import inviteResults from "../../evals/invite/results.md?raw";
+import learningContracts from "../../docs/learning-eval-contracts.md?raw";
+import learningResults from "../../evals/learning/results.md?raw";
 
-export const EVALS = [...parseEvalCatalog(contracts, results, evidenceSections), ...parseEvalCatalog(inviteContracts, inviteResults)];
+export const EVALS = [
+  ...parseEvalCatalog(contracts, results, evidenceSections),
+  ...parseEvalCatalog(inviteContracts, inviteResults),
+  ...parseEvalCatalog(learningContracts, learningResults),
+];
 const STATUS = {
   PASS: { label: "Passed", Icon: CircleCheck },
   PARTIAL: { label: "Partial", Icon: CircleDashed },

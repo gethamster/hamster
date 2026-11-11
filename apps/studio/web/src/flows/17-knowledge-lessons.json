@@ -1,0 +1,769 @@
+{
+  "id": "knowledge-lessons",
+  "title": "Manage knowledge and apply lessons to delivery",
+  "story": "Ana and Ben find shared Knowledge from their clients, turn an export correction into guidance and see what new work follows.",
+  "done": {
+    "given": "The project has reference knowledge and an export correction supported by shared evidence",
+    "when": "Members retrieve reference knowledge and make explicit decisions on reviewed lessons through their clients",
+    "then": "Readable history is preserved and only effective accepted guidance binds matching new work",
+    "falsifier": "Imported or proposed content gains authority or an outdated lesson changes future delivery"
+  },
+  "steps": [
+    {
+      "id": "inspect-imported-note",
+      "title": "Inspect the imported reference",
+      "who": "Ana",
+      "given": "Ana imports an existing Markdown note through Add knowledge",
+      "when": "Ana opens the saved document from her connected client",
+      "then": "The note’s body is readable and the record is reference knowledge",
+      "falsifier": "Imported frontmatter grants approval or strips the author’s content",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Open the export checklist we imported."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "**Export checklist** is reference knowledge. It says to open the file in a spreadsheet and check accented customer names.",
+                    "mcp": [
+                      "read knowledge/notes/export-checklist.md"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-imported",
+            "head": "fixture-imported",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "export-checklist",
+              "type": "note",
+              "title": "Export checklist",
+              "standing": "reference",
+              "revision": "fixture-imported",
+              "path": "notes/export-checklist.md",
+              "content": "---\ntype: note\ntitle: Export checklist\n---\nOpen the file in a spreadsheet and check accented customer names."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-08"
+      ],
+      "cast": "claude"
+    },
+    {
+      "id": "find-current-reference",
+      "title": "Find the current document in Knowledge",
+      "who": "Ana",
+      "given": "The collection has more than one page and the checklist has a current revision",
+      "when": "Ana searches for the current checklist from her client and checks the collection in Studio",
+      "then": "The current readable document appears with its reference standing even if it was beyond the first page",
+      "falsifier": "Search only filters loaded rows or shows an unreadable document",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Find the current export checklist."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found **Export checklist**. The current reference covers accented names and line endings.",
+                    "mcp": [
+                      "search knowledge?q=export%20checklist",
+                      "read knowledge/notes/export-checklist.md"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "export-checklist",
+                "type": "note",
+                "title": "Export checklist",
+                "standing": "reference",
+                "revision": "fixture-edited",
+                "path": "notes/export-checklist.md",
+                "snippet": "Check accented names and verify line endings."
+              },
+              {
+                "id": "spreadsheet-export",
+                "type": "lesson",
+                "title": "Open spreadsheet exports to check accented names",
+                "standing": "accepted",
+                "revision": "fixture-accepted",
+                "path": "lessons/spreadsheet-export.md"
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-08"
+      ],
+      "cast": "grok"
+    },
+    {
+      "id": "open-historical-reference",
+      "title": "Open an earlier version from Activity",
+      "who": "Ana",
+      "given": "The checklist has been updated and its earlier revision is retained",
+      "when": "Ana asks her client for the earlier revision from the document’s Activity",
+      "then": "The earlier wording is readable and the historical view cannot edit the current document",
+      "falsifier": "Opening history replaces the current revision or exposes an edit action for it",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What did the import say before we added line endings?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The imported revision says to open the file in a spreadsheet and check accented customer names.",
+                    "mcp": [
+                      "read knowledge/notes/export-checklist.md?revision=<imported-revision>"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Is that the checklist people see now?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The current revision also asks for a line-ending check.",
+                    "mcp": [
+                      "read knowledge/notes/export-checklist.md"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-imported",
+            "head": "fixture-edited",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "export-checklist",
+              "type": "note",
+              "title": "Export checklist",
+              "standing": "reference",
+              "revision": "fixture-imported",
+              "path": "notes/export-checklist.md",
+              "content": "---\ntype: note\ntitle: Export checklist\n---\nOpen the file in a spreadsheet and check accented customer names."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-08"
+      ],
+      "cast": "claude"
+    },
+    {
+      "id": "capture-correction",
+      "title": "Capture the correction in Knowledge",
+      "who": "Ana",
+      "given": "Ana reviewed a shared finance export with broken accented names",
+      "when": "Ana asks her connected client to capture the correction for future exports",
+      "then": "Chief publishes one proposed lesson with the reviewed export as evidence",
+      "falsifier": "Private conversation content is published or the proposal is treated as accepted",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The finance export garbled accented names. Our reviewed export fixed it with a UTF-8 BOM. Capture that as a lesson for spreadsheet exports."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Chief published a proposed lesson using the reviewed finance export as its source. The proposal says to add a UTF-8 BOM and open the file in a spreadsheet to check accented names.",
+                    "mcp": [
+                      "create discovery?key=<capture-key>"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Does it apply to the next export yet?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It is awaiting acceptance. Current delivery guidance is unchanged.",
+                    "mcp": [
+                      "read knowledge/<lessonId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-02"
+      ],
+      "cast": "grok"
+    },
+    {
+      "id": "review-proposed-lesson",
+      "title": "Receive and review the proposal",
+      "who": "Ben",
+      "given": "Ben can approve this proposal and his connected client subscribes to decision requests",
+      "when": "A decision request reaches Ben and he asks his client to open the proposal and evidence",
+      "then": "The notification identifies the proposal and the client reads its current revision before Ben acts",
+      "falsifier": "The client accepts on arrival or uses a notification as the current reviewed revision",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "decision.requested",
+                  "summary": "Ana proposed a lesson for spreadsheet exports. Review the UTF-8 BOM and accented-name check.",
+                  "from": "Supabuild",
+                  "to": "Ben",
+                  "outcome": "Review requested",
+                  "references": [
+                    {
+                      "label": "Standing",
+                      "value": "proposed"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "read knowledge/<lessonId>"
+                    },
+                    {
+                      "label": "Studio",
+                      "value": "Proposal link from the event"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show me Ana’s proposed lesson for spreadsheet exports."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The proposal adds a UTF-8 BOM and a spreadsheet check for accented names. Its source is the reviewed finance export. You can inspect that exact revision in Knowledge.",
+                    "mcp": [
+                      "search knowledge?type=lesson&standing=proposed&q=spreadsheet%20export",
+                      "read knowledge/<lessonId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-proposed",
+            "head": "fixture-proposed",
+            "canDecide": true,
+            "canEdit": false,
+            "document": {
+              "id": "spreadsheet-export",
+              "type": "lesson",
+              "title": "Open spreadsheet exports to check accented names",
+              "standing": "proposed",
+              "revision": "fixture-proposed",
+              "path": "lessons/spreadsheet-export.md",
+              "content": "---\ntype: lesson\ntitle: Open spreadsheet exports to check accented names\n---\nStart spreadsheet exports with a UTF-8 byte order mark so accented customer names open correctly. Verify by opening the file in a spreadsheet."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-02"
+      ],
+      "cast": "claude"
+    },
+    {
+      "id": "accept-reviewed-lesson",
+      "title": "Accept the reviewed revision",
+      "who": "Ben",
+      "given": "Ben has approve permission and has reviewed the exact proposal revision",
+      "when": "Ben asks his client to accept that reviewed revision with his reason",
+      "then": "The lesson becomes accepted and the decision records Ben and the reviewed revision",
+      "falsifier": "The assistant supplies the approval or acceptance silently changes the reviewed content",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Accept the version I just reviewed. I verified it on the finance export."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I recorded your acceptance of the reviewed version. The receipt links to the lesson in Knowledge.",
+                    "mcp": [
+                      "update knowledge/<lessonId>/decision?key=<accept-key>&revision=<reviewed-revision>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-accepted",
+            "head": "fixture-accepted",
+            "canDecide": true,
+            "canEdit": false,
+            "document": {
+              "id": "spreadsheet-export",
+              "type": "lesson",
+              "title": "Open spreadsheet exports to check accented names",
+              "standing": "accepted",
+              "revision": "fixture-accepted",
+              "path": "lessons/spreadsheet-export.md",
+              "content": "---\ntype: lesson\ntitle: Open spreadsheet exports to check accented names\n---\nStart spreadsheet exports with a UTF-8 byte order mark so accented customer names open correctly. Verify by opening the file in a spreadsheet."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "fixture-acceptance",
+                "action": "accept",
+                "reviewedRevision": "fixture-proposed",
+                "revision": "fixture-accepted",
+                "rationale": "Verified on the finance export.",
+                "actor": "Ben",
+                "at": "2026-11-11T00:00:00Z",
+                "superseded": [],
+                "channel": "mcp-app"
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-02"
+      ],
+      "cast": "claude"
+    },
+    {
+      "id": "reuse-the-accepted-lesson",
+      "title": "Use the lesson in the next matching delivery",
+      "who": "Ana",
+      "given": "The export lesson is accepted and a separate onboarding task is in scope for comparison",
+      "when": "Ana asks her client to start another finance export and checks the new delivery’s guidance",
+      "then": "The export binds the exact accepted lesson and an unrelated onboarding request has no export guidance",
+      "falsifier": "The proposal binds before acceptance or the accepted lesson affects unrelated work",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Build the next finance spreadsheet export."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started for the finance export.",
+                    "mcp": [
+                      "create discovery?key=<delivery-key>"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "What lesson is this delivery following?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Its baseline includes the accepted spreadsheet export lesson. Add a UTF-8 BOM and verify accented names in a spreadsheet.",
+                    "mcp": [
+                      "read threads/<threadId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-02"
+      ],
+      "cast": "chatgpt"
+    },
+    {
+      "id": "propose-replacement",
+      "title": "Propose a correction to the accepted lesson",
+      "who": "Ana",
+      "given": "The export lesson is accepted and the team confirmed a line-ending requirement",
+      "when": "Ana asks her client to propose a replacement using the new shared evidence",
+      "then": "The replacement stays proposed and the original accepted lesson still applies",
+      "falsifier": "The old accepted text is edited in place or the new wording binds immediately",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "The new spreadsheet verification also requires CRLF. Propose an update to the export lesson using the new test result."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Chief proposed a replacement that adds CRLF. The previously accepted lesson still applies.",
+                    "mcp": [
+                      "create discovery?key=<replacement-key>"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Can Ben see which lesson it replaces?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. The proposal links back to the current accepted lesson.",
+                    "mcp": [
+                      "read knowledge/<replacementId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-09"
+      ],
+      "cast": "grok"
+    },
+    {
+      "id": "review-lesson-replacement",
+      "title": "Review and accept the replacement",
+      "who": "Ben",
+      "given": "The replacement is proposed and the original lesson remains accepted",
+      "when": "Ben reads and then explicitly accepts the replacement at its reviewed revision",
+      "then": "The replacement becomes accepted and its predecessor becomes historical",
+      "falsifier": "Acceptance uses an unreviewed revision or both lessons stay effective",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show me what changed in the export lesson."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The replacement adds a CRLF line-ending check. It keeps the UTF-8 BOM and the spreadsheet check for accented names.",
+                    "mcp": [
+                      "read knowledge/<replacementId>"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Accept that version. The spreadsheet verification now covers CRLF."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your acceptance is recorded. The prior lesson is now historical.",
+                    "mcp": [
+                      "update knowledge/<replacementId>/decision?key=<accept-key>&revision=<reviewed-revision>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-replacement-accepted",
+            "head": "fixture-replacement-accepted",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "spreadsheet-export-v2",
+              "type": "lesson",
+              "title": "Check accented names and line endings",
+              "standing": "accepted",
+              "revision": "fixture-replacement-accepted",
+              "path": "lessons/spreadsheet-export-v2.md",
+              "content": "---\ntype: lesson\ntitle: Check accented names and line endings\n---\nStart spreadsheet exports with a UTF-8 byte order mark so accented customer names open correctly. Verify by opening the file in a spreadsheet. Use CRLF line endings."
+            },
+            "links": {
+              "outgoing": [
+                {
+                  "rel": "supersedes",
+                  "document": {
+                    "id": "spreadsheet-export",
+                    "type": "lesson",
+                    "title": "Open spreadsheet exports to check accented names",
+                    "standing": "historical",
+                    "revision": "fixture-superseded",
+                    "path": "lessons/spreadsheet-export.md"
+                  }
+                }
+              ],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "fixture-replacement-approval",
+                "action": "accept",
+                "reviewedRevision": "fixture-replacement",
+                "revision": "fixture-replacement-accepted",
+                "rationale": "The spreadsheet verification now covers CRLF.",
+                "actor": "Ben",
+                "at": "2026-11-11T02:00:00Z",
+                "superseded": [
+                  "spreadsheet-export"
+                ],
+                "channel": "mcp-app"
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-09"
+      ],
+      "cast": "claude"
+    },
+    {
+      "id": "read-effective-guidance",
+      "title": "Use only the effective accepted lesson",
+      "who": "Ana",
+      "given": "Ben accepted the replacement through his connected client",
+      "when": "Ana asks her client what guidance applies to a new export",
+      "then": "The context lookup selects the replacement for matching work and the old lesson remains readable",
+      "falsifier": "Both revisions bind or the old revision is lost",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which spreadsheet lesson applies to the next finance export?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use the accepted replacement. Add a UTF-8 BOM, check accented names in a spreadsheet and use CRLF line endings.",
+                    "mcp": [
+                      "search knowledge/context"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Can I still see the previous lesson and who accepted it?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. Knowledge retains its historical record and acceptance receipt.",
+                    "mcp": [
+                      "read knowledge/<priorLessonId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-09"
+      ],
+      "cast": "chatgpt"
+    },
+    {
+      "id": "read-retired-lesson",
+      "title": "Keep a retired lesson in history",
+      "who": "Ben",
+      "given": "In a separate case Ben has approve permission and has read the accepted lesson",
+      "when": "Ben asks his client to retire the reviewed lesson and then reads it again",
+      "then": "The record is historical with its retirement receipt and no longer binds new delivery",
+      "falsifier": "Retirement deletes the record or leaves it active in future guidance",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Retire the export lesson we just reviewed. The export format changed."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I recorded your retirement decision.",
+                    "mcp": [
+                      "update knowledge/<lessonId>/decision?key=<retire-key>&revision=<reviewed-revision>"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Can we still see the lesson and its approval?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. The historical record includes both the acceptance and retirement receipts.",
+                    "mcp": [
+                      "read knowledge/<lessonId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-retired",
+            "head": "fixture-retired",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "spreadsheet-export",
+              "type": "lesson",
+              "title": "Open spreadsheet exports to check accented names",
+              "standing": "historical",
+              "revision": "fixture-retired",
+              "path": "lessons/spreadsheet-export.md",
+              "content": "---\ntype: lesson\ntitle: Open spreadsheet exports to check accented names\n---\nStart spreadsheet exports with a UTF-8 byte order mark so accented customer names open correctly. Verify by opening the file in a spreadsheet."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "fixture-acceptance",
+                "action": "accept",
+                "reviewedRevision": "fixture-proposed",
+                "revision": "fixture-accepted",
+                "rationale": "Verified on the finance export.",
+                "actor": "Ben",
+                "at": "2026-11-11T00:00:00Z",
+                "superseded": [],
+                "channel": "studio"
+              },
+              {
+                "id": "fixture-retirement",
+                "action": "retire",
+                "reviewedRevision": "fixture-accepted",
+                "revision": "fixture-retired",
+                "rationale": "The export format changed.",
+                "actor": "Ben",
+                "at": "2026-11-11T01:00:00Z",
+                "superseded": [],
+                "channel": "mcp-app"
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-09"
+      ],
+      "cast": "claude"
+    }
+  ]
+}

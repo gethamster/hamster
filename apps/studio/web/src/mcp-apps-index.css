@@ -407,19 +407,6 @@ button.journey-step-title:hover, button.journey-step-title:focus-visible {
   color: var(--brand-ink);
 }
 
-.journey-browser-dots {
-  display: flex;
-  gap: var(--space-1);
-}
-
-.journey-browser-dots i {
-  width: var(--space-1_5);
-  height: var(--space-1_5);
-  border-radius: 50%;
-  background: var(--brand-muted);
-  opacity: 0.5;
-}
-
 .mcp-index-surface-body {
   display: grid;
   gap: var(--journey-conversation-gap);
@@ -517,6 +504,23 @@ button.journey-step-title:hover, button.journey-step-title:focus-visible {
   background: var(--brand-raised);
   border-radius: var(--radius-sm);
   padding-inline: var(--space-1);
+}
+
+.mcp-index-chat-calls {
+  margin-top: var(--space-2);
+  font-size: 0.85em;
+  white-space: normal;
+}
+
+.mcp-index-chat-calls summary {
+  cursor: pointer;
+}
+
+.mcp-index-chat-calls ul {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
 }
 
 .mcp-index-chat strong {
