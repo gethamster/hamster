@@ -8,9 +8,10 @@ import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
-const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && name !== 'bots.json')
+const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && !['bots.json', 'mcp-surface.json'].includes(name))
   .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
+const MCP_SURFACE = JSON.parse(readFileSync(new URL('mcp-surface.json', flowsDir), 'utf8'));
 const INVITES = parseEvalCatalog(
   readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
@@ -280,6 +281,53 @@ try {
   await page.evaluate(() => document.fonts.ready);
   assert.ok(await page.evaluate(() => document.fonts.check('500 56px Agrandir')));
   console.log('PASS: Brand renders the loaded Agrandir face, UI type, spacing, and surface tokens');
+
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).click();
+  const tools = page.locator('.journey-artboard[data-artboard="mcp-surface"]');
+  const instanceToolCount = MCP_SURFACE.tools.filter(tool => tool.server === 'instance').length;
+  const accountToolCount = MCP_SURFACE.tools.filter(tool => tool.server === 'account').length;
+  const pathCount = MCP_SURFACE.paths.length + (MCP_SURFACE.projectPrefix ? 1 : 0);
+  await tools.getByRole('heading', { name: `Instance server · ${instanceToolCount} tools · ${pathCount} paths`, exact: true }).waitFor();
+  await tools.getByRole('heading', { name: `Account server · ${accountToolCount} named tools`, exact: true }).waitFor();
+  await tools.getByRole('status').getByText(`${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).getAttribute('aria-current'), 'page');
+  assert.match(page.url(), /view=tools$/);
+  const operationButtons = tools.locator('button[data-operation]');
+  assert.equal(await operationButtons.count(), MCP_SURFACE.operations.length);
+  const ancillaryButtons = tools.locator('button[data-ancillary]');
+  assert.equal(await ancillaryButtons.count(), MCP_SURFACE.ancillary.length);
+  assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
+    MCP_SURFACE.ancillary.map(item => `${item.server}:${item.name}`).sort());
+  const part = MCP_SURFACE.journeyParts.find(part => {
+    const count = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id)).length;
+    return count > 0 && count < MCP_SURFACE.operations.length;
+  });
+  assert.ok(part, 'the atlas has a journey part that narrows the operation list');
+  const filteredOperations = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id));
+  await tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: part.label, exact: true }).click();
+  await tools.getByRole('status').getByText(`${filteredOperations.length} of ${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
+  assert.equal(await operationButtons.count(), filteredOperations.length);
+  assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
+    filteredOperations.map(operation => `${operation.server}:${operation.name}`).sort());
+  const selectedOperation = filteredOperations.find(operation => operation.journeySteps.some(link =>
+    FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step))));
+  assert.ok(selectedOperation, 'the filtered operations include a linked journey step');
+  const operationButton = tools.locator(`[data-server="${selectedOperation.server}"] button[data-operation="${selectedOperation.name}"]`);
+  await operationButton.focus();
+  assert.ok(await operationButton.evaluate(button => button === document.activeElement), 'an operation receives keyboard focus');
+  await page.keyboard.press('Enter');
+  assert.equal(await operationButton.getAttribute('aria-pressed'), 'true');
+  const inspector = page.getByRole('region', { name: 'Selected operation', exact: true });
+  await inspector.getByText(selectedOperation.description, { exact: true }).waitFor({ state: 'visible' });
+  const journeyLink = selectedOperation.journeySteps.find(link => FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step)));
+  const linkedFlow = FLOWS.find(flow => flow.id === journeyLink.flow);
+  const linkedStep = linkedFlow.steps.findIndex(step => step.id === journeyLink.step);
+  await inspector.getByRole('link', { name: journeyLink.label, exact: true }).click();
+  const linkedHash = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
+  assert.equal(linkedHash.get('flow'), linkedFlow.id);
+  assert.equal(Number(linkedHash.get('step') ?? 1), linkedStep + 1);
+  await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true }).waitFor();
+  console.log('PASS: Tools shows exact named-tool, path and operation counts, filters rendered operations, supports keyboard inspection and opens a linked journey step');
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });

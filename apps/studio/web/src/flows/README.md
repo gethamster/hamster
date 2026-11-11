@@ -4,6 +4,14 @@ The recorded runs are the baseline: what the product did on each platform when i
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every file here, so adding or editing a flow needs no code.
 
+`mcp-surface.json` is the source-derived capability atlas at
+`#dev/components?view=tools`, not a journey. Like `bots.json`, it is excluded
+from the flow registry. Its pinned server sources, named tool registrations,
+paths, operations, ancillary surfaces, journey-step links and eval links drive
+the Tools artboard. Unmapped means no journey-step or eval-rule reference here,
+not evidence that an operation is unused or untested. Hosted support describes
+the source contract, not a deployment check.
+
 Journeys are written as Given/When/Then scenarios with a falsifier. They are not Gherkin files: nothing parses or runs them, and there is no serializer. A flow's `title` names it and its `story` says in one line who does what; then come its scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false. The scenario text stays in the flow JSON beside its screens, so a step's words, screens and recordings cannot drift apart.
 
 A flow is two layers that never share text: `{ id, title, story, done, steps, observed? }`.

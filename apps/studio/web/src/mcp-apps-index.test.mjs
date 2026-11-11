@@ -7,8 +7,8 @@ import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
-/** The flow files the page reads, as it reads them: every JSON file in src/flows but bots.json. */
-const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && name !== "bots.json");
+/** The journey files the page reads, excluding the bot and MCP surface catalogs. */
+const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && !["bots.json", "mcp-surface.json"].includes(name));
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
 /** Every platform and bot bots.json names, as a word in our words. */
@@ -23,7 +23,7 @@ const FRICTION_PASS = new Set(["deliver her-change-is-ready-to-look-at", "delive
 test("Flows is the default and shows every flow; a link restores a flow's step, its platform, our journey over it or a Components canvas", () => {
   assert.deepEqual(parseIndexHash("#dev/components"), { tab: "flows", sub: "web", flow: "", step: 1, platform: "", splices: false });
   for (const hash of ["#dev/components", "#dev/components?flow=ship", "#dev/components?flow=ship&step=4", "#dev/components?platform=claude",
-    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?flow=decide&platform=claude-duet&splices=1", "#dev/components?view=web", "#dev/components?view=mcp", "#dev/components?view=brand", "#dev/components?view=evals", "#dev/components?view=evals&eval=COL-34", "#dev/components?view=evals&eval=TEAM-01", "#dev/components?artboard=ship", "#dev/components?artboard=decide&platform=claude"]) {
+    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?flow=decide&platform=claude-duet&splices=1", "#dev/components?view=web", "#dev/components?view=mcp", "#dev/components?view=brand", "#dev/components?view=evals", "#dev/components?view=tools", "#dev/components?view=evals&eval=COL-34", "#dev/components?view=evals&eval=TEAM-01", "#dev/components?artboard=ship", "#dev/components?artboard=decide&platform=claude"]) {
     assert.equal(indexHash(parseIndexHash(hash)), hash);
   }
   assert.deepEqual(parseIndexHash("#dev/components?view=mcp"), { tab: "components", sub: "mcp", flow: "", step: 1, platform: "", splices: false });

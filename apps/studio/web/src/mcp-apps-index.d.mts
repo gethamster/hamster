@@ -81,7 +81,7 @@ export type Flow = { id: string; title: string; story: string; done: Scenario; s
 
 /** `flow` is "" for the canvas of every flow; `step` counts from 1. */
 export type IndexView = {
-  tab: "flows" | "components" | "evals" | "brand";
+  tab: "flows" | "components" | "evals" | "tools" | "brand";
   /** The Components canvas. */
   sub: "web" | "mcp";
   flow: string;

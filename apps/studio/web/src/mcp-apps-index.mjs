@@ -135,7 +135,7 @@ export function parseIndexHash(hash) {
   const params = new URLSearchParams(query);
   const named = params.get("view");
   const step = Number(params.get("step"));
-  return { tab: named === "evals" ? "evals" : named === "brand" ? "brand" : named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
+  return { tab: named === "tools" ? "tools" : named === "evals" ? "evals" : named === "brand" ? "brand" : named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
     flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "",
     splices: params.get("splices") === "1",
     ...(params.has("artboard") ? { artboard: params.get("artboard") } : {}),
@@ -151,6 +151,7 @@ export function indexHash(view) {
     if (view.platform) params.set("platform", view.platform);
   }
   else if (view.tab === "brand") params.set("view", "brand");
+  else if (view.tab === "tools") params.set("view", "tools");
   else if (view.tab === "components") params.set("view", view.sub);
   else {
     if (view.flow) {

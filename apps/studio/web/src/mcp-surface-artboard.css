@@ -1,0 +1,98 @@
+.mcp-surface-atlas {
+  width: 81.25rem;
+  display: grid;
+  gap: var(--space-3);
+  font: 400 var(--text-meta)/var(--text-meta--line-height) var(--brand-font-ui);
+  color: var(--brand-ink);
+}
+
+.mcp-surface-atlas p { margin: 0; }
+.mcp-surface-muted { color: var(--brand-muted); }
+.mcp-surface-filters,
+.mcp-surface-legend,
+.mcp-surface-marks,
+.mcp-surface-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mcp-surface-filters { gap: var(--space-1); }
+.mcp-surface-filters button { font: inherit; }
+.mcp-surface-filters button[aria-pressed="true"] { background: var(--surface-selected); }
+.mcp-surface-stamp { color: var(--brand-muted); }
+.mcp-surface-legend { color: var(--brand-muted); }
+
+.mcp-surface-atlas .journey-overall {
+  width: auto;
+  min-width: 0;
+  flex: initial;
+}
+.mcp-surface-atlas .journey-overall h3 { min-height: 0; }
+.mcp-surface-inspector {
+  padding: var(--space-4) var(--space-6);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  background: var(--surface-canvas);
+}
+.mcp-surface-inspector p + p { margin-top: var(--space-2); }
+.mcp-surface-inspector code { overflow-wrap: anywhere; }
+.mcp-surface-links { padding: 0; list-style: none; margin: var(--space-3) 0 0; }
+.mcp-surface-links:empty { display: none; }
+.mcp-surface-links a { text-decoration: underline; text-underline-offset: var(--space-1); }
+.mcp-surface-servers { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.mcp-surface-server > h3 { border-bottom: 1px solid var(--brand-hairline); }
+.mcp-surface-objects { columns: 6; column-gap: var(--space-2); }
+.mcp-surface-object {
+  min-width: 0;
+  break-inside: avoid;
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  padding: var(--space-2);
+}
+.mcp-surface-object h4 { font: 400 var(--brand-label)/var(--brand-body-leading) var(--brand-font-ui); color: var(--brand-muted); margin: 0 0 var(--space-1); }
+.mcp-surface-object ul { list-style: none; padding: 0; margin: 0; }
+.mcp-surface-operation {
+  display: block;
+  width: 100%;
+  padding: var(--space-0_5) 0;
+  border: 0;
+  border-radius: var(--brand-radius);
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.mcp-surface-operation:hover { background: var(--surface-hover); }
+.mcp-surface-operation[aria-pressed="true"] { background: var(--surface-selected); }
+.mcp-surface-operation-name { min-width: 0; overflow-wrap: anywhere; }
+.mcp-surface-operation code { white-space: normal; overflow-wrap: anywhere; font-size: inherit; }
+.mcp-surface-kind { color: var(--brand-muted); margin-right: var(--space-1); }
+.mcp-surface-marks { display: inline-flex; gap: var(--space-0_5); color: var(--brand-muted); margin-left: var(--space-1); vertical-align: baseline; }
+.mcp-surface-marks:empty { display: none; }
+.mcp-surface-atlas :is(button, a):focus-visible {
+  outline: 2px solid var(--brand-ink);
+  outline-offset: var(--space-1);
+}
+.mcp-surface-verbs ul { display: flex; flex-wrap: wrap; gap: var(--space-1); list-style: none; padding: 0; margin: 0 0 var(--space-2); }
+.mcp-surface-verbs h4,
+.mcp-surface-operation-group > h4 { font: inherit; font-weight: 500; margin: 0 0 var(--space-2); }
+.mcp-surface-operation-group + .mcp-surface-operation-group { margin-top: var(--space-3); }
+.mcp-surface-marks .status-pill { font: inherit; padding: 0 var(--space-1); }
+.mcp-surface-atlas .journey-overall > h3 { padding-block: var(--space-2); margin-bottom: var(--space-2); }
+.mcp-surface-not-buttons { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-3); }
+.mcp-surface-atlas .mcp-surface-not-buttons > h3 { font: inherit; font-weight: 500; margin: 0; padding: 0; }
+.mcp-surface-not-buttons .mcp-index-vocabulary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+.mcp-surface-not-buttons .mcp-index-vocabulary > div { display: block; padding: 0; border: 0; }
+.mcp-surface-not-buttons .mcp-index-vocabulary dt { font-weight: 500; }
+.mcp-surface-flat-tools { column-span: all; }
+.mcp-surface-flat-tools ul { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-1) var(--space-2); padding: 0; margin: 0; list-style: none; }
+.mcp-surface-ancillary { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-3); }
+.mcp-surface-ancillary h4 { font: inherit; font-weight: 500; margin: 0 0 var(--space-1); }
+.mcp-surface-ancillary ul { list-style: none; padding: 0; margin: 0; }
+.mcp-surface-registration-note { margin-bottom: var(--space-2); }
+.mcp-surface-dialog { position: fixed; z-index: 101; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(48rem, calc(100vw - var(--space-8))); max-height: calc(100vh - var(--space-8)); overflow: auto; font: 400 var(--text-body)/var(--text-body--line-height) var(--brand-font-ui); }
+.mcp-surface-dialog-close { position: absolute; top: var(--space-2); right: var(--space-2); }
+.mcp-surface-dialog .mcp-surface-inspector h3 { padding-right: var(--space-12); }

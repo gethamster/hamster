@@ -16,6 +16,7 @@ import {
 import { JourneyArtboard, JourneyStep, JourneyFrame, JourneyScenario } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
+import { McpSurfaceArtboard } from "./McpSurfaceArtboard";
 import { JourneyBrand } from "./JourneyBrand";
 import { JourneyNotification } from "./JourneyNotification";
 import "./components/nav-row.css";
@@ -24,7 +25,7 @@ import "./journey-brand.css";
 import "./component-theme.css";
 
 /** Every flow file in src/flows, in file-name order; adding a file adds a flow. */
-const FLOWS = Object.entries(import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json"], { eager: true, import: "default" }))
+const FLOWS = Object.entries(import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/mcp-surface.json"], { eager: true, import: "default" }))
   .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
 const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: "default" })["./flows/bots.json"];
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
@@ -437,7 +438,7 @@ export function McpAppsIndex() {
     <aside className="journey-sidebar">
       <header className="journey-sidebar-header"><h1>User journeys</h1></header>
       <nav className="journey-sections" aria-label="Sections">
-        {([{ value: "flows", label: "Journeys" }, { value: "evals", label: "Evals" }, { value: "components", label: "Components" }, { value: "brand", label: "Brand" }] as const).map(item =>
+        {([{ value: "flows", label: "Journeys" }, { value: "evals", label: "Evals" }, { value: "tools", label: "Tools" }, { value: "components", label: "Components" }, { value: "brand", label: "Brand" }] as const).map(item =>
           <Button key={item.value} variant="ghost" className="nav-row" aria-current={view.tab === item.value ? "page" : undefined} onClick={() => set({ tab: item.value })}>{item.label}</Button>)}
       </nav>
       {view.tab === "flows" && <>
@@ -448,6 +449,7 @@ export function McpAppsIndex() {
         <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" placeholder="Search artboards" /></div>
         <ArtboardIndex label="Evals" items={matchingEvals.map(item => ({ id: item.id, title: item.title, status: <EvalStatus status={item.status} compact /> }))} selected={scenario.id} onSelect={id => set({ eval: id })} empty="No matching evals" />
       </>}
+      {view.tab === "tools" && <ArtboardIndex label="Tools" items={[{ id: "mcp-surface", title: "MCP capability atlas" }]} selected="mcp-surface" onSelect={() => set({ tab: "tools" })} empty="No tool artboards" />}
       {view.tab === "components" && <nav className="journey-component-sections" aria-label="Component views">
         <Button variant="ghost" className="nav-row" aria-current={view.sub === "web" ? "page" : undefined} onClick={() => set({ sub: "web" })}>Web</Button>
         <Button variant="ghost" className="nav-row" aria-current={view.sub === "mcp" ? "page" : undefined} onClick={() => set({ sub: "mcp" })}>MCP</Button>
@@ -471,6 +473,7 @@ export function McpAppsIndex() {
             }))}
           </ol>
         </EvalArtboard></ArtboardCanvas>
+        : view.tab === "tools" ? <ArtboardCanvas artboardId="mcp-surface" label="Tools canvas"><McpSurfaceArtboard flows={FLOWS} evalIds={EVALS.map(item => item.id)} /></ArtboardCanvas>
         : view.tab === "brand" ? <JourneyBrand /> : <div className="mcp-index-components">{view.sub === "web" ? <WebCanvas /> : <McpCanvas />}</div>}
     </main>
   </div>;
