@@ -286,8 +286,9 @@ the same recovery, so a later replacement supersedes the copy like any unsent on
 
 ## Team workspace
 
-Studio requests one Chief workspace for every project (at startup and every ten
-seconds for projects created since), and the owner places it. The privileged
+Studio requests one Chief workspace for each ordinary project at startup and every
+ten seconds for projects created since; the owner places it. The installation-owned
+diagnostic project waits for authorized Chief execution demand. The privileged
 lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
 and `conversations.message`; Chief delegates delivery with `create_thread`.
 A workspace whose agent stops serving is recorded `workspace_lost` and booted in

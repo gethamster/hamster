@@ -346,6 +346,7 @@ pub(crate) async fn sync(
         generation.number,
         start,
         &events,
+        route,
     )
     .await?;
     Ok(Sync::Copied(copied))
@@ -389,6 +390,7 @@ async fn store(
     generation: i64,
     start: i64,
     events: &[Value],
+    route: Option<Uuid>,
 ) -> AppResult<u64> {
     let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
     let Some(&last) = indexes.last() else {
@@ -409,6 +411,16 @@ async fn store(
         .bind(last)
         .execute(&mut *tx)
         .await?;
+    if copied > 0 {
+        // Only new output from the current workspace route keeps its owner awake.
+        // Store and activity commit together, including when a live read copies first.
+        sqlx::query("UPDATE team_workspaces w SET last_activity_at=now() FROM team_workspace_bindings b,conversation_sessions s,agent_conversations c WHERE c.id=$1 AND c.application_id='system-agent' AND c.project_id=w.project_id AND c.org_id=w.org_id AND NOT EXISTS(SELECT 1 FROM team_work t WHERE t.conversation_id=c.id) AND s.conversation_id=c.id AND s.generation=$2 AND s.state='active' AND s.harness_session_id=c.harness_session_id AND s.route_binding=$3 AND b.id=$3 AND b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase IN ('starting','active')")
+            .bind(conversation)
+            .bind(generation)
+            .bind(route)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(copied)
 }
@@ -552,6 +564,7 @@ impl Live {
                 self.generation,
                 self.cursor,
                 &events,
+                self.conversation.minion.as_ref().map(|route| route.binding),
             )
             .await?;
             self.cursor += events.len() as i64;

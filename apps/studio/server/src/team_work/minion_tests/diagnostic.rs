@@ -23,7 +23,9 @@ async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Re
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
-    studio_db::test_util::isolated("diagnostic_workspace", |pool| async move {
+    let harness = crate::integrations::conversations::fake_harness::Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let result = studio_db::test_util::isolated("diagnostic_workspace", |pool| async move {
         let state = workspace_test_state(&pool, String::new()).await?;
         let actor = Uuid::new_v4();
         let mut tx = pool.begin().await?;
@@ -187,9 +189,41 @@ async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Re
         sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '14 minutes' WHERE project_id=$1")
             .bind(diagnostic).execute(&pool).await?;
         assert!(!workspace::idle_one(&state).await?, "default 900-second grace has not elapsed");
+        // Sleep catch-up must count genuinely new output, not merely a history read.
+        sqlx::query("UPDATE team_workspaces SET phase='lost' WHERE project_id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+        generation += 1;
+        lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":diagnostic,"generation":generation,
+            "sandboxId":"diagnostic-retained","sandboxName":"test",
+            "routeUrl":format!("{runtime}/sandboxes/test/")})).await?;
+        owner(&state, diagnostic, "workspace_ready", generation).await?;
+        sqlx::query("UPDATE agent_conversations SET harness_session_id='producing-chief' WHERE id=$1")
+            .bind(conversation).execute(&pool).await?;
+        let output = json!({"type":"message.completed","meta":{"id":"fresh-chief-output"},
+            "data":{"message":"Still producing genuine assistant output."}});
+        harness.sessions.lock().unwrap().insert("producing-chief".into(), vec![output.clone()]);
+        let route: Uuid = sqlx::query_scalar("SELECT id FROM team_workspace_bindings WHERE project_id=$1 AND generation=$2 AND state='active'")
+            .bind(diagnostic).bind(generation).fetch_one(&pool).await?;
+        crate::integrations::conversations::transcripts::bind(&pool, conversation, "producing-chief", Some(route)).await?;
         sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
             .bind(diagnostic).execute(&pool).await?;
-        assert!(workspace::idle_one(&state).await?, "diagnostics default to quiet sleep without global configuration");
+        let quiet_clock = snapshot(&pool, diagnostic).await?.unwrap()["last_activity_at"].clone();
+        assert!(!workspace::idle_one(&state).await?, "new output copied during catch-up must defeat the atomic idle recheck");
+        let producing = snapshot(&pool, diagnostic).await?.unwrap();
+        assert_eq!(producing["phase"], "active");
+        assert_ne!(producing["last_activity_at"], quiet_clock, "new copied output refreshes its owning workspace");
+        let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1")
+            .bind(conversation).fetch_all(&pool).await?;
+        assert_eq!(stored, vec![output], "the HTTP transcript was durably copied");
+        sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+        let quiet_clock = snapshot(&pool, diagnostic).await?.unwrap()["last_activity_at"].clone();
+        assert!(workspace::idle_one(&state).await?, "catch-up with no new output must still allow quiet sleep");
+        assert_eq!(snapshot(&pool, diagnostic).await?.unwrap()["last_activity_at"], quiet_clock, "polling is not activity");
+        let copied: i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
+            .bind(conversation).fetch_one(&pool).await?;
+        assert_eq!(copied, 1, "a second read must not copy duplicate output");
+        assert_eq!(harness.bounded_reads.load(std::sync::atomic::Ordering::SeqCst), 2, "both sleep decisions read the real HTTP fixture");
         assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "idle"));
         assert_eq!(desired_of(&state, ordinary).await?, wants("run", "active"));
         assert!(!workspace::idle_one(&state).await?, "ordinary projects stay always on");
@@ -216,5 +250,7 @@ async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Re
         assert_eq!(desired_of(&state, ordinary).await?, wants("stop", "idle"));
         assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "idle"));
         Ok(())
-    }).await
+    }).await;
+    server.abort();
+    result
 }
