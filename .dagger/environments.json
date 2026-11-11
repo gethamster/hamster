@@ -17,7 +17,9 @@
     "secret_versions_argument": "secret-versions"
   },
   "source_paths": [
-    ".dagger",
+    ".dagger/environments.json",
+    ".dagger/pyproject.toml",
+    ".dagger/src/system_build",
     ".dockerignore",
     "LICENSE",
     "dagger.json",
