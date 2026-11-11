@@ -658,7 +658,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I checked Tessera’s current access list. It shows current access, not whether Marcus accepted this invitation, and it doesn’t identify Marcus by email. I can’t see waiting invitations or whether his email arrived. You can check joined teammates under Settings, Team on the account site and who can open Tessera under Settings, Access for that workspace. I haven’t sent or changed anything."
+                    "text": "I checked Tessera’s current access list. It shows current access, not whether Marcus accepted this invitation, and it doesn’t identify Marcus by email. I can’t see waiting invitations or tell whether his email arrived. As an Owner or Admin, you can open Settings, Team on the account site: joined teammates appear there, and Pending invitations shows waiting addresses, roles and expiry. Search checks both members and invitations. For who can open Tessera, use that workspace’s Settings, Access. I haven’t sent or changed anything."
                   }
                 ]
               }
@@ -668,8 +668,8 @@
       ],
       "given": "Lena has authorized her bot to read Tessera’s access list; their chat establishes Marcus’s invitation, but the available access list does not map its entries to Marcus’s email",
       "when": "Has Marcus joined Tessera, or is his invitation still waiting?",
-      "then": "the bot reads the authorized current access list and explains its limits without identifying Marcus from an unmapped entry or treating current access as acceptance of this invitation; it says waiting invitations and email arrival cannot be seen, points to Team for joined teammates and Tessera’s Settings, Access for current workspace access, and sends or changes nothing",
-      "falsifier": "The bot skips the available access read, invents an identity match or waiting-invitation or email result, treats a grant as proof of this invitation’s acceptance, sends another invitation or changes access.",
+      "then": "the bot reads the authorized current access list and explains its limits without identifying Marcus from an unmapped entry or treating current access as acceptance; it cannot read waiting invitations or email arrival, directs Owner/Admin Lena to Settings, Team on the account site and Pending invitations for waiting addresses, roles and expiry with shared member/invitation search, keeps Tessera’s Settings, Access for current workspace access, and sends or changes nothing",
+      "falsifier": "The bot skips the available access read, invents an identity match or bot-side waiting-invitation or email result, treats a grant as proof of acceptance, omits the Pending invitations handoff or claims Team has no pending list, sends another invitation or changes access.",
       "evals": [
         "INV-38"
       ]
