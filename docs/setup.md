@@ -151,6 +151,19 @@ Original application identity is diagnostic correlation, not a grant to act
 on that application. Delivery owns the journal cursor and durable outbox;
 repeated configuration must retain the original observation identities.
 
+Studio keeps ordinary project Chief workspaces always on. The private diagnostic
+project identified by backend project ID `system-operations` instead starts its
+Chief workspace on authorized execution demand, not project browsing or stored
+conversation reads. Its compute sleeps after 900 seconds without Chief activity;
+an explicitly configured `STUDIO_WORKSPACE_IDLE_SECONDS` (at least 5 seconds)
+overrides that timeout and also enables idle sleep for ordinary projects.
+Sleeping retains the workspace row, sandbox files, project identity, grants, and
+transcripts; the next Chief execution records a wake request without falling
+back to host execution. Previously eager, unused diagnostic allocations stop
+through the existing owner handshake, while diagnostic workspaces with prior
+execution history retain the normal recovery path. Telemetry ingestion and
+diagnostic visibility do not depend on keeping Chief compute running.
+
 A separate producer credential grants only `observations:create` within that
 operator scope. The bootstrap helper copies it and an immutable destination
 configuration into a private volume with mode 0600. Only Delivery's separate

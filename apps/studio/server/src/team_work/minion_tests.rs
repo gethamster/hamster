@@ -6,6 +6,8 @@ use sqlx::PgPool;
 
 #[path = "minion_tests/archived.rs"]
 mod archived;
+#[path = "minion_tests/diagnostic.rs"]
+mod diagnostic;
 #[path = "minion_tests/model.rs"]
 mod model;
 #[path = "minion_tests/preview.rs"]
@@ -108,13 +110,8 @@ fn headers(token: &str, binding: Option<Uuid>, principal: &str) -> axum::http::H
     headers
 }
 
-async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<()> {
-    studio_db::migrate(pool).await?;
-    let identity = crate::identity_fixture::Fixture::start().await?;
-    identity.enable_management();
-    let delivery_bearer = identity.token("delivery");
-    let service_bearer = identity.token("runtime");
-    let state = AppState {
+async fn workspace_test_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+    Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
@@ -133,7 +130,16 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
             harness_service_secret: Some(SECRET.into()),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-    };
+    })
+}
+
+async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<()> {
+    studio_db::migrate(pool).await?;
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let delivery_bearer = identity.token("delivery");
+    let service_bearer = identity.token("runtime");
+    let state = workspace_test_state(pool, url).await?;
     let actor = Uuid::new_v4();
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Minion contract')")

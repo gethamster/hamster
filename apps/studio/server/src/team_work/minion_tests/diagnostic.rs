@@ -1,0 +1,220 @@
+//! Real installation reconciliation and workspace demand, without a model or sandbox.
+use super::*;
+use crate::team_work::workspace;
+
+async fn snapshot(pool: &PgPool, project: Uuid) -> sqlx::Result<Option<Value>> {
+    sqlx::query_scalar("SELECT to_jsonb(w) FROM team_workspaces w WHERE project_id=$1")
+        .bind(project)
+        .fetch_optional(pool)
+        .await
+}
+
+async fn owner(state: &AppState, project: Uuid, action: &str, generation: i64) -> AppResult<Value> {
+    lifecycle_action(
+        state,
+        &json!({"action":action,"projectId":project,"generation":generation}),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_diagnostic_workspace_demand_and_retained_sleep() -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    studio_db::test_util::isolated("diagnostic_workspace", |pool| async move {
+        let state = workspace_test_state(&pool, String::new()).await?;
+        let actor = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Diagnostic contract')")
+            .bind(actor).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        let ordinary = Uuid::new_v4();
+        // The display name must not turn an ordinary project into diagnostics.
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System Operations','ordinary')")
+            .bind(ordinary).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(ordinary).bind(org).bind(actor).execute(&mut *tx).await?;
+        tx.commit().await?;
+        // SAFETY: this ignored regression runs alone; Environment restores configuration.
+        unsafe {
+            std::env::remove_var("STUDIO_WORKSPACE_IDLE_SECONDS");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
+            std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:9");
+            std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", org.to_string());
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"system-operations":{
+                "organizationId":org,"tenantId":"diagnostic-contract","signalsToken":"isolated-only"
+            }}).to_string());
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{
+                "tenantId":"diagnostic-contract","projectId":"contract","runtimeUrl":"http://127.0.0.1:9",
+                "applicationId":"system-agent","revision":"contract"
+            }}).to_string());
+        }
+        let mut reconciliation = crate::telemetry::start_installation_project(state.clone())
+            .expect("installation credentials must enable real project reconciliation");
+        match tokio::time::timeout(std::time::Duration::from_secs(10), &mut reconciliation).await {
+            Ok(result) => result?,
+            Err(_) => {
+                reconciliation.abort();
+                anyhow::bail!("installation project reconciliation did not complete");
+            }
+        }
+        let diagnostic: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND backend_project_id='system-operations'")
+            .bind(org).fetch_one(&pool).await?;
+        println!("before ensure_all: ordinary={:?}, System Operations={:?}", snapshot(&pool, ordinary).await?, snapshot(&pool, diagnostic).await?);
+        let ensured = workspace::ensure_all(&state).await?;
+        println!("after ensure_all: ordinary={:?}, System Operations={:?}", snapshot(&pool, ordinary).await?, snapshot(&pool, diagnostic).await?);
+        assert_eq!(ensured, 1, "only the ordinary project receives startup compute");
+        assert_eq!(workspace::ensure_all(&state).await?, 0);
+        assert_eq!(desired_of(&state, ordinary).await?, wants("run", "requested"));
+        assert_eq!(snapshot(&pool, diagnostic).await?, None);
+        sqlx::query("UPDATE projects SET name='Renamed diagnostic' WHERE id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+        let conversation = crate::integrations::conversations::ensure(
+            &state, actor, org, None, Some(diagnostic), &Uuid::new_v4().to_string(),
+        ).await?;
+        assert!(workspace::placed(&state, conversation).await?, "host callbacks are forbidden even before allocation");
+        let now = chrono::Utc::now().timestamp() as u64;
+        let token = crate::identity_fixture::proof_as(&json!({
+            "iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{conversation}"),
+            "iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,
+            "actor_id":actor,"session_id":"host-session"
+        }), SECRET.as_bytes(), "runtime")?;
+        assert!(matches!(crate::intelligence::verify_native(&state, &headers(&token, None, &identity.token("runtime")), conversation).await,
+            Err(AppError::Forbidden)), "a service-signed host callback cannot bypass diagnostic placement");
+        assert!(crate::integrations::conversations::load(&state, actor, conversation, "read").await.is_err());
+        assert!(matches!(crate::integrations::conversations::load(&state, Uuid::new_v4(), conversation, "comment").await, Err(AppError::Forbidden)));
+        assert_eq!(snapshot(&pool, diagnostic).await?, None, "reads and unauthorized demand cannot allocate");
+        assert!(crate::integrations::conversations::load(&state, actor, conversation, "comment").await.is_err());
+        assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "requested"));
+        let demand = snapshot(&pool, diagnostic).await?.unwrap();
+        assert!(!demand["wake_requested_at"].is_null(), "requested demand survives reconciliation before a session exists");
+        assert!(crate::integrations::conversations::load(&state, actor, conversation, "read").await.is_err());
+        assert_eq!(snapshot(&pool, diagnostic).await?.unwrap(), demand, "requested reads do not touch or wake");
+        lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":diagnostic,"generation":1,
+            "sandboxId":"diagnostic-retained","sandboxName":"diagnostic-retained",
+            "routeUrl":"http://127.0.0.1:9/sandboxes/diagnostic-retained/"})).await?;
+        owner(&state, diagnostic, "workspace_ready", 1).await?;
+        assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "active"));
+        assert_eq!(snapshot(&pool, diagnostic).await?.unwrap()["wake_requested_at"], demand["wake_requested_at"]);
+
+        // Old eager allocations stop in place, not by deleting or replacing their sandbox.
+        let mut generation = 1;
+        for phase in ["active", "starting", "lost"] {
+            if phase != "active" {
+                generation += 1;
+                lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":diagnostic,"generation":generation,
+                    "sandboxId":"diagnostic-retained","sandboxName":"diagnostic-retained",
+                    "routeUrl":"http://127.0.0.1:9/sandboxes/diagnostic-retained/"})).await?;
+            }
+            if phase == "lost" {
+                owner(&state, diagnostic, "workspace_ready", generation).await?;
+                lifecycle_action(&state, &json!({"action":"workspace_lost","projectId":diagnostic,
+                    "generation":generation,"reason":"contract provider loss"})).await?;
+            }
+            sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE project_id=$1")
+                .bind(diagnostic).execute(&pool).await?;
+            let before = snapshot(&pool, diagnostic).await?.unwrap();
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "idle"), "unused {phase}");
+            let retained = snapshot(&pool, diagnostic).await?.unwrap();
+            for field in ["generation", "sandbox_id", "sandbox_name", "agent_principal_id"] {
+                assert_eq!(retained[field], before[field], "retain {field} for {phase}");
+            }
+            let active_bindings: i64 = sqlx::query_scalar("SELECT count(*) FROM team_workspace_bindings WHERE project_id=$1 AND state='active'")
+                .bind(diagnostic).fetch_one(&pool).await?;
+            assert_eq!(active_bindings, 0, "retired {phase} cannot masquerade as ready");
+            assert!(crate::integrations::conversations::load(&state, actor, conversation, "comment").await.is_err());
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "idle"), "demand before acknowledgement must finish retiring {phase}");
+            assert!(!snapshot(&pool, diagnostic).await?.unwrap()["wake_requested_at"].is_null());
+            assert!(owner(&state, diagnostic, "workspace_stopped", generation).await.is_err(), "owner must acknowledge before stop");
+            owner(&state, diagnostic, "workspace_acknowledge", generation).await?;
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "stopping"));
+            owner(&state, diagnostic, "workspace_acknowledge", generation).await?;
+            owner(&state, diagnostic, "workspace_stopped", generation).await?;
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "suspended"), "retiring {phase} retains concurrent demand");
+            sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE project_id=$1")
+                .bind(diagnostic).execute(&pool).await?;
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "suspended"));
+        }
+        for phase in ["requested", "starting", "active", "lost"] {
+            sqlx::query("UPDATE team_workspaces SET phase=$2,sandbox_id=NULL WHERE project_id=$1")
+                .bind(diagnostic).bind(phase).execute(&pool).await?;
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "suspended"), "unused unallocated {phase}");
+            assert!(snapshot(&pool, diagnostic).await?.is_some(), "retain the workspace row");
+        }
+        // Without a retained sandbox, fresh demand needs allocation, not an owner wake.
+        let error = crate::integrations::conversations::load(&state, actor, conversation, "comment")
+            .await
+            .err()
+            .expect("unallocated diagnostics must wait for a workspace");
+        assert!(workspace::is_starting(&error), "comment must report startup: {error}");
+        let demand = snapshot(&pool, diagnostic).await?.unwrap();
+        assert_eq!(demand["phase"], "requested", "authorized demand requests allocation");
+        assert!(!demand["wake_requested_at"].is_null(), "authorized demand must persist");
+        assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "requested"));
+        sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE project_id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+
+        // Each durable evidence of prior execution independently prevents retirement.
+        for history in ["session", "archived_session", "operation"] {
+            match history {
+                "session" => { sqlx::query("UPDATE agent_conversations SET harness_session_id='used' WHERE id=$1").bind(conversation).execute(&pool).await?; }
+                "archived_session" => { sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state) VALUES($1,1,'used','active')").bind(conversation).execute(&pool).await?; }
+                _ => { sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'prior','agent_message','fixture','{}','complete')").bind(org).bind(conversation).bind(actor).execute(&pool).await?; }
+            }
+            sqlx::query("UPDATE team_workspaces SET phase='lost',sandbox_id='diagnostic-retained' WHERE project_id=$1")
+                .bind(diagnostic).execute(&pool).await?;
+            assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "lost"), "retain prior {history}");
+            sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1").bind(conversation).execute(&pool).await?;
+            sqlx::query("DELETE FROM conversation_sessions WHERE conversation_id=$1").bind(conversation).execute(&pool).await?;
+            sqlx::query("DELETE FROM backend_operations WHERE resource_id=$1").bind(conversation).execute(&pool).await?;
+        }
+
+        // Reads cannot turn idle into active, wake sleepers, or refresh a quiet clock.
+        for phase in ["active", "idle", "stopping", "suspended", "lost"] {
+            sqlx::query("UPDATE team_workspaces SET phase=$2,last_activity_at=now()-interval '1 day',wake_requested_at=NULL WHERE project_id=$1")
+                .bind(diagnostic).bind(phase).execute(&pool).await?;
+            let before = snapshot(&pool, diagnostic).await?;
+            let _ = crate::integrations::conversations::load(&state, actor, conversation, "read").await;
+            assert_eq!(snapshot(&pool, diagnostic).await?, before, "read must leave {phase} unchanged");
+        }
+        // Prior execution makes this quiet sleep, not retirement of unused compute.
+        sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state,ended_reason) VALUES($1,1,'prior-ended','ended','workspace_replaced')")
+            .bind(conversation).execute(&pool).await?;
+        sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now()-interval '1 day' WHERE project_id IN ($1,$2)")
+            .bind(diagnostic).bind(ordinary).execute(&pool).await?;
+        sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '14 minutes' WHERE project_id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+        assert!(!workspace::idle_one(&state).await?, "default 900-second grace has not elapsed");
+        sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+        assert!(workspace::idle_one(&state).await?, "diagnostics default to quiet sleep without global configuration");
+        assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "idle"));
+        assert_eq!(desired_of(&state, ordinary).await?, wants("run", "active"));
+        assert!(!workspace::idle_one(&state).await?, "ordinary projects stay always on");
+        owner(&state, diagnostic, "workspace_acknowledge", generation).await?;
+        let before = snapshot(&pool, diagnostic).await?;
+        let _ = crate::integrations::conversations::load(&state, actor, conversation, "read").await;
+        assert_eq!(snapshot(&pool, diagnostic).await?, before);
+        assert!(crate::integrations::conversations::load(&state, actor, conversation, "comment").await.is_err());
+        let wake = snapshot(&pool, diagnostic).await?.unwrap()["wake_requested_at"].clone();
+        assert!(!wake.is_null());
+        owner(&state, diagnostic, "workspace_stopped", generation).await?;
+        assert_eq!(desired_of(&state, diagnostic).await?, wants("run", "suspended"));
+        assert_eq!(snapshot(&pool, diagnostic).await?.unwrap()["wake_requested_at"], wake, "stop must preserve concurrent demand");
+
+        // A configured installation threshold overrides diagnostics as well as ordinary projects.
+        unsafe { std::env::set_var("STUDIO_WORKSPACE_IDLE_SECONDS", "172800") };
+        sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now()-interval '1 day' WHERE project_id=$1")
+            .bind(diagnostic).execute(&pool).await?;
+        assert!(!workspace::idle_one(&state).await?, "global override supersedes diagnostic 900 seconds");
+        unsafe { std::env::set_var("STUDIO_WORKSPACE_IDLE_SECONDS", "5") };
+        assert!(workspace::idle_one(&state).await?);
+        assert!(workspace::idle_one(&state).await?);
+        assert!(!workspace::idle_one(&state).await?);
+        assert_eq!(desired_of(&state, ordinary).await?, wants("stop", "idle"));
+        assert_eq!(desired_of(&state, diagnostic).await?, wants("stop", "idle"));
+        Ok(())
+    }).await
+}

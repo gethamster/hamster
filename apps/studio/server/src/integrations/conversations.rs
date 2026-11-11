@@ -116,7 +116,11 @@ pub async fn load(
     action: &str,
 ) -> AppResult<Conversation> {
     let mut conversation = authorized(state, actor, id, action).await?;
-    conversation.minion = route(state, id).await?;
+    conversation.minion = if action == "comment" {
+        route(state, id).await?
+    } else {
+        read_route(state, id).await?
+    };
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
@@ -126,6 +130,16 @@ async fn route(state: &AppState, id: Uuid) -> AppResult<Option<crate::team_work:
     Ok(match crate::team_work::minion::route(state, id).await? {
         Some(route) => Some(route),
         None => crate::team_work::workspace::route(state, id).await?,
+    })
+}
+
+async fn read_route(
+    state: &AppState,
+    id: Uuid,
+) -> AppResult<Option<crate::team_work::minion::Route>> {
+    Ok(match crate::team_work::minion::route(state, id).await? {
+        Some(route) => Some(route),
+        None => crate::team_work::workspace::read_route(state, id).await?,
     })
 }
 /// The access checks of `load` without a route to the agent: for reads Studio serves
