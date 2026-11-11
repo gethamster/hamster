@@ -56,6 +56,13 @@ pub struct Record {
     /// SHA-256 of the organization execution grant this generation booted with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_sha256: Option<String>,
+    /// SHA-256 of that grant without its application revisions, and the revision itself
+    /// (`boot::Grant`). While System signs for this revision, a grant that differs in
+    /// its revisions alone keeps the generation serving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_scope_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_revision: Option<String>,
     /// The workspace image revision this sandbox was created for (`workspace_image.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,

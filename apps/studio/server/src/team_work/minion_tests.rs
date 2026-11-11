@@ -1747,7 +1747,14 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         (Some("run"), Some("suspended"))
     );
     assert_eq!(wake["sandboxId"], "ws-b");
-    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await?;
+    assert!(gen2.revision.is_none(), "an owner that reports no revision");
+    assert!(
+        lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/","applicationRevision":"source:\u{0007}"})).await.is_err(),
+        "a revision is bounded text"
+    );
+    // The owner reports the revision this generation boots with; Studio records it,
+    // signs for it while the binding is active and tells the owner so in `desired`.
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/","applicationRevision":"source:booted"})).await?;
     assert!(
         lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await.is_err(),
         "concurrent wake has one owner"
@@ -1761,6 +1768,11 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .await?
         .unwrap();
     assert_ne!(gen3.binding, gen2.binding);
+    assert_eq!(gen3.revision.as_deref(), Some("source:booted"));
+    assert_eq!(
+        environment(&state, project).await?.expect("serving")["applicationRevision"],
+        "source:booted"
+    );
     let woken: (Option<chrono::DateTime<chrono::Utc>>, Vec<String>) = sqlx::query_as(
         "SELECT wake_requested_at,replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1",
     )

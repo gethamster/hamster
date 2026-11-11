@@ -1188,7 +1188,12 @@ impl Owner {
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
                 if self
-                    .check(&key, generation, env["quietSeconds"].as_i64())
+                    .check(
+                        &key,
+                        generation,
+                        env["quietSeconds"].as_i64(),
+                        env["applicationRevision"].as_str(),
+                    )
                     .await
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
@@ -2042,9 +2047,17 @@ impl Owner {
         true
     }
 
-    fn booted_under_other_grant(&self, record: &Record) -> bool {
-        boot::execution_sha256(&self.config.root)
-            .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
+    /// True when a serving workspace's generation cannot work under the current
+    /// execution grant. `signed` is the application revision System signs for this
+    /// generation (`applicationRevision` in its desired state): while it is the one the
+    /// generation booted with, a changed revision alone does not end the generation.
+    fn booted_under_other_grant(&self, record: &Record, signed: Option<&str>) -> bool {
+        let scope = record
+            .execution_scope_sha256
+            .as_deref()
+            .filter(|_| signed.is_some() && signed == record.execution_revision.as_deref());
+        boot::Grant::read(&self.config.root)
+            .is_ok_and(|current| current.replaces(record.execution_sha256.as_deref(), scope))
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
@@ -2270,10 +2283,16 @@ impl Owner {
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
         self.forward(&key).await?;
+        let grant = boot::Grant::read(&self.config.root);
+        let revision = grant
+            .as_ref()
+            .ok()
+            .and_then(|grant| grant.revision.as_deref());
         let activation = self
             .api(json!({"action": "workspace_activate", "projectId": project,
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name)}))
+                "routeUrl": route::url(&self.config.ingress_url, &record.name),
+                "applicationRevision": revision}))
             .await?;
         self.workspace_start_status.insert(
             project.to_owned(),
@@ -2288,17 +2307,27 @@ impl Owner {
         // System now holds this generation as starting. Record it before booting so a
         // failed boot is reconciled, and reported lost, as this generation rather than
         // the superseded one System would reject as stale.
-        let execution = boot::execution_sha256(&self.config.root)?;
+        let grant = grant?;
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
-            execution_sha256: Some(execution),
+            execution_sha256: Some(grant.sha256.clone()),
+            execution_scope_sha256: Some(grant.scope_sha256),
+            execution_revision: grant.revision,
             ..r
         })?;
         self.boot(&key, &binding, &activation).await?;
+        // The boot read the grant again. If it changed in between, System recorded a
+        // revision this generation did not boot with: it must not be kept for it.
+        if boot::Grant::read(&self.config.root)?.sha256 != grant.sha256 {
+            self.store.update(&key, |r| Record {
+                execution_revision: None,
+                ..r
+            })?;
+        }
         self.start_relay(&key, &binding.binding_id, generation)?;
         self.await_ready(
             &key,
@@ -2317,7 +2346,13 @@ impl Owner {
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
     /// it serves, and after `recheck_pause` while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
+    async fn check(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         if self
             .next_check
             .get(key)
@@ -2325,7 +2360,9 @@ impl Owner {
         {
             return false;
         }
-        let serving = self.observe(key, generation, quiet_seconds).await;
+        let serving = self
+            .observe(key, generation, quiet_seconds, signed_revision)
+            .await;
         let wait = if serving {
             self.idle_checks.remove(key);
             CHECK_INTERVAL
@@ -2360,8 +2397,15 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    /// `quiet_seconds` is how long Studio has seen a team workspace quiet.
-    async fn observe(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
+    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `signed_revision` is the application revision Studio signs for its generation.
+    async fn observe(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
             let reason = "the owner holds no record of this environment";
@@ -2442,9 +2486,10 @@ impl Owner {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
                 }
-                // A changed execution grant needs a new workspace generation.
+                // A changed execution grant needs a new workspace generation, unless
+                // only its revision changed and System signs for the booted one.
                 if record.kind.as_deref() == Some("workspace")
-                    && self.booted_under_other_grant(&record)
+                    && self.booted_under_other_grant(&record, signed_revision)
                 {
                     let reason = "organization execution grant changed";
                     self.lose(key, &record, generation, reason, Loss::Uncounted)

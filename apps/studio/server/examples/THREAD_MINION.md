@@ -65,6 +65,18 @@ ends that generation and reboots the same sandbox in place, keeping its files an
 sessions, so no Chief turn is interrupted. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
 
+A release also changes the application revision in the organization execution grant
+(`execution.json`). The agent in a generation accepts only conversations signed for the
+revision it booted with, so the owner reports that revision when it activates a workspace
+generation (`applicationRevision` in `workspace_activate`). Studio records it on the
+generation's binding, signs for it while that binding is active, and returns it in the
+workspace's desired state. While Studio returns the revision a generation booted with,
+the owner keeps that generation serving when only the revision changes; it takes the
+current grant with its next generation, usually the agent upgrade above. A change to any
+other grant field, or a generation Studio signs no such revision for (an owner or a
+Studio from before this report), still ends the generation at once with "organization
+execution grant changed".
+
 A new team-workspace image alone replaces no workspace: its digest changes on every
 build. A workspace is copied into a sandbox from the installed image only when the
 workspace image revision changes (`apps/agent/src/minion_owner/workspace_image.rs`): the
