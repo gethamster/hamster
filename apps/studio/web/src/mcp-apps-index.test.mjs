@@ -16,7 +16,6 @@ const BOTS = flowFile("bots.json");
 test("the overview has optional steps and detail strips, with unique boxes, valid proof states and journey links", () => {
   const overview = flowFile("overview.json");
   assert.ok(overview.entryName?.trim(), "overview entry name");
-  assert.match(overview.proofAsOf, /^\d{4}-\d{2}-\d{2}$/, "proof date in ISO format");
   if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
   assert.ok(Array.isArray(overview.strips), "overview strips");
   const partIds = new Set(JOURNEY_PARTS.map(part => part.id));

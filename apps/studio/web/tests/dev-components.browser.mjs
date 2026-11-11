@@ -86,11 +86,7 @@ try {
   assert.equal(await overview.locator('.map-legend').count(), 1);
   assert.deepEqual(await overview.locator('.map-legend-entry').allTextContents(),
     [...usedProof.map(proof => proof.label), ...(overviewBoxes.some(box => !box.built) ? [MAP_STATE_NAMES.notBuilt] : [])]);
-  assert.equal(await overview.locator('.map-legend time').getAttribute('datetime'), OVERVIEW.proofAsOf);
-  const proofDate = new Date(`${OVERVIEW.proofAsOf}T00:00:00Z`).toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
-  });
-  assert.equal(await overview.locator('.map-legend time').textContent(), `Proof as of ${proofDate}`);
+  assert.equal(await overview.locator('.map-legend time').count(), 0);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
   const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];

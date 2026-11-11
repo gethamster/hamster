@@ -25,7 +25,6 @@ export type OverviewData = {
   entryName: string;
   title: string;
   subtitle: string;
-  proofAsOf: string;
   actors: { id: string; label: string }[];
   steps?: (OverviewBox & { part: JourneyPartId })[];
   strips: {
@@ -74,7 +73,7 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
         <MapLegend present={{
           proof: boxes.flatMap(box => box.built && box.proof ? [box.proof] : []),
           notBuilt: boxes.some(box => !box.built),
-        }} proofAsOf={overview.proofAsOf} />
+        }} />
         {steps?.length ? <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
           <div className="overview-row-content">
             <ol className="overview-row overview-main-row" aria-label={overview.title}>
