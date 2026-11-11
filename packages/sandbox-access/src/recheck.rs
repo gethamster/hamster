@@ -95,6 +95,18 @@ pub(crate) async fn ask(
     }
 }
 
+/// Whether the watchdog ended a call without Studio's decision: its token expired while
+/// Studio gave none. A caller that still waits for the gateway's first answer is then
+/// told that authorization is unavailable, not that it was revoked.
+#[derive(Clone, Default)]
+pub(crate) struct Ended(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Ended {
+    pub(crate) fn without_decision(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// One open call and the token its rechecks present.
 pub(crate) struct Watch {
     pub(crate) app: App,
@@ -102,6 +114,7 @@ pub(crate) struct Watch {
     pub(crate) context: ContextClaims,
     pub(crate) operation: Operation,
     pub(crate) token: Current,
+    pub(crate) ended: Ended,
 }
 
 impl Watch {
@@ -169,6 +182,9 @@ impl Watch {
                         .saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         tracing::warn!(%tenant, %method, %sandbox, open_seconds, renewals, %reason, "open stream ended: Studio gave no decision before its token expired");
+                        self.ended
+                            .0
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
                         cancel.cancel();
                         return;
                     }
@@ -355,6 +371,7 @@ mod tests {
             context,
             operation,
             token,
+            ended: Ended::default(),
         }
     }
 
