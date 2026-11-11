@@ -194,6 +194,14 @@ pub(crate) struct Reachable {
     pub member_authorized: Option<bool>,
 }
 
+impl Reachable {
+    pub(crate) fn repositories_unavailable(&self) -> bool {
+        self.unreachable
+            .iter()
+            .any(|account| account.reason != "installation_not_connected")
+    }
+}
+
 pub(crate) struct UnreachableAccount {
     pub installation_id: i64,
     pub account: String,
@@ -308,7 +316,7 @@ pub(super) async fn overview(
         Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
         None => Reachable::default(),
     };
-    unavailable |= !reached.unreachable.is_empty();
+    unavailable |= reached.repositories_unavailable();
     let repositories: Vec<Value> = reached
         .all
         .iter()

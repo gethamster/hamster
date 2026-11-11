@@ -38,6 +38,7 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
             .execute(&pool)
             .await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,404,'stale','Organization')").bind(org).execute(&pool).await?;
         let (_, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
         let rows = || async {
@@ -71,6 +72,13 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
 
         for login in ["writer", "admin"] {
             link(&pool, actor, login).await?;
+            sqlx::query("UPDATE member_github_accounts SET reach=reach || '{\"404\":[2]}'::jsonb WHERE user_id=$1")
+                .bind(actor).execute(&pool).await?;
+            let reached = crate::github::repositories::reachable(&pool, &app, org, actor).await?;
+            assert!(reached.all.iter().any(|(_, _, repository)| repository.id == 2));
+            assert_eq!(reached.unreachable[0].account, "stale");
+            assert_eq!(reached.unreachable[0].reason, "installation_not_connected");
+            assert!(!reached.repositories_unavailable(), "A stale installation must not hide the healthy repository picker");
             save_with(&state, &app, actor, org, project, pick()).await?;
             let added_by: Option<Uuid> =
                 sqlx::query_scalar("SELECT added_by FROM project_repositories WHERE project_id=$1")

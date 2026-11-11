@@ -591,6 +591,14 @@ mod tests {
             assert_eq!(disconnected["repositoriesComplete"], false);
             assert_eq!(disconnected["unreachableAccounts"][0]["reason"], "installation_not_connected");
             assert_eq!(disconnected["unreachableAccounts"][0]["nextStep"]["path"], "github/installations");
+            holder.link(member);
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,8,'stale','Organization')")
+                .bind(org).execute(&pool).await?;
+            let mixed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
+            assert!(mixed["available"].as_array().unwrap().iter().any(|repository| repository["fullName"] == "acme/two"));
+            assert_eq!(mixed["unreachableAccounts"][0]["account"], "stale");
+            assert_eq!(mixed["unreachableAccounts"][0]["reason"], "installation_not_connected");
+            assert_eq!(mixed["repositoriesComplete"], false);
             let offline = GitHubApp::with_authority(
                 &api,
                 crate::github::authority::Authority::Access(

@@ -33,6 +33,7 @@ async function run(theme) {
   let personalAccount = { login: 'fixture-owner', linkedAt: '2026-11-01T12:00:00Z' };
   const repositorySelection = { installationId: 1, id: 101, fullName: 'acme/example', defaultBranch: 'main', projectId: 'project-1', baseBranch: 'main', binder: 'fixture-owner' };
   let projectRepositories = [{ ...repositorySelection }];
+  let mixedInstallations = false;
   const directory = screenshotRoot;
   const measurements = {};
   if (directory) await mkdir(directory, { recursive: true });
@@ -76,6 +77,10 @@ async function run(theme) {
       return reply(route, {});
     }
     if (path === '/api/v1/admin/organizations/org-1/github/installations' && method === 'POST') return reply(route, { redirectUrl: `${base}?githubConnected=1&githubScope=organization` });
+    if (path === '/api/v1/admin/organizations/org-1/projects/project-1/repositories' && method === 'PUT') {
+      projectRepositories = route.request().postDataJSON().repositories.map(repository => ({ ...repositorySelection, baseBranch: repository.baseBranch }));
+      return reply(route, { projectId: 'project-1', repositories: projectRepositories.map(repository => repository.fullName) });
+    }
     if (path.startsWith('/api/v1/admin/github/app')) return reply(route, { ...app, connected });
     if (path === '/api/v1/admin/organizations/org-1/github') {
       organizationLoads++;
@@ -83,7 +88,7 @@ async function run(theme) {
         failNextOrganizationLoad = false;
         return reply(route, { error: 'Could not refresh GitHub installations.' }, 400);
       }
-      return reply(route, { configured: true, appSlug: app.app?.slug ?? null, installUrl: app.app?.slug ? `${githubWeb}/apps/${app.app.slug}/installations/new` : null, installations: connected.installations ? [{ id: 1, account: 'acme', accountType: 'Organization' }] : [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, projectRepositories, projects: [{ id: 'project-1', name: 'Example project' }] });
+      return reply(route, { configured: true, appSlug: app.app?.slug ?? null, installUrl: app.app?.slug ? `${githubWeb}/apps/${app.app.slug}/installations/new` : null, installations: connected.installations ? [{ id: 1, account: 'acme', accountType: 'Organization' }, ...(mixedInstallations ? [{ id: 404, account: 'stale', accountType: 'Organization' }] : [])] : [], repositories: mixedInstallations ? [repositorySelection] : [], repositoriesUnavailable: false, linkToListRepositories: false, projectRepositories, projects: [{ id: 'project-1', name: 'Example project' }] });
     }
     return reply(route, []);
   });
@@ -178,6 +183,20 @@ async function run(theme) {
       await projectSource.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
       assert.equal(await projectSource.getByRole('link', { name: 'Install on GitHub', exact: true }).count(), 1);
     }
+    mixedInstallations = true;
+    projectRepositories = [];
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    await page.reload();
+    await projectSource.getByRole('button', { name: 'Choose', exact: true }).click();
+    await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).check();
+    await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
+    await projectSource.getByText('Repositories saved.', { exact: true }).waitFor();
+    await projectSource.getByText('acme/example: main', { exact: true }).waitFor();
+    assert.deepEqual(writes.at(-1), {
+      path: '/api/v1/admin/organizations/org-1/projects/project-1/repositories', method: 'PUT',
+      body: { repositories: [{ installationId: 1, repositoryId: 101, baseBranch: 'main' }] },
+    });
+    mixedInstallations = false;
     projectRepositories = [{ ...repositorySelection }];
     // An App read failure must not discard the independently loaded installations.
     failNextAppLoad = true;
