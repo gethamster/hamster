@@ -11,7 +11,8 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
-                .with_filter(tracing_subscriber::EnvFilter::from_default_env()),
+                .with_ansi(false)
+                .with_filter(log_filter(std::env::var("RUST_LOG").ok().as_deref())),
         )
         .with(platform_telemetry::ErrorLayer)
         .init();
@@ -45,4 +46,38 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
     system_sandbox_access::serve(listener, app, stop).await?;
     Ok(())
+}
+
+/// What the service log shows. Without `RUST_LOG` it shows warnings and errors: the
+/// record of a stop (`drain`), an open stream ended by its authorization recheck and
+/// an exhausted admission window are warnings, and tracing's own default shows errors
+/// only. A `RUST_LOG` that names no valid directive also leaves warnings on.
+fn log_filter(configured: Option<&str>) -> tracing_subscriber::EnvFilter {
+    configured
+        .filter(|directives| !directives.trim().is_empty())
+        .and_then(|directives| tracing_subscriber::EnvFilter::try_new(directives).ok())
+        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("warn"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_filter;
+    use tracing::Level;
+
+    fn most_verbose(configured: Option<&str>) -> Option<Level> {
+        log_filter(configured)
+            .max_level_hint()
+            .and_then(|level| level.into_level())
+    }
+
+    #[test]
+    fn the_service_log_shows_warnings_unless_rust_log_says_otherwise() {
+        assert_eq!(most_verbose(None), Some(Level::WARN));
+        assert_eq!(most_verbose(Some("")), Some(Level::WARN));
+        assert_eq!(most_verbose(Some("error")), Some(Level::ERROR));
+        assert_eq!(
+            most_verbose(Some("system_sandbox_access::limits=debug")),
+            Some(Level::DEBUG)
+        );
+    }
 }

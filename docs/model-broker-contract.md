@@ -299,8 +299,8 @@ reads a body that broke off:
 | Sandbox access service log | `open stream ended: its authorization recheck failed` (warn), `open stream ended: its token is no longer accepted` (debug), `open stream kept its token: the newer one was not accepted` (warn) | Seconds the stream was open, the newer tokens it took (`renewals`) and the reason |
 | Sandbox output | `relayed model response ended before it was complete`, `hosted model stream interrupted` | The guest relay's and the model client's view |
 
-The owner and the broker write warnings and errors to standard error; `RUST_LOG` changes
-the level. Studio also stores the broker's outcome for each call in
+The owner and the broker write warnings and errors to standard error, and sandbox access
+writes them to standard output; `RUST_LOG` changes the level. Studio also stores the broker's outcome for each call in
 `model_call_permits.completion`.
 
 For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
