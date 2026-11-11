@@ -166,14 +166,16 @@ pub async fn forward(
         .config
         .for_runtime(initial_runtime)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
-    let mut policy = Policy::for_caller(
+    let mut policy = match Policy::for_caller(
         &method,
         &binding.workspace_id,
         caller,
         app.config.network_profile.as_ref(),
         crate::policy::OwnerRules::from_config(&policy_config),
-    )
-    .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return Ok(policy_refusal("method_denied", &error)),
+    };
     let (_, body) = request.into_parts();
     let mut framed = Framed {
         body,
@@ -184,9 +186,10 @@ pub async fn forward(
         .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_message"))?
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "missing_message"))?;
-    let operation = policy
-        .accept(&first[5..])
-        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "target_denied"))?;
+    let operation = match policy.accept(&first[5..]) {
+        Ok(operation) => operation,
+        Err(error) => return Ok(policy_refusal("target_denied", &error)),
+    };
     if operation
         .request_id
         .as_ref()
@@ -356,6 +359,19 @@ pub async fn forward(
         parts,
         Body::new(StreamBody::new(stream)),
     ))
+}
+
+fn policy_refusal(code: &'static str, error: &anyhow::Error) -> Response<Body> {
+    // Literal policy diagnostics contain no request values. Never format dynamic
+    // parser/configuration errors, which can contain credentials or private data.
+    let reason = error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .filter(|reason| reason.len() <= 256)
+        .unwrap_or("request does not match the supported protocol");
+    tracing::warn!(code, reason, "sandbox policy refused request");
+    platform_telemetry::failure("rejected", code, "sandbox-access", code);
+    tonic::Status::permission_denied(format!("{code}: {reason}")).into_http()
 }
 
 /// A create pinned to an earlier request that never produced a sandbox (the gateway

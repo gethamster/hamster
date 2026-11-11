@@ -1,5 +1,105 @@
 use super::*;
 
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, no provider or model calls"]
+async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> anyhow::Result<()> {
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    studio_db::test_util::isolated("chief_failed_route", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let actor = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let chief = Uuid::new_v4();
+        let state = crate::AppState {
+            pool: pool.clone(),
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "chief-failed-route".into(),
+                smoke_token: Some("synthetic-isolated-token".into()),
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Chief member')")
+            .bind(actor).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Team','team')")
+            .bind(project).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+            .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'failed-route','system-agent')")
+            .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'requested',0)")
+            .bind(project).bind(org).execute(&mut *tx).await?;
+        tx.commit().await?;
+
+        let ask = call(Verb::Create, "discovery?key=failed-route", Some("Do the work"));
+        let waiting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        assert!(waiting.to_string().contains("waiting"), "{waiting}");
+        assert!(!waiting.to_string().contains("is starting") && !waiting.to_string().contains("minute"), "{waiting}");
+        let waiting = outcome(&ask, Err(waiting));
+        assert_eq!(waiting["structuredContent"]["error"]["status"], 503);
+        assert_eq!(waiting["structuredContent"]["error"]["retryable"], true);
+        crate::team_work::workspace::lifecycle(&state, "workspace_start_status",
+            &json!({"projectId":project,"generation":0,"phase":"requested","status":"starting"})).await?;
+        let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        assert!(starting.to_string().contains("is starting"), "{starting}");
+        assert_eq!(starting.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        crate::team_work::workspace::lifecycle(&state, "workspace_start_status",
+            &json!({"projectId":project,"generation":0,"phase":"requested","status":"failed",
+                "failureClass":"capacity","nextAttemptAt":"2099-01-01T00:00:00Z"})).await?;
+        let failed = crate::team_work::workspace::route(&state, chief).await.err()
+            .expect("a failed workspace must refuse routing");
+        assert_eq!(failed.into_response().status(), axum::http::StatusCode::FAILED_DEPENDENCY);
+        let failed = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        let response = outcome(&ask, Err(failed));
+        let error = &response["structuredContent"]["error"];
+        assert_eq!(error["code"], "workspace_start_failed", "{response}");
+        assert_eq!(error["status"], 424, "{response}");
+        assert_eq!(error["retryable"], false, "{response}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("could not start") && message.contains("2099-01-01"), "{message}");
+        assert!(!message.contains("Retry your message"), "{message}");
+        assert!(error["recovery"].as_str().unwrap().contains("not queued"), "{response}");
+
+        sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        let lost = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        assert!(!lost.to_string().contains("is starting"), "{lost}");
+        assert!(!lost.to_string().contains("operator"), "{lost}");
+        assert_eq!(lost.into_response().status(), axum::http::StatusCode::FAILED_DEPENDENCY);
+        let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM backend_operations WHERE resource_id=$1")
+            .bind(chief).fetch_one(&pool).await?;
+        assert_eq!(queued, 0, "a routing refusal creates no accepted request");
+
+        sqlx::query("UPDATE team_workspaces SET phase='stopping',generation=1,start_failure_class='capacity',start_failed_at=now(),start_retry_at='2099-01-01T00:00:00Z',start_attempt_at=now() WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        crate::team_work::workspace::lifecycle(&state, "workspace_stopped",
+            &json!({"projectId":project,"generation":1})).await?;
+        let waking = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        assert!(waking.to_string().contains("waking"), "{waking}");
+        assert_eq!(waking.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let clean_wake: bool = sqlx::query_scalar("SELECT wake_requested_at IS NOT NULL AND start_failure_class IS NULL AND start_failed_at IS NULL AND start_retry_at IS NULL AND start_attempt_at IS NULL FROM team_workspaces WHERE project_id=$1")
+            .bind(project).fetch_one(&pool).await?;
+        assert!(clean_wake, "a planned stop clears stale start status and permits the next wake");
+        Ok(())
+    }).await
+}
+
 const T: &str = "11111111-1111-4111-8111-111111111111";
 const Q: &str = "22222222-2222-4222-8222-222222222222";
 const D: &str = "33333333-3333-4333-8333-333333333333";
@@ -1233,6 +1333,32 @@ fn says(error: &Value, tokens: &[&str]) {
     for token in tokens {
         assert!(message.contains(token), "{message} names {token}");
     }
+}
+
+#[test]
+fn workspace_start_failure_does_not_ask_the_caller_to_retry() {
+    let ask = call(Verb::Create, "discovery?key=failed-start", Some("Hi"));
+    let result = refusal(
+        ask.route,
+        424,
+        "Chief's workspace could not start. Ask an operator to restore it.",
+    );
+    let error = &result["error"];
+    assert_eq!(error["code"], "workspace_start_failed");
+    assert_eq!(error["retryable"], false);
+    assert!(error["recovery"].as_str().unwrap().contains("not queued"));
+    let mapped = outcome(
+        &ask,
+        Err(AppError::WorkspaceStartFailed(
+            "Chief's workspace could not start.".into(),
+        )),
+    );
+    assert_eq!(mapped["structuredContent"]["error"]["status"], 424);
+    assert_eq!(
+        mapped["structuredContent"]["error"]["code"],
+        "workspace_start_failed"
+    );
+    assert_eq!(mapped["structuredContent"]["error"]["retryable"], false);
 }
 
 #[test]

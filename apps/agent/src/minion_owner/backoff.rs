@@ -30,6 +30,21 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Only a safe classification crosses the owner lifecycle API.
+pub(super) fn failure_class(error: &anyhow::Error) -> &'static str {
+    match error
+        .downcast_ref::<tonic::Status>()
+        .map(tonic::Status::code)
+    {
+        Some(tonic::Code::ResourceExhausted) => "capacity",
+        Some(tonic::Code::PermissionDenied | tonic::Code::Unauthenticated) => "access_denied",
+        Some(tonic::Code::DeadlineExceeded) => "provisioning_timeout",
+        Some(tonic::Code::Unavailable) => "unavailable",
+        _ if refused_by_caller(error) => "unavailable",
+        _ => "startup_failed",
+    }
+}
+
 /// Whether the gateway or Access declined the call for its own reasons (an admission
 /// or rate limit, or an overloaded or unreachable service) rather than anything about
 /// the sandbox. Such a failure is retried under backoff and is never evidence that the

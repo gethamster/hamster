@@ -307,7 +307,7 @@ change membership, or start a Discovery ask.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available human handoff. Nothing is sent or changed. |
+| read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available invitation handoff. Nothing is sent or changed. |
 
 This connection cannot send invitations. No invitation was sent.
 
@@ -433,6 +433,7 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `conflict` | The key was used for a different change, or the thing changed | Read it again, then retry with fresh input or a new key. |
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
+| `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person the reported automatic retry time, or that an operator must restore the workspace. |
 | `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |

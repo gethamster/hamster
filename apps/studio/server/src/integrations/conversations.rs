@@ -679,7 +679,7 @@ async fn send_scoped(
         MessageOrigin::Ordinary(kind) => kind,
         MessageOrigin::Team => "external_agent",
     };
-    let conversation = load(state, actor, id, "comment").await?;
+    let conversation = authorized(state, actor, id, "comment").await?;
     if conversation.dream_run == Some("signals") && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
@@ -713,18 +713,30 @@ async fn send_scoped(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
-    let message = message_body(text, files);
-    let result = send_upstream(
-        state,
-        actor,
-        &conversation,
-        operation,
-        &message,
-        provenance,
-        source_kind,
-        legacy_reservation,
-        operations::Dispatch::Direct,
-    )
+    let result = async {
+        let routed = match load(state, actor, id, "comment").await {
+            Ok(routed) => routed,
+            Err(AppError::WorkspaceStartFailed(_)) if !lease.was_pending() => {
+                return Err(AppError::Unavailable(
+                    "The workspace failed to start. Delivery is still uncertain; retry with the same operation ID.".into(),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        let message = message_body(text, files);
+        send_upstream(
+            state,
+            actor,
+            &routed,
+            operation,
+            &message,
+            provenance,
+            source_kind,
+            legacy_reservation,
+            operations::Dispatch::Direct,
+        )
+        .await
+    }
     .await;
     operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     if result.is_ok() && source_kind == "human" && provenance.is_none() {

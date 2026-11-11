@@ -80,8 +80,8 @@ pub(crate) async fn route(
         return Ok(None);
     };
     let mut tx = state.pool.begin().await?;
-    let Some((phase, archived)) = sqlx::query_as::<_, (String, bool)>(
-        "SELECT w.phase,p.archived_at IS NOT NULL FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
+    let Some((phase, archived, failure, retry_at, attempting)) = sqlx::query_as::<_, (String, bool, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool)>(
+        "SELECT w.phase,p.archived_at IS NOT NULL,w.start_failure_class,w.start_retry_at,w.start_attempt_at IS NOT NULL FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
     )
     .bind(project)
     .fetch_optional(&mut *tx)
@@ -91,6 +91,19 @@ pub(crate) async fn route(
     };
     if archived {
         return Err(AppError::Forbidden);
+    }
+    if failure.is_some() || (phase == "lost" && !attempting) {
+        return Err(start_failed(failure.as_deref(), retry_at));
+    }
+    if phase == "lost" && attempting {
+        return Err(AppError::Unavailable(
+            "Chief's workspace is recovering. An automatic start attempt is in progress.".into(),
+        ));
+    }
+    if phase == "requested" && !attempting {
+        return Err(AppError::Unavailable(
+            "Chief's workspace is waiting for a start attempt. It has not started yet.".into(),
+        ));
     }
     match phase.as_str() {
         // Not yet stopped: a new message simply keeps the workspace active.
@@ -128,6 +141,26 @@ pub(crate) async fn route(
         url: row.get("route_url"),
         key: binding_key(&secret()?, binding)?,
     }))
+}
+
+fn start_failed(class: Option<&str>, retry_at: Option<chrono::DateTime<chrono::Utc>>) -> AppError {
+    let reason = match class {
+        Some("capacity") => "Workspace capacity is unavailable.",
+        Some("access_denied") => "The workspace service refused access.",
+        Some("provisioning_timeout") => "Workspace provisioning timed out.",
+        Some("unavailable") => "The workspace service is unavailable.",
+        _ => "The workspace did not become ready.",
+    };
+    let next = match retry_at {
+        Some(at) => format!("The next automatic attempt is at {}.", at.to_rfc3339()),
+        None if class.is_none() => {
+            "Automatic recovery is pending. The next attempt time is not available.".into()
+        }
+        None => "An operator must restore the workspace before another attempt.".into(),
+    };
+    AppError::WorkspaceStartFailed(format!(
+        "Chief's workspace could not start. {reason} {next}"
+    ))
 }
 
 /// Request the project's team workspace under its stable Discovery principal.
@@ -179,6 +212,9 @@ pub async fn ensure_all(state: &AppState) -> AppResult<usize> {
 }
 
 /// Privileged owner actions for workspaces; called from the minion lifecycle API.
+/// `workspace_start_status` uses the observed phase and generation, including zero.
+/// It records a safe failure class and the next attempt (null requires an operator).
+/// Reports change neither placement nor bindings.
 pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> AppResult<Value> {
     if action == "workspace_ensure" {
         let project = id(input, "projectId")?;
@@ -188,7 +224,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     let project = id(input, "projectId")?;
     let generation = input["generation"]
         .as_i64()
-        .filter(|g| *g > 0)
+        .filter(|g| *g > 0 || (action == "workspace_start_status" && *g == 0))
         .ok_or_else(|| AppError::Invalid("Provide the provider generation.".into()))?;
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(
@@ -206,6 +242,61 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     let phase: String = row.get("phase");
     let current: i64 = row.get("generation");
     let result = match action {
+        "workspace_start_status" => {
+            if current != generation || input["phase"].as_str() != Some(phase.as_str()) {
+                return Err(AppError::Conflict("Stale workspace start report.".into()));
+            }
+            if !matches!(
+                phase.as_str(),
+                "requested" | "starting" | "lost" | "suspended"
+            ) {
+                return Err(AppError::Conflict(
+                    "The workspace is not awaiting a start.".into(),
+                ));
+            }
+            match input["status"].as_str() {
+                Some("starting") => {
+                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=now(),start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,updated_at=now() WHERE project_id=$1")
+                        .bind(project).execute(&mut *tx).await?;
+                }
+                Some("failed") => {
+                    let class = text(input, "failureClass", 32)?;
+                    if !matches!(
+                        class,
+                        "capacity"
+                            | "access_denied"
+                            | "provisioning_timeout"
+                            | "unavailable"
+                            | "startup_failed"
+                    ) {
+                        return Err(AppError::Invalid(
+                            "Provide a safe workspace failure classification.".into(),
+                        ));
+                    }
+                    let retry_at = match &input["nextAttemptAt"] {
+                        Value::Null => None,
+                        Value::String(value) => Some(
+                            chrono::DateTime::parse_from_rfc3339(value)
+                                .map_err(|_| {
+                                    AppError::Invalid("Provide an RFC3339 retry time.".into())
+                                })?
+                                .with_timezone(&chrono::Utc),
+                        ),
+                        _ => {
+                            return Err(AppError::Invalid("Provide an RFC3339 retry time.".into()));
+                        }
+                    };
+                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=NULL,start_failure_class=$2,start_failed_at=now(),start_retry_at=$3,updated_at=now() WHERE project_id=$1")
+                        .bind(project).bind(class).bind(retry_at).execute(&mut *tx).await?;
+                }
+                _ => {
+                    return Err(AppError::Invalid(
+                        "Use starting or failed workspace start status.".into(),
+                    ));
+                }
+            }
+            json!({"updated":true,"projectId":project,"generation":generation})
+        }
         "workspace_providers_refreshed" => {
             let revision = input["providerRevision"]
                 .as_i64()
@@ -240,7 +331,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                 .bind(project).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
             json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})
         }
@@ -251,7 +342,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                 ));
             }
             sqlx::query(
-                "UPDATE team_workspaces SET phase='active',updated_at=now() WHERE project_id=$1",
+                "UPDATE team_workspaces SET phase='active',start_attempt_at=NULL,start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,updated_at=now() WHERE project_id=$1",
             )
             .bind(project)
             .execute(&mut *tx)
@@ -282,7 +373,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                     "Only an acknowledged generation can be recorded as stopped.".into(),
                 ));
             }
-            sqlx::query("UPDATE team_workspaces SET phase='suspended',suspended_at=now(),updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='suspended',suspended_at=now(),start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL,start_attempt_at=NULL,updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
             json!({"suspended":true,"projectId":project,"generation":generation})
         }
@@ -300,7 +391,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             }
             sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE project_id=$1 AND state='active'")
                 .bind(project).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,start_attempt_at=NULL,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(text(input, "reason", 200)?).execute(&mut *tx).await?;
             json!({"lost":true,"projectId":project,"generation":generation})
         }

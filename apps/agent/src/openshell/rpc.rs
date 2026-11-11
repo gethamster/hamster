@@ -88,10 +88,8 @@ type AccessChannel = tower::util::AndThen<
 
 /// Access refuses a call with an HTTP error and a JSON body, not a gRPC status. Tonic
 /// would decode that body as a frame and report only "invalid compression flag: 123",
-/// so the refusal becomes the same `Internal` status carrying the HTTP status and the
-/// start of its body, bounded to `MAX_DETAIL` characters like `describe`. Access error
-/// bodies carry no secrets (its `ApiError` is a fixed code, never provider details or
-/// tokens), so they may reach logs. An empty body keeps tonic's HTTP status mapping.
+/// so the refusal carries its HTTP status and bounded safe explanation. Preserve
+/// permission denial as a typed status so lifecycle retries can park it.
 fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> HttpErrorFuture<E> {
     Box::pin(async move {
         let grpc = response
@@ -103,6 +101,9 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
             return Ok(response);
         }
         let (parts, mut body) = response.into_parts();
+        if parts.status == http::StatusCode::FORBIDDEN {
+            return Ok(tonic::Status::permission_denied("sandbox access denied").into_http());
+        }
         let mut detail = Vec::new();
         let mut unreadable = false;
         // A UTF-8 character is at most four bytes, so this many keep `MAX_DETAIL` whole
