@@ -81,6 +81,9 @@ pub(super) fn invitation_handoff(
             .unwrap_or("the account site")
             .trim_end_matches('/');
         vec![
+            format!("If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({origin}) among its instances by name and id; ask the person if the match is unclear."),
+            "Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.".into(),
+            "If you have no account connection, or it does not list invite_teammate, use the manual steps below.".into(),
             format!("An organization administrator opens {account}, then Settings > Team > Invite, and sends an email invitation."),
             "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.".into(),
             "An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
@@ -99,7 +102,11 @@ pub(super) fn invitation_handoff(
     let mut handoff = serde_json::json!({
         "mode": if hosted { "hosted" } else { "local" },
         "message": "This connection cannot send invitations. No invitation was sent.",
-        "agentInstruction": "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.",
+        "agentInstruction": if hosted {
+            "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
+        } else {
+            "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent."
+        },
         "steps": steps,
     });
     if hosted && account_origin.is_none() {

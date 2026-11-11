@@ -474,6 +474,29 @@ impl SandboxAccess {
             credentials: [(credential.to_owned(), token.to_owned())].into(),
             profile_workspace: self.workspace.clone(),
         };
+        let update = |value: Provider| {
+            let operation = Uuid::new_v4();
+            self.call(
+                "/openshell.v1.OpenShell/UpdateProvider",
+                UpdateProvider {
+                    provider: Some(Provider {
+                        r#type: String::new(),
+                        ..value
+                    }),
+                    workspace_scope: self.scope(),
+                    request_id: operation.to_string(),
+                },
+                operation,
+                member,
+                organization,
+            )
+        };
+        // Rotations and startup reconciliation usually replace an existing provider.
+        // A duplicate create occupies one of the gateway caller's unresolved admissions.
+        match update(value.clone()).await {
+            Err(Error::Status(tonic::Code::NotFound)) => {}
+            result => return result,
+        }
         let operation = Uuid::new_v4();
         let created = self
             .call(
@@ -489,25 +512,8 @@ impl SandboxAccess {
             )
             .await;
         match created {
-            // An existing provider is replaced in place; its type never changes.
-            Err(Error::Status(tonic::Code::AlreadyExists)) => {
-                let operation = Uuid::new_v4();
-                self.call(
-                    "/openshell.v1.OpenShell/UpdateProvider",
-                    UpdateProvider {
-                        provider: Some(Provider {
-                            r#type: String::new(),
-                            ..value
-                        }),
-                        workspace_scope: self.scope(),
-                        request_id: operation.to_string(),
-                    },
-                    operation,
-                    member,
-                    organization,
-                )
-                .await
-            }
+            // Another caller created the provider after the first update.
+            Err(Error::Status(tonic::Code::AlreadyExists)) => update(value).await,
             other => other,
         }
     }

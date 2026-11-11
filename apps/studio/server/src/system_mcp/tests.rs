@@ -403,6 +403,29 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
         assert!(text.contains("Do not ask for a password"), "{read}");
         assert!(!text.contains("private-api.invalid"), "{read}");
         if hosted {
+            assert_eq!(
+                handoff["steps"],
+                json!([
+                    format!(
+                        "If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({ORIGIN}) among its instances by name and id; ask the person if the match is unclear."
+                    ),
+                    "Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.",
+                    "If you have no account connection, or it does not list invite_teammate, use the manual steps below.",
+                    format!(
+                        "An organization administrator opens {account_origin}, then Settings > Team > Invite, and sends an email invitation."
+                    ),
+                    "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.",
+                    "An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
+                    format!(
+                        "The teammate opens {ORIGIN} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {ORIGIN}/#settings/access (Settings > Access)."
+                    ),
+                    "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
+                ])
+            );
+            assert_eq!(
+                handoff["agentInstruction"],
+                "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
+            );
             assert!(text.contains(&account_origin), "{read}");
             assert!(text.contains("Settings > Team > Invite"), "{read}");
             assert!(text.contains("Access > Grant access"), "{read}");
@@ -414,6 +437,11 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             assert!(!text.contains("Create a new identity account"), "{read}");
             assert!(!text.contains("private invitation link"), "{read}");
         } else {
+            assert!(!text.contains("invite_teammate"), "{read}");
+            assert_eq!(
+                handoff["agentInstruction"],
+                "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent."
+            );
             assert!(
                 text.contains(&format!("{ORIGIN}/#settings/people")),
                 "{read}"

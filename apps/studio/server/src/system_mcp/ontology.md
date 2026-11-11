@@ -311,7 +311,13 @@ change membership, or start a Discovery ask.
 
 This connection cannot send invitations. No invitation was sent.
 
-Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
+Local agent instruction:
+
+> Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
+
+Hosted agent instruction:
+
+> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password.
 
 The read returns the applicable steps below. `{studioOrigin}` is this installation's
 public Studio origin; `{accountOrigin}` is its public account-site origin, never a
@@ -330,11 +336,14 @@ Local:
 
 Hosted (federation tenant or hosted dedicated identity):
 
-1. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, and sends an email invitation.
-2. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.
-3. An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
-4. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
-5. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
+1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.
+2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.
+3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.
+4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, and sends an email invitation.
+5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.
+6. An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
+7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
+8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
 
 Mutation verbs, including `create invitations`, are refused with
 `method_not_allowed`; follow the recovery to `read invitations`.

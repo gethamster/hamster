@@ -19,6 +19,10 @@ owner uses a setup token when the installation requires one. Later local signups
 workspaces and do not gain installation administration or existing team access.
 Hosted installations keep their explicit invitation and SSO policies.
 
+Re-inviting the same identity renews the existing workspace invitation. The
+identity invitation API returns that row's stored `invitationId`, which can be
+used to revoke it.
+
 In **Settings → Security**, an authenticated user can add a password to their
 existing account. This changes no user identity, email, membership, or provider
 binding. Changing an existing password requires the current password. Passwords,

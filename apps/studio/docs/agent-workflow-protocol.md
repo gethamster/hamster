@@ -82,7 +82,7 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
-`read invitations` is a read-only human handoff, not an invitation API. It returns
+`read invitations` is a read-only invitation handoff, not an invitation API. It returns
 guidance for the installation's invitation mode; it neither sends an invitation nor
 changes membership or starts a Discovery ask. Mutation verbs, including
 `create invitations`, return `method_not_allowed` with recovery to `read invitations`.
@@ -90,9 +90,13 @@ The read includes this message:
 
 > This connection cannot send invitations. No invitation was sent.
 
-Its agent instruction is:
+Local agent instruction:
 
 > Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
+
+Hosted agent instruction:
+
+> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password.
 
 The returned steps substitute this installation's public origin for `{studioOrigin}`
 and the public account-site origin for `{accountOrigin}`. Never use a private API
@@ -112,11 +116,14 @@ Local:
 
 Hosted (federation tenant or hosted dedicated identity):
 
-1. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, and sends an email invitation.
-2. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.
-3. An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
-4. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
-5. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
+1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.
+2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.
+3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.
+4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, and sends an email invitation.
+5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.
+6. An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
+7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
+8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
 
 This path adds no first-run offer and leaves `read /` and `read help` suggestions
 and their ordering unchanged.
