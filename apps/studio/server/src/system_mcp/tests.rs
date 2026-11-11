@@ -554,6 +554,221 @@ async fn hosted_identity_handoff_without_an_account_address_does_not_invent_a_li
 }
 
 #[tokio::test]
+#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
+-> anyhow::Result<()> {
+    const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        for case in [
+            "commissioned",
+            "commissioned_disabled",
+            "local",
+            "local_disabled",
+            "bootstrap",
+            "upstream",
+            "account",
+            "account_env",
+            "tenant",
+            "no_setup",
+        ] {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let queries = Arc::new(AtomicUsize::new(0));
+            let policy_queries = queries.clone();
+            let enabled = !case.ends_with("_disabled");
+            let app = axum::Router::new().route(
+                "/v2/settings/login",
+                axum::routing::get(move |headers: axum::http::HeaderMap| {
+                    let queries = policy_queries.clone();
+                    async move {
+                        assert_eq!(
+                            headers.get("authorization").and_then(|value| value.to_str().ok()),
+                            Some("Bearer invitation-policy-fixture-token"),
+                        );
+                        queries.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({"settings":{"allowLocalAuthentication":enabled}}))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let api_url = format!("http://{}", listener.local_addr()?);
+            let provider = tokio::spawn(async move { axum::serve(listener, app).await });
+            let mut token = tempfile::NamedTempFile::new()?;
+            std::io::Write::write_all(&mut token, b"invitation-policy-fixture-token")?;
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
+                .args([
+                    "system_mcp::tests::commissioned_hosted_invitations_use_private_links_without_bot_credentials",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CASE, case)
+                .env("STUDIO_OIDC_ISSUER", "https://identity.example.com")
+                .env("STUDIO_ZITADEL_API_URL", api_url)
+                .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path())
+                .env_remove("STUDIO_ZITADEL_SERVICE_KEY_FILE")
+                .env("STUDIO_OIDC_CLIENT_ID", "invitation-test")
+                .env("STUDIO_ZITADEL_ORG_ID", "invitation-test")
+                .env("STUDIO_IDENTITY_MODE", if case.starts_with("local") { "local" } else { "hosted" })
+                .env_remove("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT")
+                .env_remove("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+                .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN")
+                .env_remove("STUDIO_IDENTITY_SETUP_TOKEN_FILE");
+            if case != "no_setup" {
+                child.env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", "/nonexistent/setup-token");
+            }
+            match case {
+                "bootstrap" => {
+                    child.env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "provisioned-owner");
+                }
+                "upstream" => {
+                    child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-idp");
+                }
+                "account_env" => {
+                    child.env("STUDIO_FEDERATION_DASHBOARD_ORIGIN", "https://accounts.example.com");
+                }
+                _ => {}
+            }
+            let output = tokio::task::spawn_blocking(move || child.output()).await??;
+            provider.abort();
+            assert!(
+                output.status.success(),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            assert_eq!(
+                queries.load(Ordering::SeqCst),
+                if matches!(case, "commissioned" | "commissioned_disabled" | "local" | "local_disabled") {
+                    3
+                } else {
+                    0
+                },
+                "{case}: only independently owned identity guidance may query provider policy",
+            );
+        }
+        return Ok(());
+    };
+    let mut state = state().await?;
+    let config = Arc::make_mut(&mut state.config);
+    if case == "tenant" {
+        config.federation.mode = crate::auth::federation::config::Mode::Tenant;
+    }
+    if case == "account" {
+        config.federation.dashboard_origin = Some("https://accounts.example.com".into());
+    }
+    let hosted = !matches!(case.as_str(), "commissioned" | "commissioned_disabled" | "local" | "local_disabled");
+    let grant = grant_for("claude-code");
+    let read = call_as(
+        state.clone(),
+        grant.clone(),
+        None,
+        "read",
+        json!({"path":"invitations"}),
+    )
+    .await?;
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    let handoff = &read["result"]["structuredContent"];
+    assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" }, "{read}");
+    if hosted {
+        assert_eq!(
+            *handoff,
+            server::invitation_handoff(
+                &state.config,
+                true,
+                matches!(case.as_str(), "account" | "account_env")
+                    .then_some("https://accounts.example.com"),
+            ),
+            "{read}",
+        );
+    } else if case.ends_with("_disabled") {
+        let text = handoff.to_string();
+        assert!(text.contains("identity provider"), "{read}");
+        assert!(text.contains("local authentication"), "{read}");
+        assert!(text.contains("SSO"), "{read}");
+        assert!(text.contains("ID"), "{read}");
+        assert!(!text.contains("private invitation link"), "{read}");
+        assert!(!text.contains("Create a new identity account"), "{read}");
+        assert!(!text.contains("sets a password"), "{read}");
+        assert!(handoff.get("accountSiteNote").is_none(), "{read}");
+    } else {
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains(&format!("{ORIGIN}/#settings/people")), "{read}");
+        assert!(steps.contains("Create a new identity account"), "{read}");
+        assert!(steps.contains("private invitation link"), "{read}");
+        assert!(!steps.contains("account site"), "{read}");
+        assert!(!steps.contains("separate workspace"), "{read}");
+        assert!(handoff.get("accountSiteNote").is_none(), "{read}");
+    }
+    let refused = call_as(
+        state.clone(),
+        grant.clone(),
+        None,
+        "create",
+        json!({"path":"invitations","body":"teammate@example.com"}),
+    )
+    .await?;
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(error["code"], "forbidden", "{refused}");
+    assert_eq!(error["retryable"], false, "{refused}");
+    assert_eq!(error["handoff"], *handoff, "{refused}");
+    assert!(
+        error["message"].as_str().unwrap().contains(if hosted {
+            "account site"
+        } else {
+            "five minutes"
+        }),
+        "{refused}",
+    );
+    for (verb, arguments, hosted_refusal) in [
+        ("read", json!({"path":"members"}), false),
+        (
+            "delete",
+            json!({"path":"grants/33333333-3333-4333-8333-333333333333"}),
+            false,
+        ),
+        (
+            "create",
+            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
+            hosted,
+        ),
+        (
+            "delete",
+            json!({"path":"invitations/33333333-3333-4333-8333-333333333333"}),
+            hosted,
+        ),
+    ] {
+        let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
+        if hosted_refusal {
+            assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "forbidden", "{reply}");
+        } else {
+            assert_eq!(reply["error"]["code"], -32603, "{reply}");
+        }
+    }
+    let unsupported = call_as(
+        state,
+        grant,
+        None,
+        "update",
+        json!({"path":"invitations","body":"teammate@example.com"}),
+    )
+    .await?;
+    let error = &unsupported["result"]["structuredContent"]["error"];
+    assert_eq!(unsupported["result"]["isError"], true, "{unsupported}");
+    assert_eq!(error["code"], "method_not_allowed", "{unsupported}");
+    assert_eq!(error["retryable"], false, "{unsupported}");
+    assert_eq!(error["handoff"], *handoff, "{unsupported}");
+    assert_eq!(error["message"], handoff["message"], "{unsupported}");
+    if case.ends_with("_disabled") {
+        let recovery = error["recovery"].as_str().unwrap();
+        assert!(recovery.contains("local authentication"), "{unsupported}");
+        assert!(!recovery.contains("private invitation link"), "{unsupported}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_invitations", |pool| async move {

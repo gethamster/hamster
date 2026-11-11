@@ -124,10 +124,10 @@ Two invitation steps stay with the person, and the agent gets `forbidden` with t
 `handoff` of `read invitations` before anything is called. Creating a new identity account
 needs an installation admin's browser sign-in within the last five minutes
 (`authorize_identity`), which an agent token cannot give, so `create invitations` without
-`subject` is refused. A hosted instance (federation tenant or hosted dedicated identity) gets
-its members from the account site, so `create invitations` and `delete
-invitations/<invitationId>` there point to the account connection's `invite_teammate`;
-`read members` there returns `invitationsNote` instead of `invitations`. Grants stay
+`subject` is refused. A provisioned hosted instance gets its members from the
+account site, so `create invitations` and `delete invitations/<invitationId>`
+there point to the account connection's `invite_teammate`; `read members` there
+returns `invitationsNote` instead of `invitations`. Grants stay
 Studio's in both modes: the account site sets only the initial Viewer or administrator roles.
 Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
 
@@ -147,24 +147,11 @@ origin is available, hosted guidance names the account site without a fabricated
 link and returns `accountSiteNote`:
 "This instance has not supplied the account site's address."
 
-Local:
-
-1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
-2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.
-3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.
-4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
-5. Do not use Create an account on the login page to join this team. It creates a separate workspace.
-
-Hosted (federation tenant or hosted dedicated identity):
-
-1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.
-2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.
-3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.
-4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, selects this instance ({studioOrigin}) in the Instance field if that field is available, and sends an email invitation.
-5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.
-6. Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
-7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
-8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
+The canonical [invitation steps](../server/src/system_mcp/ontology.md#invitations)
+cover independent installations, including capability-owned Standalone, and
+provisioned hosted tenants. Invitation ownership is separate from identity mode:
+Standalone keeps hosted identity and closed signup while using the private-link
+handoff when no account site or managed upstream owner is configured.
 
 This path adds no first-run offer and leaves `read /` and `read help` suggestions
 and their ordering unchanged.

@@ -12,7 +12,7 @@ const session = { user: { id: 'member', name: 'Member', email: 'member@example.t
 const config = { configured: true, identityMode: 'local', mode: 'off', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [] };
 const failures = [];
 
-async function fixture(reply) {
+async function fixture(reply, { authConfig = config, hash = '', signup } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.clock.install();
@@ -22,11 +22,13 @@ async function fixture(reply) {
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith('/auth/')) return route.continue();
     if (path === '/auth/session') return reply(route);
-    if (path === '/auth/config') return route.fulfill({ json: config });
+    if (path === '/auth/config') return route.fulfill({ json: authConfig });
+    if (path === '/auth/password/policy') return route.fulfill({ json: { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true } });
+    if (path === '/auth/signup' && signup) return signup(route);
     if (path === '/auth/session/end') return route.fulfill({ json: {} });
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto(`${server.resolvedUrls.local[0]}tests/auth-boundary.html`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+  await page.goto(`${server.resolvedUrls.local[0]}tests/auth-boundary.html${hash}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
   await page.locator('#root > *').first().waitFor({ state: 'attached' });
   await page.clock.runFor(100);
   return { context, page };
@@ -106,6 +108,44 @@ try {
     await failed.page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
     console.log('PASS account-check failures keep authentication unconfirmed');
   } finally { await failed.context.close(); }
+  const hostedConfig = { ...config, identityMode: 'hosted', mode: 'dashboard', setupAvailable: true, signupAvailable: false, setupTokenRequired: true };
+  const setupToken = 'first-owner-token';
+  for (const hash of ['', `#setup=${setupToken}`]) {
+    let signedIn = false;
+    const owner = await fixture(route => signedIn
+      ? route.fulfill({ json: session })
+      : route.fulfill({ status: 401, json: {} }), {
+      authConfig: hostedConfig,
+      hash,
+      signup: route => { signedIn = true; return route.fulfill({ json: {} }); },
+    });
+    try {
+      if (!hash) {
+        await owner.page.getByRole('button', { name: 'Create an account', exact: true }).waitFor();
+        await owner.page.getByRole('button', { name: 'Create an account', exact: true }).click();
+      }
+      await owner.page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
+      const tokenField = owner.page.getByLabel('Setup token', { exact: true });
+      assert.equal(await tokenField.inputValue(), hash ? setupToken : '');
+      if (!hash) await tokenField.fill(setupToken);
+      else assert.equal(new URL(owner.page.url()).hash, '');
+      await owner.page.getByLabel('Email', { exact: true }).fill('owner@example.test');
+      await owner.page.getByLabel('Password', { exact: true }).fill('Owner-password1!');
+      const submitted = owner.page.waitForRequest(request => new URL(request.url()).pathname === '/auth/signup' && request.method() === 'POST');
+      await owner.page.getByRole('button', { name: 'Create account', exact: true }).click();
+      assert.deepEqual((await submitted).postDataJSON(), { email: 'owner@example.test', password: 'Owner-password1!', setupToken, loginToken: hostedConfig.loginToken });
+      await owner.page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    } finally { await owner.context.close(); }
+  }
+  const initialized = await fixture(route => route.fulfill({ status: 401, json: {} }), {
+    authConfig: { ...hostedConfig, setupAvailable: false },
+    hash: `#setup=${setupToken}`,
+  });
+  try {
+    await initialized.page.getByRole('form', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await initialized.page.getByRole('button', { name: 'Create an account', exact: true }).count(), 0);
+    assert.equal(await initialized.page.getByRole('form', { name: 'Sign up', exact: true }).count(), 0);
+  } finally { await initialized.context.close(); }
   assert.deepEqual(failures, []);
 } finally {
   await browser.close();

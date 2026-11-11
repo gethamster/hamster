@@ -27,6 +27,9 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
   const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
   const recoveryId = useId();
+  const manageIdentity = data?.capabilities?.manageIdentity === true;
+  const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
+  const createNewIdentity = canInviteNewIdentity && invitationKind === 'new';
   function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     setPrivateLink(null); void act(async () => {
@@ -37,15 +40,14 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     setPrivateLink(null); void act(async () => {
-      const createNew = invitationKind === 'new' && data?.capabilities?.manageIdentity === true && data.mode !== 'hosted';
-      const result = await request<{ signInUrl: string }>(`${base}/invitations`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), subject: createNew ? undefined : values.get('subject'), email: createNew ? values.get('email') : undefined }) });
+      const result = await request<{ signInUrl: string }>(`${base}/invitations`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), subject: createNewIdentity ? undefined : values.get('subject'), email: createNewIdentity ? values.get('email') : undefined }) });
       form.reset(); if (alive.current) { setPrivateLink({ label: 'Invitation link', url: result.signInUrl }); setNotice('Invitation created. Share the link privately with the invited member.'); }
     });
   }
-  const manageIdentity = data?.capabilities?.manageIdentity === true;
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="People" />
     {error && (tab !== 'members' || data) && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
     {privateLink && <div className={formClass}>
@@ -84,9 +86,9 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       {tab === 'invitations' && data && <>
       <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          {manageIdentity && data.mode !== 'hosted' && <Choice label="Identity" value={invitationKind} disabled={busy} onValueChange={value => setInvitationKind(value as 'existing' | 'new')} items={[{ id: 'existing', name: 'Existing identity account' }, { id: 'new', name: 'Create a new identity account' }]} />}
+          {canInviteNewIdentity && <Choice label="Identity" value={invitationKind} disabled={busy} onValueChange={value => setInvitationKind(value as 'existing' | 'new')} items={[{ id: 'existing', name: 'Existing identity account' }, { id: 'new', name: 'Create a new identity account' }]} />}
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
-          {!(manageIdentity && data.mode !== 'hosted' && invitationKind === 'new') ? <Field label="Identity user ID"><Input name="subject" autoComplete="off" required /></Field> : <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>}
+          {!createNewIdentity ? <Field label="Identity user ID"><Input name="subject" autoComplete="off" required /></Field> : <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>
@@ -103,7 +105,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
           <Field label="Initial password"><Input name="password" type="password" autoComplete="new-password" maxLength={1024} required /></Field>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">{canInviteNewIdentity ? 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.' : 'Regular members sign in with single sign-on. This account provides recovery access.'}</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}
