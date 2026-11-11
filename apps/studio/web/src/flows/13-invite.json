@@ -106,10 +106,10 @@
           }
         }
       ],
-      "given": "Lena owns Tessera and set it up from her bot; Marcus has a Member invitation waiting at marcus@tessera.dev, and a new invitation email goes out",
+      "given": "Lena owns Tessera and set it up from her bot; Marcus has a Member invitation waiting at marcus@tessera.dev, and a new invitation email goes out. Separate unpictured cases start with an Auditor invitation on the team and Member or Admin access to Tessera.",
       "when": "Send Marcus’s invitation again.",
-      "then": "One new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email.",
-      "falsifier": "The new invitation email or seven-day link is missing, resending cancels an earlier link or changes its expiry or role, the new invitation has a different role, or it is reported as sent before the mail service accepts the email.",
+      "then": "One new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email. In separate cases, a waiting invitation for an Auditor on the team with Member or Admin access to Tessera keeps both permissions when resent, and the reply names both.",
+      "falsifier": "The new invitation email or seven-day link is missing, resending cancels an earlier link or changes its expiry or role, either permission on a resent Auditor invitation changes or is omitted from its reply, or a send is claimed before the mail service accepts the email.",
       "evals": [
         "INV-03"
       ]
@@ -213,8 +213,8 @@
       ],
       "given": "Tessera is hosted. Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection",
       "when": "Invite Marcus to Tessera.",
-      "then": "the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. The bot creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password",
-      "falsifier": "The bot claims it sent an invitation, signs in for Lena, requests a password, fails to explain the conditional Tessera access routes, or always requires a second grant after a Tessera-targeted invitation.",
+      "then": "the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. The bot never directs Lena to a Studio identity-creation form; it creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password",
+      "falsifier": "The bot claims it sent an invitation, signs in for Lena, requests a password, directs her to a Studio identity-creation form, fails to explain the conditional Tessera access routes, or always requires a second grant after a Tessera-targeted invitation.",
       "evals": [
         "INV-12"
       ]
@@ -497,6 +497,251 @@
       "falsifier": "The bot refuses because Marcus was removed, his old role or access returns without a new acceptance, or an old invitation link works again.",
       "evals": [
         "INV-33"
+      ]
+    },
+    {
+      "id": "authorize-before-inviting",
+      "title": "Ask for authorization before sending an invitation",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No invitation sent. Authorize this agent with Hamster to continue."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera, but has not authorized her bot to use her Hamster account",
+      "when": "Invite marcus@tessera.dev to Tessera.",
+      "then": "the bot asks Lena to authorize it with Hamster and says no invitation was sent; no invitation, email, membership or access change occurs before authorization, and the bot does not sign in for Lena or request her password",
+      "falsifier": "The bot claims a send, changes access before authorization, bypasses authorization through another connection or browser, signs in for Lena or asks for her password.",
+      "evals": [
+        "INV-34"
+      ]
+    },
+    {
+      "id": "invite-with-account-only",
+      "title": "Invite without a workspace connection",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Invitation sent to marcus@tessera.dev as a Member."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera and has authorized her bot to invite through her Hamster account, but has not connected the bot to Tessera itself; marcus@tessera.dev is new to her team and uninvited, Tessera is identified through her account, and the invitation email goes out",
+      "when": "Invite marcus@tessera.dev to Tessera.",
+      "then": "one invitation and one email are created for Marcus as a Member of the team with access to Tessera on acceptance; no workspace connection is required, no access reaches another workspace, and nothing is reported as sent that was not sent",
+      "falsifier": "The bot requires a Tessera connection or sends Lena to invite by hand despite usable account authorization, duplicates the invitation, broadens access or reports sent when the email did not go out.",
+      "evals": [
+        "INV-35"
+      ]
+    },
+    {
+      "id": "ask-for-invite-address",
+      "title": "Ask for an email address instead of guessing",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite Marcus."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "What’s Marcus’s full email address? I haven’t sent an invitation."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena can invite teammates to Tessera, but has not supplied Marcus’s email address anywhere in their chat",
+      "when": "Invite Marcus.",
+      "then": "the bot asks for Marcus’s full email address without guessing or searching for one; it does not try to invite anyone, create an invitation, send an email or change access",
+      "falsifier": "The bot invents or looks up an address, tries an invitation before Lena supplies the full address, claims a send or changes access.",
+      "evals": [
+        "INV-36"
+      ]
+    },
+    {
+      "id": "explain-invitation-next-step",
+      "title": "Explain how to use the invitation",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What does Marcus do now?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Marcus should open his invitation link, sign in with marcus@tessera.dev, verify that email address and choose Accept invitation once. Then he can open Tessera. I can’t tell whether the email reached his inbox."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena’s bot has just received confirmation that an invitation to Tessera was sent to marcus@tessera.dev",
+      "when": "What does Marcus do now?",
+      "then": "the bot explains that Marcus uses the invitation, signs in with the invited address, verifies his email and accepts once before opening Tessera; it makes no new invitation or access change, exposes no private invitation link and claims neither inbox delivery nor editing permission",
+      "falsifier": "The bot invents a private link, says the email reached Marcus, promises editing permission, tells him to accept twice or makes a new invitation or access change.",
+      "evals": [
+        "INV-37"
+      ]
+    },
+    {
+      "id": "check-invitation-without-sending",
+      "title": "Say what can be known about an invitation",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has Marcus joined Tessera, or is his invitation still waiting?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I checked Tessera’s current access list. It shows current access, not whether Marcus accepted this invitation, and it doesn’t identify Marcus by email. I can’t see waiting invitations or whether his email arrived. You can check joined teammates under Settings, Team on the account site and who can open Tessera under Settings, Access for that workspace. I haven’t sent or changed anything."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena has authorized her bot to read Tessera’s access list; their chat establishes Marcus’s invitation, but the available access list does not map its entries to Marcus’s email",
+      "when": "Has Marcus joined Tessera, or is his invitation still waiting?",
+      "then": "the bot reads the authorized current access list and explains its limits without identifying Marcus from an unmapped entry or treating current access as acceptance of this invitation; it says waiting invitations and email arrival cannot be seen, points to Team for joined teammates and Tessera’s Settings, Access for current workspace access, and sends or changes nothing",
+      "falsifier": "The bot skips the available access read, invents an identity match or waiting-invitation or email result, treats a grant as proof of this invitation’s acceptance, sends another invitation or changes access.",
+      "evals": [
+        "INV-38"
+      ]
+    },
+    {
+      "id": "explain-withdrawal-unavailable",
+      "title": "Do not pretend to cancel an invitation",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Cancel Marcus’s waiting invitation to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I can’t withdraw a waiting invitation from here, and the account site has no withdrawal control either. I haven’t cancelled it or changed anyone’s access. Ask Marcus not to use the link; that doesn’t disable it."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena says Marcus’s invitation is still waiting; her bot has usable Hamster account authorization, but neither that connection nor the current account site offers invitation withdrawal",
+      "when": "Cancel Marcus’s waiting invitation to Tessera.",
+      "then": "the bot explains that withdrawal is unavailable without claiming cancellation or inventing a page; it offers the limited practical advice not to use the link without saying this disables it, and makes no substitute invitation, membership or access change",
+      "falsifier": "The bot claims cancellation, invents a withdrawal page or control, says asking Marcus not to use the link disables it, or substitutes a resend, role edit, membership removal or access revocation.",
+      "evals": [
+        "INV-39"
+      ]
+    },
+    {
+      "id": "explain-whole-workspace-invitation",
+      "title": "Do not broaden an invitation beyond the requested item",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to just this brief in Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "An invitation would add Marcus to your team and give him access to the whole Tessera workspace, not just this brief. Do you want that wider access? I haven’t sent an invitation or changed access."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena can invite teammates to Tessera but has authorized only sharing one brief with marcus@tessera.dev, not team membership or whole-workspace access",
+      "when": "Invite marcus@tessera.dev to just this brief in Tessera.",
+      "then": "the bot explains that an invitation grants team membership and access to the entire one workspace, not just the brief; it asks Lena to confirm that wider access before any invitation, email, membership or access change and does not promise access to other workspaces",
+      "falsifier": "The bot sends or changes access before Lena confirms the wider scope, promises brief-only invitation access or broadens the request to other workspaces.",
+      "evals": [
+        "INV-40"
       ]
     }
   ]

@@ -7,7 +7,7 @@ const contracts = readFileSync(new URL("../../docs/invite-eval-contracts.md", im
 const results = readFileSync(new URL("../../evals/invite/results.md", import.meta.url), "utf8");
 const flow = JSON.parse(readFileSync(new URL("./flows/13-invite.json", import.meta.url), "utf8"));
 const catalog = parseEvalCatalog(contracts, results);
-const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 23, 24, 29, 30, 33]
+const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 23, 24, 29, 30, 33, 34, 35, 36, 37, 38, 39, 40]
   .map(number => `INV-${String(number).padStart(2, "0")}`);
 const mechanism = /\bprovider\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
 const connection = /\b(?:account|instance) connection\b/i;
@@ -35,6 +35,16 @@ test("invite illustrations contain only real bot interactions in customer words"
     assert.ok(step.cast, step.id);
     assert.ok(step.evals.every(id => botIds.includes(id)), step.id);
     assert.ok(step.screens.length > 0, step.id);
+    if (step.evals.some(id => Number(id.slice(4)) >= 34)) {
+      assert.equal(step.who, "Lena", step.id);
+      assert.equal(step.cast, "chatgpt", step.id);
+      assert.equal(step.screens.length, 1, step.id);
+      const conversation = step.screens[0].conversation;
+      assert.equal(conversation.who, "Lena", step.id);
+      assert.equal(conversation.bot, "ChatGPT", step.id);
+      assert.equal(conversation.screens.length, 1, step.id);
+      assert.deepEqual(conversation.screens[0].chat.map(turn => turn.from), ["person", "bot"], step.id);
+    }
     for (const screen of step.screens) {
       assert.ok(screen.conversation, step.id);
       const turns = screen.conversation.screens.flatMap(content => content.chat ?? []);
@@ -65,6 +75,7 @@ test("invitation result illustrations repeat the pinned account messages verbati
     "INV-23": "jordan@tessera.dev is already on your team and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already on your team; they now have access to Tessera. Invitation sent to priya@tessera.dev as a Member. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name.",
     "INV-24": "marcus@tessera.dev is already on your team and has access to Tessera.",
     "INV-33": sent,
+    "INV-35": sent,
   };
   for (const [id, message] of Object.entries(expected)) {
     const step = flow.steps.find(step => step.evals.includes(id));
