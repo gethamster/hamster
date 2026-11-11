@@ -197,23 +197,31 @@ impl SandboxAccess {
         name: &str,
         done: impl Fn(&Sandbox) -> bool + Send,
     ) -> Result<Sandbox> {
+        self.poll(authority, name, PHASE_WITHIN, done)
+            .await?
+            .ok_or_else(phase_deadline)
+    }
+
+    /// Looks the sandbox up until `done` accepts it. `None` when `within` passed first.
+    async fn poll(
+        &self,
+        authority: &Authority,
+        name: &str,
+        within: Duration,
+        done: impl Fn(&Sandbox) -> bool + Send,
+    ) -> Result<Option<Sandbox>> {
         // Lookups share the tenant rate limit, so pending phases use a growing
         // pause. A failed lookup returns to the owner's existing retry pacing.
-        let deadline = tokio::time::Instant::now() + PHASE_WITHIN;
+        let deadline = tokio::time::Instant::now() + within;
         let mut polls = 0;
         loop {
             if let Some(sandbox) = self.sandbox(authority, name).await?
                 && done(&sandbox)
             {
-                return Ok(sandbox);
+                return Ok(Some(sandbox));
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(crate::openshell::rpc::status_error(
-                    "OpenShell readiness wait returned",
-                    &tonic::Status::deadline_exceeded(
-                        "sandbox did not reach the expected phase within four minutes",
-                    ),
-                ));
+                return Ok(None);
             }
             tokio::time::sleep(phase_pause(polls)).await;
             polls += 1;
@@ -221,13 +229,23 @@ impl SandboxAccess {
     }
 
     async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
-        let sandbox = self
-            .wait(authority, name, |s| {
-                s.id != id
-                    || s.unschedulable
-                    || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
-            })
-            .await?;
+        let settled = |s: &Sandbox| {
+            s.id != id
+                || s.unschedulable
+                || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
+        };
+        let sandbox = match self
+            .poll(authority, name, START_RETRY_AFTER, settled)
+            .await?
+        {
+            Some(sandbox) => sandbox,
+            None => {
+                self.start_again(authority, name, id).await?;
+                self.poll(authority, name, PHASE_WITHIN - START_RETRY_AFTER, settled)
+                    .await?
+                    .ok_or_else(phase_deadline)?
+            }
+        };
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
         if sandbox.unschedulable {
             return Err(crate::openshell::rpc::status_error(
@@ -241,10 +259,49 @@ impl SandboxAccess {
         );
         Ok(())
     }
+
+    /// Asks the gateway to start a sandbox that is still `Starting` once more. A
+    /// sandbox whose main process ended, as a workspace's does when a transfer
+    /// quiesces it, keeps that phase with nothing running until the gateway's own
+    /// deadline minutes later. The gateway repeats the start of a `Starting`
+    /// sandbox for the same generation, so asking again is safe for one that is
+    /// only slow. A refusal changes nothing: the wait goes on.
+    async fn start_again(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+        let Some(current) = self.sandbox(authority, name).await? else {
+            return Ok(());
+        };
+        if current.id != id || current.phase != Phase::Starting {
+            return Ok(());
+        }
+        if let Err(error) = self
+            .lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
+            .await
+        {
+            tracing::warn!(sandbox = name, error = %format!("{error:#}"), "a sandbox that stayed Starting refused another start");
+        } else {
+            tracing::info!(
+                sandbox = name,
+                "started a sandbox that stayed Starting again"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn phase_deadline() -> anyhow::Error {
+    crate::openshell::rpc::status_error(
+        "OpenShell readiness wait returned",
+        &tonic::Status::deadline_exceeded(
+            "sandbox did not reach the expected phase within four minutes",
+        ),
+    )
 }
 
 /// How long a sandbox may take to reach the phase a lifecycle call asked for.
 const PHASE_WITHIN: Duration = Duration::from_secs(240);
+/// How long a sandbox may stay `Starting` before the owner asks for its start
+/// again. A start on a Standalone host is ready in a few seconds. Tests wait 2 s.
+const START_RETRY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
 /// The pause before the next phase lookup: 1 s, growing by half to 5 s. A sandbox
 /// that starts at once is seen as soon as before; one that takes minutes costs 12
@@ -817,6 +874,66 @@ mod readiness_tests {
             tonic::Code::ResourceExhausted
         );
         assert!(super::super::backoff::refused_by_caller(&error));
+    }
+    /// Answers lookups with `Starting` until a start is asked for, then `Ready`.
+    struct Stuck(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl wiremock::Respond for Stuck {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use prost::Message;
+            use std::sync::atomic::Ordering;
+            let started = if request.url.path().ends_with("/StartSandbox") {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                true
+            } else {
+                self.0.load(Ordering::SeqCst) > 0
+            };
+            let response = super::PlacedResponse {
+                sandbox: Some(super::Placed {
+                    metadata: Some(crate::openshell::wire::Meta {
+                        id: "sandbox-1".into(),
+                        name: "tw-project1".into(),
+                        ..Default::default()
+                    }),
+                    status: Some(super::PlacedStatus {
+                        phase: if started { 2 } else { 8 },
+                        conditions: vec![],
+                    }),
+                }),
+            }
+            .encode_to_vec();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&response);
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "0")
+                .set_body_bytes(frame)
+        }
+    }
+    #[tokio::test]
+    async fn a_sandbox_that_stays_starting_is_started_again() {
+        // Foundry, 11 November 2026: a workspace quiesced for a transfer stayed
+        // `Starting` with nothing running until the gateway's five-minute deadline,
+        // and the owner waited four of them. Another start had it ready in 2 s.
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Stuck(starts.clone()))
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            access.wait_ready(&super::Authority::default(), "tw-project1", "sandbox-1"),
+        )
+        .await
+        .expect("a sandbox that stays Starting is not waited on for four minutes")
+        .expect("the sandbox is ready after its start is repeated");
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
     #[test]
     fn persistence_is_not_installation_and_revocation_is_not_attachment() {
