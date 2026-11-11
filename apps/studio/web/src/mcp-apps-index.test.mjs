@@ -13,21 +13,20 @@ const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => n
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
 
-test("the overview has optional steps and detail strips, with unique boxes, valid proof states and journey links", () => {
+test("the overview has four detail strips, with unique boxes, valid proof states and journey links", () => {
   const overview = flowFile("overview.json");
   assert.ok(overview.entryName?.trim(), "overview entry name");
-  if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
+  assert.equal(overview.steps, undefined);
   assert.ok(Array.isArray(overview.strips), "overview strips");
   const partIds = new Set(JOURNEY_PARTS.map(part => part.id));
   const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
-  for (const step of overview.steps ?? []) assert.ok(partIds.has(step.part), `${step.id}: journey part`);
   for (const strip of overview.strips) {
     assert.ok(partIds.has(strip.part), `${strip.id}: journey part`);
     if (strip.optional !== undefined) assert.equal(typeof strip.optional, "boolean", `${strip.id}: optional strip`);
     assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
     for (const box of strip.boxes) assert.equal(box.part, undefined, `${box.id}: inherits the strip's part`);
   }
-  const boxes = [...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
+  const boxes = overview.strips.flatMap(strip => strip.boxes);
   assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique overview box ids");
   for (const box of boxes) {
     assert.ok(box.id?.trim(), "box id");
@@ -49,19 +48,6 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
 test("the overview follows account setup, delivery, invitations and separate ask/decision paths", () => {
   const overview = flowFile("overview.json");
   const cards = boxes => boxes.map(({ id, label, actor }) => [id, label, actor]);
-  assert.deepEqual(cards(overview.steps), [
-    ["A1", "Paste the setup prompt", "you"],
-    ["A2", "Create your account, approve your bot", "you"],
-    ["A9", "Confirm and fund your instance", "you"],
-    ["A11", "Create a project, connect your bot", "you"],
-    ["A3", "Connect GitHub, choose repositories", "you"],
-    ["A10", "Connect your coding subscription", "you"],
-    ["A5", "Ask your bot for a change", "you"],
-    ["A7", "The change is built", "system"],
-    ["A8", "Approve and merge", "you"],
-  ]);
-  assert.deepEqual(overview.steps.map(box => box.part),
-    [...Array(6).fill("getting-in"), ...Array(3).fill("request-to-merged-change")]);
   assert.deepEqual(overview.strips.map(strip => strip.id), ["B", "D", "C", "E"]);
   const [setup, delivery, invitations, questions] = overview.strips;
   assert.deepEqual(cards(setup.boxes), [

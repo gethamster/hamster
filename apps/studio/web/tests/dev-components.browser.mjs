@@ -67,18 +67,14 @@ try {
   assert.equal(await index.locator('.nav-row').first().getAttribute('aria-current'), 'page');
   await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
-  const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+  const overviewBoxes = OVERVIEW.strips.flatMap(strip => strip.boxes);
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
-  assert.deepEqual(await overview.locator('.overview-main-row [data-overview-box]').evaluateAll(boxes => boxes.map(box => box.dataset.overviewBox)),
-    ['A1', 'A2', 'A9', 'A11', 'A3', 'A10', 'A5', 'A7', 'A8']);
   assert.deepEqual(await overview.locator('.overview-box-label').allTextContents(), overviewBoxes.map(box => box.label));
-  assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
-    (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
-  assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
-    OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
   assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
     id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
   }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
+  assert.deepEqual(await overview.locator('.overview-strips > section h3').evaluateAll(headings => headings.map(heading => heading.id)),
+    OVERVIEW.strips.map(strip => `overview-strip-${strip.id}`));
   for (const strip of OVERVIEW.strips) {
     const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
@@ -96,7 +92,7 @@ try {
   assert.equal(await overview.locator('.map-legend time').count(), 0);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
-  const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
+  const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
   assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
     separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
@@ -193,6 +189,7 @@ try {
   console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with unclipped 14px labels of at most three lines');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
+  assert.equal(await overview.locator('a[data-overview-box]').count(), linkedBoxes.length);
   for (const box of linkedBoxes) {
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
