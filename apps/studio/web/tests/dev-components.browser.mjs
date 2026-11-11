@@ -509,6 +509,21 @@ try {
     if (scenario.id.startsWith('PERM-')) {
       assert.equal(steps.length, 0, `${scenario.id}: contract only, no authored journey`);
       await artboard.getByText(scenario.note, { exact: true }).waitFor();
+      const sharedRules = artboard.locator('details').filter({ has: page.locator('summary', { hasText: 'Required shared permission rules' }) });
+      assert.equal(await sharedRules.count(), 1, `${scenario.id}: owning contract rules are reachable`);
+      assert.equal(await sharedRules.evaluate(details => details.open), false);
+      await sharedRules.locator('summary').click();
+      await sharedRules.getByRole('heading', { name: 'Setup and grading', exact: true }).waitFor({ state: 'visible' });
+      await sharedRules.getByRole('heading', { name: 'Evidence required for every scenario', exact: true }).waitFor({ state: 'visible' });
+      const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Contracts\n', 1)[0];
+      for (const [, heading] of preamble.matchAll(/^## (.+)$/gm)) {
+        assert.ok(await sharedRules.getByRole('heading', { name: heading, exact: true }).isVisible(), `${scenario.id}: ${heading}`);
+      }
+      const commonText = await sharedRules.innerText();
+      assert.match(commonText, /stored-action oracle/);
+      assert.match(commonText, /same-identity/);
+      assert.match(commonText, /independent.*readback/);
+      assert.equal(await sharedRules.getByRole('heading', { name: 'Contracts', exact: true }).count(), 0);
     } else {
       assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
     }

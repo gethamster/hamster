@@ -52,6 +52,18 @@ test("permission contracts register twelve unrun role conversations without fabr
   assert.match(ledger, /live stack/);
 });
 
+test("every permission entry exposes its owning contract's shared rules", () => {
+  const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
+  const sharedRules = definition.split("\n## Contracts\n", 1)[0];
+  assert.ok(sharedRules.length < definition.length, "shared rules end before the scenario contracts");
+  for (const rule of ["## Setup and grading", "stored-action oracle", "## Evidence required for every scenario", "same-identity"]) {
+    assert.ok(sharedRules.includes(rule), rule);
+  }
+  const artboard = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
+  assert.ok(artboard.includes('const permissionSharedRules = permissionContracts.split("\\n## Contracts\\n", 1)[0]'));
+  assert.match(artboard, /scenario\.id\.startsWith\("PERM-"\) && <details[^>]*>\s*<summary>Required shared permission rules<\/summary>\s*<MarkdownView content=\{permissionSharedRules\} frontmatter=\{false\} compact \/>/);
+});
+
 test("all five eval families have unique registered IDs", () => {
   const families = ["collaboration", "invite", "learning", "team", "permission"];
   const scenarios = families.flatMap(family => parseEvalCatalog(

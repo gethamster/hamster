@@ -4,6 +4,7 @@ import contracts from "../../docs/collaboration-eval-contracts.md?raw";
 import results from "../../evals/collaboration/results.md?raw";
 import { parseEvalCatalog, type EvalScenario, type EvalStatus as Status } from "./eval-catalog.mjs";
 import { JourneyArtboard } from "./JourneyArtboard";
+import { MarkdownView } from "./MarkdownView";
 import evidenceSections from "./collaboration-evidence.json";
 import inviteContracts from "../../docs/invite-eval-contracts.md?raw";
 import inviteResults from "../../evals/invite/results.md?raw";
@@ -21,6 +22,7 @@ export const EVALS = [
   ...parseEvalCatalog(teamContracts, teamResults),
   ...parseEvalCatalog(permissionContracts, permissionResults),
 ];
+const permissionSharedRules = permissionContracts.split("\n## Contracts\n", 1)[0];
 const STATUS = {
   PASS: { label: "Passed", Icon: CircleCheck },
   PARTIAL: { label: "Partial", Icon: CircleDashed },
@@ -37,6 +39,10 @@ export function EvalStatus({ status, compact = false }: { status: Status; compac
 export function EvalArtboard({ scenario, demonstrations = [], children }: { scenario: EvalScenario; demonstrations?: { title: string; href: string }[]; children?: ReactNode }) {
   const unrun = scenario.status === "NOT RUN";
   return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${unrun ? "Illustrated interaction, written and not yet run" : "Illustrated interaction with recorded live evaluation evidence"}`} overall={unrun ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
+    {scenario.id.startsWith("PERM-") && <details className="journey-overall">
+      <summary>Required shared permission rules</summary>
+      <MarkdownView content={permissionSharedRules} frontmatter={false} compact />
+    </details>}
     {children}
     <section className="journey-overall" aria-label="Demonstrations and evidence">
       <h3>Explore the interaction</h3>
