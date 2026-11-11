@@ -299,18 +299,97 @@ pub async fn link(
     Json(input): Json<wire::LinkRequest>,
 ) -> Result<Json<wire::Linked>, ApiError> {
     let studio = studio(&app, &headers).await?;
-    let tenant = &studio.binding.tenant_id;
     // A workspace enrolled before enrollment imported the GitHub provider
     // profiles gets them here, on every gateway, before the first provider of
     // their types: the gateway refuses a provider whose profile is missing.
     // Before the code exchange, so a gateway failure leaves the member's
     // single-use code unspent.
+    ensure_profiles(&app, &studio).await?;
+    // Decided before anything is stored, so a GitHub failure here stores nothing.
+    let (token, linked) = studio.github.link(&input).await.map_err(github_error)?;
+    record_link(&app, &studio, input.member, token, linked).await
+}
+
+/// Ensure every gateway has the GitHub provider profiles, as a link needs.
+async fn ensure_profiles(app: &App, studio: &Studio) -> Result<(), ApiError> {
     for runtime in app.config.runtimes() {
         let mut gateway = admin_client(&app.for_runtime(runtime)?).await?;
         crate::fixed_profiles::ensure(&mut gateway, &studio.binding).await?;
     }
-    // Decided before anything is stored, so a GitHub failure here stores nothing.
-    let (token, linked) = studio.github.link(&input).await.map_err(github_error)?;
+    Ok(())
+}
+
+/// `POST /v1/github/device`: start a member's device authorization. The device
+/// code stays here; Studio gets what the member enters, where, and a handle.
+pub async fn device(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<wire::DeviceRequest>,
+) -> Result<Json<wire::DeviceStarted>, ApiError> {
+    let studio = studio(&app, &headers).await?;
+    // The profiles first, as a link needs them: the approved device code is
+    // answered once, so nothing may fail between it and storing the token.
+    ensure_profiles(&app, &studio).await?;
+    let code = studio.github.device_start().await.map_err(github_error)?;
+    let handle = app.device_flows.hold(
+        &studio.binding.tenant_id,
+        input.member,
+        studio.github.identity().app_id,
+        &code,
+    );
+    Ok(Json(wire::DeviceStarted {
+        handle,
+        user_code: code.user_code,
+        verification_uri: code.verification_uri,
+        expires_in: code.expires_in,
+        interval: code.interval,
+    }))
+}
+
+/// `POST /v1/github/device/link`: ask GitHub once whether the member approved
+/// their device authorization; once they did, link them as `POST /v1/github/link`.
+pub async fn device_link(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<wire::DeviceLinkRequest>,
+) -> Result<Json<wire::Linked>, ApiError> {
+    let studio = studio(&app, &headers).await?;
+    // Only for the tenant, member and App that started it; expired or done, the member starts again.
+    let code = app
+        .device_flows
+        .code(
+            &input.handle,
+            &studio.binding.tenant_id,
+            input.member,
+            studio.github.identity().app_id,
+        )
+        .ok_or(refused(Refusal::CodeRefused))?;
+    let (token, linked) = match studio.github.device_link(&code).await {
+        Ok(None) => return Err(refused(Refusal::DevicePending)),
+        Ok(Some(approved)) => {
+            app.device_flows.forget(&input.handle);
+            approved
+        }
+        Err(authority::Error::Unavailable) => {
+            return Err(github_error(authority::Error::Unavailable));
+        }
+        Err(error) => {
+            app.device_flows.forget(&input.handle);
+            return Err(github_error(error));
+        }
+    };
+    record_link(&app, &studio, input.member, token, linked).await
+}
+
+/// Record a member's link and store their user token, as GitHub just gave it.
+async fn record_link(
+    app: &App,
+    studio: &Studio,
+    member: Uuid,
+    token: authority::UserToken,
+    linked: wire::Linked,
+) -> Result<Json<wire::Linked>, ApiError> {
+    let tenant = &studio.binding.tenant_id;
     let link = store::GitHubLink {
         account: linked.account.clone(),
         reach: linked.reach.clone(),
@@ -329,9 +408,9 @@ pub async fn link(
     // The link first: a credential whose save fails, or whose answer is lost,
     // then belongs to a link that can be disconnected.
     app.store
-        .update_github_tenant_locked(tenant, |record| record.links.insert(input.member, link))
+        .update_github_tenant_locked(tenant, |record| record.links.insert(member, link))
         .map_err(store_error)?;
-    save_member(&app, &studio, input.member, &token).await?;
+    save_member(app, studio, member, &token).await?;
     tracing::info!(%tenant, reached = linked.reach.len(), "linked a member's GitHub account");
     Ok(Json(linked))
 }

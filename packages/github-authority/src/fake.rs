@@ -344,6 +344,24 @@ async fn reply(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match (method.as_str(), path.as_str()) {
+        // The device code names the member who approves it; `pending` is not approved yet.
+        ("POST", "login/device/code") => match form.get("client_id").map(String::as_str) {
+            Some(CLIENT_ID) => Json(json!({"device_code": "writer", "user_code": "WDJB-MJHT", "verification_uri": "https://github.com/login/device", "expires_in": 900, "interval": 5})).into_response(),
+            _ => Json(json!({"error": "device_flow_disabled"})).into_response(),
+        },
+        ("POST", "login/oauth/access_token")
+            if form.get("grant_type").map(String::as_str)
+                == Some("urn:ietf:params:oauth:grant-type:device_code") =>
+        {
+            match form.get("device_code").map(String::as_str) {
+                Some("pending") => Json(json!({"error": "authorization_pending"})).into_response(),
+                Some("expired") => Json(json!({"error": "expired_token"})).into_response(),
+                Some(code) if form.get("client_id").map(String::as_str) == Some(CLIENT_ID) && !form.contains_key("client_secret") => {
+                    Json(json!({"access_token": format!("ghu_{code}"), "refresh_token": "ghr_fixture", "expires_in": 28800})).into_response()
+                }
+                _ => Json(json!({"error": "incorrect_device_code"})).into_response(),
+            }
+        }
         ("POST", "login/oauth/access_token") => {
             let secret = match form.get("client_id").map(String::as_str) {
                 Some(CLIENT_ID) => CLIENT_SECRET,
