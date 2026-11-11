@@ -16,6 +16,7 @@ pub(crate) async fn delivery(
     origin: &str,
     org: Uuid,
     project: Uuid,
+    app: &AppResult<&crate::github::GitHubApp>,
 ) -> AppResult<Value> {
     let studio_url = settings_url(origin, project);
     let our_git: Vec<(String, String, bool)> = sqlx::query_as(
@@ -47,8 +48,7 @@ pub(crate) async fn delivery(
     }
     // A shared callback that cannot return here, or a sandbox access that can't
     // answer yet, makes the App unusable, not missing.
-    let app = crate::github::GitHubApp::current().await;
-    let unusable = crate::github::app::unusable(&app);
+    let unusable = app.as_ref().ok().and_then(|app| app.callback_problem());
     // Sandbox access can't say which App it holds yet: whether one is configured
     // is unknown, and nothing needs setting up.
     let unavailable = matches!(&app, Err(error) if !matches!(error, AppError::NotConfigured(_)));
@@ -69,8 +69,10 @@ pub(crate) async fn delivery(
     .fetch_all(pool)
     .await?;
     let mut missing = missing_steps(connected, !linked.is_empty());
-    if let Some(problem) = &unusable {
-        missing.insert(0, problem.as_str());
+    if let Some(problem) = unusable {
+        missing.insert(0, problem);
+    } else if unavailable {
+        missing.insert(0, GITHUB_UNAVAILABLE);
     } else if !app_configured {
         missing.insert(0, APP_MISSING);
     }
@@ -80,6 +82,12 @@ pub(crate) async fn delivery(
         "provider": "github",
         "githubConnected": connected,
         "appConfigured": if unavailable { Value::Null } else { json!(app_configured) },
+        "githubAppMissing": matches!(app, Err(AppError::NotConfigured(_))),
+        "githubAppManagement": if crate::github::app::GitHub::get().is_ok_and(|github| github.access().is_some()) {
+            "browser_check"
+        } else {
+            "operator"
+        },
         "githubUnavailable": unavailable,
         "repositories": repositories(linked),
         "missing": [],
@@ -162,8 +170,8 @@ const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this ch
 /// Studio posts `setup.updated` when the sign-in connects, here or in Settings.
 const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, send the authorizationUrl, and for claude or codex ask them to paste back the code it shows, then give it to update providers/subscription/code. Cursor has no code: read the attempt after they sign in.";
 
-/// Studio can't reach GitHub at all until an operator configures its GitHub App.
-pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
+/// App ownership is an installation-admin browser action, not an organization MCP permission.
+pub(crate) const APP_MISSING: &str = "This installation has no GitHub App configured.";
 /// Studio can't learn its GitHub App right now; it asks again by itself.
 const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
 const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Studio.";
@@ -183,6 +191,27 @@ fn missing_steps(github_connected: bool, has_repositories: bool) -> Vec<&'static
         steps.push("Choose the repositories available to this project.");
     }
     steps
+}
+
+/// A read describes the handoff; only an explicit update creates an authorization link.
+pub(crate) fn github_connection_step(admin: bool) -> Value {
+    if admin {
+        json!({
+            "actor": "organization_admin",
+            "tool": "update",
+            "path": "github/installations",
+            "browserAction": "installUrl_if_needed_then_redirectUrl",
+            "readAfter": "source/repositories",
+        })
+    } else {
+        json!({
+            "actor": "member",
+            "action": "link_own_github_identity",
+            "page": "#settings/github",
+            "toolAvailable": false,
+            "readAfter": "source",
+        })
+    }
 }
 
 fn source_steps(readiness: &Value) -> String {
@@ -211,6 +240,30 @@ const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is set u
 /// them: an admin sets it up themselves, anyone else asks an admin.
 pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     readiness["canConfigure"] = json!(admin);
+    if readiness["provider"] == "github" {
+        if readiness["githubUnavailable"] == true {
+            readiness["githubNextStep"] = json!({
+                "actor": "bot", "tool": "read", "path": "source", "retryable": true,
+            });
+        } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
+            readiness["githubNextStep"] = json!({
+                "actor": "operator", "action": "repair_github_callback",
+                "toolAvailable": false, "readAfter": "source",
+            });
+        } else if readiness["appConfigured"] == false {
+            readiness["githubNextStep"] = json!({
+                "actor": if readiness["githubAppManagement"] == "operator" { "operator" } else { "installation_admin" },
+                "action": if readiness["githubAppManagement"] == "operator" { "configure_github_app" } else { "check_own_app_support_in_browser" },
+                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!("#settings/integrations") },
+                "toolAvailable": false,
+                "readAfter": "source",
+            });
+        } else if readiness["githubMemberAuthorized"] == false {
+            readiness["githubNextStep"] = github_connection_step(admin);
+        } else if readiness["githubConnected"] == false {
+            readiness["githubNextStep"] = github_connection_step(true);
+        }
+    }
     let url = readiness["studioUrl"].as_str().unwrap_or_default();
     if readiness["sourceReady"] != false && readiness["codingSubscription"] != false {
         readiness["nextStep"] = json!(DONE_STEP);
@@ -274,12 +327,25 @@ fn source_in_chat(readiness: &Value, admin: bool) -> bool {
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
     if readiness["githubUnavailable"] == true {
         format!("{GITHUB_UNAVAILABLE} Continue with the coding subscription.")
-    } else if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
+    } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
         format!(
-            "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue with the coding subscription."
+            "{} An operator must correct the GitHub callback or this Studio's public address. Continue with the coding subscription.",
+            source_steps(readiness)
         )
     } else if readiness["appConfigured"] == false {
-        format!("{APP_MISSING} Tell the person once, and continue with the coding subscription.")
+        let app_step = if readiness["githubAppManagement"] == "operator" {
+            "An operator must configure the GitHub App in this installation's settings."
+        } else {
+            "An installation administrator must sign in to Studio and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+        };
+        let alternative = if super::our_git::installation_base().is_ok() {
+            format!(" An organization admin can connect Our Git at {url}.")
+        } else {
+            String::new()
+        };
+        format!(
+            "{APP_MISSING} {app_step}{alternative} Tell the person once, and continue with the coding subscription."
+        )
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Studio at {url}.")
     } else if admin {
@@ -290,13 +356,15 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             how.push(
                 "call update github/installations. Send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there. If they say the App is already installed, send only redirectUrl: installing on GitHub alone does not connect it. The page opens Studio; they return to the chat and say what it showed. A reply of done is not proof: read source".to_owned(),
             );
+        } else if readiness["githubMemberAuthorized"] == false {
+            how.push("call update github/installations, send redirectUrl to authorize this member, then read source/repositories again".to_owned());
         }
         if readiness["repositories"]
             .as_array()
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                "choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If none is available, stop: they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
+                "choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. Only when the complete list is empty do they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
             );
         }
         if how.is_empty() {
@@ -309,8 +377,13 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             how.join(", then ").trim_end_matches('.')
         )
     } else {
+        let identity = if readiness["githubMemberAuthorized"] == false {
+            " This member must also connect their own identity in personal GitHub settings; no personal-link MCP operation exists."
+        } else {
+            ""
+        };
         format!(
-            "an organization admin can set up source in Studio at {url}. {}",
+            "An organization admin can call update github/installations and choose repositories with update source/repositories.{identity} {}",
             source_steps(readiness)
         )
     }
@@ -319,6 +392,80 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_setup_respects_the_installation_boundary() {
+        for admin in [false, true] {
+            let mut status = json!({
+                "provider": "github", "sourceReady": false, "codingSubscription": true,
+                "appConfigured": false, "githubAppManagement": "browser_check",
+                "sourceMissing": [APP_MISSING], "studioUrl": "https://studio.test/#settings/projects/p/source",
+            });
+            for_member(&mut status, admin);
+            assert_eq!(status["githubNextStep"]["actor"], "installation_admin");
+            assert_eq!(status["githubNextStep"]["toolAvailable"], false);
+            let next = status["nextStep"].as_str().unwrap();
+            assert!(next.contains("Create your own App"));
+            assert!(next.contains("operator"));
+            assert!(!next.contains("Settings cannot create"));
+            status["githubAppManagement"] = json!("operator");
+            for_member(&mut status, admin);
+            assert_eq!(status["githubNextStep"]["actor"], "operator");
+            assert!(
+                !status["nextStep"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Create your own App")
+            );
+        }
+    }
+
+    #[test]
+    fn member_authorization_is_not_organization_installation() {
+        for admin in [false, true] {
+            let mut status = json!({
+                "provider": "github", "sourceReady": false, "codingSubscription": true,
+                "appConfigured": true, "githubConnected": true, "githubMemberAuthorized": false,
+                "repositories": [], "sourceMissing": ["Choose repositories."], "studioUrl": "https://studio.test/#settings/projects/p/source",
+            });
+            for_member(&mut status, admin);
+            assert_eq!(status["githubNextStep"], github_connection_step(admin));
+            assert!(status["nextStep"].as_str().unwrap().contains(if admin {
+                "redirectUrl"
+            } else {
+                "no personal-link MCP operation"
+            }));
+        }
+    }
+
+    #[test]
+    fn unknown_app_and_unusable_callback_do_not_offer_authorization() {
+        let mut status = json!({
+            "provider": "github", "sourceReady": false, "codingSubscription": true,
+            "appConfigured": null, "githubUnavailable": true, "githubMemberAuthorized": false,
+            "sourceMissing": [GITHUB_UNAVAILABLE], "studioUrl": "https://studio.test/#settings/projects/p/source",
+        });
+        for_member(&mut status, true);
+        assert_eq!(status["githubNextStep"]["tool"], "read");
+        assert_eq!(status["githubNextStep"]["path"], "source");
+        assert!(
+            !status["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("update github/installations")
+        );
+        status["githubUnavailable"] = json!(false);
+        status["appConfigured"] = json!(false);
+        status["githubAppMissing"] = json!(false);
+        status["sourceMissing"] = json!(["The shared callback cannot return to this Studio."]);
+        for_member(&mut status, true);
+        assert_eq!(status["githubNextStep"]["actor"], "operator");
+        assert_eq!(status["githubNextStep"]["action"], "repair_github_callback");
+        let next = status["nextStep"].as_str().unwrap();
+        assert!(next.contains("shared callback"));
+        assert!(!next.contains(APP_MISSING));
+        assert!(!next.contains("Create your own App"));
+    }
 
     #[test]
     fn steps_name_what_is_missing_in_order() {
@@ -371,13 +518,13 @@ mod tests {
                 .unwrap()
                 .contains("organization admin")
         );
-        let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "studioUrl": "u", "sourceMissing": [APP_MISSING]});
+        let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "githubAppManagement": "operator", "studioUrl": "u", "sourceMissing": [APP_MISSING]});
         for_member(&mut no_app, true);
         let blocked = no_app["nextStep"].as_str().unwrap();
         assert!(
             blocked.contains("operator")
                 && blocked.contains("coding subscription")
-                && blocked.contains("Settings cannot create it.")
+                && blocked.contains("installation's settings")
                 // No Our Git is configured here, so it is not offered.
                 && !blocked.contains("Our Git"),
             "{blocked}"

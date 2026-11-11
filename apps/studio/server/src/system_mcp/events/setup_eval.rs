@@ -396,8 +396,19 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         anyhow::ensure!(
             readiness["canConfigure"] == admin
                 && readiness["githubConnected"] == false
+                && readiness["githubMemberAuthorized"] == false
+                && readiness["mustConnectGitHub"] == true
                 && readiness["codingSubscription"] == false,
             "unexpected starting readiness: {readiness}"
+        );
+        anyhow::ensure!(
+            readiness["githubNextStep"]["actor"]
+                == if admin {
+                    "organization_admin"
+                } else {
+                    "member"
+                },
+            "unexpected connection actor: {readiness}"
         );
     }
     let (url, callback) = listen(false).await;

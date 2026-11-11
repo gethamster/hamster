@@ -188,15 +188,50 @@ pub(crate) struct Reachable {
     /// Each repository with its installation and that installation's account login.
     pub all: Vec<(i64, String, Repository)>,
     /// Connected accounts that GitHub or the key holder didn't answer for.
-    pub unreachable: Vec<(i64, String)>,
+    pub unreachable: Vec<UnreachableAccount>,
     /// The member must connect GitHub, or reconnect it once, before anything is listed.
     pub must_link: bool,
+    pub member_authorized: Option<bool>,
+}
+
+pub(crate) struct UnreachableAccount {
+    pub installation_id: i64,
+    pub account: String,
+    pub reason: &'static str,
+    pub retryable: bool,
+}
+
+/// Local consent and the key holder's record are separate. An unanswered holder is unknown,
+/// not evidence that the member needs to authorize again.
+pub(crate) async fn member_authorized(
+    pool: &sqlx::PgPool,
+    app: Option<&GitHubApp>,
+    member: Uuid,
+) -> AppResult<Option<bool>> {
+    let reached: Option<bool> =
+        sqlx::query_scalar("SELECT reach IS NOT NULL FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .fetch_optional(pool)
+            .await?;
+    if reached != Some(true) {
+        return Ok(Some(false));
+    }
+    match app {
+        Some(app) => match app.authority.links().await {
+            Ok(Some(links)) => Ok(Some(links.linked(member))),
+            Ok(None) => Ok(Some(true)),
+            Err(error) => {
+                tracing::warn!(%error, "GitHub member authorization unavailable");
+                Ok(None)
+            }
+        },
+        None => Ok(None),
+    }
 }
 
 /// Every repository `member` reaches in `org`'s connected installations. One
-/// failing account does not hide the others. One not connected for them, or
-/// gone, is not an outage: it lists nothing and is not unreachable, and the
-/// selected repositories say why.
+/// failing account does not hide the others. An installation that is no longer
+/// connected has its own recovery, not an apparently complete empty listing.
 pub(crate) async fn reachable(
     pool: &sqlx::PgPool,
     app: &GitHubApp,
@@ -209,7 +244,12 @@ pub(crate) async fn reachable(
     .bind(org)
     .fetch_all(pool)
     .await?;
-    let mut reached = Reachable::default();
+    let member_authorized = member_authorized(pool, Some(app), member).await?;
+    let mut reached = Reachable {
+        must_link: member_authorized == Some(false),
+        member_authorized,
+        ..Reachable::default()
+    };
     for (installation, account) in installations {
         match app
             .authority
@@ -221,11 +261,25 @@ pub(crate) async fn reachable(
                     .into_iter()
                     .map(|repository| (installation, account.clone(), repository)),
             ),
-            Err(AppError::NotFound) => {}
-            Err(AppError::MustLinkGitHub) => reached.must_link = true,
+            Err(AppError::MustLinkGitHub) => {
+                reached.must_link = true;
+                reached.member_authorized = Some(false);
+            }
             Err(error) => {
                 tracing::warn!(%installation, %error, "GitHub installation repositories unavailable");
-                reached.unreachable.push((installation, account));
+                let (reason, retryable) = match error {
+                    AppError::NotFound => ("installation_not_connected", false),
+                    AppError::Unavailable(_) => ("github_unavailable", true),
+                    AppError::Forbidden => ("github_access_refused", false),
+                    AppError::NotConfigured(_) => ("app_not_configured", false),
+                    _ => ("lookup_failed", false),
+                };
+                reached.unreachable.push(UnreachableAccount {
+                    installation_id: installation,
+                    account,
+                    reason,
+                    retryable,
+                });
             }
         }
     }

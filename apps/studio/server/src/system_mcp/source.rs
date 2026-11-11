@@ -20,13 +20,24 @@ pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
 pub const SELECT_OPERATION: &str = "source.select";
 
+/// Preserve the MCP refusal while naming the callable recovery for rejected selections.
+pub(super) fn with_recovery(mut refused: Value) -> Value {
+    if refused["error"]["status"] == 400 {
+        refused["error"]["nextStep"] = json!({
+            "actor": "bot", "tool": "read", "path": "source/repositories",
+        });
+        refused["error"]["refreshStep"] = crate::source::readiness::github_connection_step(true);
+    }
+    refused
+}
+
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    match GitHubApp::configured().await {
+    match GitHubApp::current().await {
         Ok(app) => execute_with(state, Ok(&app), grant, operation, args).await,
         Err(error) => execute_with(state, Err(error), grant, operation, args).await,
     }
@@ -42,20 +53,19 @@ async fn execute_with(
 ) -> AppResult<Value> {
     let admin = is_admin(state, grant).await?;
     if operation == READINESS_OPERATION {
-        return readiness_as(state, grant, admin).await;
+        return readiness_as(state, grant, admin, &app, None).await;
     }
     if !admin {
         return Err(AppError::Forbidden);
     }
-    let Reachable {
-        all: available,
-        unreachable,
-        must_link,
-    } = granted(state, &app, grant).await?;
+    let reached = granted(state, &app, grant).await?;
+    let available = &reached.all;
+    let unreachable = &reached.unreachable;
+    let must_link = reached.must_link;
     if operation == SELECT_OPERATION {
         // GitHub only: choosing GitHub repositories here would silently switch a project off
         // its Our Git source, so that switch stays a deliberate step in Studio.
-        let current = readiness_as(state, grant, true).await?;
+        let current = readiness_as(state, grant, true, &app, Some(&reached)).await?;
         if current["provider"] == "our_git" {
             return Err(AppError::Conflict(format!(
                 "This project uses Our Git. Switching it to GitHub is done in Studio at {}, not here.",
@@ -127,22 +137,36 @@ async fn execute_with(
         Some(grant.project_id),
     )
     .await?;
-    let mut result = readiness_as(state, grant, true).await?;
+    let mut result = readiness_as(state, grant, true, &app, Some(&reached)).await?;
     result["available"] = json!(repositories);
     // Reach is what GitHub listed for the member when they last connected.
     result["availableNote"] = json!(
-        "These are the repositories the member could push to when they last connected GitHub; if one is missing, they reconnect GitHub in Studio settings to refresh it."
+        "These are the repositories the member could push to when they last authorized GitHub. To refresh them, call update github/installations, send redirectUrl, then read source/repositories again."
     );
+    result["refreshStep"] = crate::source::readiness::github_connection_step(true);
     if must_link {
         result["mustConnectGitHub"] = json!(true);
-        result["connectStep"] = json!(MUST_CONNECT);
+        result["connectStep"] = json!(ADMIN_CONNECT);
     }
     result["unreachableAccounts"] = json!(
         unreachable
             .iter()
-            .map(|(_, account)| account)
+            .map(|account| json!({
+                "installationId": account.installation_id,
+                "account": account.account,
+                "reason": account.reason,
+                "retryable": account.retryable,
+                "nextStep": if account.retryable {
+                    json!({"actor": "bot", "tool": "read", "path": "source/repositories"})
+                } else if account.reason == "installation_not_connected" {
+                    crate::source::readiness::github_connection_step(true)
+                } else {
+                    json!({"actor": "installation_admin", "action": "check_github_access", "readAfter": "source/repositories"})
+                },
+            }))
             .collect::<Vec<_>>()
     );
+    result["repositoriesComplete"] = json!(unreachable.is_empty());
     let waiting: Vec<_> = answer
         .repositories
         .iter()
@@ -164,7 +188,11 @@ async fn execute_with(
             result["waiting"] = json!(
                 waiting
                     .iter()
-                    .map(|(name, why)| json!({"fullName": name, "reason": why.code()}))
+                    .map(|(name, why)| json!({
+                        "fullName": name,
+                        "reason": why.code(),
+                        "nextStep": waiting_step(*why),
+                    }))
                     .collect::<Vec<_>>()
             );
         }
@@ -180,7 +208,10 @@ async fn execute_with(
 /// `read source` for the grant's member, as `read /` also shows it.
 pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let admin = is_admin(state, grant).await?;
-    readiness_as(state, grant, admin).await
+    match GitHubApp::current().await {
+        Ok(app) => readiness_as(state, grant, admin, &Ok(&app), None).await,
+        Err(error) => readiness_as(state, grant, admin, &Err(error), None).await,
+    }
 }
 
 /// The member's own `manage_org`, not the grant's project ceiling.
@@ -196,12 +227,19 @@ async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool> {
     }
 }
 
-async fn readiness_as(state: &AppState, grant: &Grant, admin: bool) -> AppResult<Value> {
+async fn readiness_as(
+    state: &AppState,
+    grant: &Grant,
+    admin: bool,
+    app: &AppResult<&GitHubApp>,
+    reached: Option<&Reachable>,
+) -> AppResult<Value> {
     let mut result = crate::source::readiness::delivery(
         &state.pool,
         state.config.origin(),
         grant.org_id,
         grant.project_id,
+        app,
     )
     .await?;
     if !admin {
@@ -231,6 +269,21 @@ async fn readiness_as(state: &AppState, grant: &Grant, admin: bool) -> AppResult
         }
         tx.commit().await?;
         result["repositories"] = json!(repositories);
+    }
+    if result["provider"] == "github" {
+        let authorized = match reached {
+            Some(reached) => reached.member_authorized,
+            None => {
+                crate::github::repositories::member_authorized(
+                    &state.pool,
+                    app.as_ref().ok().copied(),
+                    grant.actor_id,
+                )
+                .await?
+            }
+        };
+        result["githubMemberAuthorized"] = json!(authorized);
+        result["mustConnectGitHub"] = json!(authorized == Some(false));
     }
     crate::source::readiness::with_subscription(
         &state.pool,
@@ -275,12 +328,20 @@ async fn granted(
         true => Err(AppError::NotConfigured(
             "This installation has no GitHub App configured.".into(),
         )),
-        false => Ok(Reachable::default()),
+        false => {
+            let member_authorized =
+                crate::github::repositories::member_authorized(&state.pool, None, grant.actor_id)
+                    .await?;
+            Ok(Reachable {
+                member_authorized,
+                must_link: member_authorized == Some(false),
+                ..Reachable::default()
+            })
+        }
     }
 }
 
-/// The same words GitHub settings use for a member with nothing listed.
-const MUST_CONNECT: &str = "Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.";
+const ADMIN_CONNECT: &str = "Call update github/installations. Send redirectUrl to authorize GitHub, then read source/repositories again.";
 
 /// A project's selected repository: id, base branch, full name, installation.
 type Selection = (i64, String, String, i64);
@@ -290,20 +351,41 @@ fn step(why: crate::github::repositories::Waiting) -> &'static str {
     use crate::github::repositories::Waiting;
     match why {
         Waiting::InstallationNotConnected => {
-            "a member who can push to one of its repositories connects (or reconnects) their GitHub account in Studio settings"
+            "an organization admin who can push to one of its repositories calls update github/installations, opens redirectUrl, then reads source/repositories again"
         }
         Waiting::InstallationGone => {
-            "GitHub no longer has the App installed there; install it again, or disconnect it in Studio settings"
+            "GitHub no longer has the App installed there; an organization admin calls update github/installations, sends installUrl then redirectUrl, and reads source/repositories again"
         }
         Waiting::BinderGone => {
             "the member who chose it is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again"
         }
         Waiting::BinderNotLinked => {
-            "the member who chose it connects their GitHub account in Studio settings, or a manager who can push to it removes it, saves, and chooses it again"
+            "the member who chose it connects their own GitHub account; an organization admin can use update github/installations then redirectUrl, while other members use personal GitHub settings"
         }
         Waiting::BinderMustReconnect => {
-            "the member who chose it reconnects their GitHub account once in Studio settings, or a manager who can push to it removes it, saves, and chooses it again"
+            "the member who chose it authorizes GitHub again; an organization admin can use update github/installations then redirectUrl, while other members use personal GitHub settings"
         }
+    }
+}
+
+fn waiting_step(why: crate::github::repositories::Waiting) -> Value {
+    use crate::github::repositories::Waiting;
+    match why {
+        Waiting::InstallationNotConnected | Waiting::InstallationGone => {
+            crate::source::readiness::github_connection_step(true)
+        }
+        Waiting::BinderNotLinked | Waiting::BinderMustReconnect => json!({
+            "actor": "repository_binder",
+            "action": "authorize_github",
+            "ifOrganizationAdmin": crate::source::readiness::github_connection_step(true),
+            "otherwise": crate::source::readiness::github_connection_step(false),
+        }),
+        Waiting::BinderGone => json!({
+            "actor": "organization_admin_with_push_access",
+            "tool": "update",
+            "path": "source/repositories",
+            "action": "remove_save_then_select_again",
+        }),
     }
 }
 
@@ -354,9 +436,9 @@ fn resolve(
                 .iter()
                 .find(|(_, _, repo)| repo.full_name.eq_ignore_ascii_case(name))
                 .ok_or_else(|| match must_link {
-                    true => AppError::Invalid(MUST_CONNECT.into()),
+                    true => AppError::Invalid(ADMIN_CONNECT.into()),
                     false => AppError::Invalid(format!(
-                        "{name} isn't one you could push to when you last connected GitHub. Pick one from read source/repositories, or reconnect GitHub in Studio settings to refresh them."
+                        "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories. To refresh access, call update github/installations, send redirectUrl, then read source/repositories again."
                     )),
                 })?;
             Ok(Selected {
@@ -412,9 +494,120 @@ mod tests {
         let picks = parse("acme/web\n").unwrap();
         let refused = resolve(&picks, &[], true).err();
         assert!(
-            matches!(&refused, Some(AppError::Invalid(message)) if message == MUST_CONNECT),
+            matches!(&refused, Some(AppError::Invalid(message)) if message == ADMIN_CONNECT),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn reconnect_recovery_names_the_call_and_the_required_member() {
+        use crate::github::repositories::Waiting;
+        for why in [
+            Waiting::InstallationNotConnected,
+            Waiting::InstallationGone,
+            Waiting::BinderNotLinked,
+            Waiting::BinderMustReconnect,
+        ] {
+            assert!(step(why).contains("update github/installations"));
+        }
+        let binder = waiting_step(Waiting::BinderMustReconnect);
+        assert_eq!(binder["actor"], "repository_binder");
+        assert_eq!(
+            binder["ifOrganizationAdmin"]["path"],
+            "github/installations"
+        );
+        assert_eq!(binder["otherwise"]["toolAvailable"], false);
+        let refused = resolve(&[("acme/missing".into(), None)], &[], false).err();
+        assert!(
+            matches!(&refused, Some(AppError::Invalid(message)) if message.contains("update github/installations") && message.contains("redirectUrl"))
+        );
+        let (status, message) = super::super::tools::failure(refused.unwrap());
+        let result = with_recovery(super::super::tools::error(
+            super::super::tools::code(status),
+            status,
+            &message,
+            "Read source/repositories.",
+        ));
+        assert_eq!(result["error"]["status"], 400);
+        assert_eq!(result["error"]["nextStep"]["path"], "source/repositories");
+        assert_eq!(
+            result["error"]["refreshStep"]["actor"],
+            "organization_admin"
+        );
+        assert_eq!(
+            result["error"]["refreshStep"]["path"],
+            "github/installations"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_member_connection_is_reported_without_installations() -> anyhow::Result<()> {
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_connection_state", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Connection state','connection-state')")
+                .bind(project).bind(org).execute(&pool).await?;
+            let grant = Grant {
+                id: Uuid::new_v4(),
+                actor_id: member,
+                org_id: org,
+                project_id: project,
+                client_id: "fixture".into(),
+            };
+            let (_, api) = GitHub::serve().await?;
+            let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
+            let app = holder.app(&api);
+            let reached = reachable(&pool, &app, org, member).await?;
+            assert!(
+                reached.must_link,
+                "No installations must not hide an unlinked member"
+            );
+            let read = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
+            assert_eq!(read["githubConnected"], false);
+            assert_eq!(read["githubMemberAuthorized"], false);
+            assert_eq!(read["mustConnectGitHub"], true);
+            assert_eq!(read["githubNextStep"]["path"], "github/installations");
+            assert_eq!(read["repositoriesComplete"], true);
+            let flows: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM github_flows WHERE user_id=$1")
+                    .bind(member)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(flows, 0, "Reads never mint authorization links");
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,10,'writer','{}')")
+                .bind(member).execute(&pool).await?;
+            holder.link_reaching(member, "writer", &[]);
+            let disconnected = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
+            assert_eq!(disconnected["githubConnected"], true);
+            assert_eq!(disconnected["githubMemberAuthorized"], true);
+            assert_eq!(disconnected["available"], json!([]));
+            assert_eq!(disconnected["repositoriesComplete"], false);
+            assert_eq!(disconnected["unreachableAccounts"][0]["reason"], "installation_not_connected");
+            assert_eq!(disconnected["unreachableAccounts"][0]["nextStep"]["path"], "github/installations");
+            let offline = GitHubApp::with_authority(
+                &api,
+                crate::github::authority::Authority::Access(
+                    crate::github::access::Client::new(holder.offline()),
+                ),
+            );
+            let failed = execute_with(&state, Ok(&offline), &grant, LIST_OPERATION, &Value::Null).await?;
+            assert_eq!(failed["available"], json!([]));
+            assert_eq!(failed["repositoriesComplete"], false);
+            assert_eq!(failed["unreachableAccounts"][0]["account"], "acme");
+            assert_eq!(failed["unreachableAccounts"][0]["reason"], "github_unavailable");
+            assert_eq!(failed["unreachableAccounts"][0]["retryable"], true);
+            assert_eq!(failed["unreachableAccounts"][0]["nextStep"]["path"], "source/repositories");
+            assert!(!failed["unreachableAccounts"].to_string().contains("127.0.0.1"));
+            Ok(())
+        })
+        .await
     }
 
     /// One selected repository per waiting reason, and one that waits for nothing.
