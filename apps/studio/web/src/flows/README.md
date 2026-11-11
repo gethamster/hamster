@@ -112,10 +112,9 @@ client selector changes the presentation while keeping each person's identity,
 conversation and evidence intact. Notifications are inspectable on the canvas
 and in the step-through view; ordinary live card previews remain inert.
 
-Flows 14–17 illustrate the `LEARN-nn` learning contracts. Their conversations use
-the same person labels and evidence links as the collaboration examples. A nested
-conversation with `bot: "Chief"` shows a private Chief conversation in Studio.
-It stays on that surface when the client selector changes. This preserves the
-human-source boundary for private dreaming. Memory reads made from an external
-client remain in that client's frame. Knowledge screens use the actual Studio
-components with fixture records.
+Flows 14–17 illustrate the `LEARN-nn` contracts through connected clients.
+On an illustrated assistant turn, `mcp` lists the example calls in order as
+`verb path` strings. The **MCP calls** disclosure shows them beside the reply.
+Use placeholders for IDs, reviewed revisions and request keys. Keep private
+dreaming evidence in the scenario setup and show the subsequent client read.
+Studio Knowledge screens use the actual components with fixture records.

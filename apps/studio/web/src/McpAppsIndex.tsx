@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowLeft, ArrowUp, Ban, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, Clock, Code, MessageSquare, Mic, Plus } from "lucide-react";
+import { ArrowLeft, ArrowUp, Ban, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, Clock, Code, Mic, Plus } from "lucide-react";
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
 import { MessageBubble } from "@/components/MessageBubble";
@@ -11,7 +11,7 @@ import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
   BROWSER, SURFACES, VOCABULARY, fillBot, flowCast, illustrated, indexHash, lane, parseIndexHash, seen, splice,
-  type Bot, type Bots, type ChatTurn, type ConversationClient, type Flow, type FlowStep, type IndexState, type IndexView, type LaneItem, type Platform, type Scenario, type Splice, type StepScreen, type Surface,
+  type Bot, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type LaneItem, type Platform, type Scenario, type Splice, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import { JourneyArtboard, JourneyStep, JourneyFrame, JourneyScenario } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
@@ -32,7 +32,7 @@ const FULL_HEIGHT = 640;
 /** A card's width: the inline default the hosts give it. */
 const CARD_WIDTH = 360;
 // Claude Duet shows no mark of its own (only its "Claude Duet" wordmark), so it carries Claude's.
-const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, "Claude Duet": ClaudeGlyph, ChatGPT: OpenAIGlyph, Chief: MessageSquare };
+const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, "Claude Duet": ClaudeGlyph, ChatGPT: OpenAIGlyph };
 /** Where a bot is used, in bots.json's order: the switch offers each after "Our journey". */
 const PLATFORMS = BOTS.platforms;
 /** The bot a platform id names. */
@@ -56,7 +56,7 @@ function Card({ surface, state, set, branded = false }: { surface: Surface; stat
 }
 
 /** The bot's mark, named for screen readers. */
-function BotMark({ bot }: { bot?: ConversationClient }) {
+function BotMark({ bot }: { bot?: Bot }) {
   if (!bot) return null;
   const Glyph = BOT_GLYPHS[bot];
   return <span className="mcp-index-bot-mark" role="img" aria-label={bot} title={bot}><Glyph size={16} /></span>;
@@ -87,13 +87,17 @@ function ChatText({ turn }: { turn: ChatTurn }) {
       : block.list === "ul"
       ? <ul key={index} className="mcp-index-chat-list" data-bullets>{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ul>
       : <span key={index}>{inline(block.lines.join("\n"))}</span>)}
+    {turn.mcp?.length ? <details className="mcp-index-chat-calls">
+      <summary>MCP calls</summary>
+      <ul>{turn.mcp.map(call => <li key={call}><code>{call}</code></li>)}</ul>
+    </details> : null}
     {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
   </>;
 }
 
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
-function ScreenBody({ who, screen, bot, gap = false }: { who: string; screen: StepScreen; bot?: ConversationClient; gap?: boolean }) {
+function ScreenBody({ who, screen, bot, gap = false }: { who: string; screen: StepScreen; bot?: Bot; gap?: boolean }) {
   if ("notification" in screen) return <JourneyNotification notification={screen.notification} />;
   if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} who={screen.conversation.who} bot={screen.conversation.bot} />;
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
@@ -228,14 +232,14 @@ function LayerSwitch({ flow, platform, splices, set }: { flow: Flow; platform?: 
 }
 
 /** One place in the journey, with its conversation inside its agent frame. */
-function JourneyScreens({ screens, who, bot, clientOverride, gap = false }: { screens: StepScreen[]; who: string; bot?: ConversationClient; clientOverride?: Bot; gap?: boolean }) {
+function JourneyScreens({ screens, who, bot, clientOverride, gap = false }: { screens: StepScreen[]; who: string; bot?: Bot; clientOverride?: Bot; gap?: boolean }) {
   return <div className="mcp-index-screens" data-perspectives={screens.filter(screen => "conversation" in screen).length > 1 || undefined}>{frames(screens).map((group, index) => {
     const conversation = "conversation" in group[0] ? group[0].conversation : undefined;
     const contents = conversation?.screens ?? group;
-    const client = conversation?.bot === "Chief" ? "Chief" : clientOverride ?? conversation?.bot ?? bot;
+    const client = clientOverride ?? conversation?.bot ?? bot;
     const person = conversation?.who ?? who;
     const agent = Boolean(client) && inBot(group[0]);
-    const label = agent ? client === "Chief" ? "Chief in Studio" : client ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
+    const label = agent ? client ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
     return <JourneyFrame key={`${person}:${index}`} agent={agent ? client : undefined}
       heading={<>{agent && <BotMark bot={client} />}{label}</>}
       trailing={<strong className="journey-frame-person">{person}</strong>}

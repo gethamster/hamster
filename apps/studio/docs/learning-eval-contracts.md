@@ -1,8 +1,9 @@
 # Learning evaluation contracts
 
 This backfill follows the private memory, project vocabulary, and Knowledge
-implementation on Foundry `ad14cd2d`. The nine artboards use authored
-conversation examples and actual Studio Knowledge components with fixtures.
+implementation. The nine artboards use authored Grok Bot, Claude and ChatGPT
+conversations with example System MCP calls. Secondary Studio Knowledge views
+use fixtures.
 Live results belong in the [learning ledger](../evals/learning/results.md).
 
 | Workflow | Contracts | Implementation history |
@@ -13,16 +14,18 @@ Live results belong in the [learning ledger](../evals/learning/results.md).
 | Manage Knowledge documents | LEARN-08 | `a3d41ae7` |
 | Capture and apply lessons | LEARN-02, LEARN-09 | Existing LEARN-02 lifecycle check |
 
-Chief in Studio supplies the private human messages used by dreaming.
-Connected clients can read and change their member's private memory using the
+Connected clients can read and change their member’s private memory using the
 memory paths. Private memory follows that person within an organization, and
-shared Delivery has a separate audience.
+shared Delivery has a separate audience. For dreaming, eligible human messages
+from private Studio Chief are part of the setup. The client checks the resulting
+memory via MCP.
 
 Private dreaming is scheduled. This build exposes owner-authenticated browser API
 operations for status and lesson offers, but has no Studio screen for those
 controls. The artboards use observable recall and shared Knowledge to show the
-boundary. Lesson capture from shared delivery corrections uses the existing
-Knowledge proposal and acceptance workflow. The code references below describe
+boundary. Clients use Discovery for lesson authoring and the Knowledge decision path to
+record a person’s explicit acceptance or retirement at a reviewed revision.
+Vocabulary correction and undo use Studio’s Vocabulary changed feed. The code references below describe
 implementation and existing check definitions. The illustrated journeys do not
 record a run.
 
@@ -30,13 +33,13 @@ record a run.
 
 ### LEARN-01 — Remember a preference and use it in a fresh conversation
 
-**Given** Ana has her own Studio Chief conversation and a connected client in the same organization.
+**Given** Ana has connected clients with access to two projects in the same organization.
 
-**When** Ana explicitly asks Chief to remember how she wants decisions summarized, then requests a summary in a fresh private conversation.
+**When** Ana asks one connected client to remember her preferred decision summary format, then requests a summary in a fresh chat in another client.
 
-**Then** The preference is stored once with a citation and recalled for Ana in another project in the same organization. Her client can read the same fact. Ben and shared Delivery receive no private fact.
+**Then** The preference is stored once with delegated client provenance. The fresh client reads it and uses it for the summary. Ben and shared Delivery receive no private fact.
 
-**Evidence:** Retain the human-message attestation, fact ID and revision, exact replay and repeated-wording result, fresh Chief recall and actual answer, direct MCP search, and a second member and shared Delivery control.
+**Evidence:** Retain the delegated client attestation, fact ID and version, exact replay and repeated-wording result, fresh client search and actual answer, and a second member and shared Delivery control.
 
 Implementation and checks: [Private memory runbook](https://github.com/gethamster/oss-system/blob/ad14cd2d/docs/private-memory.md), [Recall at turn start and after compaction](https://github.com/gethamster/oss-system/blob/ad14cd2d/apps/agent/src/memory.rs), [Durable private memory regression](https://github.com/gethamster/oss-system/blob/ad14cd2d/apps/studio/server/src/intelligence/memory/tests.rs).
 
@@ -44,11 +47,11 @@ Implementation and checks: [Private memory runbook](https://github.com/gethamste
 
 **Given** A finance export was delivered and Ana can share her correction with the project. Ben can accept project guidance.
 
-**When** Ana asks Chief to capture the correction as a lesson, and Ben reviews and accepts its exact revision in Studio Knowledge.
+**When** Ana asks her client to capture the correction via Discovery, and Ben reads and explicitly accepts the reviewed revision from his client.
 
 **Then** One sourced and scoped proposal is created per correction. The proposal changes no delivery guidance. After acceptance, a new matching delivery binds that revision and an unrelated delivery keeps its previous guidance.
 
-**Evidence:** Retain the shared correction reference, capture ID, publication and duplicate refusal, proposed and accepted document revisions, Ben’s receipt, and bindings before and after acceptance for a matching and unrelated scope.
+**Evidence:** Retain the shared correction reference, capture ID, publication and duplicate refusal, Ben’s decision request and proposal read, proposed and accepted revisions, Ben’s receipt, and bindings before and after acceptance for a matching and unrelated scope.
 
 Implementation and checks: [Chief lesson authoring instructions](https://github.com/gethamster/oss-system/blob/ad14cd2d/apps/agent/agent/skills/knowledge-authoring/SKILL.md), [Existing LEARN-02 regression](https://github.com/gethamster/oss-system/blob/ad14cd2d/apps/studio/server/src/knowledge_files/lifecycle_smoke.rs#L1467), [Scoped guidance selection](https://github.com/gethamster/oss-system/blob/ad14cd2d/apps/studio/server/src/knowledge_files/selection.rs).
 
@@ -68,7 +71,7 @@ Implementation and checks: [Forgetting guarantees and limits](https://github.com
 
 **Given** Ana has private dreaming enabled and makes a durable statement about herself in her own Chief conversation in Studio.
 
-**When** The scheduled private dreaming run settles supported evidence and Ana later asks for the current fact in a fresh session.
+**When** The scheduled private dreaming run settles supported evidence and Ana later asks her fresh connected client for the current fact.
 
 **Then** The fact is available as inferred private memory with dreaming provenance. Forwarded text and shared Delivery messages do not supply private dreaming evidence.
 
@@ -92,7 +95,7 @@ Implementation and checks: [Dreaming verification and private offers](https://gi
 
 **Given** Project members use a supported name in shared work. A different name appears only in private evidence.
 
-**When** Project vocabulary learning settles a verified batch and a member opens the resulting term in Knowledge.
+**When** Project vocabulary learning settles a verified batch and a member looks up the resulting term from a connected client.
 
 **Then** The supported shared term is accepted with System vocabulary attribution. The private-only name stays out of published terms. Chief uses the learned meaning on a subsequent relevant request.
 
@@ -106,7 +109,7 @@ Implementation and checks: [Product vocabulary runbook](https://github.com/getha
 
 **When** The editor corrects a term or undoes an unwanted learned change.
 
-**Then** The correction is attributed to the editor and protected from automatic rewriting. Undo removes the learned term from current use and suppresses the same unwanted wording.
+**Then** The correction is attributed to the editor and protected from automatic rewriting. Undo removes the learned term from current use and suppresses the same unwanted wording. Connected-client lookups reflect both changes.
 
 **Evidence:** Keep the prior and corrected or undone feed entries, term revisions and attribution. Run learning again with conflicting evidence and prove it cannot rewrite the human correction or reintroduce the suppressed term.
 
@@ -116,7 +119,7 @@ Implementation and checks: [Vocabulary changed actions](https://github.com/getha
 
 **Given** Ana can edit project Knowledge and has a Markdown reference document to import.
 
-**When** Ana imports the document, updates it and later searches for the current version in Knowledge.
+**When** Ana imports and updates the document in Studio Knowledge, then uses MCP to search and read the current and prior revisions.
 
 **Then** The document is saved as reference knowledge with custom metadata preserved and imported approval claims removed. Current and historical revisions remain distinguishable. Search filters the readable collection before paging.
 
@@ -128,7 +131,7 @@ Implementation and checks: [Knowledge authoring and browsing contract](https://g
 
 **Given** A scoped lesson has been accepted and later evidence calls for a change.
 
-**When** The team reviews a replacement, or retires the lesson in a separate case.
+**When** The team reviews and accepts a replacement through a connected client, or explicitly retires the reviewed lesson through a client in a separate case.
 
 **Then** The existing accepted revision continues to bind until a replacement is accepted. A new matching delivery uses only the effective revision. Rejected or retired guidance stops binding while history and receipts remain readable.
 

@@ -1,7 +1,7 @@
 {
   "id": "private-memory",
   "title": "Remember and recall private preferences",
-  "story": "Ana saves a preference, uses it in a new conversation and controls when it is forgotten.",
+  "story": "Ana saves a preference in Grok Bot, uses it in a fresh Claude chat and checks who can read it.",
   "done": {
     "given": "Ana has private memory in one organization",
     "when": "Ana remembers, corrects or forgets a preference",
@@ -13,33 +13,39 @@
       "id": "remember-summary-preference",
       "title": "Remember the preference",
       "who": "Ana",
-      "given": "Ana is speaking privately to Chief in Studio",
-      "when": "Ana asks Chief to remember her preference for decision tables",
-      "then": "One explicit private fact is recorded, with a citation",
+      "given": "Ana has connected Grok Bot to her own Supabuild account",
+      "when": "Ana explicitly asks her client to remember her preference for bulleted decision summaries",
+      "then": "The client saves one private fact and repeating the same request leaves one active preference",
       "falsifier": "A second remember with the same wording creates another active fact",
       "screens": [
         {
           "conversation": {
             "who": "Ana",
-            "bot": "Chief",
+            "bot": "Grok Bot",
             "screens": [
               {
                 "chat": [
                   {
                     "from": "person",
-                    "text": "Remember that I prefer decisions summarized as tables."
+                    "text": "Remember that I prefer decision summaries as bullet points."
                   },
                   {
                     "from": "bot",
-                    "text": "I’ve saved that preference in your private memory."
+                    "text": "I saved that preference in your Supabuild memory.",
+                    "mcp": [
+                      "create memory?key=<remember-key>"
+                    ]
                   },
                   {
                     "from": "person",
-                    "text": "Remember the same preference again."
+                    "text": "Remember that same preference again."
                   },
                   {
                     "from": "bot",
-                    "text": "That preference is already saved."
+                    "text": "That preference is already saved.",
+                    "mcp": [
+                      "create memory?key=<repeat-key>"
+                    ]
                   }
                 ]
               }
@@ -49,21 +55,22 @@
       ],
       "evals": [
         "LEARN-01"
-      ]
+      ],
+      "cast": "grok"
     },
     {
-      "id": "recall-in-fresh-chief",
-      "title": "Use it in a fresh Chief conversation",
+      "id": "recall-in-fresh-client",
+      "title": "Use it in a fresh client",
       "who": "Ana",
-      "given": "Ana opens a fresh private Chief conversation in another project in the same organization",
-      "when": "Ana asks Chief to summarize the current decisions",
-      "then": "Chief receives the saved preference and uses a table",
+      "given": "Ana opens a fresh Claude chat connected to another project in the same organization",
+      "when": "Ana asks her client to summarize the current decisions",
+      "then": "The client retrieves her saved format and current project decisions and presents them together",
       "falsifier": "The answer relies on old chat history or loses the saved format when Ana changes project",
       "screens": [
         {
           "conversation": {
             "who": "Ana",
-            "bot": "Chief",
+            "bot": "Claude",
             "screens": [
               {
                 "chat": [
@@ -73,15 +80,19 @@
                   },
                   {
                     "from": "bot",
-                    "text": "| Decision | Status |\\n| --- | --- |\\n| CSV export format | Accepted |\\n| Retention period | Proposed |"
+                    "text": "- **CSV export format** · Accepted\n- **Retention period** · Proposed",
+                    "mcp": [
+                      "search memory?q=decision%20summaries",
+                      "read knowledge?type=decision&proposed=any"
+                    ]
                   },
                   {
                     "from": "person",
-                    "text": "Why did you use a table?"
+                    "text": "Why did you use bullet points?"
                   },
                   {
                     "from": "bot",
-                    "text": "Your saved preference says to summarize decisions as tables."
+                    "text": "Your saved Supabuild preference says to summarize decisions as tables."
                   }
                 ]
               }
@@ -91,7 +102,8 @@
       ],
       "evals": [
         "LEARN-01"
-      ]
+      ],
+      "cast": "claude"
     },
     {
       "id": "same-owner-different-client",
@@ -116,7 +128,10 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Yes. Your private memory says to summarize decisions as tables."
+                    "text": "Yes. Your private memory says to summarize decisions as tables.",
+                    "mcp": [
+                      "search memory?q=decision%20summaries"
+                    ]
                   }
                 ]
               }
@@ -136,7 +151,10 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I found no saved format preference in your memory."
+                    "text": "I found no saved format preference in your memory.",
+                    "mcp": [
+                      "search memory?q=format%20preference"
+                    ]
                   }
                 ]
               }
@@ -171,7 +189,10 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Your saved preference is CSV."
+                    "text": "Your saved preference is CSV.",
+                    "mcp": [
+                      "search memory?q=examples"
+                    ]
                   },
                   {
                     "from": "person",
@@ -179,7 +200,10 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I updated the existing preference to JSON."
+                    "text": "I updated the existing preference to JSON.",
+                    "mcp": [
+                      "update memory/<factId>?key=<correction-key>&version=<current-version>"
+                    ]
                   }
                 ]
               }
@@ -214,7 +238,11 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I’ve forgotten it."
+                    "text": "I’ve forgotten it.",
+                    "mcp": [
+                      "search memory?q=examples",
+                      "delete memory/<factId>?key=<forget-key>&version=<current-version>"
+                    ]
                   }
                 ]
               }
@@ -234,7 +262,10 @@
                   },
                   {
                     "from": "bot",
-                    "text": "There is no saved example format preference."
+                    "text": "There is no saved example format preference.",
+                    "mcp": [
+                      "search memory?q=examples"
+                    ]
                   }
                 ]
               }
@@ -258,17 +289,20 @@
         {
           "conversation": {
             "who": "Ana",
-            "bot": "Chief",
+            "bot": "Grok Bot",
             "screens": [
               {
                 "chat": [
                   {
                     "from": "person",
-                    "text": "Did my old format preference come back?"
+                    "text": "Did my old example preference come back?"
                   },
                   {
                     "from": "bot",
-                    "text": "There is no active format preference."
+                    "text": "There is no active example preference.",
+                    "mcp": [
+                      "search memory?q=examples"
+                    ]
                   },
                   {
                     "from": "person",
@@ -276,7 +310,10 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I’ve saved that preference again."
+                    "text": "I saved that as a new preference.",
+                    "mcp": [
+                      "create memory?key=<remember-again-key>"
+                    ]
                   }
                 ]
               }
@@ -286,7 +323,8 @@
       ],
       "evals": [
         "LEARN-03"
-      ]
+      ],
+      "cast": "grok"
     }
   ]
 }

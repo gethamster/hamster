@@ -165,7 +165,7 @@ test("every screen resolves, ours and recorded: a real card and the copy put ove
       const frames = screens.filter((screen, index) => index === 0 || page(screen) || page(screens[index - 1]) || screen.conversation || screens[index - 1].conversation).length;
       assert.ok(screens.length >= 1 && frames <= 2, `${where}: one or two frames`);
       for (const screen of screens) if (screen.conversation) {
-          assert.ok(screen.conversation.who && ["Grok Bot", "Claude", "ChatGPT", "Chief"].includes(screen.conversation.bot), `${where}: label the person and client`);
+        assert.ok(screen.conversation.who && BOTS.platforms.some(platform => platform.bot === screen.conversation.bot), `${where}: label the person and client`);
         assert.ok(screen.conversation.screens.length, `${where}: a conversation has content`);
       }
       const contents = screens.flatMap(screen => screen.conversation
@@ -186,7 +186,12 @@ test("every screen resolves, ours and recorded: a real card and the copy put ove
           assert.doesNotThrow(() => putOver(fixture(state.result).structuredContent, screen.data ?? {}, state.result), where);
         }
         if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
-        if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
+        if (screen.chat) {
+          assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
+          for (const turn of screen.chat.filter(turn => turn.mcp)) {
+            assert.ok(turn.from === "bot" && turn.mcp.length && turn.mcp.every(call => /^(read|search|create|update|delete|message) \S+$/.test(call)), `${where}: name each MCP tool and path`);
+          }
+        }
         if (screen.wireframe) {
           const { page, by, source, title, elements, actions } = screen.wireframe;
           assert.ok(page && typeof title === "string" && elements.length && actions.length, where);

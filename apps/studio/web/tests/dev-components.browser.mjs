@@ -317,12 +317,15 @@ try {
     assert.equal(await artboard.locator('.journey-scenario').count(), steps.length + 1);
     assert.equal(await artboard.locator('figure').count(), steps.flatMap(step => step.screens).length);
     if (scenario.id.startsWith('LEARN-')) {
+      const trace = artboard.locator('.mcp-index-chat-calls').first();
+      await trace.locator('summary').click();
+      assert.ok(await trace.locator('code').first().isVisible(), `${scenario.id}: inspect the MCP call`);
       for (const platform of BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id))) {
         await page.getByRole('combobox', { name: 'Client', exact: true }).click();
         await page.getByRole('option', { name: platform.label, exact: true }).click();
-        const expected = steps.flatMap(step => step.screens.map(screen => screen.web ? null : screen.conversation?.bot === 'Chief' ? 'Chief' : platform.bot));
+        const expected = steps.flatMap(step => step.screens.map(screen => screen.web ? null : platform.bot));
         assert.deepEqual(await artboard.locator('figure').evaluateAll(frames => frames.map(frame => frame.dataset.agent ?? null)), expected,
-          `${scenario.id}: private Chief and Studio screens keep their actual surface`);
+          `${scenario.id}: client frames switch and Studio stays in place`);
       }
     }
     console.log(`PASS: ${scenario.id} shows its written interaction as Not run without validation claims`);

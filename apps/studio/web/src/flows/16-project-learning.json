@@ -1,7 +1,7 @@
 {
   "id": "project-learning",
   "title": "Learn and correct project vocabulary",
-  "story": "Ana and Ben use a shared term, inspect what the system learned and keep human corrections effective.",
+  "story": "Ana and Ben look up the language their project learned and check corrections from their connected clients.",
   "done": {
     "given": "The project has shared vocabulary evidence",
     "when": "Learning applies verified terminology and a person later corrects it",
@@ -10,14 +10,14 @@
   },
   "steps": [
     {
-      "id": "supply-shared-language",
-      "title": "Use a term in shared work",
+      "id": "read-before-vocabulary-learning",
+      "title": "Check a term before it is learned",
       "who": "Ana",
       "cast": "claude",
-      "given": "Ana and Ben share a project where the word Pitch has a specific meaning",
-      "when": "Ana describes that meaning in shared work",
-      "then": "The human message can support project vocabulary learning",
-      "falsifier": "A private codename is used as shared evidence",
+      "given": "The team uses Pitch in shared work and vocabulary learning has yet to publish a term for it",
+      "when": "Ana asks her client for the project definition",
+      "then": "The client reports that the vocabulary has no current definition",
+      "falsifier": "The client presents an unpublished or private name as a project term",
       "screens": [
         {
           "conversation": {
@@ -28,19 +28,14 @@
                 "chat": [
                   {
                     "from": "person",
-                    "text": "In our shared planning, a pitch is the agreed thing we build. It’s split into tasks."
+                    "text": "Is Pitch already in our project vocabulary?"
                   },
                   {
                     "from": "bot",
-                    "text": "I’ll use that meaning for this work."
-                  },
-                  {
-                    "from": "person",
-                    "text": "Is that already a published term?"
-                  },
-                  {
-                    "from": "bot",
-                    "text": "Check Knowledge → Vocabulary for the project’s current terms."
+                    "text": "There is no published term for Pitch yet.",
+                    "mcp": [
+                      "search vocabulary?q=Pitch"
+                    ]
                   }
                 ]
               }
@@ -54,13 +49,47 @@
     },
     {
       "id": "read-learned-term",
-      "title": "Open the learned term in Knowledge",
+      "title": "Read the learned term from a client",
       "who": "Ben",
       "given": "A vocabulary run verified and applied Pitch from shared evidence",
-      "when": "Ben opens the current Pitch term in Knowledge",
+      "when": "Ben asks his client for the current Pitch term and opens its Knowledge record",
       "then": "The term shows accepted standing, preferred wording and learned origin",
       "falsifier": "The display claims a person manually accepted the learned term or publishes private-only names",
       "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What does Pitch mean in this project?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "**Pitch** is the agreed thing we build, split into tasks. System vocabulary learned it from shared work.",
+                    "mcp": [
+                      "search vocabulary?q=Pitch"
+                    ]
+                  },
+                  {
+                    "from": "person",
+                    "text": "Does the vocabulary also list Lighthouse?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no current term for Lighthouse.",
+                    "mcp": [
+                      "search vocabulary?q=Lighthouse"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
         {
           "web": "knowledge-document",
           "data": {
@@ -98,21 +127,22 @@
       ],
       "evals": [
         "LEARN-06"
-      ]
+      ],
+      "cast": "grok"
     },
     {
       "id": "apply-learned-wording",
       "title": "Use the learned meaning in a new ask",
       "who": "Ana",
       "given": "Pitch is an accepted learned term in this project",
-      "when": "Ana asks Chief to plan a new pitch",
+      "when": "Ana asks her connected client to plan a new pitch",
       "then": "Chief resolves the term and uses its project meaning",
       "falsifier": "Chief invents a synonym or uses a different project’s term",
       "screens": [
         {
           "conversation": {
             "who": "Ana",
-            "bot": "Chief",
+            "bot": "Claude",
             "screens": [
               {
                 "chat": [
@@ -122,15 +152,19 @@
                   },
                   {
                     "from": "bot",
-                    "text": "In this project, a pitch is the agreed thing we build, split into tasks. I’ll use that meaning in the plan."
+                    "text": "In this project, a pitch is the agreed work, split into tasks. The plan includes generating the export and checking how it opens in a spreadsheet.",
+                    "mcp": [
+                      "search vocabulary?q=export%20pitch",
+                      "create discovery?key=<plan-key>"
+                    ]
                   },
                   {
                     "from": "person",
-                    "text": "What would count as a task?"
+                    "text": "What did you use for the meaning of pitch?"
                   },
                   {
                     "from": "bot",
-                    "text": "A piece of the agreed export work, such as checking how the CSV opens."
+                    "text": "The project’s current Pitch definition."
                   }
                 ]
               }
@@ -140,39 +174,43 @@
       ],
       "evals": [
         "LEARN-06"
-      ]
+      ],
+      "cast": "claude"
     },
     {
       "id": "correct-preferred-word",
-      "title": "Record the human correction",
+      "title": "Find the wording to correct",
       "who": "Ana",
       "given": "The current vocabulary uses an older name for the export concept",
-      "when": "Ana explicitly corrects the preferred term in her Chief conversation",
-      "then": "Chief records the correction with Ana’s attribution and uses it in subsequent work",
-      "falsifier": "Learning later rewrites the human-authored definition",
+      "when": "Ana looks up the old name and opens Vocabulary changed to correct it",
+      "then": "The client shows the current name and points Ana to the Studio correction",
+      "falsifier": "The client claims the vocabulary lookup changed the term",
       "screens": [
         {
           "conversation": {
             "who": "Ana",
-            "bot": "Chief",
+            "bot": "ChatGPT",
             "screens": [
               {
                 "chat": [
                   {
                     "from": "person",
-                    "text": "Call this a saved cart, not a cart bundle. Update our vocabulary."
+                    "text": "What do we call a cart a shopper can return to?"
                   },
                   {
                     "from": "bot",
-                    "text": "I recorded saved cart as the preferred name."
+                    "text": "The preferred name is Cart bundle.",
+                    "mcp": [
+                      "search vocabulary?q=Cart%20bundle"
+                    ]
                   },
                   {
                     "from": "person",
-                    "text": "Use that in the next scope."
+                    "text": "We should call it Saved cart. Where can I fix it?"
                   },
                   {
                     "from": "bot",
-                    "text": "The next scope uses saved cart."
+                    "text": "Open **Vocabulary changed** in Studio Knowledge and choose **Correct** on the term."
                   }
                 ]
               }
@@ -182,17 +220,41 @@
       ],
       "evals": [
         "LEARN-07"
-      ]
+      ],
+      "cast": "chatgpt"
     },
     {
       "id": "use-corrected-wording",
       "title": "Inspect the corrected term",
       "who": "Ben",
-      "given": "Ana’s correction is recorded",
-      "when": "Ben opens the current term in Studio Knowledge",
-      "then": "The term displays the preferred and avoided names with human origin",
+      "given": "Ana used Correct in Studio’s Vocabulary changed feed to set Saved cart as the preferred name",
+      "when": "Ana checks the old wording from her connected client",
+      "then": "The client resolves it to Saved cart and the term shows Ana’s correction",
       "falsifier": "The learned wording remains preferred or the origin shows System vocabulary",
       "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What should I call Cart bundle now?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Use **Saved cart**. Cart bundle resolves to the same term.",
+                    "mcp": [
+                      "search vocabulary?q=Cart%20bundle"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
         {
           "web": "knowledge-document",
           "data": {
@@ -235,17 +297,41 @@
       ],
       "evals": [
         "LEARN-07"
-      ]
+      ],
+      "cast": "chatgpt"
     },
     {
       "id": "leave-undone-term-historical",
       "title": "Keep an undone term out of current vocabulary",
       "who": "Ben",
       "given": "In a separate case Ben used Undo on an unwanted learned term in the Vocabulary changed feed",
-      "when": "Ben checks Knowledge after another learning pass",
+      "when": "Ben checks the wording through his client after undoing it in Studio",
       "then": "The undone term remains historical and does not return as current vocabulary",
       "falsifier": "The next run reintroduces the same unwanted term",
       "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is Pitch still a project term?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Pitch does not appear in the current vocabulary.",
+                    "mcp": [
+                      "search vocabulary?q=Pitch"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
         {
           "web": "knowledge-list",
           "data": {
@@ -266,7 +352,8 @@
       ],
       "evals": [
         "LEARN-07"
-      ]
+      ],
+      "cast": "grok"
     }
   ]
 }
