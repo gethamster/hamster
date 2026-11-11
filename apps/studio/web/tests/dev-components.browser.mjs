@@ -32,7 +32,6 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 await page.route('**/api/**', route => reply(route, []));
-await page.route('**/chatgpt/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
@@ -180,6 +179,7 @@ try {
   // that it is ours, and it shows its friction when it has one.
   const shownLine = text => text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g, '$1');
   const renders = async (article, screens) => {
+    let cardIndex = 0;
     for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
       // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
       // paragraphs render in one block, so the first line is found within it.
@@ -189,7 +189,11 @@ try {
         ? article.locator('strong', { hasText: screen.wireframe.title })
         : article.getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
       if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
-      if (screen.card) await article.locator('iframe').first().waitFor();
+      if (screen.card) {
+        const card = article.frameLocator('iframe').nth(cardIndex++);
+        await card.locator('body[data-status="ready"] #root > *').first().waitFor();
+        assert.ok((await card.locator('#root').innerText()).trim(), `${screen.card}: rendered card content`);
+      }
     }
   };
   const inBot = screen => !screen.web && !screen.wireframe;
@@ -215,6 +219,16 @@ try {
         await article.locator('.status-pill', { hasText: /^Our journey$/ }).waitFor();
       }
       await renders(article, JSON.parse(ours(each, JSON.stringify(step.screens), step)));
+      if (each.id === 'ship' && step.id === 'ask-for-the-frankfurt-label') {
+        const card = article.frameLocator('iframe').first();
+        await card.getByText('Frankfurt region label and CET/CEST on the latency and crash views', { exact: true }).waitFor();
+        await card.getByText('Working', { exact: true }).waitFor();
+      }
+      if (each.id === 'teammate' && step.id === 'marcuss-bot-already-knows-the-rules') {
+        const card = article.frameLocator('iframe').first();
+        await card.getByText('Must follow', { exact: true }).waitFor();
+        await card.getByText('Every cutover step names its rollback before it runs', { exact: true }).waitFor();
+      }
     }
   }
   console.log('PASS: our journey renders every step from the code, says so in words, with cards, Studio screens, wireframes and missing screens');
