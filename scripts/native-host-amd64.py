@@ -165,6 +165,29 @@ def archive_payload(root, output):
                     archive.addfile(member, stream)
 
 
+def reuse_archive(root, archive, output):
+    """Copy an archive that archive_payload(root) already produced, after checking it member by member.
+
+    Producing it again costs a single-threaded gzip pass over the whole payload
+    (about 70 s for Studio); reading it back costs a few seconds."""
+    expected = files(root)
+    with tarfile.open(archive, mode="r:gz") as stored:
+        members = iter(stored)
+        for path in expected:
+            member = next(members, None)
+            require(member is not None and member.isreg() and member.name == path.relative_to(root).as_posix()
+                    and member.size == path.stat().st_size and member.mtime == 0
+                    and member.mode == (0o755 if path.stat().st_mode & 0o111 else 0o644),
+                    "Archive differs from its payload: " + str(path.relative_to(root)))
+            digest = hashlib.sha256()
+            with stored.extractfile(member) as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            require(digest.hexdigest() == sha(path), "Archive differs from its payload: " + str(path.relative_to(root)))
+        require(next(members, None) is None, "Archive has members outside its payload")
+    shutil.copyfile(archive, output)
+
+
 def architecture_paths(value):
     if isinstance(value, str):
         return value.replace("aarch64-unknown-linux-gnu", TARGET).replace("aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl").replace("linux-arm64", "linux-x86_64").replace("linux/arm64", "linux/amd64").replace("ld-linux-aarch64.so.1", "ld-linux-x86-64.so.2")
@@ -324,12 +347,13 @@ def assemble(reference, plan, components, output, version=None):
     return output / CATALOG
 
 
-def splice(baseline, name, root, receipt, output):
+def splice(baseline, name, root, receipt, output, archive=None):
     """Replace one enrolled artifact in a signed baseline catalog.
 
     The new payload is archived exactly as assembly archives it; every other
     artifact, service and application row stays as signed, so the metadata
-    producer can keep their pins byte-for-byte.
+    producer can keep their pins byte-for-byte. A caller that already ran
+    archive_payload on this root passes that archive to skip a second pass.
     """
     require(NAME.fullmatch(name) is not None, "Invalid component name")
     artifacts = baseline["profile"]["artifacts"]
@@ -348,7 +372,10 @@ def splice(baseline, name, root, receipt, output):
         verify_service_payloads({"profile": {"services": services}}, Path(temporary))
     output.mkdir(parents=True)
     pending = output / (name + ".pending.tar.gz")
-    archive_payload(root, pending)
+    if archive is None:
+        archive_payload(root, pending)
+    else:
+        reuse_archive(root, archive, pending)
     digest = sha(pending)
     filename = "system-native-local-linux-x86_64-" + name + "-" + digest[:16] + ".tar.gz"
     pending.rename(output / filename)
@@ -394,6 +421,7 @@ def main():
     splicing.add_argument("--root", required=True, help="Payload root from native-host-amd64-build.py")
     splicing.add_argument("--receipt", required=True, help="That payload's provenance receipt")
     splicing.add_argument("--output", required=True)
+    splicing.add_argument("--archive", help="archive_payload output for this root, checked and reused")
     args = parser.parse_args()
     if args.command == "plan":
         overrides = {}
@@ -410,7 +438,8 @@ def main():
                 "Use the owning source builder or signed release importer for applications")
         record_payload(plan, args.artifact, Path(args.root), args.output, load(args.inputs))
     elif args.command == "splice":
-        print(splice(load(args.catalog), args.component, Path(args.root), load(args.receipt), Path(args.output)))
+        print(splice(load(args.catalog), args.component, Path(args.root), load(args.receipt), Path(args.output),
+                     Path(args.archive) if args.archive else None))
     else:
         plan = load(args.plan)
         require(plan["referenceCatalogSha256"] == sha(args.catalog), "Reference catalog changed")

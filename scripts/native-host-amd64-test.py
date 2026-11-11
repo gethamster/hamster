@@ -283,6 +283,20 @@ class SpliceTests(unittest.TestCase):
                              {row["archive"] for row in catalog["profile"]["artifacts"].values()})
             self.assertEqual(before, self.baseline())
 
+    def test_splice_reuses_a_matching_archive_and_rejects_a_stale_one(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root, receipt = self.payload(base, "studio")
+            made = base / "made.tar.gz"
+            producer.archive_payload(root, made)
+            fresh = producer.load(producer.splice(self.baseline(), "studio", root, receipt, base / "fresh"))
+            reused = producer.load(producer.splice(self.baseline(), "studio", root, receipt, base / "reused", made))
+            self.assertEqual(fresh, reused)
+            (root / "studio/bin/studio").write_bytes(elf() + b"changed")
+            receipt = {**receipt, "files": producer.inventory(root)}
+            with self.assertRaisesRegex(ValueError, "Archive differs"):
+                producer.splice(self.baseline(), "studio", root, receipt, base / "stale", made)
+
     def test_agent_splice_rebinds_the_local_agent_identity(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as temporary:
