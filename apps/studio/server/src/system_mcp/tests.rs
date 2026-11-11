@@ -412,10 +412,10 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                     "Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.",
                     "If you have no account connection, or it does not list invite_teammate, use the manual steps below.",
                     format!(
-                        "An organization administrator opens {account_origin}, then Settings > Team > Invite, and sends an email invitation."
+                        "An organization administrator opens {account_origin}, then Settings > Team > Invite, selects this instance ({ORIGIN}) in the Instance field if that field is available, and sends an email invitation."
                     ),
-                    "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.",
-                    "An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
+                    "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.",
+                    "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
                     format!(
                         "The teammate opens {ORIGIN} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {ORIGIN}/#settings/access (Settings > Access)."
                     ),

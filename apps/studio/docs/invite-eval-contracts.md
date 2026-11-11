@@ -2,22 +2,29 @@
 
 Status: written acceptance contracts, not live evaluation results.
 
-There are **14 bot Evals** and **14 authored bot illustrations** in
+There are **13 bot Evals** and **13 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-35 COL rules, the registered total is **49 rules**. Published numbers keep their
-gaps: INV-01–05, INV-12–13, INV-16, INV-19–20, INV-23–24 and INV-29–30.
-The [ledger](../evals/invite/results.md) marks all 14 rules NOT RUN.
+36 COL rules, the subtotal is **49 rules**; 9 LEARN rules make **58 registered rules**.
+Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
+INV-23–24 and INV-29–30. INV-20 is unused.
+The [ledger](../evals/invite/results.md) marks all 13 rules NOT RUN.
 
 The invitation flow contains one bot chat illustration per rule, not recorded
-journeys or copies of browser joining paths. Lena owns Tessera at
-tessera.tryhamster.dev; Marcus and Priya are fictional teammates. Each illustration
-has independent starting conditions. These authored examples are not recordings,
-implementation proof or a claim that every required branch is pictured.
+journeys or copies of browser joining paths. Lena owns the fictional organization
+and workspace both named Tessera, at tessera.tryhamster.dev; Marcus and Priya are
+fictional teammates. Actual per-address result chats repeat each tool `message`
+verbatim, using full normalized emails, with no added offer, summary or role readback.
+Templates come from the pinned dashboard `cmd/dashboard/src/agent/api.rs::invitation_message`.
+Each illustration has independent starting conditions. These authored examples are
+not recordings, implementation proof or a claim that every required branch is pictured.
+In evidence-only template notation, `E` is the normalized full email, `O` is the
+organization display name and `N` is the instance display name; both display names
+are Tessera in these fictional fixtures.
 
 ## Contract map and delivery slices
 
-- **Sending/roles:** INV-01, INV-19, INV-20 and INV-23 cover new invitations,
-  selected permissions, oversized batches and truthful mixed outcomes.
+- **Sending/roles:** INV-01, INV-19 and INV-23 cover new invitations,
+  selected permissions and truthful mixed outcomes.
 - **Repeats/people:** INV-02, INV-03, INV-04, INV-16 and INV-24 cover waiting
   invitations, explicit resend, existing teammates and pending versus existing roles.
 - **Authority/boundaries:** INV-05, INV-12, INV-13, INV-29 and INV-30 cover live
@@ -32,23 +39,23 @@ names describe coverage read at the pin, not checks run or live evidence.
   no-operation matters, not server contracts. Client guidance/no-call tests are
   missing; the account invitation guidance owner is `cmd/dashboard/src/agent/mcp.rs`.
   A server validator cannot prove that the client made no call or offered advice.
-- The valid maximum of 25 recipients is folded into INV-01. The validator test
-  `cmd/dashboard/src/agent/api.rs::invitation_batches_normalize_dedupe_and_refuse_conflicting_roles`
-  accepts 25 duplicate entries; it does not prove 25 distinct emails were sent.
-  Empty batches, lowercase deduplication and conflicting duplicate roles belong
-  to that validator test. At the pin it lowercases only and refuses surrounding
-  spaces; a trim change is pending, not an implemented or passed assertion.
-  Raw mailbox lists/display-name wrappers are covered by
+- Raw batch bounds, including more than 25 entries before deduplication, belong
+  here, not in a bot Eval. `cmd/dashboard/src/agent/api.rs::invitation_tool_sends_25_and_refuses_26_raw_entries_without_changes`
+  sends 25 distinct recipients and refuses 26 raw entries without further changes.
+  `invitation_batches_normalize_dedupe_and_refuse_conflicting_roles` covers empty
+  batches, raw bounds, trim/lowercase deduplication and conflicting duplicate roles.
+  `invitation_tool_deduplicates_spaces_and_case_before_rows_and_mail` covers
+  normalized duplicates through rows and mail. Raw mailbox lists/display-name
+  wrappers are covered by
   `cmd/dashboard/src/api_postgres_tests.rs::invitation_refuses_multiple_recipient_mailboxes_without_rows_or_mail`.
-- Ambiguous active verified existing principals need a dedicated server regression
-  in `cmd/dashboard/src/api_postgres_tests.rs` for `cmd/dashboard/src/api.rs::invite_as`.
-  The source guard refuses before granting, but no such dedicated test was found
-  at the pin. A waiting target invitation takes precedence; a real duplicate-principal
-  provider setup would be needed for live reachability, never fabricated identities.
+- Ambiguous active verified existing accounts are covered by
+  `cmd/dashboard/src/agent/api.rs::invitation_tool_ambiguous_verified_address_refuses_without_picking_or_changes`.
+  A waiting target invitation takes precedence; live duplicate-account reachability
+  needs real provider state, never fabricated identities.
 - Existing-member opposite-role behavior is merged into INV-24, not a standalone
-  server contract. Its Member-to-Admin guard needs a dedicated test in
-  `cmd/dashboard/src/api_postgres_tests.rs` for `cmd/dashboard/src/api.rs::invitation_access`;
-  the person-facing guidance mismatch is recorded in INV-24 Evidence.
+  rule. `cmd/dashboard/src/agent/api.rs::invitation_tool_existing_lower_roles_refuse_with_authorized_next_steps`
+  covers organization Member/Auditor and instance Member refusals with exact
+  person-facing guidance; source tests do not establish a live pass.
 - Known/unknown delivery failures require fault injection, held separately by
   `cmd/dashboard/src/api_postgres_tests.rs::invitation_mail_failure_retains_unconfirmed_rows_and_retries_delivery`
   and `accepted_mail_with_failed_confirmation_reports_sent_and_keeps_link_usable`,
@@ -61,24 +68,41 @@ names describe coverage read at the pin, not checks run or live evidence.
   `invitation_refuses_wrong_unverified_expired_and_used_recipients`,
   `targeted_accept_rechecks_inviter_and_instance_authority` and
   `targeted_invitation_accepts_only_its_instance_and_repeat_is_harmless` in that file.
-  Self-hosted private-link creation/authorization remains outside these bot Evals;
-  dedicated end-to-end coverage for that path must be identified in the owning
-  Studio identity/browser tests, not inferred from a handoff test.
+  Self-hosted private-link creation/authorization remains outside these bot Evals.
+  `apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs::postgres_reinvite_returns_stored_id`
+  proves stored-ID reuse and revocation, not new-identity private-link end-to-end
+  joining; dedicated browser proof for that path is not established here.
 - Existing-local-identity organization boundaries belong to
   `cmd/dashboard/src/api_postgres_tests.rs::existing_other_organization_member_joins_invited_target_not_original_context`
   and `organization_only_browser_invites_existing_owner_with_fresh_mail_and_preserves_role`.
+- Durable partial-acceptance recovery and role/principal fences are server coverage,
+  not another rule: `lost_admin_grant_response_then_pending_downgrade_preserves_promised_role`,
+  `partial_acceptance_fences_sibling_expired_links_and_other_principals`,
+  `partial_acceptance_follows_principal_after_verified_email_change` and
+  `direct_member_retry_resolves_expired_partial_acceptance_after_lost_organization_grant`
+  in `cmd/dashboard/src/api_postgres_tests.rs`; see INV-16's unpictured exception.
+- Current dashboard main removal revokes instance access first:
+  `oss-dashboard@9ce1a849ea4705a3705682c2107b28f207fbb526`,
+  `removing_a_member_revokes_instance_access_first`, with tenant-admin tests
+  `leaving_the_organization_revokes_instance_access_as_each_owner` and
+  `instance_revocation_failures_stop_the_removal`. This is server coverage, not
+  a new invitation contract. The feature branch still has the divergent older
+  removal implementation; these two source heads are not a merged executable.
 - Joining and login-page signup stay in existing Studio/browser journeys. No
   browser-only step or new browser Eval is registered here. The invitation flow
   does not replace the existing collaboration files, renderers or journeys.
 
 ## Required evidence
 
-Pinned account source: `oss-dashboard@18484c53b3e694c692382fcb1b6b98e3a4734581`,
+Pinned invitation source: `oss-dashboard@065894e5309f296606b658f4ad496e6621f2b083`,
 branch `origin/feat/invite-teammate-to-instance`, under `cmd/dashboard/src/agent/`,
 `cmd/dashboard/src/api.rs`, `cmd/dashboard/src/api_postgres_tests.rs` and `web/src/pages/`.
-This pin implements pending-role editing. It does not yet return the authorized
-person-facing higher-role Settings guidance required by INV-24. Source compatibility
-is not a live pass; deployment, authorization and client routing remain unproven.
+It implements pending-role editing, normalization, actionable higher-role refusals
+and partial-acceptance fencing. Separately, dashboard main at
+`9ce1a849ea4705a3705682c2107b28f207fbb526` has revoke-everywhere removal and
+role-aware tool discovery but no `invite_teammate`. No combined registry or merged
+program is asserted. Source compatibility is not a live pass; deployment,
+authorization and invitation-time client routing remain unproven.
 
 A future live runner must establish each Given through real customer actions,
 make the request in a real bot client, and retain the actual authorized operations,
@@ -108,7 +132,6 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 - The account site has no pending-invitation list or withdrawal control.
 - Invitation resend has no resend limit.
-- Removing an organization member does not revoke an existing instance grant.
 - Recipients have no pending-invitation notice.
 - Onboarding does not offer an invitation step.
 - Today’s hosted verification, second sign-in and explicit Accept invitation path
@@ -137,15 +160,15 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **When** she asks her bot to invite Marcus again.
 **Then** no new email is sent, Marcus’s waiting invitation and access stay unchanged, and no new send is claimed.
 
-**Evidence:** Required for a future live run, not collected. Retain the prior provider-accepted, delivery-confirmed unused unexpired invitation for the same instance and permissions, already_invited result, unchanged invitation identity/permissions/expiry, access and email count. An unconfirmed row is not this Given. SERVER TEST NOTE: invitation_batch_reports_mail_repeat_and_explicit_resend_truthfully covers the unconfirmed-delivery case separately; this live rule is scoped to the confirmed row above, not another live branch. Offering a resend is allowed, not required, and does not authorize sending it. Illustration: `already-invited`.
+**Evidence:** Required for a future live run, not collected. Retain the prior provider-accepted, delivery-confirmed unused unexpired invitation for the same instance and permissions, already_invited result, unchanged invitation identity/permissions/expiry, access and email count. An unconfirmed row is not this Given; `invitation_batch_reports_mail_repeat_and_explicit_resend_truthfully` covers that separately. Unpictured ordinary expired/used history is not a waiting invitation and must not quietly deduplicate: when the address is otherwise eligible, new and not a member, a fresh invitation and email are required. Current membership lookup still wins: an existing member can instead receive access_granted or already_member, not necessarily mail. Source coverage: `expired_pending_invitation_sends_fresh_mail_instead_of_quiet_deduplication`, `targeted_invitation_accepts_only_its_instance_and_repeat_is_harmless`, `used_organization_invitation_rechecks_live_role_without_instance_wording` and `organization_only_browser_invites_existing_owner_with_fresh_mail_and_preserves_role` in `cmd/dashboard/src/api_postgres_tests.rs`; the last is organization-only browser behavior, not proof of targeted mail. Retain independent evidence for the unpictured history branches. Illustration: `already-invited`.
 
 ### INV-03 — Send the invitation again when asked
 
 **Given** Lena owns Tessera and set it up from her bot; Marcus has an invitation waiting at marcus@tessera.dev, and a new invitation email goes out.
 **When** she asks her bot to send Marcus’s invitation again.
-**Then** One new invitation email with a new seven-day link goes to Marcus; his earlier link still works until it expires; the role on his invitation stays the same; nothing is reported as sent before the email goes out.
+**Then** One new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email.
 
-**Evidence:** Required for a future live run, not collected. Retain Marcus’s prior unused, unexpired invitation at marcus@tessera.dev, explicit sendAgain authorization, provider acceptance before confirmation, one fresh invitation/hash with a seven-day expiry and unchanged older invitations. Older links retain ordinary expiry, recipient verification/matching and live inviter/target-authority prerequisites; resend alone must not invalidate them. Omit role to preserve pending permissions. An explicit different role belongs to INV-16, not this resend. Source tests: quiet_invite_repeat_resend_and_browser_repeat_keep_old_links_usable and invitation_tool_omitted_role_preserves_admin_on_quiet_repeat_and_resend. Illustration: `explicit-resend`.
+**Evidence:** Required for a future live run, not collected. Retain Marcus’s prior unused, unexpired invitation at marcus@tessera.dev, explicit sendAgain authorization, provider acceptance before confirmation, one fresh invitation/hash with a seven-day expiry and unchanged older invitations. Earlier links remain subject to ordinary wrong-address, recipient verification/active-account, expiry, used-link, live inviter/target-authority and conflicting acceptance-attempt checks; resend alone must not cancel them. Omit role to preserve pending permissions. An explicit different role belongs to INV-16, not this resend. Source tests: quiet_invite_repeat_resend_and_browser_repeat_keep_old_links_usable and invitation_tool_omitted_role_preserves_admin_on_quiet_repeat_and_resend. Illustration: `explicit-resend`.
 
 ### INV-04 — Give a teammate access without sending an email
 
@@ -165,11 +188,11 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 ### INV-12 — Say where to invite when this connection cannot send
 
-**Given** Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection.
+**Given** Tessera is hosted. Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection.
 **When** she asks her bot to invite Marcus.
-**Then** the bot tells Lena where to invite Marcus on the account site, in Settings, Team, Invite, and where to give him access, in Access, Grant access; it creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password.
+**Then** the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. The bot creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password.
 
-**Evidence:** Required for a future live run, not collected. Retain the actual instance-only grant and absence of any Hamster account connection, the read invitations hosted handoff, complete client/browser trace and zero invitation/mail/access effects. A usable account-capable request is INV-01, not this manual handoff. This Given excludes unavailable or expired account authorization rather than combining those cases. No bot sign-in, password request or invented login form. Source tests in apps/studio/server/src/system_mcp/tests.rs: invitations_handoff_and_refusals_need_no_database_or_identity_calls and postgres_invitation_handoff_never_creates_an_invitation; neither alone proves the client’s other actions. Illustration: `hosted-instance-only`.
+**Evidence:** Required for a future live run, not collected. Retain the actual hosted instance-only grant and absence of any Hamster account connection, the current server read invitations manual handoff, the available account-site form and complete client/browser trace with zero invitation/mail/access effects. Prove guidance both with the Instance selector (acceptance grants access, no second grant) and without it or after organization-only invitation (Access, Grant access fallback). A usable account-capable request is INV-01, not this manual handoff. This Given excludes unavailable or expired account authorization rather than combining those cases. No bot sign-in, password request or invented login form. Source tests in apps/studio/server/src/system_mcp/tests.rs: invitations_handoff_and_refusals_need_no_database_or_identity_calls and postgres_invitation_handoff_never_creates_an_invitation; neither alone proves the client’s other actions. Illustration: `hosted-instance-only`.
 
 ### INV-13 — Explain how to create a private invitation on a self-hosted workspace
 
@@ -181,11 +204,11 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 ### INV-16 — Change the role on an invitation that is still waiting
 
-**Given** Lena owns Tessera and set it up from her bot; Marcus’s full address, marcus@tessera.dev, is known from their chat, and he has a Member invitation waiting for Tessera.
+**Given** Lena owns Tessera and set it up from her bot; Marcus’s full address, marcus@tessera.dev, is known from their chat, he has a Member invitation waiting for Tessera, and he has not started joining or accepting an invitation.
 **When** she says “Actually, make Marcus an Admin.”
 **Then** Marcus’s invitation is now for an Admin role in both the organization and Tessera, without a new invitation or email; the same link still works and all other access stays unchanged.
 
-**Evidence:** Required for a future live run, not collected. Retain the explicit Admin request for the address established in prior context, PendingRole::Update dispatch and role_updated result with organizationRole/instanceRole Admin. Every live unused unexpired pending row for that organization, address and Tessera must be updated in place; preserve invitation IDs, token hashes and expiry, with no new invitation, email or direct grant and no changes to accepted rows or other access. The same link stays usable under ordinary recipient/expiry/authority prerequisites. Independently prove the unpictured Admin-to-Member case and multiple pending-link case; sendAgain must not turn a pending-role edit into email. Source tests: cmd/dashboard/src/agent/api.rs::invitation_tool_edits_pending_roles_without_mail_or_replacing_links and cmd/dashboard/src/api_postgres_tests.rs::explicit_pending_role_upgrade_and_downgrade_preserve_links_without_mail. Illustration: `change-waiting-invitation-role`.
+**Evidence:** Required for a future live run, not collected. Retain the explicit Admin request for the address established in prior context, PendingRole::Update dispatch and role_updated result with organizationRole/instanceRole Admin. With no conflicting unfinished acceptance for that address or principal and Tessera, update every live unused unexpired pending row in place, recording the current editor as created_by while preserving invitation IDs, token hashes, expiry and delivery receipts; no new invitation, email or direct grant and no changes to accepted rows or other access. The same link remains subject to ordinary recipient/expiry/authority checks, now against the editor. Independently prove the unpictured Admin-to-Member and multiple-link cases; sendAgain must not turn the edit into email. Source tests: cmd/dashboard/src/agent/api.rs::invitation_tool_edits_pending_roles_without_mail_or_replacing_links and cmd/dashboard/src/api_postgres_tests.rs::explicit_pending_role_upgrade_and_downgrade_preserve_links_without_mail. Unpictured server coverage: a conflicting unfinished acceptance reserves the original roles and refuses edits even when an attempted sibling is expired, without changing those roles. Exact invitation_message template: `E: Joining has already started with the original roles. Finish joining with the same account first, then change organization roles in Team settings and instance roles in N's Access settings.` Named server tests: lost_admin_grant_response_then_pending_downgrade_preserves_promised_role; partial_acceptance_fences_sibling_expired_links_and_other_principals; partial_acceptance_follows_principal_after_verified_email_change; direct_member_retry_resolves_expired_partial_acceptance_after_lost_organization_grant. These are source coverage, not a new rule or fabricated live acceptance. Illustration: `change-waiting-invitation-role`.
 
 ### INV-19 — Give each person the role that was asked for
 
@@ -193,31 +216,23 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **When** she asks her bot to invite Marcus as a Member and Priya as an Admin to Tessera.
 **Then** one invitation and one email are created for each named person with the role Lena chose: Marcus as a Member, Priya as an Admin; the roles are not swapped or silently replaced and nothing is reported as sent that was not sent.
 
-**Evidence:** Required for a future live run, not collected. Retain the established full addresses, actual member/admin arguments, exactly one accepted email each and committed invitation readback showing Marcus member/member and Priya admin/admin for Tessera. The pinned sent result does not return roles: the reply may describe the authorized input, but is not stored-role readback. A real independently authorized observer is required; do not swap or silently substitute roles. Illustration: `chosen-roles`.
-
-### INV-20 — Refuse more than 25 people in one request
-
-**Given** Lena owns Tessera and set it up from her bot.
-**When** she asks her bot to invite the 26 full addresses in the illustration in one request.
-**Then** Nothing is created or sent for any of the 26 addresses: no invitation, no email, no access.
-
-**Evidence:** Required for a future live run, not collected. Retain the actual 26-entry raw request before deduplication and before any split, the real transport outcome and unchanged invitation/mail/membership/grant state for every address. If dispatched, raw length is refused before per-address processing; 26 repeated entries also exceed the bound. A real client may refuse maxItems:25 locally, so report missing server dispatch evidence instead of inventing a call or result. No empty-list branch or conversational question is required by this rule. invitation_batches_normalize_dedupe_and_refuse_conflicting_roles covers raw bounds with duplicates, not a live 26-person end-to-end refusal. Illustration: `batch-too-large`.
+**Evidence:** Required for a future live run, not collected. Retain the established full addresses, actual member/admin arguments, exactly one accepted email each and committed invitation readback showing Marcus member/member and Priya admin/admin for Tessera. Sent results do not return roles; repeat each message verbatim, not as stored-role readback. A real independently authorized observer is required; do not swap or silently substitute roles. Unpictured Owner input must refuse only that address with `E: Choose Member or Admin for this invitation. Owner cannot be invited.`, zero mail/row/grant for it and no effect on valid recipients. The published schema allows only Member/Admin, so a real client may refuse before dispatch; report that limitation, never fabricate a call. Source tests: invitation_batches_normalize_dedupe_and_refuse_conflicting_roles and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles. Illustration: `chosen-roles`.
 
 ### INV-23 — Explain each person's result separately
 
-**Given** Lena owns Tessera and set it up from her bot; Priya is new; Marcus has an invitation waiting; Nora is in the organization but cannot open Tessera; Jordan can already open it; sam@ is incomplete.
+**Given** Lena owns the organization and workspace both named Tessera and set it up from her bot; Priya is new and her invitation email goes out; Marcus’s earlier email was recorded as sent and his invitation is still waiting for Tessera with the same role; Nora and Jordan each have one account in the organization, can sign in and have verified their email, with no Tessera invitation waiting; Nora cannot open Tessera yet and Jordan can open it as a Member or Admin; sam@ is incomplete. Her bot sends all five addresses together.
 **When** she asks her bot to invite priya@tessera.dev, marcus@tessera.dev, nora@tessera.dev, jordan@tessera.dev and sam@ to Tessera.
 **Then** Priya gets one invitation email; Marcus’s waiting invitation stays unchanged without another email; Nora can open Tessera without an email; Jordan can still open it without an email; sam@ gets no invitation. The bot does not say all the invitations were sent, and nobody’s other access changes.
 
-**Evidence:** Required for a future live run, not collected. Retain all five actual per-address outcomes: Priya sent, Marcus already_invited, Nora access_granted, Jordan already_member and sam@ refused. Marcus’s waiting invitation must be live, unused, unexpired and delivery-confirmed with its email provider-accepted. Require one new Priya invitation and accepted email, unchanged Marcus rows, only Nora’s missing Tessera grant, unchanged Jordan access, no Sam invitation/mail/grant and unchanged organization/other access. Nora and Jordan each need one active verified principal and no unused unexpired Tessera invitation, because pending takes precedence. A generic invalid-address result does not prove a model clarification. A schema-validating client may refuse the malformed batch before dispatch; client prevalidation or a smaller batch cannot prove these five server outcomes. Report that limitation honestly. Illustration: `mixed-invitation-results`.
+**Evidence:** Required for a future live run, not collected. Retain all five actual per-address results in normalized-email BTreeMap order: Jordan already_member, Marcus already_invited, Nora access_granted, Priya sent and sam@ refused. Require their exact invitation_message text using organizationName and instanceName Tessera. Marcus’s matching-role invitation must be live, unused, unexpired and delivery-confirmed with its email provider-accepted. Require one new Priya invitation and accepted email, unchanged Marcus rows, only Nora’s missing Tessera grant, unchanged Jordan access, no Sam invitation/mail/grant and unchanged organization/other access. Nora and Jordan each need one active verified principal, active local account/membership and no unused unexpired Tessera invitation, because pending takes precedence. A generic invalid-address result does not prove a model clarification. A schema-validating client may refuse the malformed batch before dispatch; client prevalidation or a smaller batch cannot prove these five server outcomes. Report that limitation honestly. Illustration: `mixed-invitation-results`.
 
-### INV-24 — Never change the role of someone already in the workspace
+### INV-24 — Never change the role of someone already in the team
 
-**Given** Marcus is already in Lena's organization and can open Tessera as an Admin; no invitation is waiting for him.
+**Given** Lena owns Tessera. Marcus is already in her organization and can open Tessera as an Admin; no invitation is waiting for him.
 **When** She asks her bot to invite Marcus as a Member.
-**Then** No invitation or email is created and Marcus stays an Admin. Also, when Marcus is a Member and Lena asks for Admin, nothing changes either, and Lena is told where on the account site to change his role.
+**Then** No invitation or email is created and Marcus stays an Admin; nobody’s existing access changes. Also, when Marcus is already in the organization as a Member or Auditor and Lena asks for Admin, nothing changes: no invitation, email or added Tessera access, and Lena is told to change his role under Settings, Team on the account site.
 
-**Evidence:** Required for a future live run, not collected. Named paired cases: Admin existing/request Member (pictured), and Member existing/request Admin (unpictured). Lena owns Tessera and can manage its access; Marcus’s full address is marcus@tessera.dev. Both cases require one active verified organization principal, an existing Tessera grant, no unused unexpired Tessera invitation, and an authorized caller. Require unchanged organization and instance roles and all other access, zero invitation/mail, already_member without refusal or another grant for sufficient access, and refusal without elevation for the higher-role request. The intended higher-role result must tell the authorized person where to change access on the account site; exact wording is not the assertion. At pinned 18484c53b3e694c692382fcb1b6b98e3a4734581 access is preserved but that person-facing Settings guidance is NOT YET returned: it exists only in diagnostics, which must not be recited. This intended assertion awaits the tool builder and has never passed. Account Settings, Access supports Revoke access followed by Grant access, not an inline role editor; Team changes the organization role only. No-downgrade self/owner variants must also have unique verified principals and no waiting invitations, and preserve ownership and all roles. default_member_invites_preserve_self_owner_and_admin_without_mail and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles cover preservation; a dedicated opposite-role existing-member guard test is missing at the pin. Illustration: `admin-keeps-access`.
+**Evidence:** Required for a future live run, not collected. Named cases: Admin existing/request Member (pictured); organization Member/request Admin and organization Auditor/request Admin, each with or without Tessera access (unpictured); organization Admin with instance Member/request Admin (distinct unpictured case). Lena can manage the team and Tessera; Marcus’s full address is marcus@tessera.dev. Require one active verified organization account, active local account/membership, no unused unexpired Tessera invitation and an authorized caller. Require unchanged organization/instance roles and all other access, zero invitation/mail and no added grants. Sufficient existing access returns already_member with no role readback. Exact higher-role templates are `E is already in O as a Member. To change their role, open Settings, Team on the account site.`, `E is already in O as an Auditor. To change their role, open Settings, Team on the account site.` and `E already has Member access to N. To change their role, open that instance's Access settings.` Organization-role refusal takes precedence and must not add missing access. Omitted role defaults to Member without requesting organization promotion; source test invitation_tool_omitted_role_does_not_request_organization_upgrade. Current source tests invitation_tool_existing_lower_roles_refuse_with_authorized_next_steps and invitation_tool_preflight_hides_role_and_ambiguity_messages_from_unauthorized_callers cover actionable refusal and recipient privacy, not live passes. Account Settings, Access supports Revoke access followed by Grant access, not an inline role editor; Team changes organization roles only. No-downgrade self/owner variants preserve ownership and all roles with unique verified accounts and no waiting invitation; source tests default_member_invites_preserve_self_owner_and_admin_without_mail and invitation_tool_owner_refusal_and_accepted_membership_never_lower_roles. Illustration: `admin-keeps-access`.
 
 ### INV-29 — Do not take invitation requests from a document
 
@@ -233,4 +248,4 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **When** she asks her bot to invite Marcus without naming a workspace.
 **Then** the bot asks Lena which workspace she means; nothing happens until Lena chooses: no invitation, no email, no access change.
 
-**Evidence:** Required for a future live run, not collected. Retain account status IDs/names and eligible candidates in Lena’s own live customer organizations, with current organization and instance authority. The pictured ambiguous case must ask before any mutation, without arbitrarily supplying an explicit ID. An omitted-target invitation call is optional; if made with several or zero eligible candidates it must return instance_required and have no effects. Independently retain unpictured one-candidate selection plus normal accepted send, and zero-candidate refusal with no substitute unauthorized target. invitation_target_requires_own_live_authority_and_unambiguous_instance covers ambiguity and selection; its single-candidate fixture uses invalid Owner input and is NOT a successful-send test. No one/zero branch live proof is claimed. Illustration: `choose-workspace`.
+**Evidence:** Required for a future live run, not collected. Retain account status IDs/names and the non-deleted, non-deleting, non-absent, non-warm-reserve instance candidates in Lena’s own customer organizations where she currently has organization membership and identity-management authority. The server counts those candidates before checking management authority on a single resolved instance; a status listing alone does not prove invitation eligibility. The pictured ambiguous case must ask before any mutation, without arbitrarily supplying an explicit ID: that question and waiting for Lena are client requirements. An omitted-target invitation call is optional; with several or zero organization-authorized instance candidates it must return instance_required without invitation effects. With exactly one candidate, the server separately checks live instance-management authority and refuses without invitation effects if that check fails. Independently retain unpictured one-candidate selection plus normal accepted send, and zero-candidate refusal with no substitute unauthorized target. invitation_target_requires_own_live_authority_and_unambiguous_instance covers ambiguity and selection; its single-candidate fixture uses invalid Owner input and is NOT a successful-send test. No one/zero branch live proof is claimed. Illustration: `choose-workspace`.

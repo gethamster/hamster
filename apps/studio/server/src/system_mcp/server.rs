@@ -85,9 +85,9 @@ pub(super) fn invitation_handoff(
             format!("If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({origin}) among its instances by name and id; ask the person if the match is unclear."),
             "Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.".into(),
             "If you have no account connection, or it does not list invite_teammate, use the manual steps below.".into(),
-            format!("An organization administrator opens {account}, then Settings > Team > Invite, and sends an email invitation."),
-            "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.".into(),
-            "An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
+            format!("An organization administrator opens {account}, then Settings > Team > Invite, selects this instance ({origin}) in the Instance field if that field is available, and sends an email invitation."),
+            "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.".into(),
+            "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
             format!("The teammate opens {origin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {origin}/#settings/access (Settings > Access)."),
             "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
         ]
