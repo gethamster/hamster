@@ -370,6 +370,19 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .bind(actor)
         .execute(&pool)
         .await?;
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        auth(&app, &secret, new_raw).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "a connection to an archived home project signs in again"
+    );
+    sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
     let guard = operation_guard(&state, new_id).await?;
     home_grant(&state, new_id).await?;
     let revoke_request = request(
