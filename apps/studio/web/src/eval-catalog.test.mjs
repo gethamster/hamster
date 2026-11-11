@@ -38,10 +38,11 @@ test("permission contracts register seven unrun role conversations without fabri
   assert.deepEqual(scenarios.map(scenario => scenario.id),
     Array.from({ length: 7 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
   for (const scenario of scenarios) {
-    for (const field of ["given", "when", "then", "note"]) {
+    for (const field of ["given", "when", "then"]) {
       assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
     }
     assert.equal(scenario.status, "NOT RUN", scenario.id);
+    assert.equal(Object.hasOwn(scenario, "note"), false, scenario.id);
     assert.deepEqual(scenario.records, [], scenario.id);
   }
   assert.match(ledger, /No model-backed runs have been performed/);

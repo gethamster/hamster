@@ -572,6 +572,11 @@ try {
       assert.equal(await sharedRules.evaluate(details => details.parentElement.matches('section.journey-overall[aria-label="Demonstrations and evidence"]')), true,
         `${scenario.id}: shared rules stay inside the existing evidence column`);
       assert.equal(await sharedRules.evaluate(details => details.open), false);
+      const evidenceColumn = sharedRules.locator('..');
+      assert.equal((await evidenceColumn.innerText()).trim(), (await sharedRules.locator('summary').innerText()).trim(),
+        `${scenario.id}: the closed evidence column contains only the shared-rules control`);
+      assert.equal(await evidenceColumn.locator(':scope > *').count(), 1,
+        `${scenario.id}: no scenario-specific summary remains beside the closed disclosure`);
       await sharedRules.locator('summary').click();
       await sharedRules.getByRole('heading', { name: 'Setup, grading and evidence', exact: true }).waitFor({ state: 'visible' });
       const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Permission-item coverage inventory\n', 1)[0];

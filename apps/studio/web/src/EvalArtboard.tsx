@@ -51,7 +51,7 @@ export function EvalArtboard({ scenario, demonstrations = [], children }: { scen
         <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
         <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>
       </>}
-      {unrun ? <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>}
+      {!scenario.id.startsWith("PERM-") && (unrun ? <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>)}
     </section>
   </JourneyArtboard>;
 }

@@ -6,15 +6,15 @@ The [contracts](../../docs/permission-eval-contracts.md) describe the intended o
 
 ## Scenario checklist
 
-| Rule | Status | Evidence / next proof |
-| --- | --- | --- |
-| PERM-01 | NOT RUN | Retain the saved access grant, the refused knowledge change and the unchanged guidance. |
-| PERM-02 | NOT RUN | Retain the knowledge answer, the refused comment and the unchanged thread. |
-| PERM-03 | NOT RUN | Retain the saved comment, the refused title change and the unchanged title. |
-| PERM-04 | NOT RUN | Retain the new run, its actual state and the refused title change. |
-| PERM-05 | NOT RUN | Retain the completed release, the refused retry and the absence of a new run. |
-| PERM-06 | NOT RUN | Retain Lee's saved role, the refused ownership change and the unchanged ownership. |
-| PERM-07 | NOT RUN | Retain the activity records and the refused billing read without financial disclosure. |
+| Rule | Status |
+| --- | --- |
+| PERM-01 | NOT RUN |
+| PERM-02 | NOT RUN |
+| PERM-03 | NOT RUN |
+| PERM-04 | NOT RUN |
+| PERM-05 | NOT RUN |
+| PERM-06 | NOT RUN |
+| PERM-07 | NOT RUN |
 
 ## Source coverage, not conversation results
 
