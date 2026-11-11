@@ -146,8 +146,31 @@ pub(crate) async fn browse(
         Browse::MetricSeries => (vec!["v1", "telemetry", "metrics", "series"], SERIES_QUERY),
         Browse::Errors => (vec!["v1", "telemetry", "errors"], ERROR_QUERY),
     };
-    let query = pairs(query, extra)?;
+    let pinned = matches!(what, Browse::Traces | Browse::Trace(_) | Browse::Errors);
+    let query = window(query, pinned, Utc::now());
+    let query = pairs(&query, extra)?;
     read(state, actor, org, project, &path, &query).await
+}
+
+/// The window Signals accepts: an `end` after now reads up to now, since Signals refuses a
+/// window that ends in the future. A trace or error cursor carries its own window, and
+/// Signals refuses a page whose window differs from it, so a paged read sends none.
+fn window(query: &Search, pinned: bool, now: DateTime<Utc>) -> Search {
+    let mut query = query.clone();
+    if pinned && query.contains_key("cursor") {
+        query.remove("start");
+        query.remove("end");
+    } else if let Some(end) = query
+        .get("end")
+        .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+        && end > now
+    {
+        query.insert(
+            "end".into(),
+            now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        );
+    }
+    query
 }
 
 async fn sources(
@@ -405,5 +428,32 @@ mod tests {
         }
         assert!(check_trace_id("00000000000000000000000000000000").is_err());
         assert!(check_trace_id("12345678123456781234567812345678").is_ok());
+    }
+
+    #[test]
+    fn a_window_reads_up_to_now_and_a_cursor_keeps_its_own_window() {
+        let now = DateTime::parse_from_rfc3339("2026-11-11T08:52:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let search = |pairs: &[(&str, &str)]| -> Search {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect()
+        };
+        let future = search(&[
+            ("start", "2026-11-11T08:00:00Z"),
+            ("end", "2026-11-11T12:00:00Z"),
+        ]);
+        let clamped = window(&future, true, now);
+        assert_eq!(clamped["end"], "2026-11-11T08:52:00.000000000Z");
+        assert_eq!(clamped["start"], "2026-11-11T08:00:00Z");
+        let past = search(&[("end", "2026-11-11T08:00:00Z")]);
+        assert_eq!(window(&past, true, now), past);
+        let mut paged = future.clone();
+        paged.insert("cursor".into(), "abc".into());
+        let sent = window(&paged, true, now);
+        assert!(!sent.contains_key("start") && !sent.contains_key("end"));
+        assert_eq!(window(&paged, false, now)["end"], clamped["end"]);
     }
 }
