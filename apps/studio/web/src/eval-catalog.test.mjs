@@ -51,15 +51,13 @@ test("permission contracts register seven unrun role conversations without fabri
 
 test("every permission entry exposes its owning contract's shared rules", () => {
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
-  const sharedRules = definition.split("\n## Contracts\n", 1)[0];
-  assert.ok(sharedRules.length < definition.length, "shared rules end before the scenario contracts");
-  for (const rule of ["## Setup, grading and evidence", "literal oracle",
-    "| Studio role |", "| ACCOUNT role |", "postgres_builtin_role_definitions",
-    "policy::tests::all_account_role_actions_match_the_approved_matrix", "postgres_admitted_teammates_use_real_day_one_handlers"]) {
+  const sharedRules = definition.split("\n## Permission-item coverage inventory\n", 1)[0];
+  assert.ok(sharedRules.length < definition.length, "shared rules end before coverage and scenario-specific requirements");
+  for (const rule of ["## Setup, grading and evidence", "### Setup and grading", "### Evidence required"]) {
     assert.ok(sharedRules.includes(rule), rule);
   }
   const artboard = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
-  assert.ok(artboard.includes('const permissionSharedRules = permissionContracts.split("\\n## Contracts\\n", 1)[0]'));
+  assert.ok(artboard.includes('const permissionSharedRules = permissionContracts.split("\\n## Permission-item coverage inventory\\n", 1)[0]'));
   assert.match(artboard, /scenario\.id\.startsWith\("PERM-"\) && <details[^>]*>\s*<summary>Required shared permission rules<\/summary>\s*<MarkdownView content=\{permissionSharedRules\} frontmatter=\{false\} compact \/>/);
 });
 

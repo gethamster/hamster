@@ -22,7 +22,7 @@ export const EVALS = [
   ...parseEvalCatalog(teamContracts, teamResults),
   ...parseEvalCatalog(permissionContracts, permissionResults),
 ];
-const permissionSharedRules = permissionContracts.split("\n## Contracts\n", 1)[0];
+const permissionSharedRules = permissionContracts.split("\n## Permission-item coverage inventory\n", 1)[0];
 const STATUS = {
   PASS: { label: "Passed", Icon: CircleCheck },
   PARTIAL: { label: "Partial", Icon: CircleDashed },
@@ -51,7 +51,7 @@ export function EvalArtboard({ scenario, demonstrations = [], children }: { scen
         <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
         <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>
       </>}
-      {unrun ? scenario.id.startsWith("PERM-") ? <MarkdownView content={scenario.evidence} frontmatter={false} compact /> : <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>}
+      {unrun ? <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>}
     </section>
   </JourneyArtboard>;
 }

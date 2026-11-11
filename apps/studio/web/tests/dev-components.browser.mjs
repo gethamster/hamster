@@ -563,11 +563,10 @@ try {
       assert.equal(await artboard.locator(`ol[aria-label="${scenario.id} interactions"]`).count(), 0, `${scenario.id}: no empty interaction lane`);
       assert.equal(await artboard.locator('section.journey-overall[aria-label="Demonstrations and evidence"] > ul').count(), 0,
         `${scenario.id}: no empty interaction links`);
-      const evidenceColumn = artboard.locator('section.journey-overall[aria-label="Demonstrations and evidence"]');
       const scenarioEvidence = artboard.locator('.journey-scenario-note').filter({ has: page.getByRole('heading', { name: 'Required evidence', exact: true }) });
-      assert.equal(await evidenceColumn.locator(':scope > :last-child').innerText(),
-        await scenarioEvidence.locator('h5').evaluate(heading => heading.nextElementSibling.innerText),
-        `${scenario.id}: the evidence column shows the owning contract's Evidence paragraph`);
+      const evidenceText = await scenarioEvidence.locator('h5').evaluate(heading => heading.nextElementSibling.innerText);
+      assert.equal((await page.locator('body').innerText()).split(evidenceText).length - 1, 1,
+        `${scenario.id}: the scenario's evidence appears once on the page, beside its Given/When/Then`);
       const sharedRules = artboard.locator('details').filter({ has: page.locator('summary', { hasText: 'Required shared permission rules' }) });
       assert.equal(await sharedRules.count(), 1, `${scenario.id}: owning contract rules are reachable`);
       assert.equal(await sharedRules.evaluate(details => details.parentElement.matches('section.journey-overall[aria-label="Demonstrations and evidence"]')), true,
@@ -575,16 +574,14 @@ try {
       assert.equal(await sharedRules.evaluate(details => details.open), false);
       await sharedRules.locator('summary').click();
       await sharedRules.getByRole('heading', { name: 'Setup, grading and evidence', exact: true }).waitFor({ state: 'visible' });
-      const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Contracts\n', 1)[0];
+      const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Permission-item coverage inventory\n', 1)[0];
       for (const [, heading] of preamble.matchAll(/^## (.+)$/gm)) {
         assert.ok(await sharedRules.getByRole('heading', { name: heading, exact: true }).isVisible(), `${scenario.id}: ${heading}`);
       }
-      const commonText = await sharedRules.innerText();
-      assert.match(commonText, /postgres_builtin_role_definitions/);
-      assert.match(commonText, /policy::tests::all_account_role_actions_match_the_approved_matrix/);
-      assert.match(commonText, /postgres_admitted_teammates_use_real_day_one_handlers/);
-      assert.equal(await sharedRules.getByRole('table').count(), 2, `${scenario.id}: Studio and ACCOUNT permission matrices`);
+      assert.equal(await sharedRules.getByRole('table').count(), 0, `${scenario.id}: the disclosure contains only common setup and evidence rules`);
       assert.equal(await sharedRules.getByRole('heading', { name: 'Contracts', exact: true }).count(), 0);
+      assert.equal((await page.locator('body').innerText()).split(evidenceText).length - 1, 1,
+        `${scenario.id}: opening shared rules does not repeat the scenario's evidence`);
     } else {
       assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
       assert.ok((await artboard.innerText()).includes('Illustrated interaction, written and not yet run'));
