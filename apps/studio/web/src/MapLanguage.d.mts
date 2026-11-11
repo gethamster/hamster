@@ -20,6 +20,7 @@ export const MAP_STATE_NAMES: {
   notBuilt: "Not built";
   notLiveYet: "Not live yet";
   localOrSelfHostedOnly: "Local or self-hosted only";
+  notReferenced: "Not referenced";
 };
 export const OPERATION_KINDS: {
   read: "Read";
@@ -28,6 +29,6 @@ export const OPERATION_KINDS: {
   handoff: "Hand-off to a person";
 };
 export function getJourneyPart(id: JourneyPartId): JourneyPart;
-export function JourneyTag(props: { part: JourneyPartId }): ReactElement;
+export function JourneyTag(props: { part: JourneyPartId; showLabel?: boolean }): ReactElement;
 export function ProofScale(props: { state: ProofState }): ReactElement;
 export function MapLegend(props: { present: MapLegendPresent; proofAsOf?: string }): ReactElement | null;

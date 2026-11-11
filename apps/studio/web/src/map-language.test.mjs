@@ -29,12 +29,28 @@ test("journey parts use the canonical order, names and chart aliases", () => {
   assert.equal(getJourneyPart("missing"), undefined);
 });
 
+test("journey tags can show only their existing bar with an accessible name and tooltip", () => {
+  for (const part of JOURNEY_PARTS) {
+    const visible = html(JourneyTag, { part: part.id });
+    assert.equal(visible, html(JourneyTag, { part: part.id, showLabel: true }));
+    assert.equal(visible.replace(/<[^>]*>/g, ""), part.name);
+    const hidden = html(JourneyTag, { part: part.id, showLabel: false });
+    assert.equal(hidden.replace(/<[^>]*>/g, ""), "");
+    assert.ok(hidden.includes(`--map-part:var(${part.token})`));
+    assert.match(hidden, /role="img"/);
+    assert.ok(hidden.includes(`aria-label="${part.name}"`));
+    assert.ok(hidden.includes(`title="${part.name}"`));
+    assert.equal((hidden.match(/class="map-journey-bar"/g) ?? []).length, 1);
+  }
+});
+
 test("state and operation words are exact", () => {
   assert.deepEqual(MAP_STATE_NAMES, {
     blocked: "Blocked on hosted now",
     notBuilt: "Not built",
     notLiveYet: "Not live yet",
     localOrSelfHostedOnly: "Local or self-hosted only",
+    notReferenced: "Not referenced",
   });
   assert.deepEqual(OPERATION_KINDS, {
     read: "Read", write: "Write", destructive: "Destructive", handoff: "Hand-off to a person",
@@ -103,11 +119,12 @@ test("actors, blockers, availability and operation kinds never become legend ent
       blocked: true,
       notLiveYet: true,
       localOrSelfHostedOnly: true,
+      notReferenced: true,
     },
   });
   assert.equal(entryCount(markup), 1);
   assert.ok(markup.includes("Not built"));
-  for (const absent of ["Person", "Agent", "System", ...Object.values(OPERATION_KINDS), MAP_STATE_NAMES.blocked, MAP_STATE_NAMES.notLiveYet, MAP_STATE_NAMES.localOrSelfHostedOnly]) {
+  for (const absent of ["Person", "Agent", "System", ...Object.values(OPERATION_KINDS), MAP_STATE_NAMES.blocked, MAP_STATE_NAMES.notLiveYet, MAP_STATE_NAMES.localOrSelfHostedOnly, MAP_STATE_NAMES.notReferenced]) {
     assert.ok(!markup.includes(absent), absent);
   }
 });
