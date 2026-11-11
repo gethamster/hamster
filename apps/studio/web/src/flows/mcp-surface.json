@@ -1150,33 +1150,6 @@
       ]
     }
   ],
-  "journeyParts": [
-    {
-      "id": "getting-in",
-      "label": "Getting in",
-      "shortLabel": "Getting in"
-    },
-    {
-      "id": "team",
-      "label": "Bringing the team in",
-      "shortLabel": "Team"
-    },
-    {
-      "id": "request-merge",
-      "label": "Request to merged change",
-      "shortLabel": "Request → merge"
-    },
-    {
-      "id": "ask-decide",
-      "label": "Ask and decide",
-      "shortLabel": "Ask & decide"
-    },
-    {
-      "id": "operate",
-      "label": "Operating the workspace",
-      "shortLabel": "Operate"
-    }
-  ],
   "operations": [
     {
       "server": "account",
@@ -1202,8 +1175,8 @@
       "caller": "account:read; unclaimed grant allowed; billing omitted for roles without billing permission",
       "journeyParts": [
         "getting-in",
-        "team",
-        "request-merge"
+        "bringing-the-team-in",
+        "request-to-merged-change"
       ],
       "journeySteps": [
         {
@@ -1336,7 +1309,7 @@
       "object": "Inviting teammates",
       "caller": "account:write; live customer organization members+identity authority (owner/admin) and target-instance invitation authority",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1504,7 +1477,7 @@
       "object": "Managing the team",
       "caller": "account:read; owner/admin (members)",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1541,7 +1514,7 @@
       "object": "Managing the team",
       "caller": "account:write; owner/admin (members); only owner can make/unmake owner",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1569,7 +1542,7 @@
       "object": "Managing the team",
       "caller": "account:write; owner/admin (members); only owner can remove owner; last owner protected",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1657,7 +1630,7 @@
       "object": "Running and sizing the workspace",
       "caller": "account:read; organization read permission",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1721,7 +1694,7 @@
       "surface": "tool",
       "cardOnly": false,
       "availability": [
-        "Not live yet"
+        "notLiveYet"
       ]
     },
     {
@@ -1738,7 +1711,7 @@
       "surface": "tool",
       "cardOnly": false,
       "availability": [
-        "Not live yet"
+        "notLiveYet"
       ]
     },
     {
@@ -1779,7 +1752,7 @@
       "object": "Managing workspace access",
       "caller": "account:read; organization identity permission (owner/admin) plus instance tenant-administrator authority",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1837,7 +1810,7 @@
       "object": "Managing workspace access",
       "caller": "account:write; organization identity permission (owner/admin), NOT owner-only ownership action; ownership::AUTHORITY = identity",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -1886,14 +1859,14 @@
       "surface": "tool",
       "cardOnly": false,
       "availability": [
-        "Not live yet"
+        "notLiveYet"
       ]
     },
     {
       "server": "account",
       "name": "add_payment_method",
       "description": "Return Stripe save-card Checkout URL without charge; eligible verification earns starter credit; ChatGPT receives info links.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Paying for the workspace",
       "caller": "billing:write; organization owner/admin (billing)",
       "journeyParts": [
@@ -1916,7 +1889,7 @@
       "server": "account",
       "name": "add_funds",
       "description": "Return Stripe prepaid top-up Checkout URL; card saved; only person completing Checkout charges money; ChatGPT gets info links.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Paying for the workspace",
       "caller": "billing:write; organization owner/admin (billing)",
       "journeyParts": [],
@@ -1956,7 +1929,7 @@
       "surface": "tool",
       "cardOnly": false,
       "availability": [
-        "Not live yet"
+        "notLiveYet"
       ]
     },
     {
@@ -2023,7 +1996,7 @@
       "server": "account",
       "name": "get_install_command",
       "description": "Return, not execute, system CLI installation command, track, supported platforms and docs URL.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Installing your own workspace",
       "caller": "Public",
       "journeyParts": [],
@@ -2087,8 +2060,8 @@
       "object": "Showing decisions",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Card-capable host; covered-project knowledge read authority; proposal decision actions require pinned host and person's approve authority.",
       "journeyParts": [
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -2271,8 +2244,8 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission (current home/selected project read) only for returning ontology. Root attempts knowledge.list under grant (project read + per-document filtering), source readiness, own connection help, and own pending-message count. Failed ancillary reads are logged/omitted rather than making the ontology itself require admin or every ancillary permission. Root does not widen data authority.",
       "journeyParts": [
         "getting-in",
-        "team",
-        "request-merge"
+        "bringing-the-team-in",
+        "request-to-merged-change"
       ],
       "journeySteps": [
         {
@@ -2335,11 +2308,11 @@
       "server": "instance",
       "name": "read invitations",
       "description": "Mode-specific invitation handoff; creates/sends nothing.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Inviting teammates",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission only. This read returns configuration-derived mode-specific handoff and makes no identity call, sends nothing, creates nothing. No manage_org gate for reading guidance; the described invitation actions require their own admin authority.",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -2386,7 +2359,7 @@
       "verb": "create",
       "path": "invitations?subject=<identity user ID>",
       "availability": [
-        "Local or self-hosted only"
+        "localOrSelfHostedOnly"
       ]
     },
     {
@@ -2405,7 +2378,7 @@
       "verb": "delete",
       "path": "invitations/<invitationId>",
       "availability": [
-        "Local or self-hosted only"
+        "localOrSelfHostedOnly"
       ]
     },
     {
@@ -2416,7 +2389,7 @@
       "object": "Reading workspace members",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Organization admin manage_org; manageable-resource grant filtering.",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -2441,7 +2414,7 @@
       "object": "Managing workspace permissions",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Manage access/delegation of every role action on selected resource; guest work-item restriction documented. Not a blanket organization-admin-only handler.",
       "journeyParts": [
-        "team"
+        "bringing-the-team-in"
       ],
       "journeySteps": [
         {
@@ -2483,7 +2456,7 @@
       "object": "Reading feature plans",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus live grant actor/org/project identity equality and project read (Viewer::authorize). Feature document must survive same knowledge per-document visibility filtering and have type feature or scope. Related thread state is included only after thread-specific live grant/project check and thread read; unreadable linked threads omitted. No approve, execute or manage_org needed for feature read.",
       "journeyParts": [
-        "request-merge"
+        "request-to-merged-change"
       ],
       "journeySteps": [
         {
@@ -2585,7 +2558,7 @@
       "object": "Following delivery",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus connection-scoped read query ceiling; SQL filters each returned thread with authz_permission_valid(org,actor,thread,'read',false,[]). It is not organization-admin-only and not every thread is visible just because project is readable. Thread summary's parents/discussions/documents/forwarded-message sources are separately read-filtered; unreadable provenance hidden.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -2630,9 +2603,9 @@
       "object": "Following delivery",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Thread read and project/grant scoping; Git details additionally permissioned.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -2831,8 +2804,8 @@
       "object": "Following delivery",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Thread comment admission plus queue_follow_up authority; current covered project.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide"
+        "request-to-merged-change",
+        "ask-and-decide"
       ],
       "journeySteps": [
         {
@@ -2963,7 +2936,7 @@
       "object": "Following delivery",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Thread comment admission and asked respondent only; owner grant must remain valid as applicable.",
       "journeyParts": [
-        "ask-decide"
+        "ask-and-decide"
       ],
       "journeySteps": [
         {
@@ -3020,7 +2993,7 @@
       "object": "Following delivery",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Thread comment plus execute.",
       "journeyParts": [
-        "request-merge"
+        "request-to-merged-change"
       ],
       "journeySteps": [
         {
@@ -3060,9 +3033,9 @@
       "object": "Asking Chief",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission. New private Chief conversation requires active valid organization membership/user (memberships.active AND users.active AND authz_member_valid), project read, then grants creator ownership on private conversation. Sending requires conversation comment authority and its current source ceiling. No project create/execute or organization manage_org check is imposed by this path. A private Chief research ask is not direct execution authority on delivery threads it may later propose/start.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -3389,7 +3362,7 @@
       "object": "Asking Chief",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission AND own MCP-created conversation: agent_conversations.creator_id=grant.actor_id AND creation_operation LIKE 'mcp-invocation-%'. Resource must match grant org/project and caller read; follow-up send requires conversation comment and current source ceiling. Prior ask must have settled unless exact derived follow-up operation already exists for retry. Routed teammate recipient is NOT permitted to continue the private ask.",
       "journeyParts": [
-        "ask-decide"
+        "ask-and-decide"
       ],
       "journeySteps": [
         {
@@ -3470,9 +3443,9 @@
       "object": "Asking Chief",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus ROUTED_RECIPIENT policy. Lists only live unexpired uncancelled teammate.mcp-route records naming grant.actor_id as respondent and grant.project_id; each candidate re-enters teammate_view and current route/source checks. Does not list other people's private Chief asks generally and grants no owner read authority.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -3613,9 +3586,9 @@
       "object": "Asking Chief",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission. Owner branch: same creator actor plus mcp-invocation creation marker; same grant org/project resource; conversation read and current provenance/source ceiling. If and ONLY IF ownership lookup returns NotFound, recipient branch may disclose solely caller's currently authorized routed questions (and when requested allowed outcomes), never private ask transcript/progress/result. Other owner errors do not fall through. /requests simply projects allowed inputRequests from this result.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -3773,7 +3746,7 @@
       "object": "Asking Chief",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus ROUTED_RECIPIENT policy. This route explicitly uses teammate_view(outcomes=true), not generic owner transcript read. Caller must be the routed question's named respondent in selected project; only its stored question/committed answer/delivery state may be shown. Route/source authority remains live even after answer. Knowing IDs or being a different project approver/admin does not expose private ask.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -3818,9 +3791,9 @@
       "object": "Asking Chief",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission. Owner branch uses owned plus channel_reply and exact question input policy; caller must be the assigned respondent and have comment on conversation/target, target/session/source state still valid. Nonowner branch uses ROUTED_RECIPIENT policy and selects input_request_id AND respondent_id=actor, recording caller's answer without granting private conversation read/comment. First committed answer is retained; receipt delivery may remain held until sibling batch answers.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -3949,10 +3922,10 @@
       "object": "Reading team knowledge",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus active_grant(actor/org/project tuple exactly equals authority) and current project read, rechecked before AND after deriving published graph. Every graph node with an existing linked resource must be same-org/same-project kind=document data.format=okf and caller must have read on it; unreadable nodes filtered before search/list/context/links. Published files without linked resource inherit project read (authorize_file returns Ok when resource absent). Single target or explicit context seed not in filtered graph -> NotFound. No approve/edit/admin required for these reads.",
       "journeyParts": [
-        "team",
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "bringing-the-team-in",
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -4078,8 +4051,8 @@
       "object": "Reading team knowledge",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus active_grant(actor/org/project tuple exactly equals authority) and current project read, rechecked before AND after deriving published graph. Every graph node with an existing linked resource must be same-org/same-project kind=document data.format=okf and caller must have read on it; unreadable nodes filtered before search/list/context/links. Published files without linked resource inherit project read (authorize_file returns Ok when resource absent). Single target or explicit context seed not in filtered graph -> NotFound. No approve/edit/admin required for these reads.",
       "journeyParts": [
-        "request-merge",
-        "operate"
+        "request-to-merged-change",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -4124,10 +4097,10 @@
       "object": "Reading team knowledge",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus active_grant(actor/org/project tuple exactly equals authority) and current project read, rechecked before AND after deriving published graph. Every graph node with an existing linked resource must be same-org/same-project kind=document data.format=okf and caller must have read on it; unreadable nodes filtered before search/list/context/links. Published files without linked resource inherit project read (authorize_file returns Ok when resource absent). Single target or explicit context seed not in filtered graph -> NotFound. No approve/edit/admin required for these reads.",
       "journeyParts": [
-        "team",
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "bringing-the-team-in",
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -4310,8 +4283,8 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus active_grant(actor/org/project tuple exactly equals authority) and current project read, rechecked before AND after deriving published graph. Every graph node with an existing linked resource must be same-org/same-project kind=document data.format=okf and caller must have read on it; unreadable nodes filtered before search/list/context/links. Published files without linked resource inherit project read (authorize_file returns Ok when resource absent). Single target or explicit context seed not in filtered graph -> NotFound. No approve/edit/admin required for these reads.",
       "journeyParts": [
         "getting-in",
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -4472,8 +4445,8 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus active_grant(actor/org/project tuple exactly equals authority) and current project read, rechecked before AND after deriving published graph. Every graph node with an existing linked resource must be same-org/same-project kind=document data.format=okf and caller must have read on it; unreadable nodes filtered before search/list/context/links. Published files without linked resource inherit project read (authorize_file returns Ok when resource absent). Single target or explicit context seed not in filtered graph -> NotFound. No approve/edit/admin required for these reads.",
       "journeyParts": [
         "getting-in",
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -4634,9 +4607,9 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Own member approve authority; allowed named decider/current document standing policy applies downstream.",
       "journeyParts": [
         "getting-in",
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -4864,8 +4837,8 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Project edit authority; live connection and current covered project; cannot overwrite existing document or publish accepted status.",
       "journeyParts": [
         "getting-in",
-        "request-merge",
-        "ask-decide"
+        "request-to-merged-change",
+        "ask-and-decide"
       ],
       "journeySteps": [
         {
@@ -4972,9 +4945,9 @@
       "object": "Reviewing decisions",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission plus live grant identity equality and project read, before and after aggregate build. Read is not approver-only: per-item current authority decides visibility/action flags. Knowledge through filtered graph; canDecide distinct from explicitly awaited participant; private Chief questions only owner or live routed recipient projection; delivery questions only thread read via pending_questions. No generic access to other people's private ask or unlinked delivery state.",
       "journeyParts": [
-        "request-merge",
-        "ask-decide",
-        "operate"
+        "request-to-merged-change",
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5136,8 +5109,8 @@
       "object": "Reviewing and merging changes",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Read Git on project/repository; GitHub PR requires organization admin.",
       "journeyParts": [
-        "request-merge",
-        "operate"
+        "request-to-merged-change",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5238,7 +5211,7 @@
       "object": "Reviewing and merging changes",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Own member Merge Git; organization admin for GitHub PR. May approve change own agent wrote.",
       "journeyParts": [
-        "request-merge"
+        "request-to-merged-change"
       ],
       "journeySteps": [
         {
@@ -5286,7 +5259,7 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission only for source/member readiness. manage_org is tested to choose admin setup guidance and GitHub connection detail, not to deny nonadmins. Nonadmin repository names/branches are included only when require_repository_access_in(actor,org,project,binding,'git_read') succeeds. Coding subscription readiness is actor's own; not another teammate's or administrator's shared credential.",
       "journeyParts": [
         "getting-in",
-        "request-merge"
+        "request-to-merged-change"
       ],
       "journeySteps": [
         {
@@ -5342,7 +5315,7 @@
       "server": "instance",
       "name": "update source/repositories",
       "description": "Required body owner/name[@branch] one per line; replaces selection, one account/max10; removed lines disconnect repo. Same body replay-safe, no key.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Connecting source code",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Organization manage_org; newly selected repos member could push when GitHub connected; branches validated.",
       "journeyParts": [
@@ -5367,7 +5340,7 @@
       "server": "instance",
       "name": "update github/installations",
       "description": "Begin GitHub connect; installUrl then one-use redirectUrl expires 10 minutes; installation alone does not connect Studio.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Connecting GitHub",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Organization manage_org.",
       "journeyParts": [
@@ -5392,7 +5365,7 @@
       "server": "instance",
       "name": "update providers/subscription",
       "description": "Required claude/codex/cursor body; starts own coding subscription OAuth; returns attemptId/authorizationUrl/codeEntry.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Connecting your coding subscription",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Own member only via actor id; not organization-wide/admin's shared subscription.",
       "journeyParts": [
@@ -5442,7 +5415,7 @@
       "server": "instance",
       "name": "update providers/subscription/code?attempt=<attemptId>",
       "description": "Required pasted short code body; pending accepted still finishing; retry supplies new authorization URL/code flow.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Connecting your coding subscription",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Attempt owned by current actor.",
       "journeyParts": [
@@ -5467,7 +5440,7 @@
       "server": "instance",
       "name": "create source/project",
       "description": "Required name body; create org project and auto-cover new project. Existing same name returned without automatically widening coverage.",
-      "kind": "hand-off",
+      "kind": "handoff",
       "object": "Connecting source code",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Organization manage_org; existing project's coverage can be added only by person in Settings > Agents.",
       "journeyParts": [],
@@ -5489,7 +5462,7 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Common admission. Returns ONLY current grant.id's client classification and held event subscriptions/webhooks; no admin/manage_access gate. Subscription ownership is connection, not other connections sharing member/project. Host client kind chooses explanatory text, not extra data authority.",
       "journeyParts": [
         "getting-in",
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5535,7 +5508,7 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Current connection only, not another connection's webhook.",
       "journeyParts": [
         "getting-in",
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5581,7 +5554,7 @@
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Current connection only.",
       "journeyParts": [
         "getting-in",
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5660,7 +5633,7 @@
       "object": "Using team vocabulary",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Same live-grant/current-project-read and per-document filtered-graph policy as knowledge reads. Vocabulary terms derive only from graph nodes caller currently reads. Empty corpus still authorizes project read; single term missing from visible graph -> NotFound. No approve/edit/admin required. Search accepted-term selection is standing semantics, not an authorization grant.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5753,7 +5726,7 @@
       "object": "Remembering private facts",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Grant actor's own memory; same facts under every project.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5831,7 +5804,7 @@
       "object": "Remembering private facts",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Grant actor's own memory; same under every project.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5890,7 +5863,7 @@
       "object": "Remembering private facts",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Grant actor's own memory.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -5930,7 +5903,7 @@
       "object": "Remembering private facts",
       "caller": "Live unrevoked/unexpired instance bearer; active user and organization membership; current home-project read; selected project must be connection-covered and currently readable. Grant actor's own memory.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -6377,7 +6350,7 @@
       "hosted": false,
       "type": "prompt",
       "availability": [
-        "Not live yet"
+        "notLiveYet"
       ]
     },
     {
@@ -6390,7 +6363,7 @@
       "hosted": false,
       "type": "discovery_metadata",
       "availability": [
-        "Not live yet"
+        "notLiveYet"
       ]
     },
     {
@@ -6458,7 +6431,7 @@
       "name": "events/subscribe",
       "description": "Starts or refreshes a grant-owned webhook subscription after proving callback control.",
       "journeyParts": [
-        "operate"
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -6508,8 +6481,8 @@
       "name": "discovery.updated",
       "description": "Reports ask progress, input needed, completion or failure.",
       "journeyParts": [
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -6577,8 +6550,8 @@
       "name": "thread.updated",
       "description": "Reports delivery progress, questions, results and Source state.",
       "journeyParts": [
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -6636,8 +6609,8 @@
       "name": "decision.requested",
       "description": "Reports readable proposals waiting for this member and subsequent decisions.",
       "journeyParts": [
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {
@@ -6738,8 +6711,8 @@
       "name": "decision",
       "description": "Rendered decision result in the shared Studio MCP App view.",
       "journeyParts": [
-        "ask-decide",
-        "operate"
+        "ask-and-decide",
+        "operating-the-workspace"
       ],
       "journeySteps": [
         {

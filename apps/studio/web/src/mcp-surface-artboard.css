@@ -9,7 +9,6 @@
 .mcp-surface-atlas p { margin: 0; }
 .mcp-surface-muted { color: var(--brand-muted); }
 .mcp-surface-filters,
-.mcp-surface-legend,
 .mcp-surface-links {
   display: flex;
   flex-wrap: wrap;
@@ -19,7 +18,8 @@
 .mcp-surface-filters { gap: var(--space-1); }
 .mcp-surface-filters button { font: inherit; }
 .mcp-surface-filters button[aria-pressed="true"] { background: var(--surface-selected); }
-.mcp-surface-legend { color: var(--brand-muted); }
+.mcp-surface-kind { color: var(--brand-muted); margin-left: var(--space-1); }
+.mcp-surface-atlas .map-journey-tag { margin-inline: var(--space-1); vertical-align: middle; }
 
 .mcp-surface-atlas .journey-overall {
   width: auto;

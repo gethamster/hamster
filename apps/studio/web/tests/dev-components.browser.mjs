@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { BROWSER, SURFACES, fillBot, flowCast, lane, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
+import { JOURNEY_PARTS } from '../src/MapLanguage.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -300,7 +301,7 @@ try {
     MCP_SURFACE.ancillary.map(item => `${item.server}:${item.name}`).sort());
   const renderedRows = await operationButtons.evaluateAll(buttons => buttons.map(button => {
     const panel = button.closest('.mcp-surface-object');
-    const marks = element => [...element.querySelectorAll('.mcp-surface-journey-mark')].map(mark => mark.dataset.journey);
+    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.textContent);
     return {
       server: button.closest('[data-server]').dataset.server,
       name: button.dataset.operation,
@@ -316,16 +317,32 @@ try {
     const shared = row.panelNames.length > 0 && primary && row.panelNames.every(name =>
       MCP_SURFACE.operations.find(item => item.server === row.server && item.name === name).journeyParts[0] === primary);
     assert.ok(row.marks.length <= 1, `${row.name} has at most one journey mark`);
-    assert.deepEqual(row.marks, shared ? [] : operation.journeyParts.slice(0, 1), row.name);
-    assert.deepEqual(row.headingMarks, shared ? [primary] : [], `${row.name} panel heading`);
+    const primaryNames = primary ? [JOURNEY_PARTS.find(part => part.id === primary).name] : [];
+    assert.deepEqual(row.marks, shared ? [] : primaryNames, row.name);
+    assert.deepEqual(row.headingMarks, shared ? primaryNames : [], `${row.name} panel heading`);
     if (shared) sharedPanels++;
   }
   assert.ok(sharedPanels > 0, 'shared primary journey marks appear only in panel headings');
-  assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => [
-    `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`,
-    [...button.querySelectorAll('.mcp-surface-journey-mark')].map(mark => mark.dataset.journey),
-  ]))).sort(([a], [b]) => a.localeCompare(b)),
-    MCP_SURFACE.ancillary.map(item => [`${item.server}:${item.name}`, item.journeyParts.slice(0, 1)]).sort(([a], [b]) => a.localeCompare(b)));
+  const renderedAncillary = await ancillaryButtons.evaluateAll(buttons => buttons.map(button => {
+    const panel = button.closest('.mcp-surface-ancillary > section');
+    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.textContent);
+    return {
+      server: button.closest('[data-server]').dataset.server,
+      name: button.dataset.ancillary,
+      marks: marks(button),
+      headingMarks: marks(panel.querySelector(':scope > h4')),
+    };
+  }));
+  for (const row of renderedAncillary) {
+    const item = MCP_SURFACE.ancillary.find(item => item.server === row.server && item.name === row.name);
+    const panelRows = MCP_SURFACE.ancillary.filter(record => record.type === item.type);
+    const primary = item.journeyParts[0];
+    const shared = primary && panelRows.every(record => record.journeyParts[0] === primary);
+    const primaryNames = primary ? [JOURNEY_PARTS.find(part => part.id === primary).name] : [];
+    assert.ok(row.marks.length <= 1, `${row.name} has at most one journey mark`);
+    assert.deepEqual(row.marks, shared ? [] : primaryNames, row.name);
+    assert.deepEqual(row.headingMarks, shared ? primaryNames : [], `${row.name} panel heading`);
+  }
   const notReferenced = item => !item.journeySteps.length && !item.evalRules.length;
   const unreferencedOperations = MCP_SURFACE.operations.filter(notReferenced);
   const unreferencedAncillary = MCP_SURFACE.ancillary.filter(notReferenced);
@@ -337,13 +354,16 @@ try {
   assert.equal(await ancillaryButtons.count(), unreferencedAncillary.length);
   assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
     unreferencedAncillary.map(item => `${item.server}:${item.name}`).sort());
-  const part = MCP_SURFACE.journeyParts.find(part => {
+  const part = JOURNEY_PARTS.find(part => {
     const count = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id)).length;
     return count > 0 && count < MCP_SURFACE.operations.length;
   });
   assert.ok(part, 'the atlas has a journey part that narrows the operation list');
   const filteredOperations = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id));
-  await tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: part.label, exact: true }).click();
+  const journeyFilter = tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: part.name, exact: true });
+  assert.ok(await journeyFilter.isEnabled(), 'journey filtering is enabled');
+  await journeyFilter.click();
+  assert.equal(await journeyFilter.getAttribute('aria-pressed'), 'true');
   await tools.getByRole('status').getByText(`${filteredOperations.length} of ${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
   assert.equal(await operationButtons.count(), filteredOperations.length);
   assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
@@ -358,7 +378,7 @@ try {
   assert.equal(await operationButton.getAttribute('aria-pressed'), 'true');
   const inspector = page.getByRole('region', { name: 'Selected operation', exact: true });
   await inspector.getByText(selectedOperation.description, { exact: true }).waitFor({ state: 'visible' });
-  const journeyLabels = selectedOperation.journeyParts.map(id => MCP_SURFACE.journeyParts.find(part => part.id === id).label);
+  const journeyLabels = selectedOperation.journeyParts.map(id => JOURNEY_PARTS.find(part => part.id === id).name);
   await inspector.getByText(`Journey parts: ${journeyLabels.join(' · ')}`, { exact: true }).waitFor({ state: 'visible' });
   const journeyLink = selectedOperation.journeySteps.find(link => FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step)));
   const linkedFlow = FLOWS.find(flow => flow.id === journeyLink.flow);

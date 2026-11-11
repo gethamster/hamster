@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import { JOURNEY_PARTS, MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
 
 const atlas = JSON.parse(readFileSync(new URL("./flows/mcp-surface.json", import.meta.url), "utf8"));
 const pathVerbs = ["create", "read", "update", "delete", "search", "message"];
 const cardActions = ["decide_proposal", "submit_change", "approve_change", "ask_for_changes"];
 const instanceTools = [...pathVerbs, "submit_feedback", "open_decisions", "find_decisions", "show_decision", "capture", "show_thread", "get_guidance", "show_message", ...cardActions];
 const servers = new Set(["account", "instance"]);
-const kinds = new Set(["read", "write", "destructive", "hand-off"]);
+const kinds = new Set(Object.keys(OPERATION_KINDS));
 const flowDirectory = new URL("./flows/", import.meta.url);
 const flows = readdirSync(flowDirectory)
   .filter(name => /^\d+-.+\.json$/.test(name))
@@ -37,31 +38,25 @@ test("atlas carries dated source metadata and explicit coverage boundaries", () 
   nonempty(atlas.coverageNote, "coverageNote");
   assert.match(atlas.coverageNote, /not proven orphaned/);
   assert.match(atlas.coverageNote, /not execution|not prove live/);
-  assert.deepEqual(atlas.journeyParts.map(part => part.id), ["getting-in", "team", "request-merge", "ask-decide", "operate"]);
-  for (const part of atlas.journeyParts) {
-    nonempty(part.label, part.id);
-    nonempty(part.shortLabel, part.id);
-  }
 });
 
 test("availability marks distinguish rollout state from local-only contracts", () => {
-  const labels = new Set(["Not live yet", "Local or self-hosted only"]);
+  const states = new Set(Object.keys(MAP_STATE_NAMES));
   for (const record of [...atlas.operations, ...atlas.ancillary]) {
     assert.ok(Array.isArray(record.availability), record.name);
     assert.equal(new Set(record.availability).size, record.availability.length);
-    for (const label of record.availability) assert.ok(labels.has(label), `${record.name}: ${label}`);
+    for (const state of record.availability) assert.ok(states.has(state), `${record.name}: ${state}`);
     if (record.availability.length > 0) assert.equal(record.hosted, false, record.name);
-    if (record.availability.includes("Local or self-hosted only")) {
+    if (record.availability.includes("localOrSelfHostedOnly")) {
       assert.equal(record.server, "instance");
       assert.equal(record.surface, "path");
       assert.match(record.path, /^invitations[?/]/);
     }
   }
-  assert.equal(atlas.journeyParts.find(part => part.id === "ask-decide").label, "Ask and decide");
   const unavailableAccountTools = ["get_default_release_track", "get_usage", "list_organization_activity", "set_default_release_track"];
   assert.equal(atlas.hostedAccountBuild.commit.slice(0, 8), "70c48f53");
   assert.deepEqual(atlas.hostedAccountBuild.unavailableTools, unavailableAccountTools);
-  assert.deepEqual(atlas.operations.filter(operation => operation.server === "account" && operation.availability.includes("Not live yet")).map(operation => operation.name).sort(), unavailableAccountTools);
+  assert.deepEqual(atlas.operations.filter(operation => operation.server === "account" && operation.availability.includes("notLiveYet")).map(operation => operation.name).sort(), unavailableAccountTools);
   for (const name of ["list_members", "set_member_role", "remove_member", "list_instance_access", "revoke_instance_access"]) {
     assert.ok(atlas.hostedAccountBuild.registeredTools.includes(name), name);
     assert.equal(atlas.tools.find(tool => tool.server === "account" && tool.name === name)?.hosted, true, name);
@@ -146,6 +141,7 @@ test("the final inventory preserves baseline, host-dependent and ancillary surfa
     assert.ok(servers.has(record.server));
     nonempty(record.name, record.type);
     nonempty(record.description, record.name);
+    for (const id of record.journeyParts) assert.ok(JOURNEY_PARTS.some(part => part.id === id), id);
     for (const link of record.journeySteps) {
       const step = flows.find(flow => flow.id === link.flow)?.steps.find(step => step.id === link.step);
       assert.ok(step, `${record.name}: ${link.flow}#${link.step}`);
@@ -162,7 +158,7 @@ test("the final inventory preserves baseline, host-dependent and ancillary surfa
 
 test("operation records have complete fields and resolve their written journey and eval links", () => {
   uniqueNames(atlas.operations);
-  const partIds = new Set(atlas.journeyParts.map(part => part.id));
+  const partIds = new Set(JOURNEY_PARTS.map(part => part.id));
   for (const operation of atlas.operations) {
     assert.ok(servers.has(operation.server));
     for (const field of ["name", "description", "object", "caller"]) nonempty(operation[field], `${operation.name}: ${field}`);
