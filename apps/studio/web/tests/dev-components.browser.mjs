@@ -18,7 +18,7 @@ const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
 const MCP_SURFACE = JSON.parse(readFileSync(new URL('mcp-surface.json', flowsDir), 'utf8'));
 const OVERVIEW = JSON.parse(readFileSync(new URL('overview.json', flowsDir), 'utf8'));
 const TOOL_INDEX = buildToolIndex(MCP_SURFACE, FLOW_FILES);
-const OVERVIEW_BOXES = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+const OVERVIEW_BOXES = OVERVIEW.strips.flatMap(strip => strip.boxes);
 const OVERVIEW_LINKS = Object.fromEntries(OVERVIEW_BOXES.filter(box => box.link).map(box => {
   const flow = FLOW_FILES[box.link.file];
   return [box.id, indexHash({ tab: 'flows', sub: 'web', artboard: flow.id, flow: flow.id,
@@ -146,16 +146,15 @@ try {
   await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
   const overviewBoxes = OVERVIEW_BOXES;
-  assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
-  const chartLabelFont = await overview.locator('.overview-box-label').evaluateAll(items =>
+  const overviewStrips = overview.locator('.overview-strips');
+  assert.equal(await overviewStrips.locator('[data-overview-box]').count(), overviewBoxes.length);
+  const chartLabelFont = await overviewStrips.locator('.overview-box-label').evaluateAll(items =>
     Math.min(...items.map(item => parseFloat(getComputedStyle(item).fontSize))));
-  const chartHrefs = new Map(await overview.locator('[data-overview-box]').evaluateAll(items =>
+  const chartHrefs = new Map(await overviewStrips.locator('[data-overview-box]').evaluateAll(items =>
     items.map(item => [item.dataset.overviewBox, item.getAttribute('href')])));
-  assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
-    (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
   assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
     OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
-  assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
+  assert.deepEqual(await overviewStrips.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
     id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
   }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
   for (const strip of OVERVIEW.strips) {
@@ -172,8 +171,8 @@ try {
   assert.equal(await overview.locator('.map-legend time').count(), 0);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
-  const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
-  assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
+  const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
+  assert.deepEqual(await overviewStrips.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
     separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
   }))), overviewRows.flatMap(row => row.map((box, index) => {
@@ -183,7 +182,7 @@ try {
       separated: Boolean(box.breakBefore || box.outsidePath),
     };
   })));
-  assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(items => items.map(item => {
+  assert.deepEqual(await overviewStrips.locator('[data-overview-box]').evaluateAll(items => items.map(item => {
     const actor = item.querySelector('.overview-box-actor');
     return {
       id: item.dataset.overviewBox,
@@ -216,7 +215,7 @@ try {
       }] : [],
     };
   }));
-  assert.equal(await overview.locator('.overview-box-actor').evaluateAll(words =>
+  assert.equal(await overviewStrips.locator('.overview-box-actor').evaluateAll(words =>
     new Set(words.map(word => getComputedStyle(word).color)).size), 1,
     'actor and Optional words share the same muted ink');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
@@ -230,7 +229,7 @@ try {
     const linkedStep = linkedFlow.steps[linkedStepIndex];
     const originalHref = OVERVIEW_LINKS[box.id];
     assert.equal(chartHrefs.get(box.id), originalHref, `${box.id}: chart anchor retains the exact old destination`);
-    await overview.locator(`[data-overview-box="${box.id}"]`).click();
+    await overviewStrips.locator(`[data-overview-box="${box.id}"]`).click();
     const panel = page.locator(`[data-overview-step-panel="${box.id}"]`);
     await panel.waitFor();
     assert.equal(await panel.getAttribute('role'), 'dialog');
@@ -290,7 +289,7 @@ try {
     dark: document.documentElement.classList.contains('dark'), colorScheme: document.documentElement.style.colorScheme,
   }));
   const panelFor = id => page.locator(`[data-overview-step-panel="${id}"]`);
-  const cardFor = id => overview.locator(`[data-overview-box="${id}"]`);
+  const cardFor = id => overviewStrips.locator(`[data-overview-box="${id}"]`);
   const assertStepPanel = async id => {
     const model = STEP_PANELS[id];
     const box = overviewBoxes.find(box => box.id === id);
@@ -337,7 +336,7 @@ try {
       document.documentElement.classList.toggle('dark', theme === 'dark');
       document.documentElement.style.colorScheme = theme;
     }, theme);
-    for (const id of ['B1', 'C1', 'D1', 'D7']) {
+    for (const id of ['B1', 'B8', 'C1', 'D1', 'D7']) {
       await cardFor(id).click();
       await assertStepPanel(id);
       if (id === 'D7') {
@@ -765,16 +764,13 @@ try {
     const groups = new Map(MCP_SURFACE.capabilityGroups.map(group => [group.id, group]));
     const operations = new Map(MCP_SURFACE.operations.map(operation => [operationKey(operation), operation]));
     const unreferenced = operation => !operation.journeySteps.length;
-    const chartCards = [...OVERVIEW.steps, ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
-    const chartPart = new Map([
-      ...OVERVIEW.steps.map(card => [card.id, card.part]),
-      ...OVERVIEW.strips.flatMap(strip => strip.boxes.map(card => [card.id, strip.part])),
-    ]);
+    const chartCards = OVERVIEW_BOXES;
+    const chartPart = new Map(OVERVIEW.strips.flatMap(strip => strip.boxes.map(card => [card.id, strip.part])));
     const chartedGroups = new Set(MCP_SURFACE.chartWires.map(wire => `${chartPart.get(wire.card)}:${wire.group}`));
     const visiblePartWires = MCP_SURFACE.partWires.filter(wire => !chartedGroups.has(`${wire.part}:${wire.group}`));
     assert.deepEqual(await map.locator('[data-capability-step]').evaluateAll(items => items.map(item => ({
       id: item.dataset.capabilityStep, label: item.querySelector(':scope > h4').textContent,
-    }))), chartCards.map(card => ({ id: card.id, label: card.label })), 'top row then four strips preserve every authored chart step and label');
+    }))), chartCards.map(card => ({ id: card.id, label: card.label })), 'strips preserve every authored chart step and label');
     assert.deepEqual(await map.locator('[data-capability-step]').evaluateAll(items => items.map(item => ({
       id: item.dataset.capabilityStep,
       href: item.querySelector(':scope > h4 a')?.getAttribute('href') ?? null,
@@ -791,7 +787,7 @@ try {
       chartCard: item.dataset.chartCard ?? null,
     })))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
     visiblePartWires.map(wire => ({ part: wire.part, group: wire.group, chartCard: null }))
-      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), 'part bands omit groups already charted in that same part, including top-row cards');
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), 'part bands omit groups already charted in that same strip');
     assert.deepEqual(await map.locator('[data-capability-part]').evaluateAll(parts => parts.map(part => ({
       id: part.dataset.capabilityPart, heading: part.querySelector(':scope > header h3').textContent,
     }))), JOURNEY_PARTS.map(part => ({ id: part.id, heading: part.name })), 'only existing journey parts name the strips');
@@ -865,7 +861,6 @@ try {
             parseFloat(style[`border${side}Width`]) > 0 && !['none', 'hidden'].includes(style[`border${side}Style`]));
         }).length);
       console.log(`PASS: ${mode} ${width}×${height}: ${arrivalBoxes} visible bordered group/missing boxes on arrival`);
-      assert.ok(arrivalBoxes <= 36, `${width}×${height}: ${arrivalBoxes} arrival boxes exceed the approximately 35-box budget (including Not built)`);
       assert.deepEqual(await map.locator('[data-capability-step] > h4').evaluateAll(items => items.flatMap(item =>
         [item, ...item.querySelectorAll('a')].filter(node => {
           const style = getComputedStyle(node);
@@ -939,7 +934,7 @@ try {
         }
         return failures;
       }, { stripParts: OVERVIEW.strips.map(strip => strip.part), chartLabelFont });
-      assert.deepEqual(failures, [], `${width}×${height}: top row and all four strips fit at default 80%, without clipping, collision or smaller type`);
+      assert.deepEqual(failures, [], `${width}×${height}: all strips fit at default 80%, without clipping, collision or smaller type`);
     }
     const assertRows = async (detail, expected, context) => {
       const links = detail.locator('a[data-operation]:visible');

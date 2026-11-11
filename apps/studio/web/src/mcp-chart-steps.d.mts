@@ -14,7 +14,7 @@ export type ChartStepPanel = {
 };
 
 export function buildChartStepPanels(options: {
-  overview: OverviewData;
+  overview: Pick<OverviewData, "actors" | "strips">;
   catalog: ToolCatalog;
   flowFiles: Record<string, Flow>;
   toolIndex: ReturnType<typeof buildToolIndex>;

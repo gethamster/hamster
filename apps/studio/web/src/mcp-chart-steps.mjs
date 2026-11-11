@@ -14,7 +14,7 @@ export function buildChartStepPanels({ overview, catalog, flowFiles, toolIndex, 
     return index < 0 ? undefined : { flow: flow.id, step, index: index + 1 };
   };
 
-  return Object.fromEntries([...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)].map(card => {
+  return Object.fromEntries(overview.strips.flatMap(strip => strip.boxes).map(card => {
     let journey;
     let calls = { tools: [], missing: [] };
     const groupIds = new Set();

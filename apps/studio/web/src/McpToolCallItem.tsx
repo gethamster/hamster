@@ -18,8 +18,7 @@ export function ToolCallItem({ operation, context = "journey", elementRef, group
     data-context={context} title={operation.description}>
     <code>{toolLabel(operation)}</code>
     {groupName && <span className="mcp-tool-call-group">{groupName}</span>}
-    {exception && <span className="mcp-tool-call-exception"
-      data-blocked={exception === MAP_STATE_NAMES.blocked || undefined}>{exception}</span>}
+    {exception && <span className="mcp-tool-call-exception">{exception}</span>}
   </a>;
 }
 

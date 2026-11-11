@@ -6960,68 +6960,6 @@
   ],
   "chartCoverage": [
     {
-      "card": "A1",
-      "steps": [
-        "2-sign-up.json#paste-it-into-bot"
-      ],
-      "basis": "overview A1 link; a-b.md B1",
-      "empty": "covered-in-strip"
-    },
-    {
-      "card": "A2",
-      "steps": [
-        "2-sign-up.json#approve-bot"
-      ],
-      "basis": "overview A2 link; a-b.md B3: account consent only",
-      "empty": "person-only"
-    },
-    {
-      "card": "A3",
-      "steps": [
-        "2-sign-up.json#connect-tesseras-github-repository"
-      ],
-      "basis": "overview A3 link; a-b.md A3"
-    },
-    {
-      "card": "A4",
-      "steps": [
-        "13-invite.json#invite-marcus-and-priya"
-      ],
-      "basis": "overview A4 link; c.md A4: invitation entry",
-      "empty": "covered-in-strip"
-    },
-    {
-      "card": "A5",
-      "steps": [
-        "6-ship.json#ask-for-the-frankfurt-label"
-      ],
-      "basis": "overview A5 link; d.md A5",
-      "empty": "covered-in-strip"
-    },
-    {
-      "card": "A6",
-      "steps": [
-        "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
-        "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread"
-      ],
-      "basis": "e.md A6/E4: same-thread steering and adoption, not the unrelated rollout ask"
-    },
-    {
-      "card": "A7",
-      "steps": [
-        "6-ship.json#delivered"
-      ],
-      "basis": "d.md A7: delivered result, conditional artifacts"
-    },
-    {
-      "card": "A8",
-      "steps": [
-        "6-ship.json#lena-approves-and-merges"
-      ],
-      "basis": "overview A8 link; d.md A8",
-      "empty": "covered-in-strip"
-    },
-    {
       "card": "B1",
       "steps": [
         "2-sign-up.json#paste-it-into-bot"
@@ -7067,11 +7005,66 @@
       "basis": "a-b.md B6: instance/project consent and root read"
     },
     {
+      "card": "B8",
+      "steps": [
+        "2-sign-up.json#connect-tesseras-github-repository"
+      ],
+      "basis": "overview B8 exact link; instance source 5b50c3ca: GitHub installation handoff and Source readiness; repository selection is owned by B9"
+    },
+    {
+      "card": "B9",
+      "steps": [
+        "2-sign-up.json#connect-tesseras-github-repository"
+      ],
+      "basis": "overview B9 repository-save action; instance source 5b50c3ca: read source/repositories lists selections and update source/repositories replaces the selected repositories; GitHub installation and general readiness remain B8"
+    },
+    {
+      "card": "B10",
+      "steps": [
+        "2-sign-up.json#connect-lenas-own-claude-subscription"
+      ],
+      "basis": "overview B10 exact link; own coding subscription authorization, polling, code submission and Source readiness"
+    },
+    {
       "card": "B7",
       "steps": [
         "2-sign-up.json#save-tesseras-first-rule"
       ],
       "basis": "overview B7 link; a-b.md B7"
+    },
+    {
+      "card": "D1",
+      "steps": [
+        "6-ship.json#ask-for-the-frankfurt-label"
+      ],
+      "basis": "overview D1 link; d.md D1/D2: one request-to-thread interaction"
+    },
+    {
+      "card": "D3",
+      "steps": [],
+      "basis": "d.md D3: neither delivery journey contains a sandbox/build step",
+      "empty": "no-evidence"
+    },
+    {
+      "card": "D4",
+      "steps": [
+        "1-deliver.json#her-change-is-ready-to-look-at"
+      ],
+      "basis": "d.md D4: delivered review artifacts; preview/walkthrough remains conditional"
+    },
+    {
+      "card": "D5",
+      "steps": [
+        "6-ship.json#lena-approves-and-merges"
+      ],
+      "basis": "overview D5 link; d.md D5/D6: combined approval and merge"
+    },
+    {
+      "card": "D7",
+      "steps": [
+        "6-ship.json#deployed"
+      ],
+      "basis": "overview D7 link; d.md D7: missing merged-change deployment callback, not a merge notification"
     },
     {
       "card": "C1",
@@ -7113,40 +7106,6 @@
         "3-teammate.json#marcuss-bot-already-knows-the-rules"
       ],
       "basis": "overview C7 link; c.md C7: request-specific guidance retrieval"
-    },
-    {
-      "card": "D1",
-      "steps": [
-        "6-ship.json#ask-for-the-frankfurt-label"
-      ],
-      "basis": "overview D1 link; d.md D1/D2: one request-to-thread interaction"
-    },
-    {
-      "card": "D3",
-      "steps": [],
-      "basis": "d.md D3: neither delivery journey contains a sandbox/build step",
-      "empty": "no-evidence"
-    },
-    {
-      "card": "D4",
-      "steps": [
-        "1-deliver.json#her-change-is-ready-to-look-at"
-      ],
-      "basis": "d.md D4: delivered review artifacts; preview/walkthrough remains conditional"
-    },
-    {
-      "card": "D5",
-      "steps": [
-        "6-ship.json#lena-approves-and-merges"
-      ],
-      "basis": "overview D5 link; d.md D5/D6: combined approval and merge"
-    },
-    {
-      "card": "D7",
-      "steps": [
-        "6-ship.json#deployed"
-      ],
-      "basis": "overview D7 link; d.md D7: missing merged-change deployment callback, not a merge notification"
     },
     {
       "card": "E1",
@@ -7192,62 +7151,6 @@
     }
   ],
   "chartWires": [
-    {
-      "card": "A3",
-      "group": "source-and-repositories",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:read source"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:read source/repositories"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:update source/repositories"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:update github/installations"
-        }
-      ]
-    },
-    {
-      "card": "A6",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
-          "operation": "instance:message threads/<threadId>?key=<key>"
-        },
-        {
-          "step": "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread",
-          "operation": "instance:message threads/<threadId>?key=<key>"
-        }
-      ]
-    },
-    {
-      "card": "A7",
-      "group": "changes-and-merge",
-      "evidence": [
-        {
-          "step": "6-ship.json#delivered",
-          "operation": "instance:read changes/<changeId>"
-        }
-      ]
-    },
-    {
-      "card": "A7",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "6-ship.json#delivered",
-          "operation": "instance:read threads/<threadId>"
-        }
-      ]
-    },
     {
       "card": "B1",
       "group": "account-and-organizations",
@@ -7303,6 +7206,62 @@
       ]
     },
     {
+      "card": "B8",
+      "group": "source-and-repositories",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:read source"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:update github/installations"
+        }
+      ]
+    },
+    {
+      "card": "B9",
+      "group": "source-and-repositories",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:read source/repositories"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:update source/repositories"
+        }
+      ]
+    },
+    {
+      "card": "B10",
+      "group": "source-and-repositories",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:read source"
+        }
+      ]
+    },
+    {
+      "card": "B10",
+      "group": "coding-subscription",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:update providers/subscription"
+        },
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:read providers/subscription/<attemptId>"
+        },
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:update providers/subscription/code?attempt=<attemptId>"
+        }
+      ]
+    },
+    {
       "card": "B7",
       "group": "knowledge-and-decisions",
       "evidence": [
@@ -7321,40 +7280,6 @@
         {
           "step": "2-sign-up.json#save-tesseras-first-rule",
           "operation": "instance:create knowledge/<document path>?key=<key>"
-        }
-      ]
-    },
-    {
-      "card": "C1",
-      "group": "invitations",
-      "evidence": [
-        {
-          "step": "13-invite.json#invite-marcus-and-priya",
-          "operation": "account:invite_teammate"
-        }
-      ]
-    },
-    {
-      "card": "C6",
-      "group": "projects-and-connections",
-      "evidence": [
-        {
-          "step": "3-teammate.json#marcus-connects-bot",
-          "operation": "instance:read /"
-        }
-      ]
-    },
-    {
-      "card": "C7",
-      "group": "knowledge-and-decisions",
-      "evidence": [
-        {
-          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
-        {
-          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
         }
       ]
     },
@@ -7403,6 +7328,40 @@
         {
           "step": "6-ship.json#lena-approves-and-merges",
           "operation": "instance:update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]"
+        }
+      ]
+    },
+    {
+      "card": "C1",
+      "group": "invitations",
+      "evidence": [
+        {
+          "step": "13-invite.json#invite-marcus-and-priya",
+          "operation": "account:invite_teammate"
+        }
+      ]
+    },
+    {
+      "card": "C6",
+      "group": "projects-and-connections",
+      "evidence": [
+        {
+          "step": "3-teammate.json#marcus-connects-bot",
+          "operation": "instance:read /"
+        }
+      ]
+    },
+    {
+      "card": "C7",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
         }
       ]
     },
@@ -7787,6 +7746,18 @@
       "part": "request-to-merged-change",
       "group": "discovery-and-threads",
       "evidence": [
+      {
+        "step": "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
+        "operation": "instance:message threads/<threadId>?key=<key>"
+      },
+      {
+        "step": "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread",
+        "operation": "instance:message threads/<threadId>?key=<key>"
+      },
+      {
+        "step": "6-ship.json#delivered",
+        "operation": "instance:read threads/<threadId>"
+      },
         {
           "step": "7-collaboration-start.json#ask-for-judgment-make-routine-choices",
           "operation": "instance:read threads/<threadId>"
@@ -8823,6 +8794,10 @@
       "part": "request-to-merged-change",
       "group": "changes-and-merge",
       "evidence": [
+      {
+        "step": "6-ship.json#delivered",
+        "operation": "instance:read changes/<changeId>"
+      },
         {
           "step": "1-deliver.json#approve-it-and-merge-on-github",
           "operation": "instance:read changes/<changeId>"
@@ -8868,28 +8843,6 @@
         {
           "step": "1-deliver.json#tessera-can-deliver",
           "operation": "instance:read source"
-        },
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:read source"
-        }
-      ]
-    },
-    {
-      "part": "getting-in",
-      "group": "coding-subscription",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:update providers/subscription"
-        },
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:read providers/subscription/<attemptId>"
-        },
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:update providers/subscription/code?attempt=<attemptId>"
         }
       ]
     },

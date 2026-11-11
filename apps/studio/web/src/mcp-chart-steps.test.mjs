@@ -10,7 +10,7 @@ const load = name => JSON.parse(readFileSync(new URL(name, directory), "utf8"));
 const overview = load("overview.json");
 const catalog = load("mcp-surface.json");
 const flowFiles = Object.fromEntries(readdirSync(directory).filter(name => /^\d+-.+\.json$/.test(name)).map(name => [`./flows/${name}`, load(name)]));
-const cards = [...overview.steps, ...overview.strips.flatMap(strip => strip.boxes)];
+const cards = overview.strips.flatMap(strip => strip.boxes);
 const links = Object.fromEntries(cards.filter(card => card.link).map(card => {
   const flow = flowFiles[`./flows/${card.link.file}`];
   return [card.id, indexHash({ tab: "flows", sub: "web", artboard: flow.id, flow: flow.id,
@@ -21,12 +21,12 @@ const options = { overview, catalog, flowFiles, toolIndex, links };
 const panels = buildChartStepPanels(options);
 
 // These are chart IDs, deliberately independent of copy and display order.
-const noTie = ["A2", "B2", "B3", "C3", "C4", "C5", "D3", "D7"];
+const noTie = ["B2", "B3", "C3", "C4", "C5", "D3", "D7"];
 
-test("all 32 chart cards retain authored identity, actor and exact journey destinations", () => {
-  assert.equal(cards.length, 32);
+test("all 27 strip cards retain authored identity, actor and exact journey destinations", () => {
+  assert.equal(cards.length, 27);
   assert.deepEqual(Object.keys(panels), cards.map(card => card.id));
-  assert.equal(cards.filter(card => card.link).length, 21);
+  assert.equal(cards.filter(card => card.link).length, 18);
   for (const card of cards) {
     const panel = panels[card.id];
     assert.equal(panel.cardId, card.id);
@@ -49,20 +49,24 @@ test("all 32 chart cards retain authored identity, actor and exact journey desti
 
 test("labels and chart reordering do not change ID-based joins", () => {
   const changed = structuredClone(overview);
-  changed.steps.reverse();
   changed.strips.reverse();
-  for (const card of [...changed.steps, ...changed.strips.flatMap(strip => strip.boxes)]) card.label = `Renamed ${card.id}`;
+  for (const card of changed.strips.flatMap(strip => strip.boxes)) card.label = `Renamed ${card.id}`;
   for (const strip of changed.strips) strip.boxes.reverse();
   const actual = buildChartStepPanels({ ...options, overview: changed });
   for (const card of cards) assert.deepEqual(actual[card.id], { ...panels[card.id], label: `Renamed ${card.id}` });
 });
 
+test("only strip boxes build panels even when a transitional summary row is present", () => {
+  const changed = { ...overview, steps: [{ id: "summary-only", label: "Not a strip", actor: "you" }] };
+  assert.deepEqual(buildChartStepPanels({ ...options, overview: changed }), panels);
+  const { steps, ...stripsOnly } = overview;
+  assert.deepEqual(buildChartStepPanels({ ...options, overview: stripsOnly }), panels);
+});
+
 test("linked person-only cards open without inventing calls; plain cards remain closed", () => {
-  for (const id of ["A2", "B3"]) {
-    assert.equal(panels[id].opens, true);
-    assert.equal(panels[id].tieLevel, "none");
-    assert.deepEqual(panels[id].calls, { tools: [], missing: [] });
-  }
+  assert.equal(panels.B3.opens, true);
+  assert.equal(panels.B3.tieLevel, "none");
+  assert.deepEqual(panels.B3.calls, { tools: [], missing: [] });
   for (const id of ["B2", "C3", "C4", "C5", "D3"]) {
     assert.equal(panels[id].opens, false);
     assert.equal(panels[id].journey, undefined);
@@ -70,21 +74,21 @@ test("linked person-only cards open without inventing calls; plain cards remain 
 });
 
 test("unlinked call-only cards use canonical evidence in first-use wire order", () => {
-  const panel = panels.A6;
+  const panel = panels.B9;
   assert.equal(panel.opens, true);
   assert.equal(panel.journey, undefined);
-  assert.equal(panel.actor, "The system");
-  assert.deepEqual(panel.calls.tools.map(toolKey), ["instance:message threads/<threadId>?key=<key>"]);
+  assert.equal(panel.actor, overview.actors.find(actor => actor.id === "bot").label);
+  assert.deepEqual(panel.calls.tools.map(toolKey), ["instance:read source/repositories", "instance:update source/repositories"]);
   assert.strictEqual(panel.calls.tools[0], catalog.operations.find(operation => toolKey(operation) === toolKey(panel.calls.tools[0])));
 });
 
 test("linked steps use effective calls rather than chart span or inventory calls", () => {
-  const key = `${panels.A3.journey.flow}#${panels.A3.journey.step}`;
+  const key = `${panels.B8.journey.flow}#${panels.B8.journey.step}`;
   const effective = { tools: [catalog.operations[0]], missing: [], unresolved: ["unknown authored call"] };
   const actual = buildChartStepPanels({ ...options, toolIndex: { ...toolIndex, byStep: { ...toolIndex.byStep, [key]: effective } } });
-  assert.strictEqual(actual.A3.calls, effective);
-  assert.equal(actual.A3.tieLevel, "calls");
-  assert.deepEqual(actual.A3.journey, panels.A3.journey);
+  assert.strictEqual(actual.B8.calls, effective);
+  assert.equal(actual.B8.tieLevel, "calls");
+  assert.deepEqual(actual.B8.journey, panels.B8.journey);
 });
 
 test("D7 exposes the canonical missing deployment call without inventing an operation", () => {
@@ -104,12 +108,12 @@ test("D7 exposes the canonical missing deployment call without inventing an oper
 
 test("genuine group-only evidence opens a group/count tie but never expands group inventory into calls", () => {
   const group = catalog.capabilityGroups.find(group => group.id === "discovery-and-threads");
-  const evidence = { step: "10-collaboration-adapt.json#steer-the-delivery-already-in-progress" };
+  const evidence = { step: "2-sign-up.json#connect-tesseras-github-repository" };
   const changed = { ...catalog, chartWires: [
-    ...catalog.chartWires.filter(wire => wire.card !== "A6"),
-    { card: "A6", group: group.id, evidence: [evidence, evidence] },
+    ...catalog.chartWires.filter(wire => wire.card !== "B9"),
+    { card: "B9", group: group.id, evidence: [evidence, evidence] },
   ] };
-  const panel = buildChartStepPanels({ ...options, catalog: changed }).A6;
+  const panel = buildChartStepPanels({ ...options, catalog: changed }).B9;
   assert.equal(panel.tieLevel, "groups");
   assert.equal(panel.opens, true);
   assert.equal(panel.journey, undefined);
@@ -119,14 +123,14 @@ test("genuine group-only evidence opens a group/count tie but never expands grou
 });
 
 test("invalid authored wire evidence throws with its card, group, step and operation context", () => {
-  const step = "10-collaboration-adapt.json#steer-the-delivery-already-in-progress";
+  const step = "2-sign-up.json#connect-tesseras-github-repository";
   const cases = [
     [{ card: "C3", group: "invitations", evidence: [{ step: "13-invite.json#invite-marcus-and-priya" }] }, /Uncovered chart wire step: C3:invitations:13-invite.json#invite-marcus-and-priya/],
-    [{ card: "A6", group: "unknown-group", evidence: [{ step }] }, /Unknown chart wire group: A6:unknown-group/],
-    [{ card: "A6", group: "invitations", evidence: [{ step, operation: "instance:unknown" }] }, /Unknown chart wire operation: A6:invitations:.*:instance:unknown/],
-    [{ card: "A6", group: "invitations", evidence: [{ step, operation: "instance:read source" }] }, /Mismatched chart wire group: A6:invitations:/],
-    [{ card: "A6", group: "invitations", evidence: [{ step, operation: "account:invite_teammate" }] }, /Unreferenced chart wire operation: A6:invitations:.*:account:invite_teammate/],
-    [{ card: "A3", group: "invitations", evidence: [{ step: "2-sign-up.json#connect-tesseras-github-repository", operation: "account:invite_teammate" }] }, /Unreferenced chart wire operation: A3:invitations:/],
+    [{ card: "B9", group: "unknown-group", evidence: [{ step }] }, /Unknown chart wire group: B9:unknown-group/],
+    [{ card: "B9", group: "invitations", evidence: [{ step, operation: "instance:unknown" }] }, /Unknown chart wire operation: B9:invitations:.*:instance:unknown/],
+    [{ card: "B9", group: "invitations", evidence: [{ step, operation: "instance:read source" }] }, /Mismatched chart wire group: B9:invitations:/],
+    [{ card: "B9", group: "invitations", evidence: [{ step, operation: "account:invite_teammate" }] }, /Unreferenced chart wire operation: B9:invitations:.*:account:invite_teammate/],
+    [{ card: "B8", group: "invitations", evidence: [{ step, operation: "account:invite_teammate" }] }, /Unreferenced chart wire operation: B8:invitations:/],
   ];
   for (const [wire, message] of cases) {
     assert.throws(() => buildChartStepPanels({ ...options, catalog: { ...catalog, chartWires: [...catalog.chartWires, wire] } }), message);
@@ -134,14 +138,14 @@ test("invalid authored wire evidence throws with its card, group, step and opera
   const unknownStep = "missing.json#missing";
   assert.throws(() => buildChartStepPanels({ ...options, catalog: {
     ...catalog,
-    chartCoverage: catalog.chartCoverage.map(item => item.card === "A6" ? { ...item, steps: [...item.steps, unknownStep] } : item),
-    chartWires: [...catalog.chartWires, { card: "A6", group: "invitations", evidence: [{ step: unknownStep }] }],
-  } }), /Unknown chart wire step: A6:invitations:missing.json#missing/);
+    chartCoverage: catalog.chartCoverage.map(item => item.card === "B9" ? { ...item, steps: [...item.steps, unknownStep] } : item),
+    chartWires: [...catalog.chartWires, { card: "B9", group: "invitations", evidence: [{ step: unknownStep }] }],
+  } }), /Unknown chart wire step: B9:invitations:missing.json#missing/);
 });
 
 test("invalid chart missing evidence throws even on linked cards", () => {
   const cases = [
-    [{ card: "A3", step: "6-ship.json#deployed", name: "Report a deployment" }, /Uncovered chart missing step: A3:6-ship.json#deployed:Report a deployment/],
+    [{ card: "B8", step: "6-ship.json#deployed", name: "Report a deployment" }, /Uncovered chart missing step: B8:6-ship.json#deployed:Report a deployment/],
     [{ card: "D7", step: "6-ship.json#deployed", name: "Invented missing call" }, /Unknown chart missing call: D7:6-ship.json#deployed:Invented missing call/],
   ];
   for (const [item, message] of cases) {
