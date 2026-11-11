@@ -297,6 +297,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(conversation)
         .execute(pool)
         .await?;
+    exercise_retry_permissions(&state, &grant, threads[0], second, conversation).await?;
     let earlier = json!({"threadId":threads[0],"deliveryId":first,"operationId":"retry-3"});
     assert!(matches!(
         external(&state, &grant, "team.retry", &earlier).await,
@@ -515,6 +516,129 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             "recovery preserves the receipt"
         );
         tx.rollback().await?;
+    }
+    Ok(())
+}
+
+async fn exercise_retry_permissions(
+    state: &AppState,
+    owner: &Grant,
+    thread: Uuid,
+    delivery: Uuid,
+    conversation: Uuid,
+) -> anyhow::Result<()> {
+    let pool = &state.pool;
+    for (label, roles, can_execute) in [
+        ("Viewer", &["Viewer"][..], false),
+        ("Commenter", &["Commenter"][..], false),
+        ("Executor", &["Executor"][..], true),
+        ("Editor+Executor", &["Editor", "Executor"][..], true),
+    ] {
+        let member = Grant {
+            id: Uuid::new_v4(),
+            actor_id: Uuid::new_v4(),
+            ..owner.clone()
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(member.actor_id)
+            .bind(label)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(member.org_id)
+            .bind(member.actor_id)
+            .execute(&mut *tx)
+            .await?;
+        for role in roles {
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                .bind(Uuid::new_v4()).bind(member.org_id).bind(member.project_id)
+                .bind(member.actor_id).bind(role).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour')")
+            .bind(member.id).bind(member.actor_id).bind(member.org_id).bind(member.project_id)
+            .bind(label).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let snapshot = || async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object(
+                    'work', (SELECT to_jsonb(w) FROM team_work w WHERE thread_id=$1),
+                    'conversation', (SELECT to_jsonb(c) FROM agent_conversations c WHERE id=$2),
+                    'sessions', (SELECT jsonb_agg(to_jsonb(s) ORDER BY generation) FROM conversation_sessions s WHERE conversation_id=$2),
+                    'deliveries', (SELECT jsonb_agg(to_jsonb(d) ORDER BY sequence) FROM team_deliveries d WHERE thread_id=$1),
+                    'retries', (SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_id,operation_id) FROM team_delivery_retries r WHERE thread_id=$1)
+                )",
+            )
+            .bind(thread).bind(conversation).fetch_one(pool).await
+        };
+        let before = snapshot().await?;
+        let retry = json!({"threadId":thread,"deliveryId":delivery,"operationId":"role-retry"});
+        let result = external(state, &member, "team.retry", &retry).await;
+        if !can_execute {
+            assert!(matches!(result, Err(AppError::Forbidden)), "{label}");
+            assert_eq!(
+                snapshot().await?,
+                before,
+                "{label} cannot mutate failed work"
+            );
+            continue;
+        }
+        result?;
+        let (work_state, session_state, harness): (String, String, Option<String>) =
+            sqlx::query_as("SELECT w.state,s.state,c.harness_session_id FROM team_work w JOIN agent_conversations c ON c.id=w.conversation_id JOIN conversation_sessions s ON s.conversation_id=c.id WHERE w.thread_id=$1")
+                .bind(thread).fetch_one(pool).await?;
+        assert_eq!(
+            (work_state.as_str(), session_state.as_str(), harness),
+            ("queued", "ended", None),
+            "{label} retries failed work on a new session"
+        );
+        let (resent, resent_state, same_text): (Uuid, String, bool) = sqlx::query_as(
+            "SELECT id,state,text=(SELECT text FROM team_deliveries WHERE id=$2) FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(thread).bind(delivery).fetch_one(pool).await?;
+        assert_ne!(resent, delivery, "{label} queues a new delivery");
+        assert_eq!(resent_state, "queued", "{label}");
+        assert!(same_text, "{label} preserves the failed delivery's message");
+        let receipt: (Uuid, Uuid, Uuid) = sqlx::query_as(
+            "SELECT actor_id,grant_id,delivery_id FROM team_delivery_retries WHERE thread_id=$1 AND actor_id=$2 AND operation_id='role-retry'",
+        )
+        .bind(thread).bind(member.actor_id).fetch_one(pool).await?;
+        assert_eq!(receipt, (member.actor_id, member.id, delivery), "{label}");
+        if roles == ["Executor"] {
+            let before_message = snapshot().await?;
+            let message =
+                json!({"threadId":thread,"operationId":"executor-message","message":"Not allowed"});
+            assert!(matches!(
+                external(state, &member, "team.message", &message).await,
+                Err(AppError::Forbidden)
+            ));
+            assert_eq!(
+                snapshot().await?,
+                before_message,
+                "execute without comment cannot append a message"
+            );
+        }
+        // Restore this failed-session fixture for the next role and existing recovery checks.
+        let mut tx = pool.begin().await?;
+        sqlx::query("DELETE FROM team_deliveries WHERE id=$1")
+            .bind(resent)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM team_delivery_retries WHERE thread_id=$1 AND actor_id=$2 AND operation_id='role-retry'")
+            .bind(thread).bind(member.actor_id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE agent_conversations SET harness_session_id='failed-session' WHERE id=$1",
+        )
+        .bind(conversation)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE conversation_sessions SET state='active',ended_reason=NULL,ended_at=NULL WHERE conversation_id=$1")
+            .bind(conversation).execute(&mut *tx).await?;
+        tx.commit().await?;
     }
     Ok(())
 }
