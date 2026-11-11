@@ -1232,6 +1232,7 @@
                 ]
               },
               "access": {
+                "canChangeInheritance": true,
                 "resource": {
                   "id": "tessera",
                   "name": "tessera-app",
@@ -1264,7 +1265,8 @@
                     "effect": "allow",
                     "actions": [],
                     "depth": 0,
-                    "delegable": false
+                    "delegable": false,
+                    "canRevoke": true
                   },
                   {
                     "id": "viewer",
@@ -1277,7 +1279,8 @@
                     "effect": "allow",
                     "actions": [],
                     "depth": 1,
-                    "delegable": false
+                    "delegable": false,
+                    "canRevoke": true
                   },
                   {
                     "id": "admin",
@@ -1290,7 +1293,8 @@
                     "effect": "allow",
                     "actions": [],
                     "depth": 1,
-                    "delegable": false
+                    "delegable": false,
+                    "canRevoke": false
                   },
                   {
                     "id": "steward",
@@ -1303,7 +1307,8 @@
                     "effect": "allow",
                     "actions": [],
                     "depth": 1,
-                    "delegable": false
+                    "delegable": false,
+                    "canRevoke": true
                   },
                   {
                     "id": "steward-share",
@@ -1316,7 +1321,8 @@
                     "effect": "allow",
                     "actions": [],
                     "depth": 1,
-                    "delegable": true
+                    "delegable": true,
+                    "canRevoke": true
                   },
                   {
                     "id": "admin-share",
@@ -1329,7 +1335,8 @@
                     "effect": "allow",
                     "actions": [],
                     "depth": 1,
-                    "delegable": true
+                    "delegable": true,
+                    "canRevoke": false
                   }
                 ]
               }
