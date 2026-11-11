@@ -29,12 +29,13 @@ pub(super) async fn run(
 
 /// A client for the guest relay that keeps at most `idle` connections for reuse.
 ///
-/// Each connection is one tunnel stream, and sandbox access ends a stream when the token
-/// that opened it expires, up to 300 seconds later. A poll that loses its connection
-/// polls again, so polls reuse one. A response upload that loses its connection loses a
-/// model call that cannot be sent again, so uploads reuse none (`idle` 0): each opens a
-/// new stream, with a token that has most of its lifetime left
-/// (`ServiceClient::stream_bearer`).
+/// Each connection is one tunnel stream. A stream stays open while the owner keeps its
+/// token current (`openshell::stream_renewal`), but a sandbox access older than that
+/// ends a stream when the token that opened it expires, up to 300 seconds later. A poll
+/// that loses its connection polls again, so polls reuse one. A response upload that
+/// loses its connection loses a model call that cannot be sent again, so uploads reuse
+/// none (`idle` 0): each opens a new stream, with a token that has most of its lifetime
+/// left (`ServiceClient::stream_token`).
 fn client(idle: usize) -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .no_proxy()
@@ -830,9 +831,9 @@ mod tests {
         broker
     }
 
-    /// Sandbox access ends a tunnel stream when the token that opened it expires. A
-    /// response upload must not ride a connection the polls opened minutes ago: each
-    /// upload opens its own, while polls keep reusing one.
+    /// An older sandbox access ends a tunnel stream when the token that opened it
+    /// expires. A response upload must not ride a connection the polls opened minutes
+    /// ago: each upload opens its own, while polls keep reusing one.
     #[tokio::test]
     async fn each_response_upload_opens_its_own_connection() {
         use std::sync::atomic::Ordering;
