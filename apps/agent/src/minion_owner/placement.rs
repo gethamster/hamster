@@ -31,6 +31,9 @@ pub enum Phase {
     Stopped,
     Starting,
     Failed,
+    /// The main process ended with success. The provider may still run the
+    /// container it ended in, and then refuses a start until that is stopped.
+    Completed,
     /// The provider accepted deletion; the environment never serves again.
     Deleting,
     Other,
@@ -305,9 +308,11 @@ pub fn valid_name(name: &str) -> bool {
 /// The gateway's hint on a start refused because the sandbox is in an Error
 /// phase it only restarts after a stop (a failed main process restarts directly).
 const STOP_BEFORE_START: &str = "stop the sandbox before retrying start";
-/// A Podman sandbox whose main process completed keeps its container running, and
-/// the provider refuses to start it again until it is stopped.
-const ALREADY_RUNNING: &str = "Podman sandbox is already running generation";
+/// A sandbox whose main process completed keeps its container running, and the
+/// provider refuses to start it again until it is stopped. Each driver names
+/// itself first: "Podman sandbox is already running generation", "Docker sandbox
+/// is already running generation", "VM sandbox is already running generation".
+const ALREADY_RUNNING: &str = "sandbox is already running generation";
 
 /// Whether the provider refused a start until the sandbox is stopped.
 pub fn start_needs_stop(error: &anyhow::Error) -> bool {
@@ -318,10 +323,31 @@ pub fn start_needs_stop(error: &anyhow::Error) -> bool {
         && (message.contains(STOP_BEFORE_START) || message.contains(ALREADY_RUNNING))
 }
 
+/// Whether the provider refused a start because the sandbox's container still
+/// runs an earlier start.
+pub fn already_running(error: &anyhow::Error) -> bool {
+    start_needs_stop(error) && format!("{error:#}").contains(ALREADY_RUNNING)
+}
+
+/// How soon the owner looks again at a sandbox the gateway holds in `Starting`.
+const HELD_STARTING_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The gateway holds the sandbox in `Starting` while its container still runs an
+/// earlier start: it refuses the start for that reason and refuses a stop because
+/// the sandbox is starting. Only its own start deadline ends that state, so the
+/// owner looks again later and waits no further now.
+fn held_starting() -> anyhow::Error {
+    super::backoff::Waiting {
+        delay: HELD_STARTING_RETRY,
+        state: "the gateway holds the sandbox in Starting while its container runs an earlier start; it can be stopped after the gateway's start deadline",
+    }
+    .into()
+}
+
 /// Starts the exact recorded environment. A sandbox whose container exited into
-/// an Error phase, or whose main process completed while its Podman container
-/// still runs, is refused a start until it is stopped, so stop it, keeping its
-/// files, and start it again instead of retrying the refused start forever.
+/// an Error phase, or whose main process completed while its container still
+/// runs, is refused a start until it is stopped, so stop it, keeping its files,
+/// and start it again instead of retrying the refused start forever.
 pub async fn start(
     placement: &dyn Placement,
     authority: &Authority,
@@ -330,15 +356,18 @@ pub async fn start(
 ) -> Result<()> {
     match placement.start(authority, name, id).await {
         Err(error) if start_needs_stop(&error) => {
+            let running = already_running(&error);
             let current = placement
                 .sandbox(authority, name)
                 .await?
                 .context("sandbox is missing")?;
             ensure!(current.id == id, "sandbox identity changed");
-            if matches!(
-                current.phase,
-                Phase::Provisioning | Phase::Starting | Phase::Ready
-            ) {
+            // A sandbox that is starting after another refusal is on its way. One
+            // that is starting while its container runs an earlier start is not:
+            // ask for the stop, which the gateway takes once it leaves `Starting`.
+            if current.phase == Phase::Ready
+                || (!running && matches!(current.phase, Phase::Provisioning | Phase::Starting))
+            {
                 return placement.start(authority, name, id).await;
             }
             if let Err(error) = placement.stop(authority, name, id).await {
@@ -354,6 +383,9 @@ pub async fn start(
                         Phase::Provisioning | Phase::Starting | Phase::Ready
                     )
                 {
+                    if running && current.phase != Phase::Ready {
+                        return Err(held_starting());
+                    }
                     return placement.start(authority, name, id).await;
                 }
                 return Err(error);
@@ -369,21 +401,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_completed_podman_sandbox_is_stopped_before_starting_again() {
+    fn a_completed_sandbox_is_stopped_before_starting_again_on_every_driver() {
         let refused = |message: &str| {
             crate::openshell::rpc::status_error(
                 "OpenShell access returned",
                 &tonic::Status::failed_precondition(message.to_owned()),
             )
         };
-        assert!(start_needs_stop(&refused(
-            "start sandbox failed: Podman sandbox is already running generation \
-             c58fba43-69e0-40b9-9b70-72104ee52c9e: sandbox command exited 74: "
-        )));
-        assert!(start_needs_stop(&refused(
-            "sandbox must be Stopped to start (current phase: Error); stop the sandbox before retrying start"
-        )));
+        // Foundry (Podman) and a `cargo dev` stack (Docker), 11 November 2026.
+        for driver in ["Podman", "Docker", "VM"] {
+            let error = refused(&format!(
+                "start sandbox failed: {driver} sandbox is already running generation \
+                 c58fba43-69e0-40b9-9b70-72104ee52c9e"
+            ));
+            assert!(start_needs_stop(&error), "{driver}");
+            assert!(already_running(&error), "{driver}");
+        }
+        let error_phase = refused(
+            "sandbox must be Stopped to start (current phase: Error); stop the sandbox before retrying start",
+        );
+        assert!(start_needs_stop(&error_phase));
+        assert!(!already_running(&error_phase));
         assert!(!start_needs_stop(&refused("sandbox is being deleted")));
+        // The same words outside a state refusal are not a reason to stop.
+        assert!(!start_needs_stop(&anyhow::anyhow!(
+            "Docker sandbox is already running generation 1"
+        )));
     }
 
     #[test]

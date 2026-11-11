@@ -558,7 +558,7 @@ impl Placement for Scripted {
         );
         if command
             .get(4)
-            .is_some_and(|value| value.starts_with("/tmp/system-image-"))
+            .is_some_and(|value| value.starts_with(&promotion::definitions_snapshot("")))
         {
             let restore = command[2].starts_with("test -f");
             self.log(format!(

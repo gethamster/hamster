@@ -265,7 +265,9 @@ impl SandboxAccess {
     /// quiesces it, keeps that phase with nothing running until the gateway's own
     /// deadline minutes later. The gateway repeats the start of a `Starting`
     /// sandbox for the same generation, so asking again is safe for one that is
-    /// only slow. A refusal changes nothing: the wait goes on.
+    /// only slow. A refusal because the sandbox's container still runs an earlier
+    /// start ends the wait: the sandbox cannot become ready until it is stopped,
+    /// and the caller decides how. Another refusal changes nothing: the wait goes on.
     async fn start_again(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
         let Some(current) = self.sandbox(authority, name).await? else {
             return Ok(());
@@ -278,6 +280,9 @@ impl SandboxAccess {
             .await
         {
             tracing::warn!(sandbox = name, error = %format!("{error:#}"), "a sandbox that stayed Starting refused another start");
+            if super::placement::already_running(&error) {
+                return Err(error);
+            }
         } else {
             tracing::info!(
                 sandbox = name,
@@ -444,9 +449,16 @@ const STAGING_BLOCK: usize = 256 * 1024;
 const STAGING_STALL: Duration = Duration::from_secs(120);
 
 /// Appends stdin to the staged archive and writes the size of each block it stored.
+/// The first part starts the archive again and removes what an import that was cut
+/// short left beside it: the helper's staging directory, `.system-import-<uuid>`,
+/// which can hold a whole copy of the workspace. A target that takes a second copy
+/// after an owner restart must not keep it.
 const STAGE_PART: &str = r#"set -eu
 umask 077
-[ "$3" = append ] || : > "$1"
+if [ "$3" != append ]; then
+  rm -rf "${1%/*}"/.system-import-????????-????-????-????-????????????
+  : > "$1"
+fi
 while :; do
   stored=$(head -c "$2" | tee -a "$1" | wc -c)
   [ "$stored" -gt 0 ] || exit 0
@@ -493,9 +505,9 @@ pub(super) fn import_staged_command(bytes: usize) -> Vec<String> {
     .to_vec()
 }
 
-/// Opens one request of a transfer that is already under way. A refusal for the
-/// tenant's spent minute is waited out: failing here discards the target and every
-/// byte copied so far, and the retry meets the same limit.
+/// Opens one request of a transfer. A refusal for the tenant's spent minute is
+/// waited out: failing here ends the attempt and loses every byte copied so far,
+/// and the retry meets the same limit.
 async fn admit(
     rpc: &Rpc,
     request: wire::Exec,
@@ -756,6 +768,54 @@ pub(super) fn source_export_command() -> Vec<String> {
 }
 
 #[cfg(test)]
+mod staging_tests {
+    use super::STAGE_PART;
+    use std::io::Write;
+
+    fn stage(archive: &std::path::Path, mode: &str, bytes: &[u8]) {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", STAGE_PART, "stage"])
+            .arg(archive)
+            .args(["4", mode])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("run sh");
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn the_first_part_removes_only_what_a_cut_import_left() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = |name: &str| workspace.path().join(name);
+        // The helper's staging directory of an import that an owner restart cut.
+        let cut = path(".system-import-0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+        // The image definitions this transfer keeps until it commits.
+        let definitions = path(".system-import-definitions-9bc917d3-cd72-5c32-160a-23f7b40e9b95");
+        for directory in [&cut, &definitions] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::write(directory.join("file"), "kept or not").unwrap();
+        }
+        std::fs::write(path("notes.md"), "a workspace file").unwrap();
+        let archive = path(".system-import-archive");
+        std::fs::write(&archive, "bytes of the cut copy").unwrap();
+
+        stage(&archive, "new", b"abcd");
+        assert_eq!(std::fs::read(&archive).unwrap(), b"abcd");
+        assert!(!cut.exists());
+        assert!(definitions.join("file").exists());
+        assert!(path("notes.md").exists());
+
+        // A later part adds to the archive and removes nothing.
+        std::fs::create_dir(&cut).unwrap();
+        stage(&archive, "append", b"efgh");
+        assert_eq!(std::fs::read(&archive).unwrap(), b"abcdefgh");
+        assert!(cut.exists());
+    }
+}
+
+#[cfg(test)]
 mod lifecycle_tests {
     #[test]
     fn a_start_or_stop_takes_no_gateway_admission() {
@@ -935,6 +995,135 @@ mod readiness_tests {
         .expect("the sandbox is ready after its start is repeated");
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
+    /// A gateway with one sandbox whose container still runs the start its main
+    /// process ended in, as after a transfer quiesced it. Observed on the Docker
+    /// driver (OpenShell 0.1.6-system.6) on 11 November 2026: a start is refused and
+    /// leaves the sandbox `Starting`; a stop is taken while it is Completed and
+    /// refused while it is `Starting`; a stopped sandbox starts.
+    struct Quiesced {
+        phase: std::sync::Arc<std::sync::atomic::AtomicI32>,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl wiremock::Respond for Quiesced {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use prost::Message;
+            use std::sync::atomic::Ordering;
+            let refused = |message: &str| {
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/grpc")
+                    .insert_header("grpc-status", "9")
+                    .insert_header("grpc-message", message)
+            };
+            let phase = self.phase.load(Ordering::SeqCst);
+            if request.url.path().ends_with("/StartSandbox") {
+                self.calls.lock().unwrap().push("start");
+                if phase != 7 {
+                    self.phase.store(8, Ordering::SeqCst);
+                    return refused(
+                        "start sandbox failed: Docker sandbox is already running generation b128f79d",
+                    );
+                }
+                self.phase.store(2, Ordering::SeqCst);
+            } else if request.url.path().ends_with("/StopSandbox") {
+                self.calls.lock().unwrap().push("stop");
+                if phase == 8 {
+                    return refused(
+                        "sandbox must be Ready, Completed, Suspended, Error, or in an automatic restart to stop (current phase: Starting)",
+                    );
+                }
+                self.phase.store(7, Ordering::SeqCst);
+            }
+            let response = super::PlacedResponse {
+                sandbox: Some(super::Placed {
+                    metadata: Some(crate::openshell::wire::Meta {
+                        id: "sandbox-1".into(),
+                        name: "tw-project1".into(),
+                        ..Default::default()
+                    }),
+                    status: Some(super::PlacedStatus {
+                        phase: self.phase.load(Ordering::SeqCst),
+                        conditions: vec![],
+                    }),
+                }),
+            }
+            .encode_to_vec();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&response);
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "0")
+                .set_body_bytes(frame)
+        }
+    }
+    async fn quiesced(
+        phase: i32,
+    ) -> (
+        system_identity::test_util::IdentityFixture,
+        wiremock::MockServer,
+        super::SandboxAccess,
+        std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+    ) {
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Quiesced {
+                phase: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(phase)),
+                calls: calls.clone(),
+            })
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        (identity, server, access, calls)
+    }
+    #[tokio::test]
+    async fn a_sandbox_whose_main_process_ended_is_stopped_before_it_is_started() {
+        // A start asked first is refused and leaves the sandbox `Starting`, where
+        // the gateway takes neither a start nor a stop until its own start deadline
+        // (30 minutes unless the installation sets another).
+        let (_identity, _server, access, calls) = quiesced(9).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            super::super::placement::start(
+                &access,
+                &super::Authority::default(),
+                "tw-project1",
+                "sandbox-1",
+            ),
+        )
+        .await
+        .expect("a quiesced source is ready again in seconds")
+        .expect("the stopped sandbox starts");
+        assert_eq!(*calls.lock().unwrap(), ["stop", "start"]);
+    }
+    #[tokio::test]
+    async fn a_sandbox_the_gateway_holds_in_starting_is_not_waited_on_for_four_minutes() {
+        // An earlier owner asked for the start first. Nothing the owner may ask now
+        // changes the phase, so the attempt ends and is tried again later.
+        let (_identity, _server, access, calls) = quiesced(8).await;
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            super::super::placement::start(
+                &access,
+                &super::Authority::default(),
+                "tw-project1",
+                "sandbox-1",
+            ),
+        )
+        .await
+        .expect("a held sandbox ends the attempt once its start is refused again")
+        .unwrap_err();
+        assert_eq!(
+            super::super::backoff::waiting(&error),
+            Some(std::time::Duration::from_secs(30)),
+            "{error:#}"
+        );
+        assert_eq!(*calls.lock().unwrap(), ["start", "stop"]);
+    }
     #[test]
     fn persistence_is_not_installation_and_revocation_is_not_attachment() {
         for state in [0, 1, 2, 4] {
@@ -961,6 +1150,7 @@ fn phase(value: i32) -> Phase {
         6 => Phase::Stopping,
         7 => Phase::Stopped,
         8 => Phase::Starting,
+        9 => Phase::Completed,
         _ => Phase::Other,
     }
 }
@@ -1071,9 +1261,10 @@ impl Placement for SandboxAccess {
         };
         let source_rpc = self.rpc(source, Some(source_id));
         let target_rpc = self.rpc(target, Some(target_id));
-        let (source_stdin, mut source_events) = source_rpc
-            .exec(request(source_name, source_export_command()))
-            .await?;
+        // A refusal for the tenant's spent minute is waited out here too: after an
+        // owner restart every lost workspace asks in the same minute.
+        let (source_stdin, mut source_events) =
+            admit(&source_rpc, request(source_name, source_export_command())).await?;
         drop(source_stdin);
 
         // The archive reaches the target as a staged file, in bounded requests the
@@ -1389,9 +1580,20 @@ impl Placement for SandboxAccess {
                 .await?;
         }
         ensure!(current.id == id, "OpenShell sandbox identity changed");
-        if current.phase == Phase::Failed {
+        if matches!(current.phase, Phase::Failed | Phase::Completed) {
             // A failed startup must be stopped before OpenShell accepts another start.
             // Keep the same sandbox and storage while reconciling that generation.
+            // A sandbox whose main process ended, as a workspace's does when a
+            // transfer quiesces it, may still run the container it ended in. The
+            // provider refuses to start that one, and the gateway then holds it in
+            // `Starting`, where it takes neither a start nor a stop until its own
+            // start deadline. Stop it first: that is accepted while it is Completed.
+            if current.phase == Phase::Completed {
+                tracing::info!(
+                    sandbox = name,
+                    "stopping a sandbox whose main process ended before starting it again"
+                );
+            }
             current = match self.stop(authority, name, id).await {
                 Ok(stopped) => stopped,
                 Err(error) => {
