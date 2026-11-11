@@ -45,7 +45,8 @@
     }
   ],
   "borderLegend": {
-    "built": "Built"
+    "built": "Built",
+    "unbuilt": "Not built"
   },
   "proofNote": "Hosted signup proof is from an invited account.",
   "strips": [
@@ -244,7 +245,7 @@
           "label": "Team accepts it as a rule",
           "actor": "teammate",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "4-decide.json",
             "step": "marcus-accepts-it-on-the-card"
@@ -297,7 +298,7 @@
           "label": "Set roles and access",
           "actor": "you",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "18-team.json",
             "step": "clarify-admin-role"
@@ -322,7 +323,6 @@
   ],
   "catchesTitle": "Where it catches today",
   "catches": [
-    "Resize, cost and later use: unproven.",
     "Hosted: Chief's workspace does not start; waits for an operator roll and a larger pool."
   ]
 }

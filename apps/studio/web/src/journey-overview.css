@@ -308,6 +308,10 @@
   font-size: var(--text-meta);
 }
 
+.journeys-overview .overview-catches li:only-child {
+  grid-column: 1 / -1;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .journeys-overview a.overview-box:hover {
     background: color-mix(in oklab, var(--overview-actor) 17%, var(--brand-panel));

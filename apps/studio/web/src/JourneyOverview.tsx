@@ -56,6 +56,7 @@ function OverviewBox({ box, href }: { box: OverviewBox; href?: string }) {
 
 export function JourneyOverview({ links }: { links: Record<string, string> }) {
   const { steps, loop } = overview;
+  const borderKinds = new Set([...(steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)].map(box => box.built));
   const fromIndex = steps?.findIndex(box => box.id === loop?.from) ?? -1;
   const toIndex = steps?.findIndex(box => box.id === loop?.to) ?? -1;
   const hasLoop = loop && fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex;
@@ -74,10 +75,10 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
             <time dateTime={overview.proofAsOf}>{overview.proofDateLabel}</time>
             {overview.proofStates.map(proof => <span key={proof.id}><span className="overview-proof" data-proof={proof.id} aria-hidden="true">{proof.mark}</span>{proof.label}</span>)}
           </div>
-          <div className="overview-border-key">
+          {borderKinds.size > 1 && <div className="overview-border-key">
             {overview.borderLegend.built && <span><i data-built="true" aria-hidden="true" />{overview.borderLegend.built}</span>}
             {overview.borderLegend.unbuilt && <span><i data-built="false" aria-hidden="true" />{overview.borderLegend.unbuilt}</span>}
-          </div>
+          </div>}
           <p className="overview-proof-note">{overview.proofNote}</p>
         </div>
         {steps?.length ? <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
