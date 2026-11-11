@@ -200,7 +200,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} projectId={projectId} page={page} />}
+            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}

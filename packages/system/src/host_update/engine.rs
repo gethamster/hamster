@@ -3,7 +3,7 @@ use super::{
     plan::{self, Request},
     source::{self, Storage},
     stage::{self, Resolved},
-    state::{Applied, Journal, MaintenanceLease, Quiesced, Selection, State},
+    state::{Applied, Journal, MaintenanceLease, PendingResume, Quiesced, Selection, State},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -250,6 +250,7 @@ impl<'a> Engine<'a> {
     pub fn pin(&self, id: &str, release: Option<&str>) -> Result<Value> {
         self.require_unrestricted_update()?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         ensure!(super::model::identifier(id), "invalid component identity");
         let mut selection = self.initialise()?;
         ensure!(

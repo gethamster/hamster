@@ -473,6 +473,7 @@ pub(crate) async fn fixture() -> Fixture {
         limits: Default::default(),
         fences: Default::default(),
         github_apps: Default::default(),
+        device_flows: Default::default(),
         drain: Default::default(),
     };
     Fixture {
