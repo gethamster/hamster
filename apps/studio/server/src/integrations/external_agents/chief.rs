@@ -354,6 +354,53 @@ pub(super) fn progress(turn: &[Value]) -> Value {
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
 }
 
+/// What a turn that failed had done before it stopped: its steps, its most recent tools and
+/// how many delivery threads it started. A failed ask is not an ask that never ran, and a
+/// client that reads only "failed" asks again and starts the work a second time.
+fn stopped(turn: &[Value]) -> (Value, Vec<Value>) {
+    let mut report = progress(turn);
+    let steps = report["stepsCompleted"].as_u64().unwrap_or(0);
+    let started = started_threads(turn);
+    let threads = match started.len() {
+        0 => String::new(),
+        1 => " It had started 1 delivery thread.".to_owned(),
+        count => format!(" It had started {count} delivery threads."),
+    };
+    report["summary"] = json!(match (
+        steps,
+        report["recentTools"]
+            .as_array()
+            .and_then(|tools| tools.last())
+    ) {
+        (0, _) => format!("Chief stopped before it completed a step.{threads}"),
+        (_, Some(last)) => format!(
+            "Chief stopped after {steps} step(s), most recently {}.{threads}",
+            last.as_str().unwrap_or_default()
+        ),
+        _ => format!("Chief stopped after {steps} step(s).{threads}"),
+    });
+    (report, started)
+}
+
+/// Delivery threads a turn started, from the results of its `create_thread` calls. The IDs
+/// and states are Studio's own, not agent-written text.
+fn started_threads(turn: &[Value]) -> Vec<Value> {
+    turn.iter()
+        .filter(|e| e["type"] == "action.result")
+        .filter_map(|e| {
+            let result = &e["data"]["result"];
+            let thread = result["output"]["threadId"].as_str()?;
+            (result["toolName"] == "create_thread")
+                .then(|| json!({"threadId": thread, "state": result["output"]["state"]}))
+        })
+        .collect()
+}
+
+/// For a turn that failed after Chief had worked on the ask.
+const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
+/// For a turn that failed before Chief did anything.
+const ASK_AGAIN: &str = r#"Chief did no work on this ask. Ask again (create discovery?key=<key>) with a new key, or follow up in the same conversation (message discovery/<invocationId>?key=<key>)."#;
+
 /// The final reply as a result object. A caller that wants JSON asks for it in the body and
 /// parses `text` itself.
 fn result(reply: Value) -> Value {
@@ -412,9 +459,17 @@ pub(crate) async fn invocation(
     });
     match status(events, &requests) {
         ("failed", error) => {
-            value["status"] = json!("failed");
-            value["error"] =
+            let (report, started) = stopped(events);
+            let worked = report["stepsCompleted"].as_u64().unwrap_or(0) > 0 || !started.is_empty();
+            let mut error =
                 error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
+            error["recovery"] = json!(if worked { CONTINUE } else { ASK_AGAIN });
+            value["status"] = json!("failed");
+            value["error"] = error;
+            value["progress"] = report;
+            if !started.is_empty() {
+                value["startedThreads"] = json!(started);
+            }
         }
         ("input_required", _) => {
             value["status"] = json!("input_required");
@@ -715,6 +770,45 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 11 November 2026: an ask ran 29 steps and started a delivery thread, then a
+    /// model call was cut off. The client was told only "failed" with the model error's text
+    /// and the call that starts a new ask, so it asked again.
+    #[test]
+    fn a_turn_that_failed_reports_what_it_had_done() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"toolName":"research_search"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"action.input.appended","data":{"toolName":"create_thread"}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued"}}}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"team_status","output":{"threadId":"not-a-start"}}}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"turn.failed","data":{"message":"A model call was interrupted before it finished and was not repeated, so this turn stopped."}}),
+        ];
+        assert_eq!(status(&turn, &[]).0, "failed");
+        let (report, started) = stopped(&turn);
+        assert_eq!(report["stepsCompleted"], 2);
+        assert_eq!(
+            report["summary"],
+            "Chief stopped after 2 step(s), most recently create_thread. It had started 1 delivery thread."
+        );
+        assert_eq!(
+            started,
+            vec![json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued"})]
+        );
+        // A turn that failed before any step started nothing, and says so.
+        let (report, started) = stopped(&[
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"message":"boom"}}),
+        ]);
+        assert_eq!(
+            report["summary"],
+            "Chief stopped before it completed a step."
+        );
+        assert!(started.is_empty());
+        assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
+    }
 
     #[test]
     fn a_working_ask_reports_its_progress() {
