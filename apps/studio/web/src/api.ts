@@ -88,7 +88,10 @@ export function resendCommand(id: string, message: UndeliveredMessage) {
 }
 export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
   const response = await studioFetch(path, { credentials: 'same-origin', signal });
-  if (!response.ok) throw new ApiError(`Live updates are unavailable (${response.status}). Reload to reconnect.`, response.status);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new ApiError(`Live updates are unavailable (${response.status}). Reload to reconnect.`, response.status, typeof error?.code === 'string' ? error.code : undefined);
+  }
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();

@@ -372,7 +372,7 @@ async fn create_chief(
     let project = Some(project);
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
-        let previous = load(state, actor, id, "comment").await?;
+        let previous = authorized(state, actor, id, "comment").await?;
         if previous.thread != thread || previous.project != project {
             return Err(AppError::Conflict(
                 "This operation already identifies a different conversation scope.".into(),
@@ -1306,7 +1306,16 @@ async fn stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
 ) -> AppResult<Response> {
-    let conversation = load(&state, user.user_id, id, "read").await?;
+    let conversation = match load(&state, user.user_id, id, "read").await {
+        Err(error) if crate::team_work::workspace::is_starting(&error) => {
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"code":"workspace_starting","error":"Chief's workspace is starting."})),
+            )
+                .into_response());
+        }
+        result => result?,
+    };
     let session = conversation
         .session
         .as_deref()

@@ -162,6 +162,10 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
           },controller.signal);
         }catch(cause){
           if(!isCurrent())return;
+          if(cause instanceof ApiError&&cause.code==="workspace_starting"){
+            await new Promise<void>(resolve=>window.setTimeout(resolve,500));
+            continue;
+          }
           interrupted=isTransientError(cause)||cause instanceof TypeError;
           if(!interrupted||retries>0)setError(userMessage(cause));
           if(cause instanceof ApiError&&[401,403,404].includes(cause.status))return;

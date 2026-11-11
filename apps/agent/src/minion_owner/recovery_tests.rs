@@ -36,6 +36,7 @@ struct Scripted {
     /// A failing start also leaves access unreachable, as under a 429 burst.
     start_fails_unanswered: Mutex<bool>,
     provider_sync_fails: Mutex<bool>,
+    provider_sync_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
@@ -203,6 +204,10 @@ impl Placement for Scripted {
         _: Option<&str>,
     ) -> Result<()> {
         self.log(format!("providers {name} {}", desired.join(",")));
+        let gate = self.provider_sync_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         ensure!(
             !*self.provider_sync_fails.lock().unwrap(),
             "provider update unavailable"
@@ -1709,6 +1714,124 @@ async fn a_stop_resumes_after_an_owner_restart() {
 
 const SOURCE: &str = "system-provider-0123456789abcdef0123456789abcdef";
 
+async fn finish_provider_refresh(h: &mut Harness, env: &Value) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h
+            .owner
+            .provider_updates
+            .values()
+            .any(|pending| !pending.task.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+        h.owner.converge(env).await
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_blocked_provider_refresh_does_not_delay_a_chief_workspace_start() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.placement.provider_sync_gate.lock().unwrap() = Some(gate.clone());
+    let active = desired("run", "active");
+    h.owner
+        .begin_provider_refresh(&active, THREAD, providers::revision(&active), "3".into())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while h.placement.calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let key = workspace_key("project-1");
+    h.owner
+        .store
+        .put(
+            &key,
+            Record {
+                kind: Some("workspace".into()),
+                name: "tw-project1".into(),
+                sandbox_id: Some("chief-sandbox".into()),
+                generation: Some(3),
+                authority: Some(Authority::default()),
+                ..Record::default()
+            },
+        )
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1".into(),
+        ("chief-sandbox".into(), Phase::Stopped),
+    );
+    let mut workspace = desired("run", "suspended");
+    workspace["kind"] = json!("workspace");
+    workspace["projectId"] = json!("project-1");
+    workspace["sandboxId"] = json!("chief-sandbox");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        h.owner.converge(&active).await.unwrap();
+        h.owner.converge(&workspace).await.unwrap();
+        while !h.placement.calls().contains(&"start tw-project1".into()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a provider refresh must not block Chief startup");
+    assert!(!h.owner.provider_updates[THREAD].task.is_finished());
+    // Another refresh or a stop of that same sandbox cannot overlap the mutation.
+    h.owner.converge(&active).await.unwrap();
+    let stopping = desired("stop", "quiesced");
+    h.owner.converge(&stopping).await.unwrap();
+    assert!(!h.placement.calls().contains(&format!("stop {NAME}")));
+    gate.notify_one();
+}
+
+#[tokio::test]
+async fn a_finished_provider_refresh_does_not_verify_a_new_revision_or_generation() {
+    for change_generation in [false, true] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("providers_refreshed", 200)],
+        )
+        .await;
+        let mut work = desired("run", "active");
+        work["providerRevision"] = json!(4);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *h.placement.provider_sync_gate.lock().unwrap() = Some(gate.clone());
+        h.owner
+            .begin_provider_refresh(&work, THREAD, providers::revision(&work), "4".into())
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while h.placement.calls().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        if change_generation {
+            work["generation"] = json!(5);
+        } else {
+            work["providerRevision"] = json!(5);
+        }
+        gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !h.owner.provider_updates[THREAD].task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !h.owner
+                .settle_provider_refresh(&work, THREAD)
+                .await
+                .unwrap()
+        );
+        assert!(!h.owner.checked_provider_bindings.contains_key(THREAD));
+        assert!(h.owner.provider_updates.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowledged() {
     for workspace in [false, true] {
@@ -1760,7 +1883,8 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         );
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = true;
-        assert!(h.owner.converge(&env).await.is_err());
+        h.owner.converge(&env).await.unwrap();
+        assert!(finish_provider_refresh(&mut h, &env).await.is_err());
         assert!(h.sent(action).await.is_empty(), "failed sync must not ack");
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = false;
@@ -1771,6 +1895,7 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         h.owner.next_check.clear();
         h.owner.provider_refreshes.elapse(&key);
         h.owner.converge(&env).await.unwrap();
+        finish_provider_refresh(&mut h, &env).await.unwrap();
         let receipts = h.sent(action).await;
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0]["generation"], 3);
@@ -1798,6 +1923,7 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         h.owner.checked_provider_bindings.clear();
         h.owner.next_check.clear();
         h.owner.converge(&env).await.unwrap();
+        finish_provider_refresh(&mut h, &env).await.unwrap();
         assert_eq!(h.placement.calls().len(), 3);
         h.owner.converge(&env).await.unwrap();
         assert_eq!(

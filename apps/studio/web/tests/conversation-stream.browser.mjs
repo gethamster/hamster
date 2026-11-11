@@ -10,6 +10,7 @@ const streamQueries = [];
 const reads = { threads: 0, snapshot: 0, presentation: 0, connections: 0, organization: 0 };
 const session = { user: { id: 'recovery-user', name: 'Fixture' }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Fixture' }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] };
 let inputs = [], connections = [], replyOnOpen = true;
+let startingStreams = 5;
 const sockets = new Set();
 const root = fileURLToPath(new URL('..', import.meta.url));
 const json = (response, body) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(body)); };
@@ -36,6 +37,11 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
         return; // The test controls delivery acknowledgement independently of streaming.
       }
       if (path.endsWith('/stream')) {
+        if (startingStreams > 0) {
+          startingStreams--;
+          response.statusCode = 503;
+          return json(response, { code: 'workspace_starting', error: "Chief's workspace is starting." });
+        }
         response.setHeader('Content-Type', 'application/x-ndjson');
         response.flushHeaders();
         streamQueries.push(new URL(request.url, 'http://fixture').searchParams);
@@ -65,6 +71,8 @@ try {
   await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
   await page.goto(`${server.resolvedUrls.local[0]}#system`);
   await page.getByText('Live history', { exact: true }).waitFor();
+  assert.equal(startingStreams, 0, 'Chief reconnects automatically through repeated workspace startup responses.');
+  assert.equal(await page.getByRole('alert').count(), 0, 'Workspace startup does not ask the member to retry a saved message.');
   assert.equal(streamQueries[0].get('sessionId'), 'active-session');
   assert.equal(streamQueries[0].get('startIndex'), '7', 'Opening Chief resumes live events from the stored snapshot.');
   await waitFor(() => reads.threads && reads.presentation && reads.connections);

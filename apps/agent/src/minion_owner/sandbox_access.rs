@@ -1092,10 +1092,30 @@ impl Placement for SandboxAccess {
         if current.phase == Phase::Failed {
             // A failed startup must be stopped before OpenShell accepts another start.
             // Keep the same sandbox and storage while reconciling that generation.
-            current = self.stop(authority, name, id).await?;
+            current = match self.stop(authority, name, id).await {
+                Ok(stopped) => stopped,
+                Err(error) => {
+                    // An automatic restart may race the failed-phase observation.
+                    // Keep waiting for that same sandbox instead of stopping it again.
+                    match self.sandbox(authority, name).await {
+                        Ok(Some(restarted))
+                            if restarted.id == id
+                                && matches!(restarted.phase, Phase::Starting | Phase::Ready) =>
+                        {
+                            restarted
+                        }
+                        _ => return Err(error),
+                    }
+                }
+            };
             ensure!(current.id == id, "OpenShell sandbox identity changed");
         }
-        if !matches!(current.phase, Phase::Ready | Phase::Starting) {
+        // An admitted create is already booting while it reports Provisioning.
+        // Starting it again is refused by the gateway and must not invalidate it.
+        if !matches!(
+            current.phase,
+            Phase::Provisioning | Phase::Ready | Phase::Starting
+        ) {
             self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
                 .await?;
         }
