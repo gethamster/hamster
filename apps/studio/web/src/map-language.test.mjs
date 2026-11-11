@@ -17,7 +17,7 @@ test("journey parts use the canonical order, names and chart aliases", () => {
     { id: "bringing-the-team-in", name: "Bringing the team in", token: "--map-part-2" },
     { id: "request-to-merged-change", name: "Request to merged change", token: "--map-part-3" },
     { id: "ask-and-decide", name: "Ask and decide", token: "--map-part-4" },
-    { id: "operating-the-workspace", name: "Operating the workspace", token: "--map-part-5" },
+    { id: "operating-the-workspace", name: "Operating the instance", token: "--map-part-5" },
   ]);
   for (const part of JOURNEY_PARTS) {
     assert.equal(getJourneyPart(part.id), part);
@@ -84,7 +84,7 @@ test("legend omits absent values and does not render an empty legend", () => {
   assert.equal(entryCount(markup), 2);
   assert.ok(markup.includes("Ask and decide"));
   assert.ok(markup.includes("Proven locally"));
-  for (const absent of ["Getting in", "Bringing the team in", "Request to merged change", "Operating the workspace", "Not proven yet", "Proven on hosted", "Not built", "Proof as of"]) {
+  for (const absent of ["Getting in", "Bringing the team in", "Request to merged change", "Operating the instance", "Not proven yet", "Proven on hosted", "Not built", "Proof as of"]) {
     assert.ok(!markup.includes(absent), absent);
   }
 });
