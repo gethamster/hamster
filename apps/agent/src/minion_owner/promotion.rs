@@ -555,6 +555,7 @@ impl Owner {
                 .workspace_image_revision
                 .clone()
                 .or_else(|| source.workspace_image_revision.clone()),
+            image_behind_since: None,
             replaced,
             // Recorded with the target's creation, after `source` was read.
             start_image: self.store.get(&key)?.start_image.clone(),

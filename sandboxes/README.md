@@ -20,6 +20,33 @@ the helper from its `kata` source input, which its check verifies the same way. 
 uses this executable for workspace transfer and recovery during image updates;
 it is required in both the source and destination environment.
 
+### When a new team-workspace image replaces running workspaces
+
+A new image digest replaces nothing. The digest changes on every build (the release
+build labels each image with its commit), whether or not a workspace uses what changed.
+The lifecycle owner copies a team workspace into a sandbox from the installed image only
+when the workspace image revision changes
+(`apps/agent/src/minion_owner/workspace_image.rs`). The revision has two parts:
+
+- the sandbox contract the installed agent needs (`apps/agent/sandbox/contract`);
+- `WORKSPACE_IMAGE_REVISION` in that file. Raise it in the change that running
+  workspaces must receive: a new operating system base, a fixed `kata-workspace` or
+  Kata guest layer. This is how a security fix in the image reaches workspaces. An owner
+  test fails when the pinned base or helper in `environments/Dockerfile` changes
+  without that decision.
+
+A team workspace takes the contract and launcher, `kata-workspace`, the operating
+system base and `rg` from its image. It takes no toolchains (those are in the thread
+image) and no agent.
+
+The owner never ends every workspace at a release. It ends one at a time, each once
+Studio has seen it quiet for five minutes, or after 24 hours behind if it is never
+quiet. A workspace that was lost for another reason is replaced at that start. A stopped
+workspace wakes in place and is replaced when next quiet. The rule is the same on
+`cargo dev`, Standalone and hosted tenants: the owner takes the revision from its own
+release, not from an installer argument. `--workspace-image-revision` is still accepted
+and has no effect.
+
 ## Dependency preparation
 
 Studio observes linked GitHub and Our Git default branches and discovers Python,
