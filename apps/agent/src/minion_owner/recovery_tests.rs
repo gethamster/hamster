@@ -90,6 +90,9 @@ struct Scripted {
     /// The gateway refuses to start a sandbox in Error until it is stopped, as
     /// after its container exited outside a failed main process.
     error_needs_stop: Mutex<bool>,
+    /// State visible after the first refused Start, or after a refused Stop.
+    start_transition: Mutex<Option<(String, Phase)>>,
+    stop_transition: Mutex<Option<(String, Phase, tonic::Code)>>,
 }
 
 impl Scripted {
@@ -401,9 +404,17 @@ impl Placement for Scripted {
         if let Some(gate) = gate {
             gate.notified().await;
         }
+        let transition = self.start_transition.lock().unwrap().take();
+        let transitioned = transition.is_some();
+        if let Some(state) = transition {
+            self.sandboxes
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), state);
+        }
         let failed =
             self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Failed));
-        if failed && *self.error_needs_stop.lock().unwrap() {
+        if transitioned || (failed && *self.error_needs_stop.lock().unwrap()) {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell access returned",
                 &tonic::Status::failed_precondition(
@@ -423,6 +434,16 @@ impl Placement for Scripted {
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
+        if let Some((new_id, phase, code)) = self.stop_transition.lock().unwrap().take() {
+            self.sandboxes
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), (new_id, phase));
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::new(code, "stop was refused"),
+            ));
+        }
         if self.stop_denied_names.lock().unwrap().contains(name) {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell stop returned",
@@ -5309,4 +5330,114 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
         failures.is_empty(),
         "migration preflight masked ordinary health: {failures:?}"
     );
+}
+
+#[tokio::test]
+async fn fallback_start_joins_an_automatic_restart_before_stopping() {
+    for phase in [Phase::Provisioning, Phase::Starting, Phase::Ready] {
+        let placement = Scripted::default();
+        placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(NAME.into(), (SANDBOX.into(), Phase::Failed));
+        *placement.start_transition.lock().unwrap() = Some((SANDBOX.into(), phase));
+        placement::start(&placement, &Authority::default(), NAME, SANDBOX)
+            .await
+            .unwrap();
+        assert_eq!(
+            placement.calls(),
+            [format!("start {NAME}"), format!("start {NAME}")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_start_joins_an_automatic_restart_that_refuses_stop() {
+    for phase in [Phase::Provisioning, Phase::Starting, Phase::Ready] {
+        let placement = Scripted::default();
+        placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(NAME.into(), (SANDBOX.into(), Phase::Failed));
+        *placement.start_transition.lock().unwrap() = Some((SANDBOX.into(), Phase::Failed));
+        *placement.stop_transition.lock().unwrap() =
+            Some((SANDBOX.into(), phase, tonic::Code::FailedPrecondition));
+        placement::start(&placement, &Authority::default(), NAME, SANDBOX)
+            .await
+            .unwrap();
+        assert_eq!(
+            placement.calls(),
+            [
+                format!("start {NAME}"),
+                format!("stop {NAME}"),
+                format!("start {NAME}")
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
+    for (before_stop, new_id, phase, code) in [
+        (
+            true,
+            "different-id",
+            Phase::Starting,
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            false,
+            "different-id",
+            Phase::Starting,
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            false,
+            SANDBOX,
+            Phase::Failed,
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            false,
+            SANDBOX,
+            Phase::Starting,
+            tonic::Code::PermissionDenied,
+        ),
+        (
+            false,
+            SANDBOX,
+            Phase::Starting,
+            tonic::Code::ResourceExhausted,
+        ),
+    ] {
+        let placement = Scripted::default();
+        placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(NAME.into(), (SANDBOX.into(), Phase::Failed));
+        *placement.start_transition.lock().unwrap() = Some((
+            if before_stop { new_id } else { SANDBOX }.into(),
+            if before_stop { phase } else { Phase::Failed },
+        ));
+        if !before_stop {
+            *placement.stop_transition.lock().unwrap() = Some((new_id.into(), phase, code));
+        }
+        let error = placement::start(&placement, &Authority::default(), NAME, SANDBOX)
+            .await
+            .unwrap_err();
+        if before_stop {
+            assert!(error.to_string().contains("identity changed"));
+            assert_eq!(placement.calls(), [format!("start {NAME}")]);
+        } else {
+            assert_eq!(error.downcast_ref::<tonic::Status>().unwrap().code(), code);
+            assert!(error.to_string().contains("stop was refused"));
+            assert_eq!(
+                placement.calls(),
+                [format!("start {NAME}"), format!("stop {NAME}")]
+            );
+        }
+    }
 }
