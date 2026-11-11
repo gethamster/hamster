@@ -24,6 +24,24 @@ current provider and repository selection. For Our Git it also reports each
 connection’s revision and availability state, without credential values or
 broker provider names. The endpoint requires organization administration.
 
+## GitHub setup from chat
+
+An organization administrator can connect GitHub with `update github/installations`,
+then choose repositories with `update source/repositories`. Each member authorizes
+their own GitHub identity even when another member has already connected the
+organization's installation.
+
+`read source` and `read source/repositories` report the member's device
+authorization progress independently of that installation. While the code is
+waiting, reads and selection recovery continue the existing authorization instead
+of starting another. An expired code needs a new authorization; a failed attempt
+reports `githubDeviceDetail` with the next action.
+
+A rejected repository selection includes an authorization `refreshStep` only when
+the member's repository reach is missing or stale. Input errors, including more
+than ten repositories or a nonexistent base branch, require correcting the
+selection, not reauthorizing GitHub.
+
 ## Git permissions
 
 Git access uses Studio's normal role and project grants. In **Settings →

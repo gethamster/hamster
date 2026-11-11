@@ -115,33 +115,37 @@ pub(crate) async fn with_subscription(
     Ok(())
 }
 
-/// While GitHub is not connected, adds `githubConnectLink`: the state of this member's
-/// newest connect link (`redirectUrl`) for the organization. A used link is deleted, so
-/// `none` means no link was requested, or the last one was opened and failed.
-/// `unopened` and `expired` mean the person did not open the link: installing the App
-/// on GitHub alone does not connect it.
+/// Adds this member's device-code progress independently of connected installations.
+/// While GitHub is not connected, also reports the newest browser connect link.
 pub(crate) async fn with_connect_link(
     pool: &sqlx::PgPool,
     org: Uuid,
     actor: Uuid,
     readiness: &mut Value,
 ) -> AppResult<()> {
-    if readiness["githubConnected"] != false {
+    if readiness["provider"] != "github" {
         return Ok(());
     }
-    // ponytail: expired rows are purged when anyone starts a flow, so `expired` can read as `none`.
-    let open: Option<bool> = sqlx::query_scalar(
-        "SELECT expires_at>now() FROM github_flows WHERE user_id=$1 AND org_id=$2 AND purpose='install' ORDER BY expires_at DESC LIMIT 1",
-    )
-    .bind(actor)
-    .bind(org)
-    .fetch_optional(pool)
-    .await?;
-    readiness["githubConnectLink"] = json!(match open {
-        Some(true) => "unopened",
-        Some(false) => "expired",
-        None => "none",
-    });
+    if readiness["githubConnected"] == false {
+        // ponytail: expired rows are purged when anyone starts a flow, so `expired` can read as `none`.
+        let open: Option<bool> = sqlx::query_scalar(
+            "SELECT expires_at>now() FROM github_flows WHERE user_id=$1 AND org_id=$2 AND purpose='install' ORDER BY expires_at DESC LIMIT 1",
+        )
+        .bind(actor)
+        .bind(org)
+        .fetch_optional(pool)
+        .await?;
+        readiness["githubConnectLink"] = json!(match open {
+            Some(true) => "unopened",
+            Some(false) => "expired",
+            None => "none",
+        });
+    }
+    with_device_progress(org, actor, readiness);
+    Ok(())
+}
+
+pub(crate) fn with_device_progress(org: Uuid, actor: Uuid, readiness: &mut Value) {
     use crate::github::device::Progress;
     readiness["githubDeviceCode"] = json!(match crate::github::device::progress(org, actor) {
         Some(Progress::Waiting) => "waiting",
@@ -152,11 +156,10 @@ pub(crate) async fn with_connect_link(
         }
         None => "none",
     });
-    Ok(())
 }
 
-/// What an admin hears about the connect link while GitHub is not connected.
-fn connect_link_step(readiness: &Value) -> Option<&'static str> {
+/// What an admin hears about their device code or disconnected browser link.
+pub(crate) fn connect_link_step(readiness: &Value) -> Option<&'static str> {
     // The device code is the newer way: while one is out, it is the one to follow.
     match readiness["githubDeviceCode"].as_str() {
         Some("waiting") => return Some(DEVICE_CODE_WAITING),
@@ -234,6 +237,21 @@ pub(crate) fn github_connection_step(admin: bool) -> Value {
     }
 }
 
+pub(crate) fn github_pending_step(readiness: &Value) -> Option<Value> {
+    connect_link_step(readiness)?;
+    Some(match readiness["githubDeviceCode"].as_str() {
+        Some("waiting") => json!({
+            "actor": "bot", "tool": "read", "path": "source",
+            "action": "wait_for_device_approval",
+        }),
+        Some("failed") => json!({
+            "actor": "organization_admin", "action": "follow_github_device_detail",
+            "detail": readiness["githubDeviceDetail"], "readAfter": "source",
+        }),
+        _ => github_connection_step(true),
+    })
+}
+
 fn source_steps(readiness: &Value) -> String {
     readiness["sourceMissing"]
         .as_array()
@@ -278,6 +296,8 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
                 "toolAvailable": false,
                 "readAfter": "source",
             });
+        } else if admin && let Some(step) = github_pending_step(readiness) {
+            readiness["githubNextStep"] = step;
         } else if readiness["githubMemberAuthorized"] == false {
             readiness["githubNextStep"] = github_connection_step(admin);
         } else if readiness["githubConnected"] == false {

@@ -50,6 +50,9 @@ pub enum AppError {
     NotFound,
     #[error("{0}")]
     Invalid(String),
+    /// Source cannot select a repository until the member refreshes GitHub reach.
+    #[error("{0}")]
+    SourceGitHubReach(String),
     #[error("{0}")]
     Conflict(String),
     /// A GitHub repository waits for its binder: work that can skip it does.
@@ -89,7 +92,9 @@ impl IntoResponse for AppError {
             Self::ReauthenticationRequired => (StatusCode::FORBIDDEN, self.to_string()),
             Self::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
-            Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
+            Self::Invalid(message) | Self::SourceGitHubReach(message) => {
+                (StatusCode::BAD_REQUEST, message.clone())
+            }
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())

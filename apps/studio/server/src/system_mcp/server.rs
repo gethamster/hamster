@@ -536,9 +536,13 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                match tools::settle(&call, self.project_repositories(&call, access).await?) {
+                match source::with_recovery(
+                    &call,
+                    self.project_repositories(&call, access).await?,
+                    (access.grant.org_id, access.grant.actor_id),
+                ) {
                     Ok(body) => tools::result(body, false),
-                    Err(refused) => tools::result(source::with_recovery(refused), true),
+                    Err(refused) => tools::result(refused, true),
                 }
             }
             Ok(tools::Resolved::Call(call))

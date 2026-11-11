@@ -102,7 +102,7 @@ struct Bind {
 }
 
 /// [`save`] once `actor` passed the outer `manage_org` check, against `app`.
-async fn save_with(
+pub(crate) async fn save_with(
     state: &AppState,
     app: &GitHubApp,
     actor: Uuid,
@@ -202,7 +202,9 @@ async fn save_with(
                             .repositories(&state.pool, id as u64, actor)
                             .await
                             .map_err(|error| match error {
-                                AppError::MustLinkGitHub => AppError::Invalid(RECONNECT.into()),
+                                AppError::MustLinkGitHub => {
+                                    AppError::SourceGitHubReach(RECONNECT.into())
+                                }
                                 error => error,
                             })?,
                     );
@@ -212,7 +214,7 @@ async fn save_with(
                     .flatten()
                     .find(|r| r.id as i64 == selected.repository_id)
                     .cloned()
-                    .ok_or_else(|| AppError::Invalid(NOT_REACHED.into()))?;
+                    .ok_or_else(|| AppError::SourceGitHubReach(NOT_REACHED.into()))?;
                 bound.push(Bind { repository, branch });
             }
         }
@@ -226,7 +228,7 @@ async fn save_with(
         .bind(actor)
         .fetch_optional(&state.pool)
         .await?;
-        let (id, login) = linked.ok_or_else(|| AppError::Invalid(RECONNECT.into()))?;
+        let (id, login) = linked.ok_or_else(|| AppError::SourceGitHubReach(RECONNECT.into()))?;
         let binder = GitHubAccount {
             github_user_id: id as u64,
             login,
@@ -257,7 +259,7 @@ async fn save_with(
                         "{name} is no longer in the GitHub App's installation."
                     )));
                 }
-                Outcome::NotLinked => return Err(AppError::Invalid(RECONNECT.into())),
+                Outcome::NotLinked => return Err(AppError::SourceGitHubReach(RECONNECT.into())),
             }
             if let Some(branch) = &bind.branch
                 && *branch != bind.repository.default_branch

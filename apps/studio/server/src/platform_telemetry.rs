@@ -143,7 +143,9 @@ pub(crate) fn result<T>(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::ReauthenticationRequired) => {
             ("rejected", "authorization")
         }
-        Err(AppError::Invalid(_)) => ("rejected", "invalid_arguments"),
+        Err(AppError::Invalid(_) | AppError::SourceGitHubReach(_)) => {
+            ("rejected", "invalid_arguments")
+        }
         Err(
             AppError::Conflict(_)
             | AppError::BinderWaiting(_)

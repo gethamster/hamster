@@ -89,6 +89,25 @@ pub(crate) fn progress(org: Uuid, member: Uuid) -> Option<Progress> {
         .map(|pending| pending.progress.clone())
 }
 
+#[cfg(test)]
+pub(crate) fn set_progress_for_test(org: Uuid, member: Uuid, progress: Option<Progress>) {
+    let mut devices = devices();
+    match progress {
+        Some(progress) => {
+            devices.insert(
+                (org, member),
+                Pending {
+                    handle: "fixture".into(),
+                    progress,
+                },
+            );
+        }
+        None => {
+            devices.remove(&(org, member));
+        }
+    }
+}
+
 fn is_newest(org: Uuid, member: Uuid, handle: &str) -> bool {
     devices()
         .get(&(org, member))
