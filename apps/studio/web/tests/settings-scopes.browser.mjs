@@ -16,6 +16,7 @@ const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project' }, { 
 const member = { id: 'member-1', name: 'Fixture member', active: true, kind: 'human' };
 const grantRequests = [];
 const grants = [];
+let cappedResources = false;
 let session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects };
 const reads = [];
 await page.route('**/api/**', route => reply(route, []));
@@ -23,7 +24,9 @@ await page.route('**/auth/session', route => reply(route, session));
 await page.route('**/api/v1/admin/organizations/org-1', route => reply(route, {
   units: [], projects: session.projects, groups: [], members: [member], audit: [], actions: ['read', 'manage_access'],
   roles: [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }],
-  resources: session.projects.map(project => ({ id: project.id, name: project.name, kind: 'project', projectId: project.id })),
+  resources: cappedResources
+    ? Array.from({ length: 500 }, (_, index) => ({ id: `document-${index}`, name: `Document ${index}`, kind: 'document', projectId: 'project-2' }))
+    : session.projects.map(project => ({ id: project.id, name: project.name, kind: 'project', projectId: project.id })),
 }));
 await page.route('**/api/v1/admin/organizations/org-1/grants', route => {
   assert.equal(route.request().method(), 'POST');
@@ -62,7 +65,24 @@ await page.route('**/api/v1/organizations/org-1/projects/*/dependency-preparatio
   return reply(route, { preparations: [], available: false, permissions: { retry: false } });
 });
 try {
-  const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=`);
+  const open = (projectId = '') => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=${projectId}`);
+  const captureAccess = async prefix => {
+    const screenshots = process.env.SETTINGS_ACCESS_SCREENSHOTS;
+    if (!screenshots) return;
+    await mkdir(screenshots, { recursive: true });
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(async mode => {
+        const { setAppearance } = await import('/src/appearance.mjs');
+        setAppearance(mode, window, document);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, mode);
+      await page.screenshot({ animations: 'disabled', path: `${screenshots}/${prefix}-${mode}.png` });
+    }
+    await page.evaluate(async () => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance('light', window, document);
+    });
+  };
   await open();
   const organization = page.getByRole('region', { name: 'Organization', exact: true });
   const instance = page.getByRole('region', { name: 'Instance settings', exact: true });
@@ -91,22 +111,7 @@ try {
   await organization.getByRole('button', { name: 'Access', exact: true }).click();
   await access.getByText('Open a project to manage its access.', { exact: true })
     .or(access.getByRole('button', { name: 'Add access', exact: true })).first().waitFor();
-  const screenshots = process.env.SETTINGS_ACCESS_SCREENSHOTS;
-  if (screenshots) {
-    await mkdir(screenshots, { recursive: true });
-    for (const mode of ['light', 'dark']) {
-      await page.evaluate(async mode => {
-        const { setAppearance } = await import('/src/appearance.mjs');
-        setAppearance(mode, window, document);
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }, mode);
-      await page.screenshot({ animations: 'disabled', path: `${screenshots}/access-${mode}.png` });
-    }
-    await page.evaluate(async () => {
-      const { setAppearance } = await import('/src/appearance.mjs');
-      setAppearance('light', window, document);
-    });
-  }
+  await captureAccess('access');
   await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
   await access.getByText('Your permissions: View', { exact: true }).waitFor();
   await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
@@ -136,6 +141,27 @@ try {
   }]);
   await access.getByText('Allowed · Direct access', { exact: true }).waitFor();
   assert.equal(await access.getByRole('combobox', { name: 'Person', exact: true }).count(), 0);
+  // The all-kind resource directory can fill before the selected project appears.
+  cappedResources = true;
+  session = { ...session, projects: [{ ...projects[1], name: 'System' }] };
+  const accessReadsBeforeCap = reads.length;
+  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=project-2#settings/access`);
+  await switcher.waitFor();
+  assert.equal(await switcher.textContent(), 'System');
+  await access.getByText('Open a project to manage its access.', { exact: true })
+    .or(access.getByRole('button', { name: 'Add access', exact: true })).first().waitFor();
+  await captureAccess('capped-access');
+  await access.getByRole('heading', { name: 'System', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Change parent', exact: true }).waitFor();
+  assert.deepEqual(reads.slice(accessReadsBeforeCap).filter(path => path.endsWith('/access')), [
+    '/api/v1/admin/organizations/org-1/resources/project-2/access',
+  ]);
+  assert.equal(await access.getByText('Open a project to manage its access.', { exact: true }).count(), 0);
+  cappedResources = false;
+  session = { ...session, projects };
+  await open('project-2');
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
   await choose(switcher, 'First project');
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
   // The project is chosen once, in the nav; no page repeats the choice.
