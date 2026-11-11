@@ -28,7 +28,6 @@ export type OverviewData = {
   strips: {
     id: string;
     part: JourneyPartId;
-    subtitle?: string;
     optional?: boolean;
     entersAt?: string;
     endsAt?: string;
@@ -91,7 +90,6 @@ export function JourneyOverview({ links, panels, selected, onOpen }: { links: Re
             <header className="overview-strip-heading">
               <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
               {strip.optional && <span className="overview-strip-boundary" data-overview-strip-optional="true">{MAP_STATE_NAMES.optional}</span>}
-              {strip.subtitle && <p>{strip.subtitle}</p>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}
             </header>
