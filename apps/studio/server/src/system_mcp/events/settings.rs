@@ -318,11 +318,14 @@ async fn test(
 
 /// Which client a connection belongs to, for `read help`'s steps only: the host its OAuth
 /// client is, or a manual token's choice. A host's kind may come from an unverified registered
-/// name, so it chooses help text, nothing else. A registration that is gone is `other`.
+/// name, so it chooses help text, nothing else. A registration or client metadata document
+/// that is gone is `other`.
 async fn client_kind(state: &AppState, grant: &Grant) -> AppResult<String> {
     Ok(match agent_access::host(state, &grant.client_id).await? {
         Some(host) => host.kind.to_owned(),
-        None if grant.client_id.starts_with("dcr_") => "other".to_owned(),
+        None if grant.client_id.starts_with("dcr_") || grant.client_id.starts_with("https://") => {
+            "other".to_owned()
+        }
         None => grant.client_id.clone(),
     })
 }

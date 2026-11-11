@@ -101,7 +101,7 @@ pub(super) async fn page(
     let identity=sqlx::query("SELECT s.csrf_token,u.name FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND s.expires_at>now()")
         .bind(user.session_id).bind(user.user_id).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
     let mut response = Json(json!({
-        "client": {"name":client.name,"verified":client.verified,
+        "client": {"name":client.name,"verified":client.verified,"publisher":client.publisher,
             "redirectHost":registration::redirect_host(&request.redirect_uri)},
         "userName":identity.get::<String,_>("name"),
         "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"],"orgId":project["orgId"]})).collect::<Vec<_>>(),

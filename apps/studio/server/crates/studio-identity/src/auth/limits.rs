@@ -32,6 +32,12 @@ const REGISTRATION: Budget = Budget {
     client: 10,
     global: 60,
 };
+/// Fetching an agent's client metadata document is an outbound request anyone can cause by
+/// opening an authorization URL, so it is bounded for each document host and for everyone.
+const DOCUMENT_FETCH: Budget = Budget {
+    client: 10,
+    global: 60,
+};
 // Repository traffic is independent of interactive sign-in. All edge requests
 // arrive over loopback, so use the presented credential as the per-client key.
 const GIT: Budget = Budget {
@@ -62,6 +68,7 @@ struct Limits {
 static AUTHENTICATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static REGISTRATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static GIT_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+static DOCUMENT_FETCH_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 fn admit(limits: &OnceLock<Mutex<Limits>>, budget: &Budget, key: String) -> bool {
     let now = Instant::now();
     let limits = limits.get_or_init(|| {
@@ -115,6 +122,14 @@ pub(crate) async fn registration(request: Request, next: Next) -> Response {
         "Too many client registrations. Try again shortly.",
     )
     .await
+}
+/// Whether Studio may fetch one more client metadata document from `host` now.
+pub(crate) fn admit_document_fetch(host: &str) -> bool {
+    admit(
+        &DOCUMENT_FETCH_LIMITS,
+        &DOCUMENT_FETCH,
+        format!("host:{host}"),
+    )
 }
 pub(super) async fn git(request: Request, next: Next) -> Response {
     limit(

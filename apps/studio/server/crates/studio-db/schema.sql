@@ -480,7 +480,7 @@ CREATE TABLE public.agent_oauth_registrations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     last_used_at timestamp with time zone,
     expires_at timestamp with time zone NOT NULL,
-    CONSTRAINT agent_oauth_registrations_client_id_check CHECK ((client_id ~ '^dcr_[A-Za-z0-9_-]{43}$'::text)),
+    fetched_at timestamp with time zone,
     CONSTRAINT agent_oauth_registrations_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
     CONSTRAINT agent_oauth_registrations_redirect_uris_check CHECK (((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 10)))
 );
@@ -3250,6 +3250,13 @@ ALTER TABLE ONLY public.agent_conversations
 
 ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_pkey PRIMARY KEY (id);
+
+--
+-- Name: agent_oauth_registrations agent_oauth_registrations_client_id_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_oauth_registrations
+    ADD CONSTRAINT agent_oauth_registrations_client_id_check CHECK ((((client_id ~ '^dcr_[A-Za-z0-9_-]{43}$'::text) AND (fetched_at IS NULL)) OR ((client_id ~ '^https://'::text) AND (char_length(client_id) <= 512) AND (fetched_at IS NOT NULL)))) NOT VALID;
 
 --
 -- Name: agent_oauth_registrations agent_oauth_registrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
