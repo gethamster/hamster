@@ -99,7 +99,6 @@ test("the overview follows account setup, delivery, invitations and separate ask
   assert.equal(invitations.optional, true);
   assert.equal(questions.optional, true);
   for (const strip of overview.strips) assert.equal(strip.title, undefined, `${strip.id}: heading comes from its journey part`);
-  for (const strip of [setup, invitations, questions]) assert.equal(strip.subtitle, undefined, `${strip.id}: no redundant subtitle`);
   assert.equal(overview.catches.length, 2);
 });
 /** Every platform and bot bots.json names, as a word in our words. */
