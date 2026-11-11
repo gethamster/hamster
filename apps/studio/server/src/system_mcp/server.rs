@@ -319,7 +319,9 @@ impl SystemMcp {
             Ok(tools::Scope::Projects) => {
                 return Ok(
                     match agent_access::covered_projects(&self.state, &access.grant).await {
-                        Ok(covered) => tools::projects(&covered),
+                        Ok(covered) => {
+                            super::overview::projects(&self.state, &access.grant, &covered).await
+                        }
                         Err(error) => {
                             let (status, message) = tools::failure(error);
                             tools::result(
@@ -642,6 +644,46 @@ impl SystemMcp {
             None,
         ));
         Ok(receipt)
+    }
+
+    /// Where a card tool or card action call acts: the connection's home project, or the one
+    /// its `project` argument names by slug or ID, resolved exactly as a path's
+    /// `projects/<project>/` prefix is (`Self::path`). The refusal is a tool result.
+    async fn named(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        access: &Access,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Named, Value> {
+        let (reference, arguments) = mcp_apps::project_argument(tool, arguments)?;
+        let Some(reference) = reference else {
+            return Ok(Named {
+                access: Access {
+                    grant: access.grant.clone(),
+                    guard: access.guard.clone(),
+                },
+                arguments,
+                project: None,
+            });
+        };
+        let (grant, project) = agent_access::grant_in(&self.state, &access.grant, &reference)
+            .await
+            .map_err(|error| mcp_apps::project_refused(&reference, error))?;
+        if let Some(trace) = super::telemetry::Trace::from_context(context) {
+            trace.attribute(
+                "app.project_id",
+                serde_json::json!(grant.project_id.to_string()),
+            );
+        }
+        Ok(Named {
+            access: Access {
+                grant,
+                guard: access.guard.clone(),
+            },
+            arguments,
+            project: Some(tools::project_summary(&project)),
+        })
     }
 
     /// One card tool call: its one path call, then the result shaped for the card.
@@ -1077,6 +1119,24 @@ impl SystemMcp {
     }
 }
 
+/// A card call in the project it acts in: that project's grant, the tool's own arguments, and
+/// the project when the call named one.
+struct Named {
+    access: Access,
+    arguments: Value,
+    project: Option<Value>,
+}
+
+impl Named {
+    /// The call's result, naming its project when the call did.
+    fn shown(&self, result: Value) -> Value {
+        match &self.project {
+            Some(project) => mcp_apps::in_project(result, project),
+            None => result,
+        }
+    }
+}
+
 impl ServerHandler for SystemMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -1186,7 +1246,15 @@ impl ServerHandler for SystemMcp {
                 None if request.name == mcp_apps::DECIDE => {
                     let access = access(&context).ok_or_else(unknown)?;
                     match self.gate(access, mcp_apps::decides, &request.name).await {
-                        Ok(_) => self.decide(&arguments, access).await?,
+                        Ok(_) => match self
+                            .named(&request.name, &arguments, access, &context)
+                            .await
+                        {
+                            Ok(named) => {
+                                named.shown(self.decide(&named.arguments, &named.access).await?)
+                            }
+                            Err(refused) => mcp_apps::action_refusal(refused),
+                        },
                         Err(refusal) => refusal?,
                     }
                 }
@@ -1194,15 +1262,36 @@ impl ServerHandler for SystemMcp {
                     let access = access(&context).ok_or_else(unknown)?;
                     if let Some(action) = mcp_apps::ChangeAction::parse(&request.name) {
                         match self.gate(access, mcp_apps::decides, &request.name).await {
-                            Ok(_) => self.change(action, &arguments, access).await?,
+                            Ok(_) => match self
+                                .named(&request.name, &arguments, access, &context)
+                                .await
+                            {
+                                Ok(named) => named.shown(
+                                    self.change(action, &named.arguments, &named.access).await?,
+                                ),
+                                Err(refused) => mcp_apps::action_refusal(refused),
+                            },
                             Err(refusal) => refusal?,
                         }
                     } else {
                         let card = mcp_apps::Card::parse(&request.name).ok_or_else(unknown)?;
                         match self.gate(access, mcp_apps::cards, &request.name).await {
-                            Ok(host) => {
-                                self.card(card, &host, &arguments, access, &context).await?
-                            }
+                            Ok(host) => match self
+                                .named(&request.name, &arguments, access, &context)
+                                .await
+                            {
+                                Ok(named) => named.shown(
+                                    self.card(
+                                        card,
+                                        &host,
+                                        &named.arguments,
+                                        &named.access,
+                                        &context,
+                                    )
+                                    .await?,
+                                ),
+                                Err(refused) => refused,
+                            },
                             Err(refusal) => refusal?,
                         }
                     }

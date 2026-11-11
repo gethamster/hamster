@@ -1071,17 +1071,6 @@ pub fn project_summary(project: &crate::agent_access::CoveredProject) -> Value {
     })
 }
 
-/// `read projects`: the projects this connection covers and its member can read now.
-pub fn projects(covered: &[crate::agent_access::CoveredProject]) -> Value {
-    result(
-        json!({
-            "projects": covered.iter().map(project_summary).collect::<Vec<_>>(),
-            "note": "A path without a projects/<project>/ prefix acts in the home project. Every other path in a result is relative to the project that result names.",
-        }),
-        false,
-    )
-}
-
 /// A result of a call that named its project, saying which project it acted in. Paths the
 /// result gives are relative to that project: `project.path` goes before them.
 pub fn in_project(mut result: Value, project: &Value) -> Value {

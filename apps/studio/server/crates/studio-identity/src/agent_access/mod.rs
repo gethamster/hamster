@@ -349,10 +349,19 @@ pub struct CoveredProject {
     pub home: bool,
 }
 
+/// Every project the connection covers, home first, then by name. Coverage is not permission:
+/// a caller checks the member's live policy on a project before it acts or reads there.
+pub async fn covering<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    connection: Uuid,
+) -> AppResult<Vec<CoveredProject>> {
+    Ok(sqlx::query_as("SELECT p.id,p.slug,p.name,p.id=c.project_id AS home FROM agent_connections c JOIN projects p ON p.org_id=c.org_id AND p.archived_at IS NULL AND agent_connection_covers(c.id,p.id) WHERE c.id=$1 ORDER BY p.id<>c.project_id,p.name,p.id")
+        .bind(connection).fetch_all(executor).await?)
+}
+
 /// The projects this connection covers that its member can read now, home first, then by name.
 pub async fn covered_projects(state: &AppState, grant: &Grant) -> AppResult<Vec<CoveredProject>> {
-    let rows: Vec<CoveredProject> = sqlx::query_as("SELECT p.id,p.slug,p.name,p.id=c.project_id AS home FROM agent_connections c JOIN projects p ON p.org_id=c.org_id AND p.archived_at IS NULL AND agent_connection_covers(c.id,p.id) WHERE c.id=$1 ORDER BY p.id<>c.project_id,p.name,p.id")
-        .bind(grant.id).fetch_all(&state.pool).await?;
+    let rows = covering(&state.pool, grant.id).await?;
     let mut readable = Vec::with_capacity(rows.len());
     for project in rows {
         match state

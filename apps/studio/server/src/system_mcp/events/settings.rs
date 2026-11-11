@@ -221,8 +221,10 @@ pub(super) async fn configure(
     // Read the proposals already waiting first; the transaction that saves the webhook
     // records them for its decision subscription, so they never arrive as events. The listing
     // reads object storage, so it cannot run inside that transaction.
+    // The webhook hears every project the connection covers.
     let seen = if events.contains(&DECISION_REQUESTED) {
-        sweep::seen(state, grant, None).await?
+        let projects = sweep::observed_projects(state, grant, None, false).await?;
+        sweep::seen(state, &projects, None).await?
     } else {
         store::Seen::default()
     };

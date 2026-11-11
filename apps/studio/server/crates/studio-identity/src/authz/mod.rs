@@ -111,6 +111,15 @@ impl Authorization {
             callback_reads: self.callback_reads,
         }
     }
+    /// The same policy without a project scope, for a connection that covers several
+    /// projects: the caller then names each project and checks it on its own.
+    pub fn across_projects(&self) -> Self {
+        Self {
+            project_scope: None,
+            external_grant: None,
+            ..self.clone()
+        }
+    }
     /// A side-effect-free authority callback must coexist with its caller's guarded dispatch.
     /// This private view must never be used to execute a mutation handler.
     pub fn for_callback_reads(&self) -> Self {

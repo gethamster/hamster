@@ -425,12 +425,13 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     let changed = crate::system_mcp::events::store::changed_invocations(
         &pool,
         &grant,
+        &[grant.project_id],
         None,
         Utc::now() - chrono::Duration::hours(1),
     )
     .await?;
     assert!(
-        changed.iter().any(|(id, _)| *id == conversation),
+        changed.iter().any(|(_, id, _)| *id == conversation),
         "{changed:?}"
     );
     let mcp = |operation: &'static str, args: Value| {
@@ -596,12 +597,13 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     let changed = crate::system_mcp::events::store::changed_invocations(
         &pool,
         &grant,
+        &[grant.project_id],
         None,
         Utc::now() - chrono::Duration::hours(1),
     )
     .await?;
     assert!(
-        !changed.iter().any(|(id, _)| *id == conversation),
+        !changed.iter().any(|(_, id, _)| *id == conversation),
         "{changed:?}"
     );
     let principal = crate::agent_access::local_principal()?;

@@ -109,11 +109,30 @@ async fn postgres_startup_removes_a_former_owners_installation_authority() -> an
     studio_db::test_util::isolated("former_owner", |pool| async move {
         let issuer = "https://tenant.identity.test";
         let mut identities = Vec::new();
-        for (issuer, subject) in [(issuer, "former"), (issuer, "owner"), ("https://other.test", "elsewhere")] {
+        for (issuer, subject) in [
+            (issuer, "former"),
+            (issuer, "owner"),
+            ("https://other.test", "elsewhere"),
+        ] {
             let (user, identity) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)").bind(user).bind(subject).execute(&pool).await?;
-            sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)").bind(identity).bind(user).bind(issuer).bind(subject).execute(&pool).await?;
-            sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)").bind(identity).execute(&pool).await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(user)
+                .bind(subject)
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)",
+            )
+            .bind(identity)
+            .bind(user)
+            .bind(issuer)
+            .bind(subject)
+            .execute(&pool)
+            .await?;
+            sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+                .bind(identity)
+                .execute(&pool)
+                .await?;
             identities.push(identity);
         }
         let config = IdentityConfig {
@@ -130,20 +149,40 @@ async fn postgres_startup_removes_a_former_owners_installation_authority() -> an
             setup_token_file: None,
         };
         let remaining = || async {
-            sqlx::query_scalar::<_, uuid::Uuid>("SELECT identity_id FROM identity_administrators ORDER BY identity_id")
-                .fetch_all(&pool)
-                .await
+            sqlx::query_scalar::<_, uuid::Uuid>(
+                "SELECT identity_id FROM identity_administrators ORDER BY identity_id",
+            )
+            .fetch_all(&pool)
+            .await
         };
         let retire = crate::auth::identity::retire_former_owners;
-        assert_eq!(retire(&pool, &config).await?, 0, "self-hosted installations keep their administrators");
-        let hosted = IdentityConfig { hosted: true, ..config };
+        assert_eq!(
+            retire(&pool, &config).await?,
+            0,
+            "self-hosted installations keep their administrators"
+        );
+        let hosted = IdentityConfig {
+            hosted: true,
+            ..config
+        };
         assert_eq!(retire(&pool, &hosted).await?, 1);
         let mut kept = identities[1..].to_vec();
         kept.sort();
-        assert_eq!(remaining().await?, kept, "the owner and other issuers keep authority");
+        assert_eq!(
+            remaining().await?,
+            kept,
+            "the owner and other issuers keep authority"
+        );
         assert_eq!(retire(&pool, &hosted).await?, 0, "startup is idempotent");
-        let unowned = IdentityConfig { bootstrap_subject: None, ..hosted };
-        assert_eq!(retire(&pool, &unowned).await?, 1, "an unassigned instance has no owner");
+        let unowned = IdentityConfig {
+            bootstrap_subject: None,
+            ..hosted
+        };
+        assert_eq!(
+            retire(&pool, &unowned).await?,
+            1,
+            "an unassigned instance has no owner"
+        );
         Ok(())
     })
     .await
