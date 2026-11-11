@@ -20,6 +20,7 @@ mod placement;
 mod preparation;
 mod presence;
 mod promotion;
+mod promotion_transfer;
 mod providers;
 mod readiness;
 #[cfg(test)]
@@ -135,6 +136,8 @@ struct Owner {
     booting: HashMap<String, Booting>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
+    /// A transfer keeps its source authoritative while other environments converge.
+    promotions: HashMap<String, promotion_transfer::Pending>,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
@@ -154,6 +157,9 @@ impl Drop for Owner {
             pending.task.abort();
         }
         for pending in self.deletions.values() {
+            pending.task.abort();
+        }
+        for pending in self.promotions.values() {
             pending.task.abort();
         }
         for pending in self.workspace_steps.values() {
@@ -487,6 +493,7 @@ impl Owner {
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             workspace_steps: HashMap::new(),
+            promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
             retained_cleanup: None,
             retained_checks: HashMap::new(),
@@ -558,6 +565,17 @@ impl Owner {
                                 subject.as_deref() == Some(key.as_str())
                             })
                     });
+                    self.promotions.retain(|key, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                let subject = if env["kind"] == "workspace" {
+                                    env["projectId"].as_str().map(workspace_key)
+                                } else {
+                                    env["threadId"].as_str().map(str::to_owned)
+                                };
+                                subject.as_deref() == Some(key.as_str())
+                            })
+                    });
                     self.workspace_steps.retain(|_, pending| {
                         !pending.task.is_finished()
                             || environments.iter().any(|env| {
@@ -577,8 +595,15 @@ impl Owner {
                             self.publish_workspace_start_status(&env).await;
                             self.reconcile_replaced_workspace_compute(&env).await;
                         }
-                        let pending = env["kind"] == "workspace"
-                            && self.workspace_steps.contains_key(&workspace_key);
+                        let key = if env["kind"] == "workspace" {
+                            &workspace_key
+                        } else {
+                            &subject
+                        };
+                        let pending = self.promotions.contains_key(key)
+                            || self.deletions.contains_key(key)
+                            || (env["kind"] == "workspace"
+                                && self.workspace_steps.contains_key(key));
                         if !pending
                             && (self.backoff.parked(&subject, &state)
                                 || !self.backoff.ready(&subject, Instant::now()))
@@ -607,9 +632,11 @@ impl Owner {
                             self.publish_workspace_start_status(&env).await;
                         }
                         let result = self.converge(&env).await;
-                        if env["kind"] != "workspace"
-                            || (!self.workspace_steps.contains_key(&workspace_key)
-                                && !self.replaced_stops.contains_key(&workspace_key))
+                        if !self.promotions.contains_key(key)
+                            && !self.deletions.contains_key(key)
+                            && (env["kind"] != "workspace"
+                                || (!self.workspace_steps.contains_key(key)
+                                    && !self.replaced_stops.contains_key(key)))
                         {
                             let (phase, generation) = if env["kind"] == "workspace" {
                                 self.workspace_start_fence(
@@ -1054,6 +1081,14 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if self.settle_promotion(env, &key).await? {
+            return Ok(());
+        }
+        if !workspace && self.replaced_stops.contains_key(&key) {
+            if let Err(error) = self.stop_replaced_workspace_compute(&key).await {
+                self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
+            }
+        }
         if workspace
             && let Some(record) = self.store.records.get(&key)
             && record.sandbox_id.as_deref().is_some_and(|id| {
@@ -1532,6 +1567,7 @@ impl Owner {
             )
             .await?;
         }
+        self.discard_thread_promotion(thread, &record).await?;
         self.unforward(thread).await;
         let stopped = self
             .placement
@@ -1555,6 +1591,7 @@ impl Owner {
     async fn retire(&mut self, work: &Value) -> Result<()> {
         let thread = text(work, "threadId")?;
         if let Some(record) = self.store.records.get(thread).cloned() {
+            self.discard_thread_promotion(thread, &record).await?;
             self.unforward(thread).await;
             if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
                 self.placement

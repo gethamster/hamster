@@ -75,6 +75,7 @@ struct Scripted {
     /// The gateway declines sandbox commands at its admission limit.
     exec_refused: Mutex<bool>,
     transfer_fails: Mutex<bool>,
+    transfer_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     restore_definitions_fails: Mutex<bool>,
     docker_cli_missing: Mutex<bool>,
     /// Access's start image report on each create.
@@ -90,6 +91,9 @@ struct Scripted {
     /// The gateway refuses to start a sandbox in Error until it is stopped, as
     /// after its container exited outside a failed main process.
     error_needs_stop: Mutex<bool>,
+    /// State visible after the first refused Start, or after a refused Stop.
+    start_transition: Mutex<Option<(String, Phase)>>,
+    stop_transition: Mutex<Option<(String, Phase, tonic::Code)>>,
 }
 
 impl Scripted {
@@ -169,6 +173,15 @@ impl Placement for Scripted {
             );
         }
         self.log(format!("transfer {source_name} {target_name}"));
+        let gate = self
+            .transfer_gates
+            .lock()
+            .unwrap()
+            .get(source_name)
+            .cloned();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         self.staged_targets
             .lock()
             .unwrap()
@@ -401,9 +414,17 @@ impl Placement for Scripted {
         if let Some(gate) = gate {
             gate.notified().await;
         }
+        let transition = self.start_transition.lock().unwrap().take();
+        let transitioned = transition.is_some();
+        if let Some(state) = transition {
+            self.sandboxes
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), state);
+        }
         let failed =
             self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Failed));
-        if failed && *self.error_needs_stop.lock().unwrap() {
+        if transitioned || (failed && *self.error_needs_stop.lock().unwrap()) {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell access returned",
                 &tonic::Status::failed_precondition(
@@ -423,6 +444,16 @@ impl Placement for Scripted {
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
+        if let Some((new_id, phase, code)) = self.stop_transition.lock().unwrap().take() {
+            self.sandboxes
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), (new_id, phase));
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::new(code, "stop was refused"),
+            ));
+        }
         if self.stop_denied_names.lock().unwrap().contains(name) {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell stop returned",
@@ -674,6 +705,36 @@ impl Harness {
             .filter(|body| body["action"] == action)
             .collect()
     }
+}
+
+async fn complete_promotions(h: &mut Harness, work: &Value) -> Result<()> {
+    if h.owner.promotions.is_empty() {
+        return Ok(());
+    }
+    let key = if work["kind"] == "workspace" {
+        workspace_key(text(work, "projectId")?)
+    } else {
+        text(work, "threadId")?.to_owned()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.owner.promotions.contains_key(&key) {
+            h.owner.settle_promotion(work, &key).await?;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
+    })
+    .await
+    .context("promotion did not finish")?
+}
+
+async fn provision_workspace_complete(h: &mut Harness, work: &Value) -> Result<()> {
+    h.owner.provision_workspace(work).await?;
+    complete_promotions(h, work).await
+}
+
+async fn converge_complete(h: &mut Harness, work: &Value) -> Result<()> {
+    h.owner.converge(work).await?;
+    complete_promotions(h, work).await
 }
 
 fn config(root: &Path, system: &str, identity: &Path) -> Config {
@@ -1989,7 +2050,7 @@ async fn a_running_workspace_reboots_in_place_under_any_grant() {
         h.owner.store.put(&key, old).unwrap();
         // Stop before activation; this test owns no real runtime or provider.
         let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
-        h.owner.provision_workspace(&work).await.unwrap();
+        provision_workspace_complete(&mut h, &work).await.unwrap();
         assert!(complete_workspace_steps(&mut h, &work).await.is_err());
         assert_eq!(
             h.placement.calls(),
@@ -2168,11 +2229,13 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     h.owner.config.retain_replaced_workspaces = true;
     // Stop before activation; this test owns no real runtime or provider.
     assert!(
-        h.owner
-            .provision_workspace(&json!({"kind":"workspace","projectId":"project-1",
-        "organizationId":"org-1","generation":3}))
-            .await
-            .is_err()
+        provision_workspace_complete(
+            &mut h,
+            &json!({"kind":"workspace","projectId":"project-1",
+        "organizationId":"org-1","generation":3})
+        )
+        .await
+        .is_err()
     );
     assert!(
         h.placement
@@ -2229,7 +2292,7 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
         *h.placement.restore_definitions_fails.lock().unwrap() = true;
         let work = json!({"kind":"workspace","projectId":"project-1",
             "organizationId":"org-1","generation":3});
-        assert!(h.owner.provision_workspace(&work).await.is_err());
+        assert!(provision_workspace_complete(&mut h, &work).await.is_err());
         let first = h.owner.store.get(&key).unwrap().clone();
         assert_eq!(first.name, "tw-project1");
         assert_eq!(first.sandbox_id.as_deref(), Some(SANDBOX));
@@ -2246,9 +2309,9 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
             .put(&key, serde_json::from_slice(&encoded).unwrap())
             .unwrap();
         *h.placement.restore_definitions_fails.lock().unwrap() = false;
-        // This fixture refuses activation, after the fully transferred target is committed.
-        assert!(h.owner.provision_workspace(&work).await.is_err());
-        assert!(h.owner.provision_workspace(&work).await.is_err());
+        // Deletion advances the journal before the next pass copies and activates.
+        assert!(provision_workspace_complete(&mut h, &work).await.is_ok());
+        assert!(provision_workspace_complete(&mut h, &work).await.is_err());
         let current = h.owner.store.get(&key).unwrap();
         assert_eq!(current.name, "tw-project1-5");
         assert_eq!(current.authority.as_ref().unwrap().runtime, runtime);
@@ -2275,7 +2338,7 @@ async fn newer_workspace_image_replaces_only_the_uncommitted_target() {
     h.owner.config.workspace_image_revision = Some("image-2".into());
     *h.placement.transfer_fails.lock().unwrap() = true;
     let work = json!({"kind":"workspace","projectId":"project-1", "organizationId":"org-1","generation":3});
-    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
     let first = h.owner.store.get(&key).unwrap().clone();
     assert_eq!(first.name, "tw-project1");
     assert_eq!(
@@ -2291,7 +2354,7 @@ async fn newer_workspace_image_replaces_only_the_uncommitted_target() {
         .unwrap()
         .remove("tw-project1")
         .unwrap();
-    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
     assert!(
         h.placement
             .sandboxes
@@ -2319,8 +2382,8 @@ async fn newer_workspace_image_replaces_only_the_uncommitted_target() {
         })
         .unwrap();
     // The first pass retargets; the next refuses activation after the new target commits.
-    assert!(h.owner.provision_workspace(&work).await.is_err());
-    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_ok());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
     let current = h.owner.store.get(&key).unwrap();
     assert_eq!(current.name, "tw-project1-5");
     assert_eq!(current.workspace_image_revision.as_deref(), Some("image-3"));
@@ -2364,14 +2427,14 @@ async fn a_transfer_retargets_when_the_workspace_image_changes_again() {
         *h.placement.restore_definitions_fails.lock().unwrap() = true;
         let work = json!({"kind":"workspace","projectId":"project-1",
             "organizationId":"org-1","generation":3});
-        assert!(h.owner.provision_workspace(&work).await.is_err());
+        assert!(provision_workspace_complete(&mut h, &work).await.is_err());
         let stale = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
         assert_eq!(stale.target_name, "tw-project1-4");
         assert_eq!(stale.workspace_image_revision.as_deref(), Some("image-2"));
         // A fixed release replaces image-2 before the transfer commits.
         h.owner.config.workspace_image_revision = Some("image-3".into());
         *h.placement.restore_definitions_fails.lock().unwrap() = false;
-        assert!(h.owner.provision_workspace(&work).await.is_err());
+        assert!(provision_workspace_complete(&mut h, &work).await.is_ok());
         let intent = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
         assert_eq!(intent.workspace_image_revision.as_deref(), Some("image-3"));
         assert_ne!(intent.target_name, "tw-project1-4");
@@ -2386,7 +2449,7 @@ async fn a_transfer_retargets_when_the_workspace_image_changes_again() {
         // The workspace still lives in its source until the new transfer commits.
         assert_eq!(h.owner.store.get(&key).unwrap().name, "tw-project1");
         // This fixture refuses activation, after the fully transferred target is committed.
-        assert!(h.owner.provision_workspace(&work).await.is_err());
+        assert!(provision_workspace_complete(&mut h, &work).await.is_err());
         let current = h.owner.store.get(&key).unwrap();
         assert_eq!(current.name, intent.target_name);
         assert_eq!(current.workspace_image_revision.as_deref(), Some("image-3"));
@@ -2675,7 +2738,11 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
         })
         .unwrap();
     *h.placement.transfer_fails.lock().unwrap() = true;
-    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    assert!(
+        converge_complete(&mut h, &desired("run", "lost"))
+            .await
+            .is_err()
+    );
     let first = h.owner.store.get(THREAD).unwrap().clone();
     assert_eq!(first.name, NAME);
     assert_eq!(first.sandbox_id.as_deref(), Some(SANDBOX));
@@ -2694,7 +2761,11 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
         ]));
     // Reconcile a process loss after quiescence but before source recovery.
     h.placement.set(NAME, SANDBOX, Phase::Other).unwrap();
-    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    assert!(
+        converge_complete(&mut h, &desired("run", "lost"))
+            .await
+            .is_ok()
+    );
     assert_eq!(
         h.placement
             .calls()
@@ -2856,7 +2927,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
         .unwrap();
     let mut work = desired("run", "lost");
     work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
-    let _ = h.owner.converge(&work).await;
+    let _ = converge_complete(&mut h, &work).await;
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
     assert_eq!(
@@ -3041,7 +3112,7 @@ async fn slow_cleanup_yields_without_replaying_or_forgetting_the_request() {
 async fn deleting_promotion_advances_only_physical_name_after_confirmed_absence() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let (name, _) = promotion_target(&mut h);
-    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    h.owner.converge(&desired("run", "lost")).await.unwrap();
     let record = h.owner.store.get(THREAD).unwrap();
     let intent = record.promotion.as_ref().unwrap();
     assert_eq!(intent.target_name, "tm-thread1-5");
@@ -3052,7 +3123,11 @@ async fn deleting_promotion_advances_only_physical_name_after_confirmed_absence(
     assert!(record.pending_deletion.is_none());
     assert_eq!(h.placement.calls(), [format!("delete {name}")]);
     *h.placement.transfer_fails.lock().unwrap() = true;
-    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    assert!(
+        converge_complete(&mut h, &desired("run", "lost"))
+            .await
+            .is_err()
+    );
     assert!(h.placement.calls().contains(&"create tm-thread1-5".into()));
     assert_eq!(
         h.owner
@@ -3135,13 +3210,13 @@ async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
     *h.placement.expected_delete_state.lock().unwrap() =
         Some(h._root.path().join("owner-state.json"));
     let work = json!({"kind":"workspace","projectId":"project-1", "organizationId":"org-1", "generation":3});
-    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
     assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
     let after = h.owner.store.get(&key).unwrap().clone();
     assert_eq!(after.sandbox_id.as_deref(), Some(SANDBOX));
     assert!(after.pending_deletion.is_none());
     // Absence now permits a new physical allocation, not replay of the failed create.
-    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
     assert_eq!(
         h.placement.calls(),
         [format!("delete {NAME}"), "create tm-thread1-4".into()]
@@ -3647,7 +3722,9 @@ async fn owner_ports_near_the_top_of_the_range_fail_instead_of_overflowing() {
         "generation":0});
     // Workspace ports start WORKSPACE_PORT_OFFSET above the first port.
     h.owner.config.first_port = u16::MAX - WORKSPACE_PORT_OFFSET + 1;
-    let error = h.owner.provision_workspace(&work).await.unwrap_err();
+    let error = provision_workspace_complete(&mut h, &work)
+        .await
+        .unwrap_err();
     assert!(format!("{error:#}").contains("first port"), "{error:#}");
     // Counting up from a held top port finds nothing.
     h.owner.config.first_port = u16::MAX - WORKSPACE_PORT_OFFSET;
@@ -3658,7 +3735,9 @@ async fn owner_ports_near_the_top_of_the_range_fail_instead_of_overflowing() {
             ..r
         })
         .unwrap();
-    let error = h.owner.provision_workspace(&work).await.unwrap_err();
+    let error = provision_workspace_complete(&mut h, &work)
+        .await
+        .unwrap_err();
     assert!(
         format!("{error:#}").contains("no free owner port"),
         "{error:#}"
@@ -3804,7 +3883,7 @@ async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
         *h.placement.start_fails.lock().unwrap() = true;
         *h.placement.start_fails_unanswered.lock().unwrap() = unanswered;
         let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
-        h.owner.provision_workspace(&work).await.unwrap();
+        provision_workspace_complete(&mut h, &work).await.unwrap();
         let provisioned = complete_workspace_steps(&mut h, &work).await;
         assert!(provisioned.is_err(), "{unanswered}");
         assert_eq!(h.placement.calls(), expected, "unanswered: {unanswered}");
@@ -3840,7 +3919,7 @@ async fn a_workspace_in_an_error_that_refuses_start_is_stopped_and_started_in_pl
     standard_workspace(&mut h);
     *h.placement.error_needs_stop.lock().unwrap() = true;
     let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
-    h.owner.provision_workspace(&work).await.unwrap();
+    provision_workspace_complete(&mut h, &work).await.unwrap();
     // This fixture refuses activation, after the sandbox is running again.
     let _ = complete_workspace_steps(&mut h, &work).await;
     assert_eq!(
@@ -3868,7 +3947,7 @@ async fn a_transfer_from_a_source_in_error_stops_it_and_moves_to_the_ready_targe
     let work = json!({"kind":"workspace","projectId":"project-1",
         "organizationId":"org-1","generation":3});
     // This fixture refuses activation, after the fully transferred target is committed.
-    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
     let current = h.owner.store.get(&key).unwrap();
     assert_eq!(current.name, "tw-project1-4");
     assert!(current.promotion.is_none());
@@ -5309,4 +5388,114 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
         failures.is_empty(),
         "migration preflight masked ordinary health: {failures:?}"
     );
+}
+
+#[tokio::test]
+async fn fallback_start_joins_an_automatic_restart_before_stopping() {
+    for phase in [Phase::Provisioning, Phase::Starting, Phase::Ready] {
+        let placement = Scripted::default();
+        placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(NAME.into(), (SANDBOX.into(), Phase::Failed));
+        *placement.start_transition.lock().unwrap() = Some((SANDBOX.into(), phase));
+        placement::start(&placement, &Authority::default(), NAME, SANDBOX)
+            .await
+            .unwrap();
+        assert_eq!(
+            placement.calls(),
+            [format!("start {NAME}"), format!("start {NAME}")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_start_joins_an_automatic_restart_that_refuses_stop() {
+    for phase in [Phase::Provisioning, Phase::Starting, Phase::Ready] {
+        let placement = Scripted::default();
+        placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(NAME.into(), (SANDBOX.into(), Phase::Failed));
+        *placement.start_transition.lock().unwrap() = Some((SANDBOX.into(), Phase::Failed));
+        *placement.stop_transition.lock().unwrap() =
+            Some((SANDBOX.into(), phase, tonic::Code::FailedPrecondition));
+        placement::start(&placement, &Authority::default(), NAME, SANDBOX)
+            .await
+            .unwrap();
+        assert_eq!(
+            placement.calls(),
+            [
+                format!("start {NAME}"),
+                format!("stop {NAME}"),
+                format!("start {NAME}")
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
+    for (before_stop, new_id, phase, code) in [
+        (
+            true,
+            "different-id",
+            Phase::Starting,
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            false,
+            "different-id",
+            Phase::Starting,
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            false,
+            SANDBOX,
+            Phase::Failed,
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            false,
+            SANDBOX,
+            Phase::Starting,
+            tonic::Code::PermissionDenied,
+        ),
+        (
+            false,
+            SANDBOX,
+            Phase::Starting,
+            tonic::Code::ResourceExhausted,
+        ),
+    ] {
+        let placement = Scripted::default();
+        placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(NAME.into(), (SANDBOX.into(), Phase::Failed));
+        *placement.start_transition.lock().unwrap() = Some((
+            if before_stop { new_id } else { SANDBOX }.into(),
+            if before_stop { phase } else { Phase::Failed },
+        ));
+        if !before_stop {
+            *placement.stop_transition.lock().unwrap() = Some((new_id.into(), phase, code));
+        }
+        let error = placement::start(&placement, &Authority::default(), NAME, SANDBOX)
+            .await
+            .unwrap_err();
+        if before_stop {
+            assert!(error.to_string().contains("identity changed"));
+            assert_eq!(placement.calls(), [format!("start {NAME}")]);
+        } else {
+            assert_eq!(error.downcast_ref::<tonic::Status>().unwrap().code(), code);
+            assert!(error.to_string().contains("stop was refused"));
+            assert_eq!(
+                placement.calls(),
+                [format!("start {NAME}"), format!("stop {NAME}")]
+            );
+        }
+    }
 }

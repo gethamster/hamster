@@ -21,6 +21,7 @@ struct Gateway {
     refuse_import: bool,
     stop_import: bool,
     overflow_import: bool,
+    late_import_error: bool,
     source_exit: i32,
     source_terminal: Arc<AtomicBool>,
     source_bytes: Arc<AtomicUsize>,
@@ -119,6 +120,31 @@ impl tonic::server::StreamingService<wire::Input> for Exec {
                         assert!(bytes.len() <= 65536, "relay frame exceeds 64 KiB");
                         stdin.extend(bytes);
                     }
+                }
+                if gateway.late_import_error
+                    && start.command.get(1).map(String::as_str) == Some("import")
+                {
+                    // The stdout limit has already failed the relay. The importer
+                    // reports its explanation only after its input closes.
+                    let mut stderr = b"archive header rejected: ".to_vec();
+                    stderr.extend(vec![b'x'; 8192]);
+                    stderr.extend_from_slice(b"discarded stderr tail");
+                    sender
+                        .send(Ok(wire::Event {
+                            payload: Some(wire::event::Payload::Stderr(wire::Bytes {
+                                data: stderr,
+                            })),
+                        }))
+                        .await
+                        .unwrap();
+                    sender
+                        .send(Ok(wire::Event {
+                            payload: Some(wire::event::Payload::Exit(wire::Exit { exit_code: 23 })),
+                        }))
+                        .await
+                        .unwrap();
+                    gateway.target_terminal.store(true, Ordering::SeqCst);
+                    return;
                 }
                 let output = if start.command.get(1).map(String::as_str) == Some("import") {
                     vec![]
@@ -408,13 +434,17 @@ async fn target_admission_refusal_drains_admitted_source_before_returning() {
     }
 }
 
-async fn admitted_import_failure(source_exit: i32) {
+async fn admitted_import_failure(source_exit: i32, late_import_error: bool) {
     let mut failures = Vec::new();
     for overflow in [false, true] {
+        if late_import_error && !overflow {
+            continue;
+        }
         let identity = system_identity::test_util::IdentityFixture::start().await;
         let gateway = Gateway {
             stop_import: !overflow,
             overflow_import: overflow,
+            late_import_error,
             source_exit,
             ..Default::default()
         };
@@ -464,6 +494,16 @@ async fn admitted_import_failure(source_exit: i32) {
         )
         .await
         .expect("both admitted responses must finish under the fixture deadline");
+        if late_import_error {
+            let detail = format!("{:#}", result.as_ref().unwrap_err());
+            assert!(
+                detail.contains("sandbox helper output exceeds limit"),
+                "{detail}"
+            );
+            assert!(detail.contains("archive header rejected"), "{detail}");
+            assert!(!detail.contains("discarded stderr tail"), "{detail}");
+            assert!(detail.len() < 1000, "stderr must remain bounded: {detail}");
+        }
         let source_finished = terminal.load(Ordering::SeqCst);
         let count = bytes.load(Ordering::SeqCst);
         let target_finished = target_terminal.load(Ordering::SeqCst);
@@ -492,10 +532,42 @@ async fn admitted_import_failure(source_exit: i32) {
 
 #[tokio::test]
 async fn admitted_import_failure_drains_source_before_returning() {
-    admitted_import_failure(0).await;
+    admitted_import_failure(0, false).await;
 }
 
 #[tokio::test]
 async fn admitted_import_failure_retains_source_drain_failure() {
-    admitted_import_failure(23).await;
+    admitted_import_failure(23, false).await;
+}
+
+#[tokio::test]
+async fn importer_stderr_survives_an_earlier_relay_failure() {
+    admitted_import_failure(23, true).await;
+}
+
+#[test]
+fn transfer_failure_precedes_recovery_without_losing_classification() {
+    let transfer = crate::openshell::rpc::status_error(
+        "import failed: archive header rejected",
+        &Status::resource_exhausted("admitted importer stopped"),
+    );
+    let original = format!("{transfer:#}");
+    let recovery = anyhow::anyhow!("{}", "source is still Starting ".repeat(30));
+    let error = super::promotion::transfer_recovery_error(transfer, recovery);
+    let detail = format!("{error:#}");
+    assert!(detail.starts_with(&original), "{detail}");
+    assert!(
+        detail
+            .chars()
+            .take(300)
+            .collect::<String>()
+            .contains("archive header rejected")
+    );
+    assert!(detail.contains("source recovery pending: source is still Starting"));
+    assert!(super::backoff::refused_by_caller(&error));
+    assert_eq!(super::backoff::failure_class(&error), "capacity");
+    assert_eq!(
+        error.downcast_ref::<Status>().unwrap().code(),
+        tonic::Code::ResourceExhausted
+    );
 }
