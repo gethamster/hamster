@@ -10,7 +10,13 @@ Entry follows the homepage’s setup prompt into the person’s bot. Account cre
 
 B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
 
-Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price; credit is conditional on the organization lacking it, not Optional. GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent: top-row A3 stays “Connect the repo” with its existing example, while coding subscription appears separately in the strip. The credit and coding links open concrete eligible-card and Claude examples; their Given scopes those examples.
+The top row is the required fresh hosted prompt-to-merge path: paste the setup prompt; create your account and approve your bot; add credit and create your instance; connect the repo; connect your coding subscription; request a change; let the system deliver it; approve and merge. Getting in and Request to merged change come first in the strips. The last two parts, Bringing the team in and Ask and decide, are optional; neither is a prerequisite for a solo first change. The independently optional team rule and preview remain marked inside their strips.
+
+Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price. This fresh organization needs funding for customer compute: an eligible first card can provide starter credit without a cash charge, or a code can provide credit instead. Existing sufficient organization credit avoids a new funding action on a returning path; it does not make funding optional on this fresh path. The credit link opens the concrete eligible-card example, not the code alternative.
+
+GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent connections: A3 keeps its existing repository example, while A10 and B10 open the concrete Claude coding-subscription example. The normal coding sign-in can instead use Codex or Cursor; the example’s Given scopes its provider. GitHub is the fresh hosted path shown here, not a universal requirement for every source configuration or every kind of work.
+
+A2 is a plain summary of account creation and account approval, not a link to approval alone. Its hosted mark retains the existing hosted evidence for both B2 and B3. A9 is a new unproven summary with no single truthful destination. A10 retains B10’s unproven sign-in level; source support and an existing connection do not prove a fresh provider sign-in.
 
 **Overview proof**
 
@@ -38,7 +44,6 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
 | Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
 | Optional | Use `optional: true` for skippable actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
-| Conditional | Use `conditional: true` when the condition in the label gates the action. Omit adjacent connectors, but keep the actor word rather than printing Optional or adding a badge. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
 | Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |

@@ -81,6 +81,7 @@ try {
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
     assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
     assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
+    assert.deepEqual(await section.locator('[data-overview-strip-optional]').allTextContents(), strip.optional ? [MAP_STATE_NAMES.optional] : []);
   }
   const usedProof = PROOF_STATES.filter(proof => overviewBoxes.some(box => box.built && box.proof === proof.id));
   assert.equal(await overview.locator('.map-legend').count(), 1);
@@ -91,14 +92,12 @@ try {
   assert.equal(await overview.locator('.overview-loop').count(), 0);
   const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
   assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
-    conditional: item.dataset.conditional ?? null,
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
     separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
   }))), overviewRows.flatMap(row => row.map((box, index) => {
     const next = row[index + 1];
     return {
-      conditional: box.conditional ? 'true' : null,
-      connector: Boolean(next && !box.optional && !box.conditional && !box.outsidePath && !next.optional && !next.conditional && !next.outsidePath && !next.breakBefore),
+      connector: Boolean(next && !box.optional && !box.outsidePath && !next.optional && !next.outsidePath && !next.breakBefore),
       separated: Boolean(box.breakBefore || box.outsidePath),
     };
   })));

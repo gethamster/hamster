@@ -36,14 +36,18 @@
     {
       "id": "A2",
       "part": "getting-in",
-      "label": "Connect your bot to your account",
+      "label": "Create your account, approve your bot",
       "actor": "you",
       "built": true,
-      "proof": "hosted",
-      "link": {
-        "file": "2-sign-up.json",
-        "step": "approve-bot"
-      }
+      "proof": "hosted"
+    },
+    {
+      "id": "A9",
+      "part": "getting-in",
+      "label": "Add credit, create your instance",
+      "actor": "you",
+      "built": true,
+      "proof": "unproven"
     },
     {
       "id": "A3",
@@ -58,16 +62,15 @@
       }
     },
     {
-      "id": "A4",
-      "part": "bringing-the-team-in",
-      "label": "Invite teammates",
+      "id": "A10",
+      "part": "getting-in",
+      "label": "Connect your coding subscription",
       "actor": "you",
-      "optional": true,
       "built": true,
-      "proof": "hosted",
+      "proof": "unproven",
       "link": {
-        "file": "13-invite.json",
-        "step": "invite-marcus-and-priya"
+        "file": "2-sign-up.json",
+        "step": "connect-lenas-own-claude-subscription"
       }
     },
     {
@@ -80,19 +83,6 @@
       "link": {
         "file": "6-ship.json",
         "step": "ask-for-the-frankfurt-label"
-      }
-    },
-    {
-      "id": "A6",
-      "part": "ask-and-decide",
-      "label": "Apply team input when needed",
-      "actor": "system",
-      "optional": true,
-      "built": true,
-      "proof": "local",
-      "link": {
-        "file": "10-collaboration-adapt.json",
-        "step": "adopt-two-late-answers-in-the-same-thread"
       }
     },
     {
@@ -161,9 +151,8 @@
         },
         {
           "id": "B4",
-          "label": "Add credit if needed",
+          "label": "Add a card or a code for credit",
           "actor": "you",
-          "conditional": true,
           "built": true,
           "proof": "unproven",
           "link": {
@@ -218,68 +207,6 @@
           "link": {
             "file": "2-sign-up.json",
             "step": "save-tesseras-first-rule"
-          }
-        }
-      ]
-    },
-    {
-      "id": "C",
-      "part": "bringing-the-team-in",
-      "title": "Bringing the team in",
-      "subtitle": "The lead asks once. Each teammate joins and works with their own bot.",
-      "boxes": [
-        {
-          "id": "C1",
-          "label": "Ask your bot to invite teammates",
-          "actor": "you",
-          "built": true,
-          "proof": "hosted",
-          "link": {
-            "file": "13-invite.json",
-            "step": "invite-marcus-and-priya"
-          }
-        },
-        {
-          "id": "C3",
-          "label": "Teammate opens the invitation email",
-          "actor": "teammate",
-          "built": true,
-          "proof": "hosted"
-        },
-        {
-          "id": "C4",
-          "label": "Teammate accepts the invitation",
-          "actor": "teammate",
-          "built": true,
-          "proof": "hosted"
-        },
-        {
-          "id": "C5",
-          "label": "Acceptance gives instance access",
-          "actor": "system",
-          "built": true,
-          "proof": "hosted"
-        },
-        {
-          "id": "C6",
-          "label": "Teammate connects their bot",
-          "actor": "teammate",
-          "built": true,
-          "proof": "unproven",
-          "link": {
-            "file": "3-teammate.json",
-            "step": "marcus-connects-bot"
-          }
-        },
-        {
-          "id": "C7",
-          "label": "Bot retrieves guidance for the work",
-          "actor": "bot",
-          "built": true,
-          "proof": "local",
-          "link": {
-            "file": "3-teammate.json",
-            "step": "marcuss-bot-already-knows-the-rules"
           }
         }
       ]
@@ -342,10 +269,74 @@
       ]
     },
     {
+      "id": "C",
+      "part": "bringing-the-team-in",
+      "title": "Bringing the team in",
+      "subtitle": "The lead asks once. Each teammate joins and works with their own bot.",
+      "optional": true,
+      "boxes": [
+        {
+          "id": "C1",
+          "label": "Ask your bot to invite teammates",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "13-invite.json",
+            "step": "invite-marcus-and-priya"
+          }
+        },
+        {
+          "id": "C3",
+          "label": "Teammate opens the invitation email",
+          "actor": "teammate",
+          "built": true,
+          "proof": "hosted"
+        },
+        {
+          "id": "C4",
+          "label": "Teammate accepts the invitation",
+          "actor": "teammate",
+          "built": true,
+          "proof": "hosted"
+        },
+        {
+          "id": "C5",
+          "label": "Acceptance gives instance access",
+          "actor": "system",
+          "built": true,
+          "proof": "hosted"
+        },
+        {
+          "id": "C6",
+          "label": "Teammate connects their bot",
+          "actor": "teammate",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcus-connects-bot"
+          }
+        },
+        {
+          "id": "C7",
+          "label": "Bot retrieves guidance for the work",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcuss-bot-already-knows-the-rules"
+          }
+        }
+      ]
+    },
+    {
       "id": "E",
       "part": "ask-and-decide",
       "title": "Ask and decide without a meeting",
       "subtitle": "The bot gets one answer from the right person, and the work carries on.",
+      "optional": true,
       "boxes": [
         {
           "id": "E1",

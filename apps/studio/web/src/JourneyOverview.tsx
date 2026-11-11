@@ -15,7 +15,6 @@ type OverviewBox = {
   proof: ProofState | null;
   blockedOnHosted?: boolean;
   optional?: boolean;
-  conditional?: boolean;
   outsidePath?: boolean;
   breakBefore?: boolean;
   link?: { file: string; step: string };
@@ -32,6 +31,7 @@ export type OverviewData = {
     part: JourneyPartId;
     title: string;
     subtitle?: string;
+    optional?: boolean;
     entersAt?: string;
     endsAt?: string;
     boxes: OverviewBox[];
@@ -59,7 +59,7 @@ function OverviewBox({ box, href, number, part }: { box: OverviewBox; href?: str
       {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
     </span>
   </>;
-  return <li data-built={box.built} data-optional={box.optional || undefined} data-conditional={box.conditional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined} style={part ? partStyle(part) : undefined}>
+  return <li data-built={box.built} data-optional={box.optional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined} style={part ? partStyle(part) : undefined}>
     {href ? <a className="overview-box" data-overview-box={box.id} href={href}>{content}</a> : <div className="overview-box" data-overview-box={box.id}>{content}</div>}
   </li>;
 }
@@ -85,6 +85,7 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`} style={partStyle(strip.part)}>
             <header className="overview-strip-heading">
               <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
+              {strip.optional && <span className="overview-strip-boundary" data-overview-strip-optional="true">{MAP_STATE_NAMES.optional}</span>}
               {strip.subtitle && <p>{strip.subtitle}</p>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}

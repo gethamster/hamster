@@ -23,6 +23,7 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
   for (const step of overview.steps ?? []) assert.ok(partIds.has(step.part), `${step.id}: journey part`);
   for (const strip of overview.strips) {
     assert.ok(partIds.has(strip.part), `${strip.id}: journey part`);
+    if (strip.optional !== undefined) assert.equal(typeof strip.optional, "boolean", `${strip.id}: optional strip`);
     assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
     for (const box of strip.boxes) assert.equal(box.part, undefined, `${box.id}: inherits the strip's part`);
   }
@@ -35,7 +36,7 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
     else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof scale`);
-    for (const flag of ["blockedOnHosted", "optional", "conditional", "outsidePath", "breakBefore"]) {
+    for (const flag of ["blockedOnHosted", "optional", "outsidePath", "breakBefore"]) {
       if (box[flag] !== undefined) assert.equal(typeof box[flag], "boolean", `${box.id}: ${flag} flag`);
     }
     if (box.link) {
