@@ -19,6 +19,7 @@ export const MAP_STATE_NAMES = {
   notBuilt: "Not built",
   notLiveYet: "Not live yet",
   localOrSelfHostedOnly: "Local or self-hosted only",
+  notReferenced: "Not referenced",
 };
 
 export const OPERATION_KINDS = {
@@ -32,14 +33,17 @@ export function getJourneyPart(id) {
   return JOURNEY_PARTS.find((part) => part.id === id);
 }
 
-export function JourneyTag({ part }) {
+export function JourneyTag({ part, showLabel = true }) {
   const journeyPart = getJourneyPart(part);
   return createElement("span", {
     className: "map-journey-tag",
     style: { "--map-part": `var(${journeyPart.token})` },
+    role: showLabel ? undefined : "img",
+    "aria-label": showLabel ? undefined : journeyPart.name,
+    title: showLabel ? undefined : journeyPart.name,
   },
   createElement("span", { className: "map-journey-bar", "aria-hidden": true }),
-  journeyPart.name);
+  showLabel ? journeyPart.name : null);
 }
 
 export function ProofScale({ state }) {
