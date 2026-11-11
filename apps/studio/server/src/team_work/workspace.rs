@@ -7,6 +7,18 @@ use super::*;
 use hmac::{Hmac, Mac};
 
 const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
+const WAKING: &str = "The team workspace is waking; retry shortly.";
+const STARTING: &str = "Chief's workspace is starting. Retry your message in a minute.";
+
+/// A workspace or agent session that is still starting or waking: background
+/// loops retry it, so it is not a platform failure. Other `Unavailable` errors are.
+pub fn is_starting(error: &AppError) -> bool {
+    match error {
+        AppError::AgentSessionStarting => true,
+        AppError::Unavailable(message) => message == WAKING || message == STARTING,
+        _ => false,
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
@@ -122,20 +134,16 @@ pub(crate) async fn route(
             sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
             tx.commit().await?;
-            return Err(AppError::Unavailable(
-                "The team workspace is waking; retry shortly.".into(),
-            ));
+            return Err(AppError::Unavailable(WAKING.into()));
         }
         _ => {}
     }
     tx.commit().await?;
     let row = sqlx::query("SELECT b.id,b.route_url FROM team_workspaces w LEFT JOIN team_workspace_bindings b ON b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase='active' WHERE w.project_id=$1")
         .bind(project).fetch_one(&state.pool).await?;
-    let binding: Uuid = row.get::<Option<Uuid>, _>("id").ok_or_else(|| {
-        AppError::Unavailable(
-            "Chief's workspace is starting. Retry your message in a minute.".into(),
-        )
-    })?;
+    let binding: Uuid = row
+        .get::<Option<Uuid>, _>("id")
+        .ok_or_else(|| AppError::Unavailable(STARTING.into()))?;
     Ok(Some(minion::Route {
         binding,
         url: row.get("route_url"),
