@@ -32,6 +32,9 @@ when defining a role. Choose the project in Settings’ **Project** selector,
 then assign the role to a person or group in **Organization → Access**.
 Project access does not offer roles that include **Manage organization**.
 Guests receive direct access to work artifacts, not projects.
+A member with **View** and **Manage access** can manage the selected project here.
+People, Groups, and Roles still require **Manage organization**.
+Inherited organization grants are visible but cannot be changed on this page.
 Organization grants inherit into projects; explicit denials, grant expiration,
 and suspended membership apply to Git as they do to other project operations.
 

@@ -43,6 +43,10 @@ pub fn router() -> Router<AppState> {
             post(projects::connect),
         )
         .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
+            get(overview::access_options),
+        )
+        .route(
             "/api/v1/admin/organizations/{org}/groups",
             post(create_group),
         )

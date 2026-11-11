@@ -11,12 +11,12 @@ import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue } from './AdminControls';
-import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
+import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
 // Access is granted only on the project selected in Settings; finer-grained resources are not offered here.
-export function AccessPage(props: PageProps & { projectId: string }) {
+export function AccessPage(props: AccessPageProps & { projectId: string }) {
   // The general resource directory can be truncated; the project list is complete.
   const selected = props.data.projects.some(project => project.id === props.projectId) ? props.projectId : '';
   return <AccessView key={selected} {...props} {...useResourceAccess(props.base, selected)} />;
@@ -63,7 +63,7 @@ export function useResourceAccess(base: string, resourceId: string) {
 
 /** A project's access as loaded: who holds which role on it, its inheritance and parent, and the form to add access.
  * Every change goes through `mutate`, then `reload`. */
-export function AccessView({ data, busy, base, mutate, projectId, access, loading, error, retryable, reload }: PageProps & {
+export function AccessView({ data, busy, base, mutate, canManageOrganization = false, projectId, access, loading, error, retryable, reload }: AccessPageProps & {
   projectId: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
@@ -111,7 +111,7 @@ export function AccessView({ data, busy, base, mutate, projectId, access, loadin
     {current && <>
       <section className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-medium">{current.resource.name || 'Selected resource'}</h3>
+          <h3 className="text-sm font-medium">{current.resource.name || data.projects.find(project => project.id === selected)?.name || 'Selected resource'}</h3>
         </div>
         <p className="text-sm text-muted-foreground">Your permissions: {permissions(current.effectiveActions) || 'None'}</p>
         <DividedList as="div" card><SettingsRow label="Inheritance" description={current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>} /></DividedList>
@@ -119,8 +119,8 @@ export function AccessView({ data, busy, base, mutate, projectId, access, loadin
           <p className="text-sm">{current.resource.private ? 'Allow permissions from parent resources? Parent denials continue to apply.' : 'Stop inheriting allowed permissions? Direct access and participants remain. Parent denials continue to apply.'}</p>
           <div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy} onClick={() => void changeInheritance()}>{current.resource.private ? 'Enable inheritance' : 'Restrict inherited access'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => setInheritance(false)}>Cancel</Button></div>
         </div>}
-        {chosen && chosen.kind !== 'organization' && <DividedList as="div" card><SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>} /></DividedList>}
-        {moving && <form className={formClass} onSubmit={async event => {
+        {canManageOrganization && chosen && chosen.kind !== 'organization' && <DividedList as="div" card><SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>} /></DividedList>}
+        {canManageOrganization && moving && <form className={formClass} onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
           if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') })) { setMoving(false); await reload(); }
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />

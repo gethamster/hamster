@@ -67,6 +67,51 @@ pub(super) async fn handler(
     ))
 }
 
+pub(super) async fn access_options(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, project, "manage_access")
+        .await?;
+    let project = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',p.id,'name',p.name) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.org_id=$1 AND p.id=$2",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(crate::error::AppError::NotFound)?;
+    let members = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',u.id,'name',u.name,'active',m.active AND u.active,'kind',m.kind) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' AND authz_member_valid(m.org_id,u.id) ORDER BY u.name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let groups = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',id,'name',name) FROM authz_groups WHERE org_id=$1 ORDER BY name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let roles = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',id,'name',name,'actions',actions,'builtin',builtin) FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' AND NOT ('manage_org'=ANY(actions)) ORDER BY name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"project":project,"members":members,"groups":groups,"roles":roles}),
+    ))
+}
+
+#[cfg(test)]
+#[path = "admin_access_options_tests.rs"]
+mod access_options_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

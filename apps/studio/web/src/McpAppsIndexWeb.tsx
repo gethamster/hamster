@@ -58,7 +58,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {
     const { admin, access } = data as { admin: AdminData; access: Access };
-    return <AccessView data={admin} base="" busy={false} mutate={async () => false} projectId={access.resource.id} access={access}
+    return <AccessView data={admin} base="" busy={false} mutate={async () => false} canManageOrganization projectId={access.resource.id} access={access}
       loading={false} error="" retryable={false} reload={async () => {}} />;
   },
 };

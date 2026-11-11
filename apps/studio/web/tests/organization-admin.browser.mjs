@@ -19,11 +19,15 @@ const admin = {
 };
 let overview = route => reply(route, forbidden, 403);
 let access = route => reply(route, forbidden, 403);
+let accessOptions = route => reply(route, { project: admin.projects[0], members: admin.members, groups: admin.groups, roles: admin.roles });
 await page.route('**/auth/session', route => reply(route, {
-  user: { id: 'user-1', name: 'Member', email: null }, csrfToken: 'csrf', organizations: [{ id: 'org-1', name: 'Acme' }], projects: [],
+  user: { id: 'user-1', name: 'Member', email: null }, csrfToken: 'csrf',
+  organizations: [{ id: 'org-1', name: 'Acme', canManageOrganization: true }],
+  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Foundry', canManageAccess: true }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1', route => overview(route));
 await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route => access(route));
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => accessOptions(route));
 const open = async name => page.goto(`${server.resolvedUrls.local[0]}tests/organization-admin.html?page=${name}`);
 const tryAgain = () => page.getByRole('button', { name: 'Try again' });
 
@@ -45,7 +49,7 @@ try {
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
   assert.equal(await tryAgain().count(), 0, 'A permission error on the project cannot be retried');
 
-  overview = route => reply(route, {
+  const catalog = {
     ...admin,
     members: [
       { id: 'member-1', name: 'Project member', active: true, kind: 'human' },
@@ -59,7 +63,12 @@ try {
       { id: 'content-steward', name: 'Content steward', actions: ['read', 'edit', 'manage_access'], builtin: false },
       { id: 'owner', name: 'Owner:project-1', actions: ['read'], builtin: true },
     ],
-  });
+  };
+  overview = route => reply(route, catalog);
+  accessOptions = route => {
+    assert.equal(route.request().method(), 'GET');
+    return reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
+  };
   access = route => reply(route, {
     resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
     grants: [], effectiveActions: ['read', 'manage_access'],
