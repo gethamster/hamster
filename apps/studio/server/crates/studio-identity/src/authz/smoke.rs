@@ -1021,6 +1021,8 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     let org = Uuid::new_v4();
     let project = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
     let private = Uuid::new_v4();
     let creator = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Role definition fixture creator')")
@@ -1052,6 +1054,31 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)",
+    )
+    .bind(child)
+    .bind(org)
+    .bind(project)
+    .bind(creator)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'project',$3)",
+    )
+    .bind(sibling)
+    .bind(org)
+    .bind(creator)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sibling role definitions',$3)",
+    )
+    .bind(sibling)
+    .bind(org)
+    .bind(format!("role-definitions-{sibling}"))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
         "INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,'thread',true,$4)",
     )
     .bind(private)
@@ -1072,8 +1099,8 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
         vec!["manage_org".to_string()],
         "Organization administrator stores manage_org only; manage_access and delegate are effective org-root implications, not stored role actions"
     );
-    let mut actors = Vec::with_capacity(ROLES.len());
-    for (role, _) in ROLES {
+    let mut actors = Vec::with_capacity(ROLES.len() + ROLES.len() - 1);
+    for (role, allowed_actions) in ROLES {
         let actor = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name,active) VALUES($1,$2,true)")
             .bind(actor)
@@ -1097,37 +1124,86 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
         .bind(actor)
         .fetch_one(&mut *tx)
         .await?;
-        assert_eq!(grants, 1, "{role} must hold only its single seeded role");
-        actors.push(actor);
+        assert_eq!(
+            grants, 1,
+            "{role}/organization-root grant on organization {org} must hold only its single seeded role"
+        );
+        actors.push((role, allowed_actions, actor, "organization-root", org));
+    }
+    for &(role, allowed_actions) in &ROLES[1..] {
+        let actor = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,active) VALUES($1,$2,true)")
+            .bind(actor)
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO memberships(org_id,user_id,kind,active) VALUES($1,$2,'member',true)",
+        )
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+        authz
+            .internal_grant(&mut tx, org, project, actor, role, "explicit", false)
+            .await?;
+        let grants: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM authz_grants WHERE org_id=$1 AND subject_id=$2",
+        )
+        .bind(org)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(
+            grants, 1,
+            "{role}/project-local grant on project {project} must hold only its single seeded role"
+        );
+        actors.push((role, allowed_actions, actor, "project-local", project));
     }
     tx.commit().await?;
-    let admin = actors[0];
+    let admin = actors[0].2;
     let admin_boundaries = [
-        ("manage_access", org, true),
-        ("delegate", org, true),
-        ("manage_access", private, false),
-        ("delegate", private, false),
-        ("read", private, false),
+        ("manage_access", "organization", org, true),
+        ("delegate", "organization", org, true),
+        ("manage_access", "private child", private, false),
+        ("delegate", "private child", private, false),
+        ("read", "private child", private, false),
     ];
 
     // Collect every mismatch so an early discrepancy cannot hide the remaining cells.
     let mut mismatches = Vec::new();
-    for ((role, allowed_actions), actor) in ROLES.into_iter().zip(actors) {
-        let baseline = ACTIONS_TO_CHECK.into_iter().map(|action| {
-            let resource = if action == "manage_org" { org } else { project };
-            (action, resource, allowed_actions.contains(&action))
+    let mut root_mismatches = 0;
+    for (role, allowed_actions, actor, grant_scope, grant_resource) in actors {
+        let root_pass = grant_scope == "organization-root";
+        let baseline = ACTIONS_TO_CHECK.into_iter().flat_map(|action| {
+            let (target_scope, resource) = if root_pass && action == "manage_org" {
+                ("organization", org)
+            } else {
+                ("project", project)
+            };
+            let expected = allowed_actions.contains(&action);
+            [
+                (action, target_scope, resource, expected),
+                (action, "child", child, expected),
+                (action, "sibling", sibling, false),
+            ]
+            .into_iter()
+            .take(if root_pass { 1 } else { 3 })
         });
-        let boundaries = if role == "Organization administrator" {
+        let boundaries = if root_pass && role == "Organization administrator" {
             admin_boundaries.as_slice()
         } else {
             &[]
         };
-        for (action, resource, expected) in baseline.chain(boundaries.iter().copied()) {
+        for (action, target_scope, resource, expected) in baseline.chain(boundaries.iter().copied())
+        {
             let point = match authz.check(actor, org, resource, action).await {
                 Ok(()) => true,
                 Err(AppError::Forbidden) => false,
                 Err(error) => {
-                    anyhow::bail!("{role}/{action}/Rust point check: unexpected error: {error}");
+                    anyhow::bail!(
+                        "{role}/{action}/Rust point check: {grant_scope} grant on {grant_resource}, target {target_scope} {resource}: unexpected error: {error}"
+                    );
                 }
             };
             let predicate: bool = sqlx::query_scalar(
@@ -1140,7 +1216,7 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await
             .map_err(|error| {
-                anyhow::anyhow!("{role}/{action}/SQL authz_permission_valid: {error}")
+                anyhow::anyhow!("{role}/{action}/SQL authz_permission_valid: {grant_scope} grant on {grant_resource}, target {target_scope} {resource}: {error}")
             })?;
             for (entry, actual) in [
                 ("Rust point check", point),
@@ -1148,20 +1224,29 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
             ] {
                 if actual != expected {
                     mismatches.push(format!(
-                        "{role}/{action}/{entry} on {resource}: expected {expected}, got {actual}"
+                        "{role}/{action}/{entry}: {grant_scope} grant on {grant_resource}, target {target_scope} {resource}: expected {expected}, got {actual}"
                     ));
+                    if root_pass {
+                        root_mismatches += 1;
+                    }
                 }
             }
         }
     }
     let mut tx = pool.begin().await?;
-    for (resource, action, wording) in [
+    for (resource, target_scope, action, wording) in [
         (
             org,
+            "organization",
             "manage_org",
             "making admins still needs delegable manage_org",
         ),
-        (private, "read", "private resources block admin authority"),
+        (
+            private,
+            "private child",
+            "read",
+            "private resources block admin authority",
+        ),
     ] {
         let rust = authz
             .require_delegation_in_tx(&mut tx, admin, org, resource, &[action.into()])
@@ -1170,7 +1255,9 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
             Ok(()) => true,
             Err(AppError::Forbidden) => false,
             Err(error) => {
-                anyhow::bail!("Organization administrator/{action}/Rust delegation: {error}");
+                anyhow::bail!(
+                    "Organization administrator/{action}/Rust delegation: organization-root grant on {org}, target {target_scope} {resource}: {error}"
+                );
             }
         };
         let sql: bool =
@@ -1180,22 +1267,27 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
                 .bind(resource)
                 .bind(action)
                 .fetch_one(&mut *tx)
-                .await?;
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("Organization administrator/{action}/SQL authz_permission_valid delegation: organization-root grant on {org}, target {target_scope} {resource}: {error}")
+                })?;
         for (entry, actual) in [
             ("Rust require_delegation_in_tx", rust),
             ("SQL authz_permission_valid delegation", sql),
         ] {
             if actual {
                 mismatches.push(format!(
-                    "Organization administrator/{action}/{entry}: {wording}"
+                    "Organization administrator/{action}/{entry}: organization-root grant on {org}, target {target_scope} {resource}: {wording}"
                 ));
+                root_mismatches += 1;
             }
         }
     }
     tx.rollback().await?;
     assert!(
         mismatches.is_empty(),
-        "built-in role definition mismatches (112 baseline cells per entry point plus administrator boundaries):\n{}",
+        "built-in role definition mismatches (112 organization-root baseline cells + 7 administrator boundaries, 294 project-local cells per entry point; organization-root mismatches: {root_mismatches}; project-local mismatches: {}):\n{}",
+        mismatches.len() - root_mismatches,
         mismatches.join("\n")
     );
     Ok(())
