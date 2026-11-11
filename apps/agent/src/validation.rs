@@ -19,6 +19,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 pub const SANDBOX_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const OUTPUT_TAIL: usize = 4000;
 const OUTPUT_BYTES: usize = 8000;
 const DIAGNOSTIC_CHARS: usize = 256;
@@ -454,7 +455,7 @@ async fn drain(mut pipe: impl AsyncRead + Unpin, purpose: Purpose) -> std::io::R
     }
 }
 
-/// Own only the process group this validation spawned. Normal completion disarms it.
+/// Keep the direct child unreaped while its original group can receive a signal.
 struct Child {
     child: tokio::process::Child,
     group: Option<libc::pid_t>,
@@ -462,8 +463,8 @@ struct Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if let Some(group) = self.group {
-            // SAFETY: the child created this process group; a negative PID targets it.
+        if let Some(group) = self.group.take() {
+            // SAFETY: the unreaped direct child reserves this original group ID.
             unsafe { libc::kill(-group, libc::SIGKILL) };
         }
     }
@@ -542,11 +543,9 @@ async fn capture(
     let stdout = owned.child.stdout.take().context("validation stdout")?;
     let stderr = owned.child.stderr.take().context("validation stderr")?;
     let result = tokio::time::timeout(within, async {
-        let (status, stdout, stderr) = tokio::try_join!(
-            owned.child.wait(),
-            drain(stdout, purpose),
-            drain(stderr, purpose)
-        )?;
+        let (stdout, stderr) = tokio::try_join!(drain(stdout, purpose), drain(stderr, purpose))?;
+        let status = owned.child.wait().await?;
+        owned.group = None;
         Ok::<_, std::io::Error>(Captured {
             status,
             stdout,
@@ -555,26 +554,33 @@ async fn capture(
     })
     .await;
     match result {
-        Ok(Ok(out)) => {
-            owned.group = None;
-            Ok(Some(out))
-        }
+        Ok(Ok(out)) => Ok(Some(out)),
         failure => {
-            // Kill before waiting: a descendant can keep the pipes open after child exit.
-            if let Some(group) = owned.group {
-                // SAFETY: this is the process group created above.
-                unsafe { libc::kill(-group, libc::SIGKILL) };
+            // Consume group authority before any exact-child API can reap its PID.
+            let group_signal = owned.group.take().map(|group| {
+                // SAFETY: the direct child is still unreaped and reserves this ID.
+                if unsafe { libc::kill(-group, libc::SIGKILL) } == -1 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+            let direct_signal = owned.child.start_kill();
+            let cleanup = tokio::time::timeout(CLEANUP_TIMEOUT, owned.child.wait()).await;
+            if failure.is_err() && matches!(&cleanup, Ok(Ok(_))) {
+                return Ok(None);
             }
-            owned
-                .child
-                .wait()
-                .await
-                .context("Reap the validation child")?;
-            owned.group = None;
-            match failure {
-                Err(_) => Ok(None),
-                Ok(Err(error)) => Err(error.into()),
+            let original = match failure {
+                Err(error) => anyhow::Error::new(error).context("Validation command timed out"),
+                Ok(Err(error)) => error.into(),
                 Ok(Ok(_)) => unreachable!(),
+            };
+            match cleanup {
+                Ok(Ok(_)) => Err(original),
+                cleanup => Err(original.context(format!(
+                    "Validation child cleanup failed within one second: {cleanup:?}; \
+                     group signal: {group_signal:?}; exact-child signal: {direct_signal:?}"
+                ))),
             }
         }
     }
@@ -902,6 +908,126 @@ mod tests {
                 .unwrap();
             assert_eq!(out.missing(program).as_deref(), expected);
         }
+    }
+
+    async fn reaped(pid: i32) -> bool {
+        for _ in 0..100 {
+            // SAFETY: WNOWAIT observes this fixture child without consuming its status.
+            let result = unsafe {
+                let mut status = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut status,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result == -1 {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ECHILD)
+                );
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn escaped_child_obeys_timeout_and_cancellation() {
+        for cancelled in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let pid_path = temp.path().join("pid");
+            let mut guardian = tokio::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let group = i32::try_from(guardian.id().unwrap()).unwrap();
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args([
+                "-c",
+                &format!("echo $$ > '{}'; exec /bin/sleep 30", pid_path.display()),
+            ]);
+            // SAFETY: the callback only joins the live, test-owned guardian group.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::setpgid(0, group) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut run = Box::pin(capture(
+                &mut command,
+                Duration::from_millis(300),
+                Purpose::Command,
+            ));
+            let pid = tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&pid_path)
+                        && let Ok(pid) = text.trim().parse::<i32>()
+                    {
+                        break pid;
+                    }
+                    tokio::select! {
+                        result = &mut run => panic!("fixture exited before readiness: {}", result.is_ok()),
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            // SAFETY: the fixture is live and its direct child has not been reaped.
+            assert_eq!(unsafe { libc::getpgid(pid) }, group);
+            let result = if cancelled {
+                None
+            } else {
+                Some(tokio::time::timeout(Duration::from_secs(2), &mut run).await)
+            };
+            drop(run);
+            let child_reaped = reaped(pid).await;
+            let guardian_survived = guardian.try_wait().unwrap().is_none();
+            drop(guardian.stdin.take());
+            tokio::time::timeout(Duration::from_secs(1), guardian.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            eprintln!(
+                "escaped cancelled={cancelled} reaped={child_reaped} guardian_survived={guardian_survived} returned={}",
+                result.as_ref().is_none_or(|r| r.is_ok())
+            );
+            assert!(child_reaped, "escaped exact child was not reaped");
+            assert!(guardian_survived, "capture signaled the guardian group");
+            if let Some(result) = result {
+                assert!(
+                    result
+                        .expect("capture exceeded deadline plus cleanup grace")
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pipe_eof_without_child_exit_still_obeys_the_deadline() {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "exec 1>&- 2>&-; exec /bin/sleep 30"]);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                capture(&mut command, Duration::from_millis(100), Purpose::Command),
+            )
+            .await
+            .expect("capture exceeded deadline plus cleanup grace")
+            .unwrap()
+            .is_none()
+        );
     }
 
     async fn gone(pid: i32) -> bool {

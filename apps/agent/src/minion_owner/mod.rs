@@ -1228,10 +1228,7 @@ impl Owner {
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
         let template = placement::THREAD_TEMPLATE.to_owned();
-        let command = promotion::command(
-            &record.name,
-            &delivery::command(delivery::Role::Thread),
-        )?;
+        let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
             .placement
@@ -1613,6 +1610,7 @@ impl Owner {
             })
         {
             let target_name = cleanup::next_name(&record.name, generation)?;
+            let create = self.promotion_create(record, work, true, &target_name, true)?;
             self.store.update(&key, |r| Record {
                 promotion: Some(state::Promotion {
                     target_name,
@@ -1620,6 +1618,7 @@ impl Owner {
                     generation,
                     requests: vec![],
                     workspace_image_revision: Some(revision),
+                    create: Some(create),
                 }),
                 ..r
             })?;
@@ -2052,16 +2051,6 @@ impl Owner {
                 .await;
             return false;
         };
-        // A replaced image cannot become current by waiting for its old sandbox.
-        if record.kind.as_deref() == Some("workspace")
-            && self.config.workspace_image_revision.is_some()
-            && record.workspace_image_revision != self.config.workspace_image_revision
-        {
-            let reason = "workspace image revision changed";
-            self.lose(key, &record, generation, reason, Loss::Uncounted)
-                .await;
-            return false;
-        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the windows. The
         // startup window opens once a node takes the sandbox.
@@ -2112,6 +2101,24 @@ impl Owner {
                 false
             }
             Presence::Ready => {
+                // A replaced image cannot become current by waiting for its old sandbox.
+                if record.kind.as_deref() == Some("workspace")
+                    && self.config.workspace_image_revision.is_some()
+                    && record.workspace_image_revision != self.config.workspace_image_revision
+                {
+                    match self.preflight_workspace(&record).await {
+                        Err(error) => self
+                            .store
+                            .record(json!({"event":"workspace_transfer_preflight_failed",
+                            "subject":key,"error":format!("{error:#}")})),
+                        Ok(()) => {
+                            let reason = "workspace image revision changed";
+                            self.lose(key, &record, generation, reason, Loss::Uncounted)
+                                .await;
+                            return false;
+                        }
+                    }
+                }
                 // Open tunnels are kept: a check must not interrupt live traffic.
                 if !self.tunnels.contains_key(key)
                     && let Err(error) = self.forward(key).await
