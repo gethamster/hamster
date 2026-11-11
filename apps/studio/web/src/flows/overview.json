@@ -52,7 +52,7 @@
       "label": "Connect the repo",
       "actor": "you",
       "built": true,
-      "proof": "hosted",
+      "proof": "unproven",
       "link": {
         "file": "2-sign-up.json",
         "step": "connect-tesseras-github-repository"
@@ -87,7 +87,7 @@
       "id": "A6",
       "part": "ask-and-decide",
       "label": "Apply team input when needed",
-      "actor": "bot",
+      "actor": "system",
       "optional": true,
       "built": true,
       "proof": "local"
@@ -106,7 +106,7 @@
       "label": "Approve and merge",
       "actor": "you",
       "built": true,
-      "proof": "local",
+      "proof": "unproven",
       "link": {
         "file": "6-ship.json",
         "step": "lena-approves-and-merges"
@@ -280,7 +280,7 @@
           "label": "Approve and merge",
           "actor": "you",
           "built": true,
-          "proof": "local",
+          "proof": "unproven",
           "link": {
             "file": "6-ship.json",
             "step": "lena-approves-and-merges"
@@ -292,7 +292,11 @@
           "actor": "system",
           "outsidePath": true,
           "built": false,
-          "proof": null
+          "proof": null,
+          "link": {
+            "file": "6-ship.json",
+            "step": "deployed"
+          }
         }
       ]
     },
@@ -315,8 +319,8 @@
         },
         {
           "id": "E2",
-          "label": "Bot asks one teammate",
-          "actor": "bot",
+          "label": "Question reaches teammate’s bot",
+          "actor": "system",
           "built": true,
           "proof": "local",
           "link": {
@@ -338,7 +342,7 @@
         {
           "id": "E4",
           "label": "Ask continues with the answer",
-          "actor": "bot",
+          "actor": "system",
           "built": true,
           "proof": "local",
           "link": {
@@ -349,7 +353,7 @@
         {
           "id": "E5",
           "label": "Record an adopted choice as reference",
-          "actor": "bot",
+          "actor": "system",
           "breakBefore": true,
           "built": true,
           "proof": "local",
@@ -378,7 +382,6 @@
     "After verifying email, sign in to continue.",
     "Joining gives access, not permission to approve code.",
     "Delivery needs a coding subscription.",
-    "Hosted: Chief's workspace does not start until an operator rolls one service and enlarges the sandbox pool.",
-    "Previews are optional. A merge is not a deployment."
+    "A merge is not a deployment."
   ]
 }

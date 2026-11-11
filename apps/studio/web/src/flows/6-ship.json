@@ -29,7 +29,7 @@
       "when": "she tells {bot} \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
-      "friction": "On the hosted instance the build cannot start today: Chief's workspace does not start until an operator rolls the tenant manager and raises the sandbox pool (read Nov 11)."
+      "friction": "On the hosted instance Chief’s workspace does not start (read Nov 11)."
     },
     {
       "id": "delivered",
