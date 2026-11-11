@@ -1,0 +1,215 @@
+{
+  "id": "private-dreaming",
+  "title": "Learn from private conversations over time",
+  "story": "Ana mentions a durable fact in Chief and checks what a later run learned through her own client.",
+  "done": {
+    "given": "Ana has a private Chief conversation with background dreaming enabled",
+    "when": "A scheduled run considers eligible human messages",
+    "then": "Supported facts can enter private memory and protected facts and private lesson offers remain protected",
+    "falsifier": "Quoted or shared material changes private memory or a private lesson becomes team knowledge without sharing"
+  },
+  "steps": [
+    {
+      "id": "tell-chief-a-durable-fact",
+      "title": "Mention the fact to Chief in Studio",
+      "who": "Ana",
+      "given": "Ana is in her own private Chief session with dreaming enabled",
+      "when": "Ana mentions her regular Monday work location as context",
+      "then": "The statement is eligible evidence for a later run",
+      "falsifier": "An assistant instantly claims the background job has completed",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I work from Lisbon on Mondays. For this meeting, show Monday’s times in Lisbon time."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll show Monday’s meeting times in Lisbon time."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Thanks. Keep the meeting agenda as it is."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The agenda stays as it is."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-04"
+      ]
+    },
+    {
+      "id": "recall-after-dreaming",
+      "title": "Read what was learned later",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "A scheduled run has accepted the supported Lisbon fact and Ana opens a fresh connected client",
+      "when": "Ana asks where she normally works on Mondays",
+      "then": "The current inferred fact and its provenance are readable to Ana alone",
+      "falsifier": "The client claims to run dreaming or another person reads the fact",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where do I usually work on Mondays?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your private memory says you work from Lisbon on Mondays."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Did I explicitly save that fact?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The memory record marks it as learned from your private conversation."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What Monday work location is in my memory?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no saved Monday location for you."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-04"
+      ]
+    },
+    {
+      "id": "preserve-explicit-fact",
+      "title": "Keep the explicit preference",
+      "who": "Ana",
+      "given": "Ana explicitly saved that decisions should be summarized as tables",
+      "when": "Ana shows Chief a quoted preference from another person",
+      "then": "The quoted preference supplies no basis to change Ana’s protected fact",
+      "falsifier": "Quoted text becomes a new explicit fact or replaces the protected preference",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Here’s a quote from a teammate: “I prefer paragraph summaries.” What does it say?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It says they prefer paragraphs."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Use my saved preference for the decision recap."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll use a table for your recap."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-05"
+      ]
+    },
+    {
+      "id": "keep-dreamed-lesson-private",
+      "title": "Keep a private lesson out of shared Knowledge",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "A background run produced an offer from Ana’s private evidence and Ana has not shared it",
+      "when": "Ana and Ben look for the proposed practice in shared project Knowledge",
+      "then": "The private offer does not appear as a team lesson and cannot bind delivery",
+      "falsifier": "The client shows the private offer or shares it on Ana’s behalf",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did my private migration dry-run note become a shared lesson?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no shared lesson about that practice in this project."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the project’s migration dry-run lessons."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no shared lesson on that practice."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-05"
+      ]
+    }
+  ]
+}

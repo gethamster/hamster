@@ -14,6 +14,9 @@ const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
 const INVITES = parseEvalCatalog(
   readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
+const LEARNING = parseEvalCatalog(
+  readFileSync(new URL('../../docs/learning-eval-contracts.md', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../evals/learning/results.md', import.meta.url), 'utf8'));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
@@ -176,7 +179,7 @@ try {
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
       await article.getByText(ours(each, step.then, step), { exact: true }).first().waitFor();
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
-      if (step.evals) assert.equal(origin, step.evals.some(id => INVITES.find(scenario => scenario.id === id)?.status === 'NOT RUN')
+      if (step.evals) assert.equal(origin, step.evals.some(id => [...INVITES, ...LEARNING].find(scenario => scenario.id === id)?.status === 'NOT RUN')
         ? 'Illustrated conversation · written, not yet run, not a host capture'
         : 'Illustrated conversation · linked live system evidence, not a host capture', `${each.id}: ${step.title}`);
       else {
@@ -278,7 +281,7 @@ try {
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
   // Every contract in the owning documents is listed; a new one needs no change here.
-  const scenarioCount = ['collaboration', 'invite'].reduce((count, family) =>
+  const scenarioCount = ['collaboration', 'invite', 'learning'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
@@ -301,7 +304,7 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
   console.log(`PASS: Evals lists the ${scenarioCount} BDD scenarios with recorded status and opens a searched scenario as an artboard`);
 
-  for (const scenario of INVITES) {
+  for (const scenario of [...INVITES, ...LEARNING]) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
     const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
     await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
@@ -313,6 +316,15 @@ try {
     assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
     assert.equal(await artboard.locator('.journey-scenario').count(), steps.length + 1);
     assert.equal(await artboard.locator('figure').count(), steps.flatMap(step => step.screens).length);
+    if (scenario.id.startsWith('LEARN-')) {
+      for (const platform of BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id))) {
+        await page.getByRole('combobox', { name: 'Client', exact: true }).click();
+        await page.getByRole('option', { name: platform.label, exact: true }).click();
+        const expected = steps.flatMap(step => step.screens.map(screen => screen.web ? null : screen.conversation?.bot === 'Chief' ? 'Chief' : platform.bot));
+        assert.deepEqual(await artboard.locator('figure').evaluateAll(frames => frames.map(frame => frame.dataset.agent ?? null)), expected,
+          `${scenario.id}: private Chief and Studio screens keep their actual surface`);
+      }
+    }
     console.log(`PASS: ${scenario.id} shows its written interaction as Not run without validation claims`);
   }
 

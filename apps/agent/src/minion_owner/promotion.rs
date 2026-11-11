@@ -1,10 +1,9 @@
 //! Durable workspace transfers for capability requests and workspace image updates.
 use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
-use super::state::{Promotion, PromotionCreate};
-use super::{Create, Owner, Presence, Record, compact, text, workspace_key};
+use super::state::Promotion;
+use super::{Create, Owner, Record, compact, text, workspace_key};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
-use prost::Message;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -57,88 +56,7 @@ fi"#
     ]
 }
 
-fn creation_operation(source_id: &str, target_name: &str) -> String {
-    let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
-    let mut operation = [0u8; 16];
-    operation.copy_from_slice(&digest[..16]);
-    uuid::Uuid::from_bytes(operation).to_string()
-}
-
-fn access_origin(endpoint: &str) -> Result<String> {
-    let url = url::Url::parse(endpoint)?;
-    ensure!(
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "promotion access endpoint must be a credential-free origin"
-    );
-    Ok(url.origin().ascii_serialization())
-}
-
 impl Owner {
-    pub(super) fn promotion_create(
-        &self,
-        source: &Record,
-        work: &serde_json::Value,
-        workspace: bool,
-        target_name: &str,
-        image_update: bool,
-    ) -> Result<PromotionCreate> {
-        let source_id = source
-            .sandbox_id
-            .as_deref()
-            .context("source identity missing")?;
-        let mut authority = source
-            .authority
-            .clone()
-            .context("source authority missing")?;
-        if !image_update {
-            authority.runtime = Runtime::Docker;
-        }
-        let role = if workspace {
-            super::delivery::Role::Workspace
-        } else {
-            super::delivery::Role::Thread
-        };
-        Ok(PromotionCreate {
-            request_id: creation_operation(source_id, target_name),
-            target_name: target_name.to_owned(),
-            template: if workspace {
-                WORKSPACE_TEMPLATE
-            } else {
-                THREAD_TEMPLATE
-            }
-            .to_owned(),
-            policy: self
-                .config
-                .placement_policy(authority.runtime, workspace)?
-                .encode_to_vec(),
-            providers: self.environment_providers(work, workspace, &authority.actor),
-            command: command(target_name, &super::delivery::command(role))?,
-            authority,
-            access_origin: access_origin(&self.config.sandbox_access)?,
-            workspace: self.config.sandbox_workspace.clone(),
-        })
-    }
-
-    pub(super) async fn preflight_workspace(&self, record: &Record) -> Result<()> {
-        self.placement
-            .preflight_workspace(
-                record
-                    .authority
-                    .as_ref()
-                    .context("placement authority missing")?,
-                &record.name,
-                record
-                    .sandbox_id
-                    .as_deref()
-                    .context("placement identity missing")?,
-            )
-            .await
-    }
-
     /// A capability signal is a request, never permission to change policy or identity.
     /// True when this pass is done: a promotion was requested or the environment lost.
     pub(super) async fn poll_docker(
@@ -184,22 +102,6 @@ impl Owner {
             } else {
                 format!("tm-{}-{generation}", compact(key))
             };
-            if !matches!(self.presence(&record).await, Presence::Ready) {
-                return Ok(false);
-            }
-            if let Err(error) = self.preflight_workspace(&record).await {
-                self.store
-                    .record(json!({"event":"workspace_transfer_preflight_failed",
-                    "subject":key,"error":format!("{error:#}")}));
-                return Ok(false);
-            }
-            let create = self.promotion_create(
-                &record,
-                work,
-                key.starts_with("workspace:"),
-                &target_name,
-                false,
-            )?;
             self.store.update(key, |r| Record {
                 promotion: Some(Promotion {
                     target_name,
@@ -207,23 +109,9 @@ impl Owner {
                     generation,
                     requests,
                     workspace_image_revision: None,
-                    create: Some(create),
                 }),
                 ..r
             })?;
-        }
-        // A failed save can leave the intent only in memory. Checkpoint before fencing.
-        self.store.update(key, |record| record)?;
-        if record.promotion.is_some() {
-            if !matches!(self.presence(self.store.get(key)?).await, Presence::Ready) {
-                return Ok(false);
-            }
-            if let Err(error) = self.preflight_workspace(self.store.get(key)?).await {
-                self.store
-                    .record(json!({"event":"workspace_transfer_preflight_failed",
-                    "subject":key,"error":format!("{error:#}")}));
-                return Ok(false);
-            }
         }
         self.unforward(key).await;
         // Studio fences the old binding before authorizing the next generation.
@@ -248,8 +136,6 @@ impl Owner {
         } else {
             text(work, "threadId")?.to_owned()
         };
-        // Save-error retries must not treat an in-memory request or ID as durable.
-        self.store.update(&key, |record| record)?;
         let source = self.store.get(&key)?.clone();
         let mut intent = source
             .promotion
@@ -266,13 +152,62 @@ impl Owner {
         );
         if image_update {
             ensure!(workspace, "only workspace images are refreshed");
-            ensure!(
-                self.config.workspace_image_revision.is_some(),
-                "workspace image revision missing"
-            );
+            if intent.workspace_image_revision != self.config.workspace_image_revision {
+                // A newer image replaced the one this transfer targets (for example a fixed
+                // release after a broken one). The source still holds the workspace, so drop
+                // the stale target and transfer to the current image instead of refusing
+                // forever.
+                ensure!(
+                    self.config.workspace_image_revision.is_some(),
+                    "workspace image revision missing"
+                );
+                // Keep the destination if the source is no longer a safe retained copy.
+                let retained = self
+                    .placement
+                    .sandbox(&source_authority, &source.name)
+                    .await?
+                    .context("workspace transfer source is absent; preserve its destination")?;
+                ensure!(
+                    Some(&retained.id) == source.sandbox_id.as_ref()
+                        && retained.phase != super::placement::Phase::Deleting,
+                    "workspace transfer source changed; preserve its destination"
+                );
+                let target_authority = Authority {
+                    runtime: source_authority.runtime,
+                    ..source_authority.clone()
+                };
+                if let Some(target) = self
+                    .placement
+                    .sandbox(&target_authority, &intent.target_name)
+                    .await?
+                {
+                    ensure!(
+                        intent.target_id.as_ref().is_none_or(|id| id == &target.id),
+                        "promotion target identity changed"
+                    );
+                    self.delete_before_reallocation(
+                        &key,
+                        &target_authority,
+                        &intent.target_name,
+                        &target.id,
+                    )
+                    .await?;
+                }
+                intent.target_name =
+                    super::cleanup::next_name(&intent.target_name, intent.generation)?;
+                intent.target_id = None;
+                intent.workspace_image_revision = self.config.workspace_image_revision.clone();
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent),
+                    pending_deletion: None,
+                    start_image: None,
+                    ..r
+                })?;
+                anyhow::bail!(
+                    "workspace image changed during transfer; retargeting the current image"
+                );
+            }
         }
-        let stale_image =
-            image_update && intent.workspace_image_revision != self.config.workspace_image_revision;
         let source_id = source
             .sandbox_id
             .as_deref()
@@ -285,149 +220,102 @@ impl Owner {
             },
             ..source_authority.clone()
         };
-        ensure!(
-            intent.target_name != source.name,
-            "promotion target name matches the authoritative source"
-        );
-        ensure!(
-            intent.target_id.as_deref() != Some(source_id),
-            "promotion target identity matches the authoritative source"
-        );
-        let retained = self
-            .placement
-            .sandbox(&source_authority, &source.name)
-            .await?
-            .context("promotion source is absent; preserve its destination")?;
-        ensure!(
-            retained.id == source_id && retained.phase != super::placement::Phase::Deleting,
-            "promotion source changed or is deleting; preserve its destination"
-        );
-        if let Some(pending) = &source.pending_deletion {
-            ensure!(
-                pending.name == intent.target_name
-                    && intent.target_id.as_deref() == Some(pending.sandbox_id.as_str()),
-                "promotion cleanup journal does not match the recorded target"
-            );
-        }
-        let operation = creation_operation(source_id, &intent.target_name);
-        if let Some(create) = &intent.create {
-            ensure!(
-                create.target_name == intent.target_name
-                    && create.request_id == operation
-                    && create.authority == target_authority
-                    && create.access_origin == access_origin(&self.config.sandbox_access)?
-                    && create.workspace == self.config.sandbox_workspace,
-                "promotion create identity or authority changed"
-            );
-        }
+        let providers = self.environment_providers(work, workspace, &source_authority.actor);
+        let template = if workspace {
+            WORKSPACE_TEMPLATE.to_owned()
+        } else {
+            THREAD_TEMPLATE.to_owned()
+        };
+        let digest = Sha256::digest(format!("{source_id}/{}", intent.target_name).as_bytes());
+        let mut operation = [0u8; 16];
+        operation.copy_from_slice(&digest[..16]);
+        let operation = uuid::Uuid::from_bytes(operation).to_string();
         let observed = self
             .placement
             .sandbox(&target_authority, &intent.target_name)
             .await?;
-        let discard_target = observed.is_some()
-            || intent.target_id.is_some()
-            || source.pending_deletion.is_some()
-            || stale_image;
         if let Some(target) = &observed {
-            ensure!(
-                target.id != source_id,
-                "promotion target identity matches the authoritative source"
-            );
             ensure!(
                 intent.target_id.as_ref().is_none_or(|id| id == &target.id),
                 "promotion target identity changed"
             );
+            if intent.target_id.is_none() {
+                intent.target_id = Some(target.id.clone());
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent.clone()),
+                    ..r
+                })?;
+            }
+            if target.phase == super::placement::Phase::Deleting
+                || source.pending_deletion.is_some()
+            {
+                self.delete_before_reallocation(
+                    &key,
+                    &target_authority,
+                    &intent.target_name,
+                    &target.id,
+                )
+                .await?;
+                intent.target_name =
+                    super::cleanup::next_name(&intent.target_name, intent.generation)?;
+                intent.target_id = None;
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent),
+                    ..r
+                })?;
+                anyhow::bail!(
+                    "promotion target deletion confirmed; retrying a fresh physical allocation"
+                );
+            }
+        } else if intent.target_id.is_some() {
+            // The exact lookup confirmed absence; never replay a completed create
+            // under a name whose immutable admission belongs to an older target.
+            self.store.update(&key, |r| Record {
+                pending_deletion: None,
+                ..r
+            })?;
+            intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+            intent.target_id = None;
+            self.store.update(&key, |r| Record {
+                promotion: Some(intent),
+                ..r
+            })?;
+            anyhow::bail!("promotion target is absent; retrying a fresh physical allocation");
         }
         if intent.target_id.is_none() {
-            let create = intent.create.as_ref().context(
-                "promotion create request is unavailable; preserve the uncertain target",
-            )?;
-            let policy =
-                system_sandbox_placement_policy::SandboxPolicy::decode(create.policy.as_slice())?;
-            ensure!(
-                policy.encode_to_vec() == create.policy,
-                "promotion policy bytes changed during decoding"
-            );
-            let command = create
-                .command
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            let admitted = self
+            let role = if workspace {
+                super::delivery::Role::Workspace
+            } else {
+                super::delivery::Role::Thread
+            };
+            let command = command(&intent.target_name, &super::delivery::command(role))?;
+            let command = command.iter().map(String::as_str).collect::<Vec<_>>();
+            let (target, report) = self
                 .placement
-                .admit_create(
-                    &create.authority,
+                .create_with_start_image(
+                    &target_authority,
                     &Create {
-                        request_id: Some(&create.request_id),
-                        name: &create.target_name,
-                        template: &create.template,
-                        policy: &policy,
-                        providers: &create.providers,
+                        request_id: Some(&operation),
+                        name: &intent.target_name,
+                        template: &template,
+                        policy: self
+                            .config
+                            .placement_policy(target_authority.runtime, workspace)?,
+                        providers: &providers,
                         command: &command,
                     },
                 )
                 .await?;
-            // A name lookup is not ownership. An unrecorded allocation must be
-            // resolved by the original admitted create, including after an image change.
-            ensure!(
-                admitted.sandbox_id != source_id,
-                "promotion target identity matches the authoritative source"
-            );
-            ensure!(
-                observed
-                    .as_ref()
-                    .is_none_or(|found| found.id == admitted.sandbox_id),
-                "promotion create resolved a different target identity"
-            );
-            intent.target_id = Some(admitted.sandbox_id.clone());
-            self.store.update(&key, |r| {
-                let start_image = if discard_target {
-                    r.start_image.clone()
-                } else {
-                    admitted.start_image.map(|report| super::state::StartImage {
-                        sandbox_id: admitted.sandbox_id,
-                        report,
-                        promoted: !image_update,
-                    })
-                };
-                Record {
-                    promotion: Some(intent.clone()),
-                    start_image,
-                    ..r
-                }
-            })?;
-        }
-        if discard_target {
-            self.delete_before_reallocation(
-                &key,
-                &target_authority,
-                &intent.target_name,
-                intent
-                    .target_id
-                    .as_deref()
-                    .context("target identity missing")?,
-            )
-            .await?;
-            intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
-            intent.target_id = None;
-            if stale_image {
-                intent.workspace_image_revision = self.config.workspace_image_revision.clone();
-            }
-            intent.create = Some(self.promotion_create(
-                &source,
-                work,
-                workspace,
-                &intent.target_name,
-                image_update,
-            )?);
+            intent.target_id = Some(target.id.clone());
             self.store.update(&key, |r| Record {
-                promotion: Some(intent),
-                start_image: None,
+                promotion: Some(intent.clone()),
+                start_image: report.map(|report| super::state::StartImage {
+                    sandbox_id: target.id,
+                    report,
+                    promoted: !image_update,
+                }),
                 ..r
             })?;
-            anyhow::bail!(
-                "promotion target deletion confirmed; retrying a fresh physical allocation"
-            );
         }
         let target_id = intent
             .target_id
@@ -513,7 +401,7 @@ impl Owner {
         }
         .await;
         if let Err(error) = transfer {
-            // Source files and identity remain authoritative. A retry discards this target.
+            // Source files and identity remain authoritative. A retry uses the same target.
             let recovery = async {
                 super::placement::start(
                     self.placement.as_ref(),

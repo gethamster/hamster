@@ -1,0 +1,272 @@
+{
+  "id": "project-learning",
+  "title": "Learn and correct project vocabulary",
+  "story": "Ana and Ben use a shared term, inspect what the system learned and keep human corrections effective.",
+  "done": {
+    "given": "The project has shared vocabulary evidence",
+    "when": "Learning applies verified terminology and a person later corrects it",
+    "then": "Current terms reflect supported shared wording and preserve human corrections",
+    "falsifier": "Private-only wording is published or an undone term is learned again"
+  },
+  "steps": [
+    {
+      "id": "supply-shared-language",
+      "title": "Use a term in shared work",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Ana and Ben share a project where the word Pitch has a specific meaning",
+      "when": "Ana describes that meaning in shared work",
+      "then": "The human message can support project vocabulary learning",
+      "falsifier": "A private codename is used as shared evidence",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "In our shared planning, a pitch is the agreed thing we build. It’s split into tasks."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ll use that meaning for this work."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Is that already a published term?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Check Knowledge → Vocabulary for the project’s current terms."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "read-learned-term",
+      "title": "Open the learned term in Knowledge",
+      "who": "Ben",
+      "given": "A vocabulary run verified and applied Pitch from shared evidence",
+      "when": "Ben opens the current Pitch term in Knowledge",
+      "then": "The term shows accepted standing, preferred wording and learned origin",
+      "falsifier": "The display claims a person manually accepted the learned term or publishes private-only names",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-learned",
+            "head": "fixture-learned",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "pitch",
+              "type": "term",
+              "title": "Pitch",
+              "standing": "accepted",
+              "revision": "fixture-learned",
+              "path": "vocabulary/pitch.md",
+              "term": {
+                "origin": "learned",
+                "preferred": "Pitch",
+                "aliases": [],
+                "avoid": [],
+                "definition": "The agreed thing we build, split into tasks.",
+                "states": [],
+                "represents": []
+              },
+              "content": "---\ntype: term\ntitle: Pitch\n---\nThe agreed thing we build, split into tasks."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "apply-learned-wording",
+      "title": "Use the learned meaning in a new ask",
+      "who": "Ana",
+      "given": "Pitch is an accepted learned term in this project",
+      "when": "Ana asks Chief to plan a new pitch",
+      "then": "Chief resolves the term and uses its project meaning",
+      "falsifier": "Chief invents a synonym or uses a different project’s term",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Plan the export pitch."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "In this project, a pitch is the agreed thing we build, split into tasks. I’ll use that meaning in the plan."
+                  },
+                  {
+                    "from": "person",
+                    "text": "What would count as a task?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A piece of the agreed export work, such as checking how the CSV opens."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "correct-preferred-word",
+      "title": "Record the human correction",
+      "who": "Ana",
+      "given": "The current vocabulary uses an older name for the export concept",
+      "when": "Ana explicitly corrects the preferred term in her Chief conversation",
+      "then": "Chief records the correction with Ana’s attribution and uses it in subsequent work",
+      "falsifier": "Learning later rewrites the human-authored definition",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Call this a saved cart, not a cart bundle. Update our vocabulary."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I recorded saved cart as the preferred name."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Use that in the next scope."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The next scope uses saved cart."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
+    },
+    {
+      "id": "use-corrected-wording",
+      "title": "Inspect the corrected term",
+      "who": "Ben",
+      "given": "Ana’s correction is recorded",
+      "when": "Ben opens the current term in Studio Knowledge",
+      "then": "The term displays the preferred and avoided names with human origin",
+      "falsifier": "The learned wording remains preferred or the origin shows System vocabulary",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-corrected",
+            "head": "fixture-corrected",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "saved-cart",
+              "type": "term",
+              "title": "Saved cart",
+              "standing": "accepted",
+              "revision": "fixture-corrected",
+              "path": "vocabulary/saved-cart.md",
+              "term": {
+                "origin": "human",
+                "preferred": "Saved cart",
+                "aliases": [],
+                "avoid": [
+                  {
+                    "name": "Cart bundle",
+                    "reason": "Corrected by Ana."
+                  }
+                ],
+                "definition": "A cart saved for a shopper to return to later.",
+                "states": [],
+                "represents": []
+              },
+              "content": "---\ntype: term\ntitle: Saved cart\n---\nA cart saved for a shopper to return to later."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
+    },
+    {
+      "id": "leave-undone-term-historical",
+      "title": "Keep an undone term out of current vocabulary",
+      "who": "Ben",
+      "given": "In a separate case Ben used Undo on an unwanted learned term in the Vocabulary changed feed",
+      "when": "Ben checks Knowledge after another learning pass",
+      "then": "The undone term remains historical and does not return as current vocabulary",
+      "falsifier": "The next run reintroduces the same unwanted term",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "pitch",
+                "type": "term",
+                "title": "Pitch",
+                "standing": "historical",
+                "revision": "fixture-undone",
+                "path": "vocabulary/pitch.md",
+                "snippet": "The earlier learned term remains in history."
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
+    }
+  ]
+}

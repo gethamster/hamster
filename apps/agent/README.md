@@ -109,7 +109,7 @@ hidden files, Git state and file modes, to a new Kata sandbox. The owner or tool
 backend journals the source, destination and creation operation before dispatch,
 quiesces controlled work, verifies the transferred archive and destination runtime,
 then commits the active sandbox. An interrupted transfer retains its source and
-discards its owned, uncommitted destination before retrying. A completed move stays on Docker.
+reuses the recorded destination on retry. A completed move stays on Docker.
 
 A move restarts processes; it does not transfer memory. Standard thread entries and
 coding harnesses run under the workspace helper's process controller so quiescence
@@ -128,24 +128,9 @@ The agent receives the interruption and decides how to continue from the preserv
 workspace. Transferred source sandboxes remain recorded until ordinary lifecycle
 cleanup verifies their removal.
 
-The owner saves the original promotion create request before admission and records
-its admitted UUID before readiness, import, or deletion. Retry uses that same request,
-including its policy and command, even after configuration changes. A name alone
-does not establish ownership. An old intent with neither a saved request nor a recorded
-UUID requires recovery and does not authorize target deletion. A recorded UUID remains
-eligible for existing guarded exact-target cleanup without replaying a saved request.
-
-An interrupted move discards only its owned, uncommitted destination. Cleanup requires
-the exact authoritative source to remain present and not be deleting. Transport errors
-retain the deletion journal. Acknowledgement alone does not permit a new physical name
-or create identity. Only confirmed absence permits a new name and immutable request.
-Workspace image retries follow the same rule, and stale targets never become current.
-Committed destinations are not promotion cleanup candidates.
-
-Workspace archives stream through bounded RPC frames with independent response drains.
-A complete export preflight gates image and capability moves from a serving source
-before the old-binding fence; it is not a prerequisite for ordinary lifecycle loss
-and recovery of a missing, deleting, stopped, or persistently failed sandbox.
-Final frozen export and destination verification remain mandatory. This preserves
-the helper's existing limits; it does not expand them or establish native
-cancellation acknowledgement.
+The lifecycle owner journals cleanup of a recorded `Deleting` allocation before
+issuing its authenticated delete. Transport failures reuse that request identity;
+an acknowledged response is reconciled against the exact sandbox UUID before a
+new cleanup attempt. Only confirmed absence permits a new physical name and create
+identity. A promotion keeps its source, logical generation and interrupted command
+identities throughout this cleanup. An unreachable or replaced target blocks retry.

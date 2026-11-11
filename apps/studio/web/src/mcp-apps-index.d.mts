@@ -23,6 +23,7 @@ export const SURFACES: Surface[];
 /** The shape of src/flows/*.json (one flow per file) and src/flows/bots.json; see src/flows/README.md. */
 /** Claude Duet is Claude's messaging-style app (claude.ai/duet): its own thread, bubbles and widgets, so its own frame. */
 export type Bot = "Grok Bot" | "Claude" | "Claude Duet" | "ChatGPT";
+export type ConversationClient = Bot | "Chief";
 /** A place a bot is used: ChatGPT has three (a normal chat, Work, dots), the others one each. */
 export type Platform = { id: string; label: string; bot: Bot };
 /** One row per platform, named as the platform switch names it; `note` is the evidence. */
@@ -38,7 +39,7 @@ export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
 export type JourneyNotification = { event: "discovery.updated" | "thread.updated" | "decision.requested"; summary: string; from: string; to: string; outcome: string; references: { label: string; value: string }[] };
 export type ConversationContent = { chat: ChatTurn[] } | { notification: JourneyNotification };
-export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | ConversationContent | { conversation: { who: string; bot: Bot; screens: ConversationContent[] } } | { wireframe: Wireframe } | { missing: string };
+export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | ConversationContent | { conversation: { who: string; bot: ConversationClient; screens: ConversationContent[] } } | { wireframe: Wireframe } | { missing: string };
 /** A Given/When/Then scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
 /** One step of our journey: what we want to be true, never what a run did. Its words may name the person's bot as

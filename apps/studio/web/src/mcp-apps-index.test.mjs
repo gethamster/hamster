@@ -165,10 +165,13 @@ test("every screen resolves, ours and recorded: a real card and the copy put ove
       const frames = screens.filter((screen, index) => index === 0 || page(screen) || page(screens[index - 1]) || screen.conversation || screens[index - 1].conversation).length;
       assert.ok(screens.length >= 1 && frames <= 2, `${where}: one or two frames`);
       for (const screen of screens) if (screen.conversation) {
-        assert.ok(screen.conversation.who && ["Grok Bot", "Claude", "ChatGPT"].includes(screen.conversation.bot), `${where}: label the person and client`);
+          assert.ok(screen.conversation.who && ["Grok Bot", "Claude", "ChatGPT", "Chief"].includes(screen.conversation.bot), `${where}: label the person and client`);
         assert.ok(screen.conversation.screens.length, `${where}: a conversation has content`);
       }
-      for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
+      const contents = screens.flatMap(screen => screen.conversation
+        ? screen.conversation.screens.map(content => ({ screen: content, hasBot: true }))
+        : [{ screen, hasBot: bot }]);
+      for (const { screen, hasBot } of contents) {
         assert.equal(["card", "web", "chat", "notification", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
         if (screen.notification) {
           assert.ok(["discovery.updated", "thread.updated", "decision.requested"].includes(screen.notification.event));
@@ -195,7 +198,7 @@ test("every screen resolves, ours and recorded: a real card and the copy put ove
         }
         if ("missing" in screen) assert.match(screen.missing, /^[A-Z“].+\.$/, `${where}: say what must be true, in one sentence`);
         // A bot's own screens need the bot.
-        if (screen.card || screen.chat) assert.ok(bot, `${where}: name the bot`);
+        if (screen.card || screen.chat) assert.ok(hasBot, `${where}: name the bot`);
         // Our journey comes from the code: real cards and Studio screens, our own pages drawn from their source, or what
         // must be true. A conversation or another vendor's page is only ever a recording.
         if (ours) {
@@ -300,8 +303,8 @@ test("each step has who, one Given, one When, one Then and one falsifier, in pla
 
 // A broken mapping must not silently lose a demonstration or invent a passing run.
 test("illustrated evaluation journeys cover every contract with valid evidence links", () => {
-  const contracts = ["collaboration", "invite"].map(name => readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8")).join("\n");
-  const ids = [...contracts.matchAll(/^### ((?:COL|INV)-\d{2}) — /gm)].map(match => match[1]);
+  const contracts = ["collaboration", "invite", "learning"].map(name => readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8")).join("\n");
+  const ids = [...contracts.matchAll(/^### ([A-Z]+-\d{2}) — /gm)].map(match => match[1]);
   const linked = new Set();
   for (const flow of FLOWS) for (const step of flow.steps) for (const id of step.evals ?? []) {
     assert.ok(ids.includes(id), `${flow.id}: unknown contract ${id}`);

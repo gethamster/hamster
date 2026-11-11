@@ -111,3 +111,11 @@ Both screen types use the existing client frames and conversation bubbles. The
 client selector changes the presentation while keeping each person's identity,
 conversation and evidence intact. Notifications are inspectable on the canvas
 and in the step-through view; ordinary live card previews remain inert.
+
+Flows 14–17 illustrate the `LEARN-nn` learning contracts. Their conversations use
+the same person labels and evidence links as the collaboration examples. A nested
+conversation with `bot: "Chief"` shows a private Chief conversation in Studio.
+It stays on that surface when the client selector changes. This preserves the
+human-source boundary for private dreaming. Memory reads made from an external
+client remain in that client's frame. Knowledge screens use the actual Studio
+components with fixture records.

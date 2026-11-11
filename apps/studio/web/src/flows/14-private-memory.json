@@ -1,0 +1,292 @@
+{
+  "id": "private-memory",
+  "title": "Remember and recall private preferences",
+  "story": "Ana saves a preference, uses it in a new conversation and controls when it is forgotten.",
+  "done": {
+    "given": "Ana has private memory in one organization",
+    "when": "Ana remembers, corrects or forgets a preference",
+    "then": "Her later conversations use the current private fact and teammates have no access to it",
+    "falsifier": "The fact leaks to someone else, duplicates on retry or returns after forgetting"
+  },
+  "steps": [
+    {
+      "id": "remember-summary-preference",
+      "title": "Remember the preference",
+      "who": "Ana",
+      "given": "Ana is speaking privately to Chief in Studio",
+      "when": "Ana asks Chief to remember her preference for decision tables",
+      "then": "One explicit private fact is recorded, with a citation",
+      "falsifier": "A second remember with the same wording creates another active fact",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Remember that I prefer decisions summarized as tables."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve saved that preference in your private memory."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Remember the same preference again."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That preference is already saved."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-01"
+      ]
+    },
+    {
+      "id": "recall-in-fresh-chief",
+      "title": "Use it in a fresh Chief conversation",
+      "who": "Ana",
+      "given": "Ana opens a fresh private Chief conversation in another project in the same organization",
+      "when": "Ana asks Chief to summarize the current decisions",
+      "then": "Chief receives the saved preference and uses a table",
+      "falsifier": "The answer relies on old chat history or loses the saved format when Ana changes project",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Summarize the current decisions."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "| Decision | Status |\\n| --- | --- |\\n| CSV export format | Accepted |\\n| Retention period | Proposed |"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Why did you use a table?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your saved preference says to summarize decisions as tables."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-01"
+      ]
+    },
+    {
+      "id": "same-owner-different-client",
+      "title": "Check the same fact from another client",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "Ana and Ben each have their own connection",
+      "when": "Ana looks up her decision summary preference from a different client",
+      "then": "Ana can read the same fact and Ben cannot retrieve it",
+      "falsifier": "The fact is scoped to a client or leaks to a teammate",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do I have a saved preference for decision summaries?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. Your private memory says to summarize decisions as tables."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What format preference do you have for me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I found no saved format preference in your memory."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-01"
+      ]
+    },
+    {
+      "id": "correct-memory",
+      "title": "Correct the existing fact",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "Ana previously saved that she prefers CSV examples",
+      "when": "Ana explicitly changes the preference to JSON examples",
+      "then": "The current fact is updated and later reads return the corrected version",
+      "falsifier": "An older version overwrites it or both preferences are active",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What example format do you have saved for me?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your saved preference is CSV."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Change that preference to JSON examples."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I updated the existing preference to JSON."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-03"
+      ]
+    },
+    {
+      "id": "forget-and-read",
+      "title": "Forget it and check a fresh client",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "given": "Ana has a current JSON example preference",
+      "when": "Ana asks to forget the example format preference",
+      "then": "The fact leaves current recall and search on her connections",
+      "falsifier": "A fresh session still uses the forgotten preference",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Forget my example format preference."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve forgotten it."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I’m in a new chat. What example format do I prefer?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "There is no saved example format preference."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-03"
+      ]
+    },
+    {
+      "id": "remember-again",
+      "title": "Restore it only by explicit request",
+      "who": "Ana",
+      "given": "Ana forgot the preference and the original evidence is suppressed",
+      "when": "Ana explicitly asks to remember JSON examples again",
+      "then": "The new request creates a new active fact; the old evidence could not restore it on its own",
+      "falsifier": "A background run resurrects the old fact or a new explicit request is blocked",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Chief",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did my old format preference come back?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "There is no active format preference."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Remember that I prefer JSON examples."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve saved that preference again."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-03"
+      ]
+    }
+  ]
+}

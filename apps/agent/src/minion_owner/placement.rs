@@ -46,12 +46,6 @@ pub struct Sandbox {
     pub unschedulable: bool,
 }
 
-/// Identity returned by create admission, independent of readiness.
-pub struct Admitted {
-    pub sandbox_id: String,
-    pub start_image: Option<serde_json::Value>,
-}
-
 /// The operator-pinned workload template (image and resources) for each environment.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 pub const WORKSPACE_TEMPLATE: &str = "team-workspace";
@@ -130,11 +124,6 @@ pub trait Placement: Send + Sync {
         Ok(ids)
     }
 
-    /// Counts the complete live export without quiescing; transfer validates frozen bytes.
-    async fn preflight_workspace(&self, _source: &Authority, _name: &str, _id: &str) -> Result<()> {
-        anyhow::bail!("placement does not support workspace preflight")
-    }
-
     /// Quiesces and exports the source in one admitted execution, then verifies its copy.
     async fn transfer_workspace(
         &self,
@@ -172,8 +161,6 @@ pub trait Placement: Send + Sync {
         Ok(())
     }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
-    /// Admits a create and returns its authoritative identity without waiting for Ready.
-    async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted>;
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
     /// [`Placement::create`], with the image the provider reports the new
