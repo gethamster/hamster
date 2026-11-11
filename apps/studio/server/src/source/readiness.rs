@@ -148,20 +148,19 @@ fn connect_link_step(readiness: &Value) -> Option<&'static str> {
 const CONNECT_LINK_UNOPENED: &str = "githubConnectLink is unopened: the person has not opened redirectUrl yet. Tell them the App install on GitHub is not enough, and send only redirectUrl again";
 const CONNECT_LINK_EXPIRED: &str = "githubConnectLink is expired: the person did not open redirectUrl within 10 minutes. Tell them the App install on GitHub is not enough, call update github/installations again, and send only the new redirectUrl";
 
-/// Without a known origin the step names the page and gives no link: a relative link
-/// opens nothing from the person's chat.
-fn subscription_step(origin: &str) -> String {
+/// The in-chat sign-in comes first. The Settings page is the fallback when this connection
+/// cannot start one. Without a known origin the fallback names the page and gives no link: a
+/// relative link opens nothing from the person's chat.
+fn subscription_fallback(origin: &str) -> String {
     if origin.is_empty() {
-        format!("{SUBSCRIPTION_STEP}.")
+        format!("{SUBSCRIPTION_FALLBACK} in Studio Settings → Providers.")
     } else {
-        format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+        format!("{SUBSCRIPTION_FALLBACK} at {origin}/#settings/providers.")
     }
 }
-const SUBSCRIPTION_STEP: &str =
-    "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
-/// Settings is the default: the person picks their provider there, and Studio posts
-/// `setup.updated` when it connects. An in-chat sign-in is only for a person who asks for one.
-const SUBSCRIPTION_IN_SETTINGS: &str = " Send the person that Settings link: they choose their provider and sign in there, then reply. Do not choose a provider for them. Start a sign-in in this chat with update providers/subscription only when the person asks to connect here and names claude, codex or cursor. Say coding subscription to the person, not a provider name.";
+const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this chat, send the person the Settings link instead: they choose their coding subscription and sign in there, then reply";
+/// Studio posts `setup.updated` when the sign-in connects, here or in Settings.
+const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, send the authorizationUrl, and for claude or codex ask them to paste back the code it shows, then give it to update providers/subscription/code. Cursor has no code: read the attempt after they sign in.";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
 pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
@@ -235,13 +234,14 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     if readiness["codingSubscription"] == false {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
-        next.push_str(&subscription_step(origin));
-        next.push_str(SUBSCRIPTION_IN_SETTINGS);
+        next.push_str(SUBSCRIPTION_IN_CHAT);
         if readiness["sourceReady"] == false {
             next.push_str(
-                " The subscription does not wait for GitHub: send its Settings link in the same reply.",
+                " The subscription does not wait for GitHub: start it in the same reply as the GitHub step.",
             );
         }
+        next.push(' ');
+        next.push_str(&subscription_fallback(origin));
     }
     readiness["nextStep"] = json!(next);
 }
@@ -380,8 +380,10 @@ mod tests {
         assert!(
             next.starts_with(&format!("{SUBSCRIPTION_FIRST} {REPOSITORIES_WHEN_NEEDED}"))
                 && next.contains("coding session")
-                && next.contains("https://studio.test/#settings/providers")
-                && next.contains("Do not choose a provider"),
+                && next.contains("update providers/subscription")
+                && next.find("update providers/subscription")
+                    < next.find("https://studio.test/#settings/providers")
+                && next.contains("Only if the sign-in cannot start in this chat"),
             "{next}"
         );
         assert_eq!(subscription["ready"], true);

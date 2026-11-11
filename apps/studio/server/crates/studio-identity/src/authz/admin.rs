@@ -251,18 +251,20 @@ async fn create_role(
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }
+/// One grant of a role on a resource to a member (`user`) or a group, as Settings > Access
+/// makes it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GrantInput {
-    resource_id: Uuid,
-    subject_type: String,
-    subject_id: Uuid,
-    role_id: Uuid,
+pub struct GrantInput {
+    pub resource_id: Uuid,
+    pub subject_type: String,
+    pub subject_id: Uuid,
+    pub role_id: Uuid,
     #[serde(default = "allow")]
-    effect: String,
+    pub effect: String,
     #[serde(default)]
-    delegable: bool,
-    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub delegable: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 fn allow() -> String {
     "allow".into()
@@ -273,6 +275,16 @@ async fn create_grant(
     Path(org): Path<Uuid>,
     Json(input): Json<GrantInput>,
 ) -> AppResult<Json<Value>> {
+    Ok(Json(create_grant_as(&s, u.user_id, org, input).await?))
+}
+/// Grant a role as `actor`, who must be able to delegate every action of the role on the
+/// resource (`require_delegation_in_tx`). Settings > Access and the actor's agent both use it.
+pub async fn create_grant_as(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    input: GrantInput,
+) -> AppResult<Value> {
     if !["user", "group"].contains(&input.subject_type.as_str())
         || !["allow", "deny"].contains(&input.effect.as_str())
     {
@@ -294,7 +306,7 @@ async fn create_grant(
     .await?
     .ok_or(AppError::NotFound)?;
     s.authz
-        .require_delegation_in_tx(&mut tx, u.user_id, org, input.resource_id, &actions)
+        .require_delegation_in_tx(&mut tx, actor, org, input.resource_id, &actions)
         .await?;
     let valid: bool = if input.subject_type == "user" {
         sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
@@ -348,7 +360,7 @@ async fn create_grant(
         .map(|a| (a.as_str(), true))
         .chain(std::iter::once(("manage_access", false)))
     {
-        let ceiling:Option<chrono::DateTime<chrono::Utc>>=sqlx::query_scalar("SELECT CASE WHEN ceiling='infinity'::timestamptz THEN NULL ELSE ceiling END FROM (SELECT authz_permission_expiry($1,$2,$3,$4,$5,ARRAY[]::uuid[]) ceiling) c").bind(org).bind(u.user_id).bind(input.resource_id).bind(requirement).bind(delegation).fetch_one(&mut *tx).await?;
+        let ceiling:Option<chrono::DateTime<chrono::Utc>>=sqlx::query_scalar("SELECT CASE WHEN ceiling='infinity'::timestamptz THEN NULL ELSE ceiling END FROM (SELECT authz_permission_expiry($1,$2,$3,$4,$5,ARRAY[]::uuid[]) ceiling) c").bind(org).bind(actor).bind(input.resource_id).bind(requirement).bind(delegation).fetch_one(&mut *tx).await?;
         if let Some(ceiling) = ceiling
             && expiry.is_none_or(|e| e > ceiling)
         {
@@ -359,24 +371,30 @@ async fn create_grant(
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(org).bind(input.resource_id).bind(input.subject_type).bind(input.subject_id).bind(input.role_id).bind(input.effect).bind(input.delegable).bind(expiry).execute(&mut *tx).await?;
     let mut authority = actions;
     authority.push("delegate".into());
-    sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5)").bind(id).bind(org).bind(u.user_id).bind(input.resource_id).bind(authority).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5)").bind(id).bind(org).bind(actor).bind(input.resource_id).bind(authority).execute(&mut *tx).await?;
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        u.user_id,
+        actor,
         input.resource_id,
         "access.grant",
         json!({"id":id,"subjectId":input.subject_id,"roleId":input.role_id}),
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"id":id})))
+    Ok(json!({"id":id}))
 }
 async fn remove_grant(
     State(s): State<AppState>,
     u: CurrentUser,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
+    remove_grant_as(&s, u.user_id, org, id).await?;
+    Ok(Json(json!({"ok":true})))
+}
+/// Remove a grant as `actor`, who must be able to delegate every action of its role on its
+/// resource. Settings > Access and the actor's agent both use it.
+pub async fn remove_grant_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     let row=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
@@ -384,7 +402,7 @@ async fn remove_grant(
     s.authz
         .require_delegation_in_tx(
             &mut tx,
-            u.user_id,
+            actor,
             org,
             resource,
             &row.get::<Vec<String>, _>("actions"),
@@ -398,14 +416,14 @@ async fn remove_grant(
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        u.user_id,
+        actor,
         resource,
         "access.revoke",
         json!({"id":id}),
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }
 async fn explain(
     State(s): State<AppState>,

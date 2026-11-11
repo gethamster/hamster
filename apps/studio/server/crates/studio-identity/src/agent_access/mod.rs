@@ -1,9 +1,11 @@
 //! Studio-owned delegation of existing human permissions to external agents.
+mod client_metadata;
 mod connections;
 mod consent;
 mod guard;
 mod oauth;
 mod registration;
+pub use connections::cover_created;
 use guard::drain_revoked;
 pub use guard::{OperationGuard, operation_guard};
 pub use registration::{

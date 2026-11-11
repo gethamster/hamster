@@ -92,13 +92,44 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
-`read invitations` is a read-only invitation handoff, not an invitation API. It returns
-guidance for the installation's invitation mode; it neither sends an invitation nor
-changes membership or starts a Discovery ask. Mutation verbs, including
-`create invitations`, return `method_not_allowed` with recovery to `read invitations`.
-The read includes this message:
+`read invitations` is a read-only invitation handoff. It returns guidance for the
+installation's invitation mode; it neither sends an invitation nor changes membership or
+starts a Discovery ask. Its message is, hosted:
 
 > This connection cannot send invitations. No invitation was sent.
+
+and local:
+
+> This connection cannot create an identity account or send an email. No invitation was sent.
+
+An organization admin's agent manages people through the same Studio functions as
+Settings > People and Settings > Access, under the member's live permissions, and each call is
+audited as an agent operation (`system_mcp/people.rs`):
+
+- `read members` (`manage_org`, as the People page) lists members with their groups and the
+  grants that reach them on resources whose access the member manages, the roles and groups,
+  and the pending invitations on a local instance.
+- `create invitations?subject=<identity user ID>` invites an existing identity account
+  (`identity_admin::invite_existing_as`: `manage_org` and the identity service's ownership
+  check). It returns `invitationId` and `signInUrl`; no email is sent.
+- `delete invitations/<invitationId>` revokes a pending invitation
+  (`identity_admin::revoke_invitation_as`: `manage_org`).
+- `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and
+  `&resource=<resourceId>`, this project by default) and `delete grants/<grantId>` grant and
+  remove a role (`authz::create_grant_as`, `authz::remove_grant_as`: Manage access and the
+  right to delegate each of the role's actions on the resource). Studio has no single role per
+  member, so a role change is a grant and a removal.
+
+Two invitation steps stay with the person, and the agent gets `forbidden` with the
+`handoff` of `read invitations` before anything is called. Creating a new identity account
+needs an installation admin's browser sign-in within the last five minutes
+(`authorize_identity`), which an agent token cannot give, so `create invitations` without
+`subject` is refused. A hosted instance (federation tenant or hosted dedicated identity) gets
+its members from the account site, so `create invitations` and `delete
+invitations/<invitationId>` there point to the account connection's `invite_teammate`;
+`read members` there returns `invitationsNote` instead of `invitations`. Grants stay
+Studio's in both modes: the account site sets only the initial Viewer or administrator roles.
+Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
 
 Local agent instruction:
 
@@ -445,7 +476,7 @@ instructions a Studio-configured routine is given.
   `read help` reports a connection's webhooks and the steps its client needs. While a
   connection has no webhook and its client cannot subscribe itself, it also returns a
   `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT)
+  a yes (create a webhook routine, then `update webhook`). `read /` writes the required setup (`## Setup still missing`) before this offer, and the offer waits until setup is done. Setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
   and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
   and `read help` tells the person to ask from a Work chat or a dot. Until it holds a

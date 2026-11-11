@@ -74,8 +74,14 @@ person asks to share feedback with this project.
 - **Guide setup one step at a time.** Do every step these tools can do here, and send a link
   only for what the person must do in a browser (installing the GitHub App, a sign-in): one
   link, what to do there and what to reply. Do not send a Studio Settings page for a step
-  these tools can do, except the coding subscription: send `nextStep`'s Settings → Providers
-  link for that. A reply of `done` or `ok`, or a pasted link, is not proof: read the state
+  these tools can do. That includes the coding subscription: start its sign-in in this chat
+  (see `providers`), and send the Settings → Providers link in `nextStep` only when that
+  sign-in cannot start here. Do setup in this order: GitHub (or the project's source), the
+  coding subscription, then the repositories. Offer Supabuild updates only after these are
+  done, or when nothing required is left.
+- **Speak in plain words.** Never name a tool, path, field or id to the person (not `read /`,
+  `nextStep` or `providers/subscription`). Say what you are doing in everyday words, for
+  example "I'm checking your setup". A reply of `done` or `ok`, or a pasted link, is not proof: read the state
   again. Ask a question only when the state leaves more than one choice.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
@@ -92,7 +98,9 @@ person asks to share feedback with this project.
 ## projects
 
 A connection has a home project and can cover more projects of the same organization. The
-person chooses them when they connect, and changes them in Studio at Settings > Agents.
+person chooses them when they connect: the consent page asks them to choose a project from
+the ones they can use, or, when none exists and they are an organization admin, to name their
+first project. They change the covered projects in Studio at Settings > Agents.
 Every path in this file acts in the home project. To act in another covered project, put
 `projects/<project>/` before the path, where `<project>` is the project's `slug` or `id`:
 `read projects/<project>/threads`, `create projects/<project>/discovery?key=<key>`.
@@ -112,7 +120,10 @@ Every path in this file acts in the home project. To act in another covered proj
 - Carry text from one project into another only when the person asks you to. Each project
   has its own members, and what one project's members may read another's may not.
 - A project the connection does not cover is `not_found`, even when the person can open it in
-  Studio. Tell the person to add it to this connection at Settings > Agents.
+  Studio. Tell the person to add it to this connection at Settings > Agents: the refusal's
+  `recovery` has the link. Only the person can add a project that already exists, in Studio
+  with their own sign-in, because they choose what their agent reaches. A project this
+  connection creates with `create source/project` is covered at once.
 - Your private memory is yours, not a project's: `memory` paths give the same facts under
   every project.
 - Events come from every covered project. Each event's `project` names where it happened
@@ -245,7 +256,7 @@ not cover a teammate. An organization admin can also connect GitHub from this ch
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `source` | none | Shows that a thread can be created (`ready`, true even before setup) and what to do next in `nextStep`. Setup is finished when `sourceReady` and `codingSubscription` are both true. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured` (null while `githubUnavailable`), `githubConnected`, `githubConnectLink` (for an admin while `githubConnected` is false: `unopened` or `expired` when the person never opened `redirectUrl`, else `none`), and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
-| create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not cover the new project until the person adds it at Settings > Agents. |
+| create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories the admin could push to when they last connected GitHub, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`; `availableNote` says how to refresh it. `mustConnectGitHub` and `connectStep` appear when the admin must connect their own GitHub account first. `waiting` lists selected repositories that get no GitHub access, each with `fullName` and `reason` (`installation_not_connected`, `installation_gone`, `binder_gone`, `binder_not_linked`, `binder_must_reconnect`), the same for whoever asks; `sourceMissing` says the step for each. `githubUnavailable` means GitHub could not be checked, so `sourceReady` is false until a later read. `unreachableAccounts` lists accounts that didn't answer. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository already selected keeps the member who chose it; only its base branch may change. A newly listed one binds to you and must be one you could push to when you last connected GitHub. One left out is removed. To take over a repository, send the list without it, then send it again with it. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
@@ -425,14 +436,21 @@ their private conversations in the background; that needs nothing from you.
 ## invitations
 
 When the person asks to invite a teammate, read the invitation handoff for this
-installation. This path only gives guidance: it does not create or send an invitation,
-change membership, or start a Discovery ask.
+installation. `read invitations` only gives guidance: it does not create or send an
+invitation, change membership, or start a Discovery ask.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available invitation handoff. Nothing is sent or changed. |
+| create | `invitations?subject=<identity user ID>` | required: the teammate's name | Organization admin, on a local instance with its own identity service. Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `signInUrl` and `guidance`. No email is sent: the person sends the teammate `signInUrl`, and the invitation expires after seven days. The same account again renews its pending invitation. |
+| delete | `invitations/<invitationId>` | none | Organization admin, on a local instance. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
 
-This connection cannot send invitations. No invitation was sent.
+`create invitations` sends nothing and is refused with `forbidden` and the `handoff` of
+`read invitations` when it needs a step only the person can take: without `subject`,
+because creating a new identity account needs the person's own Studio sign-in within the
+last five minutes, and on a hosted instance, where the account site holds invitations.
+`delete invitations/<invitationId>` on a hosted instance is refused the same way. Follow
+the refusal's `recovery`.
 
 Local agent instruction:
 
@@ -468,8 +486,29 @@ Hosted (federation tenant or hosted dedicated identity):
 7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
 8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
 
-Mutation verbs, including `create invitations`, are refused with
-`method_not_allowed`; follow the recovery to `read invitations`.
+Other verbs on `invitations` are refused with `method_not_allowed`; follow the recovery to
+`read invitations`.
+
+## members
+
+The people of this connection's organization and their access, as Settings > People and
+Settings > Access show them. Organization admins only.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `groups` and `grants`: the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `roles` (`roleId`, `name`, `actions`), `groups` (`groupId`, `name`), `organizationId`, `projectId`, and `invitations` pending on a local instance (`invitationId`, `subject`, `expiresAt`) or `invitationsNote` on a hosted one. |
+
+## grants
+
+A member's working access is a role granted on a resource (the organization, a project or a
+piece of work), to the member or to a group they belong to. There is no single role per
+member: to change what a member can do, grant the role they need and remove the grant they
+no longer need.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across the organization. The person must manage access there and be able to delegate each of the role's actions. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
+| delete | `grants/<grantId>` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
 ## help
 
@@ -523,10 +562,10 @@ App is not installed where they can push, send `installUrl` first.
 
 ## providers
 
-A member connects their own coding subscription in Studio Settings → Providers by default:
-send the link in `read source`'s `nextStep` and let them choose the provider there. Use these
-paths only when the person asks to connect in this chat and names Claude, Codex or Cursor:
-open `authorizationUrl`, then paste the short code back. Cursor has no code to paste
+A member connects their own coding subscription in this chat first: ask which one they use
+(Claude, Codex or Cursor), start the sign-in with these paths, open `authorizationUrl`, then
+paste the short code back. Send the Settings → Providers link in `read source`'s `nextStep`
+only when the sign-in cannot start in this chat. Cursor has no code to paste
 (`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Studio Settings → Providers, Studio posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person

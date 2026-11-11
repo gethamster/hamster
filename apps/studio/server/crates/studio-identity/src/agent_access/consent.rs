@@ -14,8 +14,10 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
+/// Studio's stone palette from the web app, kept to what a sign-in page needs.
+const STYLE: &str = ":root{color-scheme:light dark;--bg:#fafaf9;--fg:#0c0a09;--muted:#44403c;--card:#fff;--line:#e7e5e4;--primary:#292524;--on-primary:#fafaf9;--ring:#78716c;--danger:#b91c1c}@media(prefers-color-scheme:dark){:root{--bg:#0c0a09;--fg:#fafaf9;--muted:#d6d3d1;--card:#1c1917;--line:#292524;--primary:#fafaf9;--on-primary:#1c1917;--ring:#a8a29e;--danger:#f87171}}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.25rem;box-sizing:border-box;font:1rem/1.6 system-ui,sans-serif;background:var(--bg);color:var(--fg)}main{width:100%;max-width:26rem;padding:1.75rem;background:var(--card);border:1px solid var(--line);border-radius:.85rem;box-sizing:border-box}h1{margin:0 0 .5rem;font-size:1.25rem;line-height:1.3}p{margin:.5rem 0;color:var(--muted)}.button,button{display:inline-block;box-sizing:border-box;font:inherit;font-weight:500;padding:.55rem 1rem;margin:.5rem 0;border:1px solid var(--primary);border-radius:.55rem;background:var(--primary);color:var(--on-primary);text-decoration:none;cursor:pointer}.button:hover,button:hover{opacity:.9}.button:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--ring);outline-offset:2px}a{color:inherit}#error{color:var(--danger)}";
 fn html(status: StatusCode, body: String, nonce: &str) -> AppResult<Response> {
-    let mut result=(status,Html(format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect your agent · Studio</title><style>body{{font:1rem/1.6 system-ui;margin:3rem auto;padding:0 1.25rem;max-width:38rem;color:#222}}button{{font:inherit;padding:.6rem;margin:.5rem 0}}button{{cursor:pointer}}a{{color:inherit}}#error{{color:#a00}}</style></head><body><main>{body}</main></body></html>"#))).into_response();
+    let mut result=(status,Html(format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect your agent · Studio</title><style>{STYLE}</style></head><body><main>{body}</main></body></html>"#))).into_response();
     result.headers_mut().insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'").parse().map_err(|_|AppError::Internal(anyhow::anyhow!("invalid consent policy")))?);
     Ok(result)
 }
@@ -50,13 +52,13 @@ pub(super) async fn page(
                     let next: String =
                         url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
                     format!(
-                        r#"<h1>Connect {}</h1><p>Sign in to this Studio instance to continue.</p><p><a href="/auth/login?next={}">Sign in</a></p>"#,
+                        r#"<h1>Connect {}</h1><p>Sign in to this Studio instance to continue.</p><p><a class="button" href="/auth/login?next={}">Sign in</a></p>"#,
                         escape(&client.name),
                         escape(&next)
                     )
                 }
                 _ => format!(
-                    r#"<h1>Connect {}</h1><p>Sign in to this Studio instance, then continue here.</p><p><a href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
+                    r#"<h1>Connect {}</h1><p>Sign in to this Studio instance, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
                     escape(&client.name)
                 ),
             };
@@ -99,7 +101,7 @@ pub(super) async fn page(
     let identity=sqlx::query("SELECT s.csrf_token,u.name FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND s.expires_at>now()")
         .bind(user.session_id).bind(user.user_id).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
     let mut response = Json(json!({
-        "client": {"name":client.name,"verified":client.verified,
+        "client": {"name":client.name,"verified":client.verified,"publisher":client.publisher,
             "redirectHost":registration::redirect_host(&request.redirect_uri)},
         "userName":identity.get::<String,_>("name"),
         "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"],"orgId":project["orgId"]})).collect::<Vec<_>>(),
