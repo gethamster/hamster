@@ -118,3 +118,10 @@ On an illustrated assistant turn, `mcp` lists the example calls in order as
 Use placeholders for IDs, reviewed revisions and request keys. Keep private
 dreaming evidence in the scenario setup and show the subsequent client read.
 Studio Knowledge screens use the actual components with fixture records.
+
+Flow 18 (`18-team.json`) contains one authored conversation each for `TEAM-01`
+and `TEAM-02`, defined in `../../../docs/team-eval-contracts.md` with their ledger
+in `../../../evals/team/results.md`. Both are **NOT RUN**, without an `observed`
+layer or live evidence. The member tools are source-supported at
+`oss-dashboard@5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14`, but are not deployed on
+hosted `cb271135`.

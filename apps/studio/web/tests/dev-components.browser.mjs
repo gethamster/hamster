@@ -17,6 +17,9 @@ const INVITES = parseEvalCatalog(
 const LEARNING = parseEvalCatalog(
   readFileSync(new URL('../../docs/learning-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/learning/results.md', import.meta.url), 'utf8'));
+const TEAM = parseEvalCatalog(
+  readFileSync(new URL('../../docs/team-eval-contracts.md', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../evals/team/results.md', import.meta.url), 'utf8'));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
@@ -179,7 +182,7 @@ try {
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
       await article.getByText(ours(each, step.then, step), { exact: true }).first().waitFor();
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
-      if (step.evals) assert.equal(origin, step.evals.some(id => [...INVITES, ...LEARNING].find(scenario => scenario.id === id)?.status === 'NOT RUN')
+      if (step.evals) assert.equal(origin, step.evals.some(id => [...INVITES, ...LEARNING, ...TEAM].find(scenario => scenario.id === id)?.status === 'NOT RUN')
         ? 'Illustrated conversation · written, not yet run, not a host capture'
         : 'Illustrated conversation · linked live system evidence, not a host capture', `${each.id}: ${step.title}`);
       else {
@@ -281,7 +284,7 @@ try {
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
   // Every contract in the owning documents is listed; a new one needs no change here.
-  const scenarioCount = ['collaboration', 'invite', 'learning'].reduce((count, family) =>
+  const scenarioCount = ['collaboration', 'invite', 'learning', 'team'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
@@ -304,7 +307,14 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
   console.log(`PASS: Evals lists the ${scenarioCount} BDD scenarios with recorded status and opens a searched scenario as an artboard`);
 
-  for (const scenario of [...INVITES, ...LEARNING]) {
+  await page.getByRole('textbox', { name: 'Search evals' }).fill('TEAM-01');
+  assert.equal(await evals.locator('.nav-row').count(), 1);
+  await evals.locator('.nav-row').click();
+  await page.getByRole('heading', { name: TEAM[0].title, exact: true }).waitFor();
+  assert.match(page.url(), /view=evals&eval=TEAM-01$/);
+  console.log('PASS: Evals search opens the separate TEAM contract');
+
+  for (const scenario of [...INVITES, ...LEARNING, ...TEAM]) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
     const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
     await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
