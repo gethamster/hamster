@@ -59,7 +59,8 @@ async fn unconfirmed_agent_errors_preserve_the_original_operation() {
     ] {
         let (status, body) = upstream_error(upstream, json!({"code":code})).await;
         assert_eq!(status, expected);
-        assert!(body.get("code").is_none());
+        let expected_code = (code == "session_not_ready").then_some("agent_session_starting");
+        assert_eq!(body["code"].as_str(), expected_code);
     }
 }
 
@@ -76,6 +77,8 @@ async fn an_unpublished_environment_route_is_a_definite_non_delivery() {
         body["error"],
         "The agent session is starting. Retry with the same operation ID."
     );
+    assert_eq!(body["code"], "agent_session_starting");
+    assert_eq!(body["retryable"], true);
     // Any other unavailable answer stays uncertain and must be reconciled.
     let (_, body) = upstream_error(StatusCode::SERVICE_UNAVAILABLE, json!({})).await;
     assert_eq!(

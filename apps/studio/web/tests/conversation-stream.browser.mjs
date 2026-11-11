@@ -11,6 +11,9 @@ const reads = { threads: 0, snapshot: 0, presentation: 0, connections: 0, organi
 const session = { user: { id: 'recovery-user', name: 'Fixture' }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Fixture' }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] };
 let inputs = [], connections = [], replyOnOpen = true;
 let startingStreams = 5;
+let retainedStreams = 0;
+let presentationFailures = 3;
+const retainedQueries = [];
 const sockets = new Set();
 const root = fileURLToPath(new URL('..', import.meta.url));
 const json = (response, body) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(body)); };
@@ -21,10 +24,19 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
       const path = new URL(request.url, 'http://fixture').pathname;
       if (path === '/auth/session') return json(response, session);
       if (!path.startsWith('/api/v1/')) return next();
+      if (path === '/api/v1/refused-stream') {
+        response.statusCode = 403;
+        return json(response, { code: 'access_revoked', error: 'You no longer have access to this conversation.' });
+      }
       if (path === '/api/v1/threads') { reads.threads++; return json(response, []); }
       if (path === '/api/v1/intelligence/presentation') {
         if (!new URL(request.url, 'http://fixture').searchParams.has('conversationId')) { reads.organization++; return json(response, {}); }
         reads.presentation++;
+        if (presentationFailures > 0) {
+          presentationFailures--;
+          response.statusCode = 503;
+          return json(response, { code: 'agent_session_starting', retryable: true, error: 'The agent session is starting. Retry with the same operation ID.' });
+        }
         return json(response, { inputs });
       }
       if (path.endsWith('/outbound-connections')) { reads.connections++; return json(response, { requests: connections }); }
@@ -37,6 +49,12 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
         return; // The test controls delivery acknowledgement independently of streaming.
       }
       if (path.endsWith('/stream')) {
+        if (retainedStreams > 0) {
+          retainedStreams--;
+          retainedQueries.push(new URL(request.url, 'http://fixture').searchParams);
+          response.statusCode = 503;
+          return json(response, { code: 'agent_session_starting', retryable: true, error: 'The agent session is starting. Retry with the same operation ID.' });
+        }
         if (startingStreams > 0) {
           startingStreams--;
           response.statusCode = 503;
@@ -65,12 +83,14 @@ const page = await browser.newPage();
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 const input = page.getByRole('textbox', { name: 'Message Chief', exact: true });
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-async function waitFor(predicate) { for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
+async function waitFor(predicate, attempts = 100) { for (let i = 0; i < attempts; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
   await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
   await page.goto(`${server.resolvedUrls.local[0]}#system`);
   await page.getByText('Live history', { exact: true }).waitFor();
+  await waitFor(() => presentationFailures === 0 && reads.presentation === 4, 500);
+  assert.equal(await page.getByRole('alert').count(), 0, 'An ancillary readiness read recovers without a technical error.');
   assert.equal(startingStreams, 0, 'Chief reconnects automatically through repeated workspace startup responses.');
   assert.equal(await page.getByRole('alert').count(), 0, 'Workspace startup does not ask the member to retry a saved message.');
   assert.equal(streamQueries[0].get('sessionId'), 'active-session');
@@ -86,8 +106,18 @@ try {
   assert.equal(await input.isDisabled(), true, 'Delivery acknowledgement is still pending.');
   assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('First message', { exact: true }).count(), 1, 'The outgoing message appears before acknowledgement.');
   await waitFor(() => streams[0].destroyed);
+  retainedStreams = 5;
+  const snapshotsBeforeRecovery = reads.snapshot;
   requests[0].acknowledge();
   await page.getByText('Reply received', { exact: true }).waitFor();
+  assert.equal(retainedStreams, 0, 'Retained session recovery continues beyond three stream attempts.');
+  assert.equal(reads.snapshot, snapshotsBeforeRecovery, 'Retained session recovery only reconnects its stream.');
+  assert.equal(requests.length, 1, 'Recovery never resubmits the accepted message.');
+  assert.equal(await page.getByRole('alert').count(), 0, 'Retained session recovery does not display a transient technical error.');
+  for (const query of retainedQueries) {
+    assert.equal(query.get('sessionId'), 'active-session');
+    assert.equal(query.get('startIndex'), streamQueries[1].get('startIndex'), 'Recovery preserves its stream cursor.');
+  }
   await settle();
   assert.equal(streams[1].writableEnded, false, 'The HTTP reply stream remains open.');
   assert.equal(await input.isEditable(), true, 'An accepted message must not lock the composer until stream EOF.');
@@ -153,6 +183,15 @@ try {
 
   await page.getByRole('button', { name: 'Threads', exact: true }).click();
   await waitFor(() => reads.threads > beforeRenewal.threads && reads.organization > 0 && streams.at(-1).destroyed);
+  const refusal = await page.evaluate(async () => {
+    const { consumeNdjson } = await import('/src/api.ts');
+    try {
+      await consumeNdjson('/api/v1/refused-stream', () => {}, new AbortController().signal);
+    } catch (error) {
+      return { message: error.message, status: error.status, code: error.code };
+    }
+  });
+  assert.deepEqual(refusal, { message: 'You no longer have access to this conversation.', status: 403, code: 'access_revoked' });
   assert.deepEqual(errors, []);
   console.log('PASS idle Chief does not poll, stream leases resume by cursor, live requests appear, and sends preserve focus and delivery');
 } finally {

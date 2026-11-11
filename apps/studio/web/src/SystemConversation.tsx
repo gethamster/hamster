@@ -166,6 +166,12 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
             await new Promise<void>(resolve=>window.setTimeout(resolve,500));
             continue;
           }
+          if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
+            setError("");
+            retries++;
+            await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(retries,5)*1000));
+            continue;
+          }
           interrupted=isTransientError(cause)||cause instanceof TypeError;
           if(!interrupted||retries>0)setError(userMessage(cause));
           if(cause instanceof ApiError&&[401,403,404].includes(cause.status))return;

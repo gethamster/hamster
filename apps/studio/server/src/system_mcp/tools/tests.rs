@@ -62,8 +62,8 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         crate::team_work::workspace::lifecycle(&state, "workspace_start_status",
             &json!({"projectId":project,"generation":0,"phase":"requested","status":"failed",
                 "failureClass":"capacity","nextAttemptAt":"2099-01-01T00:00:00Z"})).await?;
-        let failed = crate::team_work::workspace::route(&state, chief).await.err()
-            .expect("a failed workspace must refuse routing");
+        let failed = crate::team_work::workspace::route(&state, chief).await
+            .expect_err("a failed workspace must refuse routing");
         assert_eq!(failed.into_response().status(), axum::http::StatusCode::FAILED_DEPENDENCY);
         let failed = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         let response = outcome(&ask, Err(failed));

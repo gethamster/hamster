@@ -115,6 +115,10 @@ impl IntoResponse for AppError {
         if matches!(self, Self::LoginExpired) {
             body["code"] = json!("login_expired");
         }
+        if matches!(self, Self::AgentSessionStarting) {
+            body["code"] = json!("agent_session_starting");
+            body["retryable"] = json!(true);
+        }
         if matches!(self, Self::AgentSessionEnded) {
             body["code"] = json!("agent_session_ended");
         }
