@@ -106,6 +106,39 @@ async fn record_seen(
     Ok(())
 }
 
+/// The state key that marks a project a `decision.requested` subscription has started from,
+/// recorded under the project's own ID: its proposals already waiting were recorded without
+/// delivery. The home project needs none; it is started from when the subscription is made.
+pub const SEEDED: &str = r#"{"seeded":true}"#;
+
+/// Which of `projects` the subscription has not started from yet.
+pub async fn unseeded(
+    pool: &PgPool,
+    subscription: &str,
+    projects: &[Uuid],
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT p.id FROM unnest($2::uuid[]) AS p(id) WHERE NOT EXISTS(SELECT 1 FROM mcp_event_observations o WHERE o.subscription_id=$1 AND o.resource_id=p.id)")
+        .bind(subscription)
+        .bind(projects)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Record states without delivery, keeping any already recorded.
+pub async fn record(pool: &PgPool, subscription: &str, keys: &[(Uuid, String)]) -> AppResult<()> {
+    let (resources, keys): (Vec<Uuid>, Vec<&str>) = keys
+        .iter()
+        .map(|(resource, key)| (*resource, key.as_str()))
+        .unzip();
+    sqlx::query("INSERT INTO mcp_event_observations(subscription_id,resource_id,state_key) SELECT $1,r,k FROM unnest($2::uuid[],$3::text[]) AS s(r,k) ON CONFLICT(subscription_id,resource_id) DO NOTHING")
+        .bind(subscription)
+        .bind(resources)
+        .bind(keys)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn remove(pool: &PgPool, id: &str, grant_id: Uuid) -> AppResult<()> {
     sqlx::query("DELETE FROM mcp_event_subscriptions WHERE id=$1 AND grant_id=$2")
         .bind(id)

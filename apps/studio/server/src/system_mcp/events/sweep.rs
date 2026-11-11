@@ -344,6 +344,7 @@ pub(super) async fn observe<K: Observed>(
             now,
         ),
         DECISION_REQUESTED => {
+            let projects = start_from(scopes, subscription, projects, only, &mut complete).await?;
             let mut changed = Vec::new();
             for (project, moved) in store::knowledge_moved(&pool, &projects, since).await? {
                 let statuses = match scopes.scope(project).await {
@@ -478,6 +479,58 @@ pub(super) async fn observe<K: Observed>(
     Ok(())
 }
 
+/// The projects a `decision.requested` subscription observes this sweep, once each one it has
+/// not met before is started from as a new subscription is (`seen`): a project the member
+/// added to the connection later, or one a subscription made before it covered several. Its
+/// proposals already waiting are recorded without delivery, so they do not arrive as a burst
+/// on its next change. A project that could not be started from waits for the next sweep.
+async fn start_from(
+    scopes: &mut Scopes,
+    subscription: &Subscription,
+    projects: Vec<Uuid>,
+    only: Option<Uuid>,
+    complete: &mut bool,
+) -> AppResult<Vec<Uuid>> {
+    let pool = scopes.state.pool.clone();
+    let others: Vec<Uuid> = scopes
+        .covered
+        .iter()
+        .filter(|project| !project.home && projects.contains(&project.id))
+        .map(|project| project.id)
+        .collect();
+    if others.is_empty() {
+        return Ok(projects);
+    }
+    let mut waiting = Vec::new();
+    for project in store::unseeded(&pool, &subscription.id, &others).await? {
+        let Some(covered) = scopes.covered.iter().find(|c| c.id == project).cloned() else {
+            continue;
+        };
+        let started = match scopes.scope(project).await {
+            // Not readable now: nothing of it is observed, and it is met again when it is.
+            Ok(None) => continue,
+            Ok(Some(scope)) => {
+                let grant = scope.grant.clone();
+                seen(&scopes.state, &[(grant, covered)], only).await
+            }
+            Err(error) => Err(error),
+        };
+        let recorded = match started {
+            Ok(seen) => store::record(&pool, &subscription.id, &seen.keys).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = recorded {
+            tracing::warn!(subscription = %subscription.id, %project, %error, "MCP Events could not start from a project; it waits");
+            *complete = false;
+            waiting.push(project);
+        }
+    }
+    Ok(projects
+        .into_iter()
+        .filter(|project| !waiting.contains(project))
+        .collect())
+}
+
 /// The changed resources, each still to be read, and where the next sweep continues: `now`,
 /// or after the last one read when a full page may leave later changes unread.
 fn paged(changed: Vec<store::Changed>, now: DateTime<Utc>) -> (Vec<Changed>, DateTime<Utc>) {
@@ -579,6 +632,7 @@ pub(super) fn read_in_full(status: &mut Value, read: AppResult<Value>, resource:
         Ok(read) => {
             // The listing already decided this member's part in it, and its project.
             let kept = [
+                ("awaited", status["awaited"].take()),
                 ("decider", status["decider"].take()),
                 ("proposer", status["proposer"].take()),
                 (OBSERVED_PROJECT, status[OBSERVED_PROJECT].take()),
@@ -697,6 +751,9 @@ pub(super) async fn seen(
 ) -> AppResult<store::Seen> {
     let mut seen = store::Seen::default();
     for (grant, project) in projects {
+        if !project.home {
+            seen.keys.push((project.id, store::SEEDED.to_owned()));
+        }
         // Nothing published yet: nothing to list, and no object storage to ask.
         if knowledge_files::head(state, grant.project_id)
             .await?

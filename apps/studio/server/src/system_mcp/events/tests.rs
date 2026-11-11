@@ -1923,3 +1923,73 @@ async fn across_projects(pool: PgPool) -> anyhow::Result<()> {
     assert!(after[0].1 > before[0].1, "the cursor moved on");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_a_project_covered_later_starts_without_a_burst() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_events_seed", covered_later).await
+}
+
+/// A `decision.requested` subscription meets a project its connection did not cover when it
+/// was made: the proposal already waiting there is recorded without an event, and the next
+/// proposal is one event that names the project.
+async fn covered_later(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let owner = member(&state, "Owner").await?;
+    let web = project(&pool, &owner, "Web", "web").await?;
+    let in_web = Grant {
+        project_id: web,
+        ..owner.clone()
+    };
+    // Published while the connection covers the project, which it then stops covering.
+    cover(&pool, &owner, web).await?;
+    let waiting = propose(&state, &in_web, "waiting", "Already waiting").await?;
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+        .bind(owner.id)
+        .execute(&pool)
+        .await?;
+
+    let (url, callback) = listen(true).await;
+    let mut forever = params(DECISION_REQUESTED, json!({}), &url, &secret());
+    forever["ttlMs"] = Value::Null;
+    let subscribed = subscribe(&state, &owner, &forever, &sender).await?;
+    let id = subscribed["id"].as_str().unwrap();
+
+    cover(&pool, &owner, web).await?;
+    sweep_and_settle(&state).await?;
+    assert!(
+        callback.seen.lock().unwrap().is_empty(),
+        "what already waited is not news"
+    );
+    assert_eq!(
+        store::previous(&pool, id, web)
+            .await?
+            .map(|(key, _)| key)
+            .as_deref(),
+        Some(store::SEEDED),
+        "the project is started from once"
+    );
+    assert!(store::previous(&pool, id, waiting).await?.is_some());
+
+    let next = propose(&state, &in_web, "next", "Next proposal").await?;
+    sweep_and_settle(&state).await?;
+    let events = received(&callback, 1).await;
+    assert_eq!(
+        events.len(),
+        1,
+        "{:?}",
+        events.iter().map(|e| &e.1).collect::<Vec<_>>()
+    );
+    let data = &events[0].1["data"];
+    assert_eq!(
+        (
+            &data["documentId"],
+            &data["change"],
+            &data["project"]["slug"]
+        ),
+        (&json!(next), &json!("requested"), &json!("web")),
+        "{data}"
+    );
+    Ok(())
+}

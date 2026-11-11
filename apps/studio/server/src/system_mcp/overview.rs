@@ -58,9 +58,9 @@ pub async fn projects(state: &AppState, grant: &Grant, covered: &[CoveredProject
                 })
             });
             let proposals = match proposals.get(&project.id) {
-                Some(Some(count)) => Some(json!({
+                Some(Some((count, more))) => Some(json!({
                     "count": count,
-                    "more": *count >= PROPOSALS_LIMIT,
+                    "more": more,
                     "readWith": {"tool": "read", "arguments": {"path": format!("{path}decisions?group=mine")}},
                 })),
                 // Not read in time, or the read failed.
@@ -68,7 +68,7 @@ pub async fn projects(state: &AppState, grant: &Grant, covered: &[CoveredProject
                 // No published knowledge: nothing can wait.
                 None => Some(json!({"count": 0, "more": false})),
             };
-            complete &= proposals.is_some();
+            complete &= proposals.as_ref().is_some_and(|proposals| proposals["more"] == false);
             summary["waiting"] = json!({"threads": threads, "proposals": proposals});
             summary
         })
@@ -121,7 +121,7 @@ async fn waiting_proposals(
     state: &AppState,
     grant: &Grant,
     projects: &[Uuid],
-) -> BTreeMap<Uuid, Option<usize>> {
+) -> BTreeMap<Uuid, Option<(usize, bool)>> {
     let published: Vec<Uuid> = match sqlx::query_scalar(
         "SELECT project_id FROM knowledge_file_heads WHERE project_id=ANY($1) AND revision IS NOT NULL",
     )
@@ -135,7 +135,7 @@ async fn waiting_proposals(
             return projects.iter().map(|project| (*project, None)).collect();
         }
     };
-    let mut counts: BTreeMap<Uuid, Option<usize>> =
+    let mut counts: BTreeMap<Uuid, Option<(usize, bool)>> =
         published.iter().map(|project| (*project, None)).collect();
     let state = Arc::new(state.clone());
     let mut listings = futures::stream::iter(published)
@@ -167,11 +167,11 @@ async fn waiting_proposals(
 
 /// The proposals in the grant's project that wait for its member: none unless the member may
 /// approve there, then each proposal that names no deciders or names them, as
-/// `decision.requested` asks.
-async fn proposals_in(state: &AppState, grant: &Grant) -> AppResult<usize> {
+/// `decision.requested` asks. Also whether the listing was full, so more may wait than counted.
+async fn proposals_in(state: &AppState, grant: &Grant) -> AppResult<(usize, bool)> {
     let scoped = super::events::scoped(state, grant);
     if acceptance::member_approval(&scoped, grant).await?.is_none() {
-        return Ok(0);
+        return Ok((0, false));
     }
     let listed = knowledge_files::execute(
         &scoped,
@@ -181,16 +181,18 @@ async fn proposals_in(state: &AppState, grant: &Grant) -> AppResult<usize> {
     )
     .await?;
     let me = grant.actor_id.to_string();
-    Ok(listed["documents"]
+    let documents = listed["documents"]
         .as_array()
-        .into_iter()
-        .flatten()
+        .map_or(&[][..], Vec::as_slice);
+    let count = documents
+        .iter()
         .filter(|document| {
             document["deciders"].as_array().is_none_or(|deciders| {
                 deciders.is_empty() || deciders.iter().any(|id| id.as_str() == Some(me.as_str()))
             })
         })
-        .count())
+        .count();
+    Ok((count, documents.len() >= PROPOSALS_LIMIT))
 }
 
 #[cfg(test)]
