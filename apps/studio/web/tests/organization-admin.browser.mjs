@@ -12,7 +12,7 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
 const forbidden = { error: 'You do not have access to this action.' };
 const admin = {
-  units: [], projects: [], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
+  units: [], projects: [{ id: 'project-1', name: 'Foundry' }], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
   roles: [{ id: 'role-1', name: 'Organization administrator', actions: ['manage_org'], builtin: true }],
   resources: [{ id: 'org-1', name: 'Acme', kind: 'organization' }, { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1' }],
 };
