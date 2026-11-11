@@ -57,8 +57,16 @@ impl Identity {
         store: &crate::store::Store,
         headers: &HeaderMap,
     ) -> Result<system_identity::Principal, ApiError> {
+        self.authenticate_token(store, bearer(headers)?).await
+    }
+    /// The registered caller a token belongs to, however the token arrived: in a
+    /// request's `authorization` header, or in an open stream's renewal frame.
+    pub(crate) async fn authenticate_token(
+        &self,
+        store: &crate::store::Store,
+        token: &str,
+    ) -> Result<system_identity::Principal, ApiError> {
         use base64::Engine;
-        let token = bearer(headers)?;
         if token.len() > 32768 {
             return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
         }

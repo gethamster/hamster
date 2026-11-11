@@ -395,16 +395,15 @@ impl Rpc {
                 }),
             })),
         };
-        let frames = futures::stream::once(async move { initial }).chain(input.map(|bytes| {
-            wire::ForwardFrame {
-                payload: Some(wire::forward::Payload::Data(bytes.to_vec())),
-            }
-        }));
-        // Sandbox access rechecks an open stream with the token that opened it and ends
-        // the stream when that token expires, so a stream gets one with most of its
-        // lifetime left, not the cached one a request may use until its last 15 seconds.
-        let token = self.identity.stream_bearer().await?;
-        let request = self.request_as(frames, &uuid::Uuid::new_v4().to_string(), &token)?;
+        // Sandbox access rechecks an open stream with the stream's token and ends the
+        // stream when that token expires. So a stream opens with a token that has most
+        // of its lifetime left, not the cached one a request may use until its last 15
+        // seconds, and presents a newer one in time when sandbox access takes renewals.
+        let token = self.identity.stream_token().await?;
+        let (renew, renewals) = tokio::sync::mpsc::channel(1);
+        let frames = futures::stream::once(async move { initial })
+            .chain(super::stream_renewal::frames(input, renewals));
+        let request = self.request_as(frames, &uuid::Uuid::new_v4().to_string(), token.expose())?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
@@ -418,6 +417,16 @@ impl Rpc {
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell preview connection timed out"))?
         .map_err(|status| status_error("OpenShell preview returned", &status))?;
+        // An older sandbox access offers no renewal and would end the stream on the
+        // frame. Dropping `renew` there leaves the stream with its opening token, which
+        // lasts 240 seconds or more.
+        if super::stream_renewal::offered(response.metadata()) {
+            tokio::spawn(super::stream_renewal::keep_current(
+                self.identity.clone(),
+                token,
+                renew,
+            ));
+        }
         Ok(Box::pin(
             response
                 .into_inner()

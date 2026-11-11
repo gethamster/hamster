@@ -276,12 +276,25 @@ pub async fn forward(
     };
     let cancellation = tokio_util::sync::CancellationToken::new();
     let lifetime = cancellation.clone().drop_guard();
+    // The watchdog presents the stream's current token. A ForwardTcp caller replaces it
+    // with a newer one before it expires (`stream_token`); every other call keeps the
+    // token that opened it.
+    let stream_token = crate::stream_token::Current::new(token.clone());
+    let mut renewal = (method == "ForwardTcp").then(|| crate::stream_token::Renewal {
+        app: app.clone(),
+        binding: binding.clone(),
+        context: context.clone(),
+        operation: operation.clone(),
+        principal,
+        current: stream_token.clone(),
+        attempted: None,
+    });
     let watch_cancel = cancellation.clone();
     let watch_app = app.clone();
     let watch_binding = binding.clone();
     let watch_context = context.clone();
     let watch_operation = operation.clone();
-    let watch_token = token.clone();
+    let watch_token = stream_token;
     let watch_method = method.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(
@@ -294,7 +307,8 @@ pub async fn forward(
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
+                    let token=watch_token.get();
+                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&token)).await;
                     let (reason, expired) = match check {
                         Ok(Ok(())) => continue,
                         Ok(Err(error)) => (
@@ -303,15 +317,16 @@ pub async fn forward(
                         ),
                         Err(_) => ("Studio did not answer in 5 seconds".to_owned(), false),
                     };
-                    // The recheck presents the token that opened the stream. A caller's
-                    // token lives 300 seconds at most, so every stream open longer than
-                    // that ends here with Studio's 401: expected, and logged at debug
+                    // The recheck presents the stream's current token. A caller's token
+                    // lives 300 seconds at most, so a stream whose caller sent no newer
+                    // one ends here with Studio's 401: expected, and logged at debug
                     // level. Any other reason ends streams that should have stayed open.
                     let open_seconds = opened.elapsed().as_secs();
+                    let renewals = watch_token.renewals();
                     if expired {
-                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, %reason, "open stream ended: the token that opened it is no longer accepted");
+                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its token is no longer accepted");
                     } else {
-                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, %reason, "open stream ended: its authorization recheck failed");
+                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its authorization recheck failed");
                     }
                     watch_cancel.cancel();
                     break;
@@ -329,6 +344,15 @@ pub async fn forward(
                 message=framed.message()=>message,
             }?;
             let Some(message)=message else{break};
+            // A renewal frame is for sandbox access alone: it never reaches the gateway.
+            if let Some(renewal)=renewal.as_mut() && let Some(offered)=crate::stream_token::offered(&message[5..]){
+                let revoked=tokio::select!{
+                    _=input_cancel.cancelled()=>true,
+                    ()=renewal.offer(offered)=>false,
+                };
+                if revoked{Err(io::Error::other("authorization revoked"))?;}
+                continue;
+            }
             if let Err(error)=policy.accept(&message[5..]){input_cancel.cancel();Err(io::Error::other(error))?;}
             yield message;
         }
@@ -354,6 +378,14 @@ pub async fn forward(
     let (mut parts, mut body) = response.into_parts();
     if let Some(value) = start_image.and_then(|start| start.header_value()) {
         parts.headers.insert(crate::start_image::HEADER, value);
+    }
+    if method == "ForwardTcp" {
+        // Tells the caller that this stream takes a renewal frame. A caller that does
+        // not read the header sends none, and its stream ends when its token expires.
+        parts.headers.insert(
+            crate::stream_token::HEADER,
+            axum::http::HeaderValue::from_static(crate::stream_token::VERSION),
+        );
     }
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
