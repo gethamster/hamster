@@ -84,6 +84,9 @@ when writing error, status, or recovery text that a person or an agent reads.
 apply it when a sandbox workload needs a credential.
 [live-eval](.agents/skills/live-eval/SKILL.md) is repository-local: use it for live
 validation, driving a running `cargo dev` stack through the real System MCP before merging.
+[eval-repository](.agents/skills/eval-repository/SKILL.md) is repository-local: use it
+when a live eval needs a real codebase in the stack's Our Git, loading a snapshot with
+WALGIT's import command.
 [network-egress](.agents/skills/network-egress/SKILL.md) is repository-local: apply it
 whenever a change reaches a new host at runtime or while building images, so the
 matching oss-sre egress change ships for Standalone and hosted tenants.

@@ -3,7 +3,7 @@
 //! or by the connection's own agent with `update webhook`. The receiver proves nothing beyond answering a signed test event with 2xx;
 //! an optional `Authorization` value is sent with every event, as the receiver expects.
 //! Also serves `read help`: what this connection's client needs to receive events.
-use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, THREAD_UPDATED, store, sweep};
+use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_UPDATED, store, sweep};
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -116,6 +116,7 @@ pub(super) async fn execute_with(
                     THREAD_UPDATED.into(),
                     DISCOVERY_UPDATED.into(),
                     DECISION_REQUESTED.into(),
+                    MESSAGE_UPDATED.into(),
                 ]
             });
             let webhook = Webhook {
@@ -201,14 +202,15 @@ pub(super) async fn configure(
     let mut events: Vec<&str> = Vec::new();
     for event in &input.events {
         match event.as_str() {
-            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | "setup.updated")
+            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | MESSAGE_UPDATED
+            | "setup.updated")
                 if !events.contains(&name) =>
             {
                 events.push(name)
             }
             _ => {
                 return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated, decision.requested and setup.updated.",
+                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated and setup.updated.",
                 ));
             }
         }
@@ -387,6 +389,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             "thread.updated": "A delivery thread started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change was submitted for approval, approved, merged or held.",
             "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
+            "message.updated": "A teammate sent you a message or replied, or acknowledged one you sent.",
             "setup.updated": "A setup step finished in the browser or failed: GitHub, a coding subscription sign-in, or repositories. Always tell the person, as a Supabuild update.",
         },
         "steps": steps,
@@ -428,16 +431,16 @@ fn suggestion(receiver: &str, agents: &str) -> Value {
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
 /// A decision.requested event is told in text, and its card opens when the person asks to see
 /// it (with `show_decision`, as `onYes` says).
-const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Studio link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Studio link. When a Discovery ask needs your answer, I tell you the question and the choices. When a delivery thread completes, or its change is submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
+const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Studio link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Studio link. When a Discovery ask needs your answer, I tell you the question and the choices. When a teammate messages you or replies, I tell you who it is and what they wrote, and send your reply or acknowledgement back. When a delivery thread completes, or its change is submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
 
 /// The offer a ChatGPT agent makes once, when it has subscribed to nothing yet: it subscribes
 /// itself, so the person only chooses what to watch, and approves how it tells them.
 fn watch_suggestion() -> Value {
     json!({
-        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposal is waiting for you to accept or reject it, and when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails. {WATCH_INSTRUCTIONS} Tell me which of these to watch, and anything you want told differently."),
+        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposal is waiting for you to accept or reject it, when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails, and when a teammate messages you. {WATCH_INSTRUCTIONS} Tell me which of these to watch, and anything you want told differently."),
         "howToAsk": "Ask the person this one time. Let them choose what to watch, and how you tell them, with their yes.",
         "onYes": [
-            "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks. Also subscribe to setup.updated, so setup steps finished in the browser reach the person.",
+            "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks, message.updated for teammates' messages. Also subscribe to setup.updated, so setup steps finished in the browser reach the person.",
             format!("Keep, as the watch's instructions for each event, what the person approved: {WATCH_INSTRUCTIONS} Use their words wherever they changed it. The decision card is show_decision with document_id set to the event's documentId."),
         ],
         "onNo": format!("Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),

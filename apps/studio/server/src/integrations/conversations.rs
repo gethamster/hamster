@@ -372,7 +372,7 @@ async fn create_chief(
     let project = Some(project);
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
-        let previous = load(state, actor, id, "comment").await?;
+        let previous = authorized(state, actor, id, "comment").await?;
         if previous.thread != thread || previous.project != project {
             return Err(AppError::Conflict(
                 "This operation already identifies a different conversation scope.".into(),
@@ -684,7 +684,7 @@ async fn send_scoped(
         MessageOrigin::Ordinary(kind) => kind,
         MessageOrigin::Team => "external_agent",
     };
-    let conversation = load(state, actor, id, "comment").await?;
+    let conversation = authorized(state, actor, id, "comment").await?;
     if conversation.dream_run == Some("signals") && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
@@ -718,18 +718,30 @@ async fn send_scoped(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
-    let message = message_body(text, files);
-    let result = send_upstream(
-        state,
-        actor,
-        &conversation,
-        operation,
-        &message,
-        provenance,
-        source_kind,
-        legacy_reservation,
-        operations::Dispatch::Direct,
-    )
+    let result = async {
+        let routed = match load(state, actor, id, "comment").await {
+            Ok(routed) => routed,
+            Err(AppError::WorkspaceStartFailed(_)) if !lease.was_pending() => {
+                return Err(AppError::Unavailable(
+                    "The workspace failed to start. Delivery is still uncertain; retry with the same operation ID.".into(),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        let message = message_body(text, files);
+        send_upstream(
+            state,
+            actor,
+            &routed,
+            operation,
+            &message,
+            provenance,
+            source_kind,
+            legacy_reservation,
+            operations::Dispatch::Direct,
+        )
+        .await
+    }
     .await;
     operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     if result.is_ok() && source_kind == "human" && provenance.is_none() {
@@ -1294,7 +1306,16 @@ async fn stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
 ) -> AppResult<Response> {
-    let conversation = load(&state, user.user_id, id, "read").await?;
+    let conversation = match load(&state, user.user_id, id, "read").await {
+        Err(error) if crate::team_work::workspace::is_starting(&error) => {
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"code":"workspace_starting","error":"Chief's workspace is starting."})),
+            )
+                .into_response());
+        }
+        result => result?,
+    };
     let session = conversation
         .session
         .as_deref()

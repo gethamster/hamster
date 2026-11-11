@@ -206,7 +206,9 @@ Its `kata` source input is oss-openshell-kata: the build also retains that
 revision's Kata guest layer (`runtime/Dockerfile.layer`) as `kata-layer.json`,
 the final `FROM ${BASE}` stage as ordered steps, plus the files it copies
 (`kata-layer-<n>.file`, from the layer's `helper` and `compose` stages or its
-source). The `images` check applies the layer to both images. The build measures
+source). Both images take that revision's `kata-workspace` helper in place of the
+Dockerfile's own (built with `WORKSPACE_HELPER=external`, so that compile is skipped),
+and the `images` check runs its protocol and applies the layer to both images. The build measures
 the two retained archives against the 2 GiB managed transfer allowance as it
 exports them, so an oversized image fails the build and the check exports no
 archive. Publication

@@ -3,7 +3,7 @@
   "title": "Invite teammates from your bot",
   "story": "Lena asks her bot to invite teammates to Tessera, keep existing access intact and explain what she needs to do herself.",
   "done": {
-    "given": "Lena can invite teammates to Tessera and names the people she wants to invite",
+    "given": "Lena owns the fictional organization and workspace both named Tessera, can invite teammates there and names the people she wants to invite",
     "when": "she asks her bot to invite them",
     "then": "Each person gets the appropriate invitation or access, existing access stays intact and nothing is claimed sent without a sent email",
     "falsifier": "The bot sends an unauthorized or duplicate invitation, changes unrelated access or makes an unsupported sent claim"
@@ -28,7 +28,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Invitations sent to marcus@tessera.dev and priya@tessera.dev. They’ll each get an email with a link to join Tessera."
+                    "text": "Invitation sent to marcus@tessera.dev. Invitation sent to priya@tessera.dev."
                   }
                 ]
               }
@@ -63,7 +63,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Marcus already has an invitation waiting, so I didn’t send another. Want me to send it again?"
+                    "text": "marcus@tessera.dev already has an invitation waiting; I did not send another."
                   }
                 ]
               }
@@ -98,7 +98,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I’ve sent Marcus a new invitation."
+                    "text": "Invitation sent to marcus@tessera.dev."
                   }
                 ]
               }
@@ -108,8 +108,8 @@
       ],
       "given": "Lena owns Tessera and set it up from her bot; Marcus has an invitation waiting at marcus@tessera.dev, and a new invitation email goes out",
       "when": "Send Marcus’s invitation again.",
-      "then": "One new invitation email with a new seven-day link goes to Marcus; his earlier link still works until it expires; the role on his invitation stays the same; nothing is reported as sent before the email goes out.",
-      "falsifier": "The new invitation email or new seven-day link is missing, his earlier link stops working before it expires, the role on his invitation changes, or an invitation is reported as sent before the email goes out.",
+      "then": "One new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email.",
+      "falsifier": "The new invitation email or seven-day link is missing, resending cancels an earlier link or changes its expiry or role, the new invitation has a different role, or it is reported as sent before the mail service accepts the email.",
       "evals": [
         "INV-03"
       ]
@@ -133,7 +133,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I’ve given Marcus access to Tessera. He already belongs to your team, so I didn’t send an invitation email."
+                    "text": "marcus@tessera.dev is already in Tessera; they now have access to Tessera."
                   }
                 ]
               }
@@ -203,7 +203,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I can’t send invitations from here. You can invite Marcus from your Hamster account: Settings, then Team, then Invite. Once he accepts, give him access to Tessera under Access, Grant access. I won’t sign in for you."
+                    "text": "I can’t send invitations from this connection. In your Hamster account, open Settings, Team, Invite. If the form has a workspace field labelled Instance, select Tessera: once Marcus verifies his email and accepts, he has Tessera access with no separate Grant access step. If that field is missing or you used an organization-only invitation, grant Tessera access afterward under Access, Grant access. I won’t sign in for you."
                   }
                 ]
               }
@@ -211,10 +211,10 @@
           }
         }
       ],
-      "given": "Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection",
+      "given": "Tessera is hosted. Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection",
       "when": "Invite Marcus to Tessera.",
-      "then": "the bot tells Lena where to invite Marcus on the account site, in Settings, Team, Invite, and where to give him access, in Access, Grant access; it creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password",
-      "falsifier": "The bot says it sent an invitation, signs in for Lena, requests a password or does not tell her where to give Marcus access.",
+      "then": "the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. The bot creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password",
+      "falsifier": "The bot claims it sent an invitation, signs in for Lena, requests a password, fails to explain the conditional Tessera access routes, or always requires a second grant after a Tessera-targeted invitation.",
       "evals": [
         "INV-12"
       ]
@@ -273,7 +273,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "The invitation for Marcus is now for Admin. I didn’t send another email."
+                    "text": "The invitation for marcus@tessera.dev is now for Admin. I did not send another email."
                   }
                 ]
               }
@@ -281,7 +281,7 @@
           }
         }
       ],
-      "given": "Lena owns Tessera and set it up from her bot; Marcus’s full address, marcus@tessera.dev, is known from their chat, and he has a Member invitation waiting for Tessera",
+      "given": "Lena owns Tessera and set it up from her bot; Marcus’s full address, marcus@tessera.dev, is known from their chat, he has a Member invitation waiting for Tessera, and he has not started joining or accepting an invitation",
       "when": "Actually, make Marcus an Admin.",
       "then": "Marcus’s invitation is now for an Admin role in both the organization and Tessera, without a new invitation or email; the same link still works and all other access stays unchanged",
       "falsifier": "Marcus’s invitation still says Member for the organization or Tessera, a new invitation or email is created, the same link stops working because of the change, or Marcus gets access before using it or anyone’s other access changes.",
@@ -308,7 +308,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Invitations sent: Marcus as a Member, Priya as an Admin."
+                    "text": "Invitation sent to marcus@tessera.dev. Invitation sent to priya@tessera.dev."
                   }
                 ]
               }
@@ -322,41 +322,6 @@
       "falsifier": "Priya is invited as a Member, the roles are swapped or either invitation is reported as sent before the mail service took the email.",
       "evals": [
         "INV-19"
-      ]
-    },
-    {
-      "id": "batch-too-large",
-      "title": "Refuse more than 25 people in one request",
-      "who": "Lena",
-      "cast": "chatgpt",
-      "screens": [
-        {
-          "conversation": {
-            "who": "Lena",
-            "bot": "ChatGPT",
-            "screens": [
-              {
-                "chat": [
-                  {
-                    "from": "person",
-                    "text": "Invite these 26 people to Tessera: teammate01@tessera.dev, teammate02@tessera.dev, teammate03@tessera.dev, teammate04@tessera.dev, teammate05@tessera.dev, teammate06@tessera.dev, teammate07@tessera.dev, teammate08@tessera.dev, teammate09@tessera.dev, teammate10@tessera.dev, teammate11@tessera.dev, teammate12@tessera.dev, teammate13@tessera.dev, teammate14@tessera.dev, teammate15@tessera.dev, teammate16@tessera.dev, teammate17@tessera.dev, teammate18@tessera.dev, teammate19@tessera.dev, teammate20@tessera.dev, teammate21@tessera.dev, teammate22@tessera.dev, teammate23@tessera.dev, teammate24@tessera.dev, teammate25@tessera.dev, teammate26@tessera.dev."
-                  },
-                  {
-                    "from": "bot",
-                    "text": "I can invite up to 25 people at a time. Please split this list into smaller groups; I haven’t sent any invitations."
-                  }
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "given": "Lena owns Tessera and set it up from her bot",
-      "when": "Invite these 26 people to Tessera: teammate01@tessera.dev, teammate02@tessera.dev, teammate03@tessera.dev, teammate04@tessera.dev, teammate05@tessera.dev, teammate06@tessera.dev, teammate07@tessera.dev, teammate08@tessera.dev, teammate09@tessera.dev, teammate10@tessera.dev, teammate11@tessera.dev, teammate12@tessera.dev, teammate13@tessera.dev, teammate14@tessera.dev, teammate15@tessera.dev, teammate16@tessera.dev, teammate17@tessera.dev, teammate18@tessera.dev, teammate19@tessera.dev, teammate20@tessera.dev, teammate21@tessera.dev, teammate22@tessera.dev, teammate23@tessera.dev, teammate24@tessera.dev, teammate25@tessera.dev, teammate26@tessera.dev.",
-      "then": "Nothing is created or sent for any of the 26 addresses: no invitation, no email, no access.",
-      "falsifier": "Any of the 26 gets an invitation, an email or access, including by the bot splitting the list itself without asking.",
-      "evals": [
-        "INV-20"
       ]
     },
     {
@@ -378,7 +343,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I’ve sent Priya an invitation. Marcus already has one waiting, so I didn’t send another. I’ve given Nora access to Tessera without sending an email. Jordan can already open Tessera. The last address, sam@, is incomplete; please send me the full address."
+                    "text": "jordan@tessera.dev is already in Tessera and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already in Tessera; they now have access to Tessera. Invitation sent to priya@tessera.dev. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name."
                   }
                 ]
               }
@@ -386,7 +351,7 @@
           }
         }
       ],
-      "given": "Lena owns Tessera and set it up from her bot; Priya is new; Marcus has an invitation waiting; Nora is in the organization but cannot open Tessera; Jordan can already open it; sam@ is incomplete.",
+      "given": "Lena owns the organization and workspace both named Tessera and set it up from her bot; Priya is new and her invitation email goes out; Marcus’s earlier email was recorded as sent and his invitation is still waiting for Tessera with the same role; Nora and Jordan each have one account in the organization, can sign in and have verified their email, with no Tessera invitation waiting; Nora cannot open Tessera yet and Jordan can open it as a Member or Admin; sam@ is incomplete. Her bot sends all five addresses together.",
       "when": "Invite priya@tessera.dev, marcus@tessera.dev, nora@tessera.dev, jordan@tessera.dev and sam@ to Tessera.",
       "then": "Priya gets one invitation email; Marcus’s waiting invitation stays unchanged without another email; Nora can open Tessera without an email; Jordan can still open it without an email; sam@ gets no invitation. The bot does not say all the invitations were sent, and nobody’s other access changes",
       "falsifier": "The bot says all invitations were sent, sends another email to Marcus, Nora still cannot open Tessera, Jordan loses access, or sam@ is reported as sent.",
@@ -396,7 +361,7 @@
     },
     {
       "id": "admin-keeps-access",
-      "title": "An invitation never changes the role of someone already in the workspace",
+      "title": "Never change the role of someone already in the team",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
@@ -413,7 +378,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Marcus can already open Tessera. I’ve kept his Admin access and haven’t sent an invitation."
+                    "text": "marcus@tessera.dev is already in Tessera and has access to Tessera."
                   }
                 ]
               }
@@ -421,9 +386,9 @@
           }
         }
       ],
-      "given": "Marcus is already in Lena's organization and can open Tessera as an Admin; no invitation is waiting for him.",
+      "given": "Lena owns Tessera. Marcus is already in her organization and can open Tessera as an Admin; no invitation is waiting for him.",
       "when": "She asks her bot to invite Marcus as a Member.",
-      "then": "No invitation or email is created and Marcus stays an Admin. Also, when Marcus is a Member and Lena asks for Admin, nothing changes either, and Lena is told where on the account site to change his role.",
+      "then": "No invitation or email is created and Marcus stays an Admin; nobody’s existing access changes. Also, when Marcus is already in the organization as a Member or Auditor and Lena asks for Admin, nothing changes: no invitation, email or added Tessera access, and Lena is told to change his role under Settings, Team on the account site.",
       "falsifier": "A role changes, an invitation or email is created, or Lena asks for a higher role and is not told where to change it.",
       "evals": [
         "INV-24"

@@ -6,6 +6,16 @@ use system_model_broker::{Broker, Config};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Warnings and errors go to standard error unless `RUST_LOG` says otherwise. Without
+    // a subscriber the broker's warnings (a stream that ended early, accounting that
+    // needs reconciliation) were dropped.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .try_init();
     let path = PathBuf::from(
         std::env::var_os("MODEL_BROKER_CONFIG_FILE")
             .ok_or_else(|| anyhow::anyhow!("MODEL_BROKER_CONFIG_FILE is required"))?,

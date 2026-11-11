@@ -197,21 +197,24 @@ impl SandboxAccess {
         name: &str,
         done: impl Fn(&Sandbox) -> bool + Send,
     ) -> Result<Sandbox> {
-        // Every lookup is a rate-limited access operation (120/min per tenant, shared
-        // with Studio and the runtime): the pause grows (`phase_pause`), and an
-        // unanswered lookup is one more poll.
+        // Lookups share the tenant rate limit, so pending phases use a growing
+        // pause. A failed lookup returns to the owner's existing retry pacing.
         let deadline = tokio::time::Instant::now() + PHASE_WITHIN;
         let mut polls = 0;
         loop {
-            if let Ok(Some(sandbox)) = self.sandbox(authority, name).await
+            if let Some(sandbox) = self.sandbox(authority, name).await?
                 && done(&sandbox)
             {
                 return Ok(sandbox);
             }
-            ensure!(
-                tokio::time::Instant::now() < deadline,
-                "sandbox {name} did not reach the expected phase within four minutes"
-            );
+            if tokio::time::Instant::now() >= deadline {
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell readiness wait returned",
+                    &tonic::Status::deadline_exceeded(
+                        "sandbox did not reach the expected phase within four minutes",
+                    ),
+                ));
+            }
             tokio::time::sleep(phase_pause(polls)).await;
             polls += 1;
         }
@@ -220,10 +223,18 @@ impl SandboxAccess {
     async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
         let sandbox = self
             .wait(authority, name, |s| {
-                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
+                s.id != id
+                    || s.unschedulable
+                    || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
             })
             .await?;
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
+        if sandbox.unschedulable {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell readiness wait returned",
+                &tonic::Status::resource_exhausted("sandbox has no schedulable capacity"),
+            ));
+        }
         ensure!(
             sandbox.phase == Phase::Ready,
             "OpenShell sandbox failed readiness"
@@ -399,6 +410,86 @@ mod start_image_tests {
 #[cfg(test)]
 mod readiness_tests {
     use super::provider_installed;
+    #[tokio::test]
+    async fn readiness_lookup_denial_fails_without_waiting_four_minutes() {
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error":{"code":"forbidden"}})),
+            )
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            access.wait_ready(&super::Authority::default(), "tw-project1", "sandbox-1"),
+        )
+        .await
+        .expect("a failed lookup is not a pending sandbox phase");
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::PermissionDenied
+        );
+    }
+    #[tokio::test]
+    async fn readiness_unschedulable_reports_capacity_without_waiting_four_minutes() {
+        use prost::Message;
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let response = super::PlacedResponse {
+            sandbox: Some(super::Placed {
+                metadata: Some(crate::openshell::wire::Meta {
+                    id: "sandbox-1".into(),
+                    name: "tw-project1".into(),
+                    ..Default::default()
+                }),
+                status: Some(super::PlacedStatus {
+                    phase: 1,
+                    conditions: vec![super::Condition {
+                        r#type: "PodScheduled".into(),
+                        status: "False".into(),
+                        reason: "Unschedulable".into(),
+                    }],
+                }),
+            }),
+        }
+        .encode_to_vec();
+        let mut frame = vec![0];
+        frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&response);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/grpc")
+                    .insert_header("grpc-status", "0")
+                    .set_body_bytes(frame),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            access.wait_ready(&super::Authority::default(), "tw-project1", "sandbox-1"),
+        )
+        .await
+        .expect("confirmed scheduling refusal must fail fast")
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::ResourceExhausted
+        );
+        assert!(super::super::backoff::refused_by_caller(&error));
+    }
     #[test]
     fn persistence_is_not_installation_and_revocation_is_not_attachment() {
         for state in [0, 1, 2, 4] {
@@ -1001,10 +1092,30 @@ impl Placement for SandboxAccess {
         if current.phase == Phase::Failed {
             // A failed startup must be stopped before OpenShell accepts another start.
             // Keep the same sandbox and storage while reconciling that generation.
-            current = self.stop(authority, name, id).await?;
+            current = match self.stop(authority, name, id).await {
+                Ok(stopped) => stopped,
+                Err(error) => {
+                    // An automatic restart may race the failed-phase observation.
+                    // Keep waiting for that same sandbox instead of stopping it again.
+                    match self.sandbox(authority, name).await {
+                        Ok(Some(restarted))
+                            if restarted.id == id
+                                && matches!(restarted.phase, Phase::Starting | Phase::Ready) =>
+                        {
+                            restarted
+                        }
+                        _ => return Err(error),
+                    }
+                }
+            };
             ensure!(current.id == id, "OpenShell sandbox identity changed");
         }
-        if !matches!(current.phase, Phase::Ready | Phase::Starting) {
+        // An admitted create is already booting while it reports Provisioning.
+        // Starting it again is refused by the gateway and must not invalidate it.
+        if !matches!(
+            current.phase,
+            Phase::Provisioning | Phase::Ready | Phase::Starting
+        ) {
             self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
                 .await?;
         }

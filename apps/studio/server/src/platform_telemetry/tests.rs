@@ -44,3 +44,36 @@ async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -
         Ok(())
     }).await
 }
+
+#[test]
+fn source_revision_prefers_the_sidecar_and_falls_back_to_the_compiled_stamp() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        capture::resolved_revision(Some(&format!("{sha}\n")), Some("compiled")).as_deref(),
+        Some(sha)
+    );
+    assert_eq!(
+        capture::resolved_revision(Some(" \n"), Some("compiled")).as_deref(),
+        Some("compiled")
+    );
+    assert_eq!(
+        capture::resolved_revision(None, Some("compiled")).as_deref(),
+        Some("compiled")
+    );
+    assert_eq!(capture::resolved_revision(None, Some("")), None);
+    assert_eq!(
+        capture::resolved_revision(Some("a b"), None).as_deref(),
+        Some("a_b")
+    );
+}
+
+#[test]
+fn source_revision_reads_the_sidecar_beside_the_executable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let studio = root.path().join("bin/studio");
+    std::fs::create_dir_all(studio.parent().unwrap())?;
+    assert_eq!(capture::sidecar_revision(&studio), None);
+    std::fs::write(root.path().join("bin/studio.revision"), "abc\n")?;
+    assert_eq!(capture::sidecar_revision(&studio).as_deref(), Some("abc\n"));
+    Ok(())
+}

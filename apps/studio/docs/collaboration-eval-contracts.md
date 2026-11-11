@@ -1025,8 +1025,11 @@ repository, commit, path and line. A question starts no delivery.
 
 Discovery remains the path to delivery: the handoff still resolves the applicable
 decisions, vocabulary and shared context, and still refuses work whose guidance is
-incomplete or conflicting. Reading code is allowed when Ana asks for it or when a
-decision Discovery is writing depends on a fact only the code holds.
+incomplete or conflicting. The same holds when the request is Ana's own words giving
+the outcome and how to tell it is done, with no accepted document: Discovery reads
+the knowledge context and hands the request over as written, without authoring a
+scope for it. Reading code is allowed when Ana asks a question about the code, or
+asks for discovery work that depends on it; never as preparation for a handoff.
 
 **Evidence:** the accepted document and revision, the ask and the thread it started,
 and the ask's own transcript: its model calls, the tools it ran in order, its total

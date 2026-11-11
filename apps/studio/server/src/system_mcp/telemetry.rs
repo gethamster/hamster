@@ -201,7 +201,9 @@ impl Trace {
                 .unwrap_or("tool_error");
             let outcome = match code {
                 "invalid_input" | "invalid_arguments" | "unauthorized" | "forbidden"
-                | "not_found" | "conflict" => "rejected",
+                | "not_found" | "conflict" | "method_not_allowed" | "gone" | "rate_limited" => {
+                    "rejected"
+                }
                 "cancelled" => "cancelled",
                 _ => "platform_error",
             };

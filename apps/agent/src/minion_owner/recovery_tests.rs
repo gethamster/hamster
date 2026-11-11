@@ -26,6 +26,7 @@ const SANDBOX: &str = "sandbox-1";
 struct Scripted {
     sandboxes: Mutex<HashMap<String, (String, Phase)>>,
     calls: Mutex<Vec<String>>,
+    sandbox_authorities: Mutex<Vec<(String, Authority)>>,
     /// Lookups fail as if access were unreachable or rate-limited.
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
@@ -35,9 +36,11 @@ struct Scripted {
     /// A failing start also leaves access unreachable, as under a 429 burst.
     start_fails_unanswered: Mutex<bool>,
     provider_sync_fails: Mutex<bool>,
+    provider_sync_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
+    lookup_denied: Mutex<bool>,
     /// A successful admission response is lost after allocation.
     ambiguous_create: Mutex<bool>,
     ambiguous_create_allocates: Mutex<bool>,
@@ -62,6 +65,7 @@ struct Scripted {
     delete_rejected: Mutex<bool>,
     delete_requests: Mutex<Vec<String>>,
     expected_delete_state: Mutex<Option<PathBuf>>,
+    upload_denied: Mutex<bool>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
@@ -80,6 +84,8 @@ struct Scripted {
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
+    stop_denied_names: Mutex<std::collections::HashSet<String>>,
+    stop_unavailable_once: Mutex<std::collections::HashSet<String>>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// The gateway refuses to start a sandbox in Error until it is stopped, as
     /// after its container exited outside a failed main process.
@@ -200,6 +206,10 @@ impl Placement for Scripted {
         _: Option<&str>,
     ) -> Result<()> {
         self.log(format!("providers {name} {}", desired.join(",")));
+        let gate = self.provider_sync_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         ensure!(
             !*self.provider_sync_fails.lock().unwrap(),
             "provider update unavailable"
@@ -219,7 +229,17 @@ impl Placement for Scripted {
         Ok(())
     }
 
-    async fn sandbox(&self, _: &Authority, name: &str) -> Result<Option<Sandbox>> {
+    async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>> {
+        self.sandbox_authorities
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), authority.clone()));
+        if *self.lookup_denied.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::permission_denied("placement denied"),
+            ));
+        }
         ensure!(!*self.unreachable.lock().unwrap(), "429 Too Many Requests");
         Ok(self
             .sandboxes
@@ -403,6 +423,18 @@ impl Placement for Scripted {
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
+        if self.stop_denied_names.lock().unwrap().contains(name) {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::permission_denied("stop denied"),
+            ));
+        }
+        if self.stop_unavailable_once.lock().unwrap().remove(name) {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::unavailable("gateway restarting"),
+            ));
+        }
         if *self.stop_refused.lock().unwrap() {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell stop returned",
@@ -523,6 +555,13 @@ impl Placement for Scripted {
         }
         // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
         if command.get(3).map(String::as_str) == Some("upload") {
+            if *self.upload_denied.lock().unwrap() {
+                self.log(format!("upload denied {name}"));
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell access returned",
+                    &tonic::Status::permission_denied("upload denied"),
+                ));
+            }
             self.uploads
                 .lock()
                 .unwrap()
@@ -669,6 +708,358 @@ fn lifecycle(action: &str, status: u16) -> Mock {
         .and(path(LIFECYCLE))
         .and(body_partial_json(json!({ "action": action })))
         .respond_with(ResponseTemplate::new(status).set_body_json(json!({})))
+}
+
+async fn start_statuses(system: &MockServer) -> Vec<Value> {
+    system
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+        .filter(|body| body["action"] == "workspace_start_status")
+        .collect()
+}
+
+#[tokio::test]
+async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
+    let h = Harness::holding(
+        Held::Nothing,
+        None,
+        vec![lifecycle("workspace_start_status", 200)],
+    )
+    .await;
+    *h.placement.create_refused.lock().unwrap() = true;
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"environments":[{
+                "kind":"workspace","projectId":"project-1","organizationId":"org-1",
+                "want":"run","phase":"requested","generation":0
+            }]})),
+        )
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        placement,
+        system,
+        _identity,
+        _root,
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    task.abort();
+    let _ = task.await;
+    let statuses = start_statuses(&system).await;
+    let failed = statuses
+        .iter()
+        .find(|body| body["status"] == "failed")
+        .expect("refused create must publish failure without activating a generation");
+    assert_eq!(failed["generation"], 0);
+    assert_eq!(failed["phase"], "requested");
+    assert_eq!(failed["failureClass"], "startup_failed");
+    let retry =
+        chrono::DateTime::parse_from_rfc3339(failed["nextAttemptAt"].as_str().unwrap()).unwrap();
+    assert!(retry > chrono::Utc::now());
+    assert_eq!(
+        placement
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("create "))
+            .count(),
+        1
+    );
+    assert!(!failed.to_string().contains("replayable"));
+}
+
+#[tokio::test]
+async fn workspace_denied_lookup_retries_failure_publication_while_parked() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    standard_workspace(&mut h);
+    *h.placement.lookup_denied.lock().unwrap() = true;
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = attempts.clone();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(
+            json!({"action":"workspace_start_status","status":"failed"}),
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            let attempt = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(if attempt == 0 { 503 } else { 200 }).set_body_json(json!({}))
+        })
+        .mount(&h.system)
+        .await;
+    lifecycle("workspace_start_status", 200)
+        .with_priority(10)
+        .mount(&h.system)
+        .await;
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"environments":[env]})))
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        placement,
+        system,
+        _identity,
+        _root,
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    task.abort();
+    let _ = task.await;
+    assert!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "publication must reconcile even when provider work is parked"
+    );
+    let statuses = start_statuses(&system).await;
+    let failed = statuses
+        .iter()
+        .find(|body| body["status"] == "failed")
+        .unwrap();
+    assert_eq!(failed["failureClass"], "access_denied");
+    assert!(failed["nextAttemptAt"].is_null());
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|body| body["status"] == "starting")
+            .count(),
+        1
+    );
+    assert!(placement.calls().is_empty());
+}
+
+#[tokio::test]
+async fn workspace_capacity_refusal_retains_identity_without_create_or_start_churn() {
+    let mut h = Harness::thread(Some(Phase::Other), vec![]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.unschedulable.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    for _ in 0..2 {
+        let error = h.owner.converge(&env).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::ResourceExhausted
+        );
+    }
+    assert_eq!(
+        h.owner.store.get(&key).unwrap().sandbox_id.as_deref(),
+        Some(SANDBOX)
+    );
+    assert!(h.placement.calls().is_empty());
+}
+
+#[tokio::test]
+async fn workspace_failure_is_cleared_only_when_backoff_allows_a_real_attempt() {
+    let h = Harness::holding(
+        Held::Nothing,
+        None,
+        vec![lifecycle("workspace_start_status", 200)],
+    )
+    .await;
+    *h.placement.create_refused.lock().unwrap() = true;
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"environments":[{
+                "kind":"workspace","projectId":"project-1","organizationId":"org-1",
+                "want":"run","phase":"requested","generation":0
+            }]})),
+        )
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        system,
+        _identity,
+        _root,
+        ..
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let initial = start_statuses(&system).await;
+    assert_eq!(
+        initial
+            .iter()
+            .filter(|body| body["status"] == "starting")
+            .count(),
+        1
+    );
+    let retry_at = initial
+        .iter()
+        .find(|body| body["status"] == "failed")
+        .and_then(|body| body["nextAttemptAt"].as_str())
+        .map(|value| chrono::DateTime::parse_from_rfc3339(value).unwrap())
+        .expect("failed attempt publishes its actual retry time");
+    tokio::time::sleep(Duration::from_millis(4800)).await;
+    task.abort();
+    let _ = task.await;
+    let statuses = start_statuses(&system).await;
+    let starts: Vec<_> = statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| body["status"] == "starting")
+        .collect();
+    assert_eq!(starts.len(), 2, "polls must not clear a backed-off failure");
+    let retried_failure = &statuses[starts[1].0 + 1];
+    assert_eq!(retried_failure["status"], "failed");
+    assert!(chrono::Utc::now() > retry_at);
+}
+
+#[tokio::test]
+async fn workspace_readiness_failure_reports_against_observed_lost_phase() {
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![
+            lifecycle("workspace_lost", 200),
+            lifecycle("workspace_start_status", 200),
+        ],
+    )
+    .await;
+    let key = standard_workspace(&mut h);
+    let probe = tokio::spawn(async {
+        Err(anyhow::anyhow!(
+            "agent readiness failed with private diagnostic"
+        ))
+    });
+    while !probe.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    h.owner.booting.insert(
+        key,
+        Booting {
+            probe,
+            reservation: None,
+            ready: Ready::Workspace {
+                project: "project-1".into(),
+                sandbox: SANDBOX.into(),
+                generation: 3,
+                binding: "binding-3".into(),
+                started: Instant::now(),
+            },
+        },
+    );
+    h.owner.settle_boots().await;
+    assert_eq!(h.sent("workspace_lost").await.len(), 1);
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"environments":[env]})))
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        system,
+        _identity,
+        _root,
+        ..
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    task.abort();
+    let _ = task.await;
+    let statuses = start_statuses(&system).await;
+    let failed = statuses
+        .iter()
+        .find(|body| body["status"] == "failed")
+        .expect("readiness failure must be reconciled before provider backoff");
+    assert_eq!(failed["phase"], "lost");
+    assert_eq!(failed["generation"], 3);
+    assert_eq!(failed["failureClass"], "startup_failed");
+    assert!(!failed.to_string().contains("private diagnostic"));
+}
+
+#[tokio::test]
+async fn workspace_post_activation_upload_denial_parks_the_activated_generation() {
+    let h = Harness::holding(
+        Held::Nothing,
+        None,
+        vec![
+            lifecycle("workspace_start_status", 200),
+            lifecycle("workspace_lost", 200),
+        ],
+    )
+    .await;
+    std::fs::write(h.owner.config.root.join("execution.json"), b"{}").unwrap();
+    *h.placement.upload_denied.lock().unwrap() = true;
+    let activated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let did_activate = activated.clone();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(move |_: &wiremock::Request| {
+            did_activate.store(true, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "bindingId":"00000000-0000-4000-8000-000000000003","key":"test-generation-key-with-at-least-32-bytes",
+                "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+                "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+            }))
+        })
+        .mount(&h.system)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(move |_: &wiremock::Request| {
+            let booted = activated.load(std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(json!({"environments":[{
+                "kind":"workspace","projectId":"project-1","organizationId":"org-1",
+                "want":"run","phase":if booted { "starting" } else { "requested" },
+                "generation":if booted { 1 } else { 0 }
+            }]}))
+        })
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        placement,
+        system,
+        _identity,
+        _root,
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    task.abort();
+    let _ = task.await;
+    assert_eq!(
+        placement
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("upload denied "))
+            .count(),
+        1
+    );
+    let requests = system.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST" && request.url.path() == LIFECYCLE)
+            .any(|request| {
+                serde_json::from_slice::<Value>(&request.body).unwrap()["action"]
+                    == "workspace_lost"
+            }),
+        "a denied boot must stay parked, not become an unfenced starting generation"
+    );
+    let statuses = start_statuses(&system).await;
+    let failed = statuses
+        .iter()
+        .find(|body| body["status"] == "failed")
+        .unwrap();
+    assert_eq!(failed["generation"], 1);
+    assert_eq!(failed["phase"], "starting");
+    assert_eq!(failed["failureClass"], "access_denied");
+    assert!(failed["nextAttemptAt"].is_null());
 }
 
 /// System's desired state for the thread at generation 3.
@@ -1337,6 +1728,124 @@ async fn a_stop_resumes_after_an_owner_restart() {
 
 const SOURCE: &str = "system-provider-0123456789abcdef0123456789abcdef";
 
+async fn finish_provider_refresh(h: &mut Harness, env: &Value) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h
+            .owner
+            .provider_updates
+            .values()
+            .any(|pending| !pending.task.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+        h.owner.converge(env).await
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_blocked_provider_refresh_does_not_delay_a_chief_workspace_start() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.placement.provider_sync_gate.lock().unwrap() = Some(gate.clone());
+    let active = desired("run", "active");
+    h.owner
+        .begin_provider_refresh(&active, THREAD, providers::revision(&active), "3".into())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while h.placement.calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let key = workspace_key("project-1");
+    h.owner
+        .store
+        .put(
+            &key,
+            Record {
+                kind: Some("workspace".into()),
+                name: "tw-project1".into(),
+                sandbox_id: Some("chief-sandbox".into()),
+                generation: Some(3),
+                authority: Some(Authority::default()),
+                ..Record::default()
+            },
+        )
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1".into(),
+        ("chief-sandbox".into(), Phase::Stopped),
+    );
+    let mut workspace = desired("run", "suspended");
+    workspace["kind"] = json!("workspace");
+    workspace["projectId"] = json!("project-1");
+    workspace["sandboxId"] = json!("chief-sandbox");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        h.owner.converge(&active).await.unwrap();
+        h.owner.converge(&workspace).await.unwrap();
+        while !h.placement.calls().contains(&"start tw-project1".into()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a provider refresh must not block Chief startup");
+    assert!(!h.owner.provider_updates[THREAD].task.is_finished());
+    // Another refresh or a stop of that same sandbox cannot overlap the mutation.
+    h.owner.converge(&active).await.unwrap();
+    let stopping = desired("stop", "quiesced");
+    h.owner.converge(&stopping).await.unwrap();
+    assert!(!h.placement.calls().contains(&format!("stop {NAME}")));
+    gate.notify_one();
+}
+
+#[tokio::test]
+async fn a_finished_provider_refresh_does_not_verify_a_new_revision_or_generation() {
+    for change_generation in [false, true] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("providers_refreshed", 200)],
+        )
+        .await;
+        let mut work = desired("run", "active");
+        work["providerRevision"] = json!(4);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *h.placement.provider_sync_gate.lock().unwrap() = Some(gate.clone());
+        h.owner
+            .begin_provider_refresh(&work, THREAD, providers::revision(&work), "4".into())
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while h.placement.calls().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        if change_generation {
+            work["generation"] = json!(5);
+        } else {
+            work["providerRevision"] = json!(5);
+        }
+        gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !h.owner.provider_updates[THREAD].task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !h.owner
+                .settle_provider_refresh(&work, THREAD)
+                .await
+                .unwrap()
+        );
+        assert!(!h.owner.checked_provider_bindings.contains_key(THREAD));
+        assert!(h.owner.provider_updates.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowledged() {
     for workspace in [false, true] {
@@ -1388,7 +1897,8 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         );
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = true;
-        assert!(h.owner.converge(&env).await.is_err());
+        h.owner.converge(&env).await.unwrap();
+        assert!(finish_provider_refresh(&mut h, &env).await.is_err());
         assert!(h.sent(action).await.is_empty(), "failed sync must not ack");
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = false;
@@ -1399,6 +1909,7 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         h.owner.next_check.clear();
         h.owner.provider_refreshes.elapse(&key);
         h.owner.converge(&env).await.unwrap();
+        finish_provider_refresh(&mut h, &env).await.unwrap();
         let receipts = h.sent(action).await;
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0]["generation"], 3);
@@ -1426,6 +1937,7 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         h.owner.checked_provider_bindings.clear();
         h.owner.next_check.clear();
         h.owner.converge(&env).await.unwrap();
+        finish_provider_refresh(&mut h, &env).await.unwrap();
         assert_eq!(h.placement.calls().len(), 3);
         h.owner.converge(&env).await.unwrap();
         assert_eq!(
@@ -1617,7 +2129,10 @@ async fn a_workspace_whose_commands_stay_unauthenticated_is_replaced() {
             .is_err(),
         "stops at activation"
     );
-    assert_eq!(h.placement.calls(), ["create tw-project1-4"]);
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "create tw-project1-4"]
+    );
     let record = h.owner.store.get(&key).unwrap();
     assert_eq!(record.name, "tw-project1-4");
     assert_eq!(record.sandbox_id.as_deref(), Some("tw-project1-4-id"));
@@ -3279,6 +3794,7 @@ async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
             vec![
                 "stop tw-project1",
                 "start tw-project1",
+                "stop tw-project1",
                 "create tw-project1-4",
             ],
         ),
@@ -3676,6 +4192,793 @@ async fn prior_allocation_cleanup_requires_confirmed_absence() {
         h.placement.calls().is_empty(),
         "must not delete the current allocation"
     );
+}
+
+async fn finish_retained_cleanup(h: &mut Harness, env: &Value) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h
+            .owner
+            .retained_cleanup
+            .as_ref()
+            .is_some_and(|pending| !pending.task.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    h.owner.reconcile_replaced_workspace_compute(env).await;
+}
+
+#[tokio::test]
+async fn thirty_nine_retained_workspaces_are_paced_and_do_not_delay_startup() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let current = h.owner.store.get(&key).unwrap().clone();
+    let mut old = Vec::new();
+    for index in 0..39 {
+        let name = format!("tw-retained-{index}");
+        let id = format!("retained-{index}");
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(name.clone(), (id.clone(), Phase::Stopped));
+        old.push(
+            serde_json::to_value(Record {
+                name,
+                sandbox_id: Some(id),
+                ..current.clone()
+            })
+            .unwrap(),
+        );
+    }
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: old,
+            ..record
+        })
+        .unwrap();
+    let env = active_workspace();
+    h.owner.config.retain_replaced_workspaces = true;
+    h.owner.delete_replaced(&key).await;
+    assert!(
+        h.placement.calls().is_empty(),
+        "readiness must not rescan retained allocations"
+    );
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    let count = h.placement.sandbox_authorities.lock().unwrap().len();
+    for _ in 0..20 {
+        h.owner.reconcile_replaced_workspace_compute(&env).await;
+    }
+    assert_eq!(
+        h.placement.sandbox_authorities.lock().unwrap().len(),
+        count,
+        "the global interval caps historical calls"
+    );
+    let mut wake = env.clone();
+    wake["phase"] = json!("suspended");
+    h.owner.converge(&wake).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !h.placement.calls().contains(&"start tw-project1".into()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("historical cleanup must not delay Chief wake");
+    for _ in 1..39 {
+        h.owner.next_retained_cleanup = Instant::now();
+        h.owner.reconcile_replaced_workspace_compute(&env).await;
+        finish_retained_cleanup(&mut h, &env).await;
+    }
+    let count = h.placement.sandbox_authorities.lock().unwrap().len();
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            generation: Some(12),
+            ..record
+        })
+        .unwrap();
+    h.owner.next_retained_cleanup = Instant::now();
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    assert_eq!(
+        h.placement.sandbox_authorities.lock().unwrap().len(),
+        count,
+        "a generation change must not rescan stopped predecessors"
+    );
+    assert_eq!(h.owner.retained_checks.len(), 39);
+    // A later observed restart is stopped by the periodic revalidation.
+    for until in h.owner.retained_checks.values_mut() {
+        *until = Instant::now();
+    }
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .get_mut("tw-retained-0")
+        .unwrap()
+        .1 = Phase::Ready;
+    h.owner.next_retained_cleanup = Instant::now();
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    assert!(h.placement.calls().contains(&"stop tw-retained-0".into()));
+}
+
+fn retained_workspace_predecessor(h: &mut Harness) -> String {
+    let key = standard_workspace(h);
+    let old = h.owner.store.get(&key).unwrap().clone();
+    h.owner
+        .store
+        .put(
+            &key,
+            Record {
+                name: "tw-project1-4".into(),
+                sandbox_id: None,
+                creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
+                replaced: vec![serde_json::to_value(old.clone()).unwrap()],
+                ..old
+            },
+        )
+        .unwrap();
+    key
+}
+
+#[tokio::test]
+async fn failed_workspace_successor_releases_predecessor_compute_but_keeps_storage() {
+    for retain in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        h.owner.config.retain_replaced_workspaces = retain;
+        let key = retained_workspace_predecessor(&mut h);
+        *h.placement.create_refused.lock().unwrap() = true;
+        let mut env = active_workspace();
+        env["phase"] = json!("lost");
+        assert!(h.owner.converge(&env).await.is_err());
+        assert_eq!(
+            h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+            Some(&(SANDBOX.into(), Phase::Stopped)),
+            "retain policy: {retain}"
+        );
+        assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+        assert_eq!(
+            h.placement.calls(),
+            ["stop tw-project1", "create tw-project1-4"]
+        );
+        assert!(
+            !h.placement
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("delete "))
+        );
+        // Reconciliation must not issue another stop once the provider confirms it.
+        assert!(h.owner.converge(&env).await.is_err());
+        assert_eq!(
+            h.placement
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("stop "))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn workspace_predecessor_stop_failure_blocks_new_allocation_without_deleting_storage() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    *h.placement.stop_refused.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(h.placement.calls(), ["stop tw-project1"]);
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&(SANDBOX.into(), Phase::Ready))
+    );
+    *h.placement.stop_refused.lock().unwrap() = false;
+    *h.placement.create_refused.lock().unwrap() = true;
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        [
+            "stop tw-project1",
+            "stop tw-project1",
+            "create tw-project1-4"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn absent_workspace_predecessor_with_successor_name_does_not_block_create() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    // The retired allocation is gone, but its name is the pending successor's
+    // name too. A name-only guard before provider lookup incorrectly blocks it.
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            name: "tw-project1".into(),
+            ..record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().remove("tw-project1");
+    *h.placement.create_refused.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("requested");
+    env["sandboxId"] = Value::Null;
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        ["create tw-project1"],
+        "confirmed absence must allow an independent successor admission"
+    );
+    assert!(
+        h.placement
+            .sandbox_authorities
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "tw-project1"),
+        "the retired name must be looked up before applying current-source protection"
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn retained_workspace_cleanup_never_stops_its_live_authoritative_source() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            name: "tw-project1".into(),
+            sandbox_id: Some(SANDBOX.into()),
+            ..record
+        })
+        .unwrap();
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert!(
+        h.placement.calls().is_empty(),
+        "the live authoritative source must not be stopped or replaced"
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&(SANDBOX.into(), Phase::Ready))
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn reused_workspace_predecessor_name_does_not_block_independent_successor() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1".into(),
+        ("reused-occupant".into(), Phase::Ready),
+    );
+    *h.placement.create_refused.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        ["create tw-project1-4"],
+        "a different-ID occupant proves the retired allocation absent without stopping its replacement"
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&("reused-occupant".into(), Phase::Ready))
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn denied_workspace_predecessor_stop_does_not_skip_later_predecessors() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            let mut second: Record = serde_json::from_value(record.replaced[0].clone()).unwrap();
+            second.name = "tw-project1-2".into();
+            second.sandbox_id = Some("predecessor-2".into());
+            record.replaced.push(serde_json::to_value(second).unwrap());
+            record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-2".into(),
+        ("predecessor-2".into(), Phase::Ready),
+    );
+    h.placement
+        .stop_denied_names
+        .lock()
+        .unwrap()
+        .insert("tw-project1".into());
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    h.owner.next_retained_cleanup = Instant::now();
+    h.owner.reconcile_replaced_workspace_compute(&env).await;
+    finish_retained_cleanup(&mut h, &env).await;
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "stop tw-project1-2"],
+        "a denied predecessor must not skip later background cleanup"
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&(SANDBOX.into(), Phase::Ready))
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-2"),
+        Some(&("predecessor-2".into(), Phase::Stopped))
+    );
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.replaced.len(), 2);
+    assert!(record.sandbox_id.is_none());
+}
+
+fn retained_cleanup_key(record: &Record) -> String {
+    let bytes = serde_json::to_vec(&(
+        &record.name,
+        record.sandbox_id.as_ref().unwrap(),
+        record.authority.as_ref().unwrap(),
+    ))
+    .unwrap();
+    format!("retained:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+fn two_retained_workspace_predecessors(h: &mut Harness) -> (String, String) {
+    let key = retained_workspace_predecessor(h);
+    let first: Record =
+        serde_json::from_value(h.owner.store.get(&key).unwrap().replaced[0].clone()).unwrap();
+    let second = Record {
+        name: "tw-project1-2".into(),
+        sandbox_id: Some("predecessor-2".into()),
+        ..first.clone()
+    };
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.replaced.push(serde_json::to_value(&second).unwrap());
+            record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        second.name.clone(),
+        ("predecessor-2".into(), Phase::Ready),
+    );
+    h.placement
+        .stop_denied_names
+        .lock()
+        .unwrap()
+        .insert(first.name.clone());
+    (key, retained_cleanup_key(&second))
+}
+
+#[tokio::test]
+async fn transient_retained_predecessor_retries_after_unrelated_permission_denial() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let (key, second_check) = two_retained_workspace_predecessors(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            sandbox_id: Some("successor-4".into()),
+            ..record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-4".into(),
+        ("successor-4".into(), Phase::Ready),
+    );
+    h.placement
+        .stop_unavailable_once
+        .lock()
+        .unwrap()
+        .insert("tw-project1-2".into());
+    let mut env = active_workspace();
+    env["sandboxId"] = json!("successor-4");
+
+    for _ in 0..2 {
+        h.owner.next_retained_cleanup = Instant::now();
+        assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+        finish_retained_cleanup(&mut h, &env).await;
+    }
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "stop tw-project1-2"]
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-2"),
+        Some(&("predecessor-2".into(), Phase::Ready)),
+        "Unavailable must leave the second predecessor pending"
+    );
+    h.owner.backoff.elapse(&second_check);
+    h.owner.next_retained_cleanup = Instant::now();
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-2"),
+        Some(&("predecessor-2".into(), Phase::Stopped)),
+        "the next eligible pass must retry B independently of A"
+    );
+    assert_eq!(
+        h.placement.calls(),
+        [
+            "stop tw-project1",
+            "stop tw-project1-2",
+            "stop tw-project1-2"
+        ],
+        "B must retry successfully without retrying unrelated denied A"
+    );
+    let lookups = h.placement.sandbox_authorities.lock().unwrap();
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|(name, _)| name == "tw-project1")
+            .count(),
+        1
+    );
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|(name, _)| name == "tw-project1-2")
+            .count(),
+        2
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-4"),
+        Some(&("successor-4".into(), Phase::Ready))
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 2);
+}
+
+#[tokio::test]
+async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![lifecycle("workspace_start_status", 200)],
+    )
+    .await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            sandbox_id: Some("authoritative-source-4".into()),
+            promotion: Some(state::Promotion {
+                target_name: "tw-project1-5".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![],
+                workspace_image_revision: Some("new-image".into()),
+                create: None,
+            }),
+            ..record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-4".into(),
+        ("authoritative-source-4".into(), Phase::Ready),
+    );
+    h.owner.config.retain_replaced_workspaces = true;
+    h.owner.backoff.park("project-1", "\"lost\":3");
+    *h.placement.stop_refused.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"environments":[env]})))
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        placement,
+        system: _system,
+        _identity,
+        _root,
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    *placement.stop_refused.lock().unwrap() = false;
+    tokio::time::sleep(Duration::from_millis(4800)).await;
+    task.abort();
+    let _ = task.await;
+    assert_eq!(
+        placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&(SANDBOX.into(), Phase::Stopped))
+    );
+    assert_eq!(placement.calls(), ["stop tw-project1", "stop tw-project1"]);
+    assert_eq!(
+        placement.sandboxes.lock().unwrap().get("tw-project1-4"),
+        Some(&("authoritative-source-4".into(), Phase::Ready)),
+        "an uncommitted transfer's authoritative source must remain available"
+    );
+    assert!(
+        start_statuses(&_system).await.is_empty(),
+        "historical cleanup must not fail the current workspace"
+    );
+    let saved: BTreeMap<String, Record> =
+        serde_json::from_slice(&std::fs::read(_root.path().join("owner-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved[&key].replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn held_predecessor_stop_does_not_block_unrelated_readiness_settlement() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_ready", 200)]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.placement.stop_gate.lock().unwrap() = Some(gate);
+    let other = workspace_key("project-2");
+    let record = h.owner.store.get(&key).unwrap().clone();
+    h.owner
+        .store
+        .put(
+            &other,
+            Record {
+                name: "tw-project2".into(),
+                sandbox_id: Some("sandbox-2".into()),
+                replaced: vec![],
+                ..record
+            },
+        )
+        .unwrap();
+    let http = h.owner.http.clone();
+    let identity = h.owner.config.identity.clone();
+    let url = h.system.uri();
+    let probe = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        readiness::api(
+            &http,
+            &identity,
+            &url,
+            json!({
+                "action":"workspace_ready", "projectId":"project-2", "generation":3,
+            }),
+        )
+        .await?;
+        Ok(readiness::Outcome::Published(Duration::from_millis(250)))
+    });
+    h.owner.booting.insert(
+        other,
+        Booting {
+            probe,
+            reservation: None,
+            ready: Ready::Workspace {
+                project: "project-2".into(),
+                sandbox: "sandbox-2".into(),
+                generation: 3,
+                binding: "binding-3".into(),
+                started: Instant::now(),
+            },
+        },
+    );
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"environments":[env]})))
+        .mount(&h.system)
+        .await;
+    let Harness {
+        owner,
+        placement,
+        system,
+        _identity,
+        _root,
+    } = h;
+    let task = tokio::spawn(owner.run());
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    task.abort();
+    let _ = task.await;
+    assert_eq!(placement.calls(), ["stop tw-project1"]);
+    let journal = std::fs::read_to_string(_root.path().join("owner-journal.jsonl")).unwrap();
+    assert!(
+        journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|event| event["event"] == "workspace_ready" && event["projectId"] == "project-2"),
+        "a held predecessor RPC must not stall another workspace's ready settlement"
+    );
+    let requests = system.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST" && request.url.path() == LIFECYCLE)
+            .any(|request| {
+                serde_json::from_slice::<Value>(&request.body).unwrap()["action"]
+                    == "workspace_ready"
+            })
+    );
+}
+
+#[tokio::test]
+async fn emptied_retained_records_retire_an_inflight_stop_without_suppressing_convergence() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    *h.placement.stop_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    assert!(h.owner.retained_cleanup.is_some());
+    h.owner.delete_replaced(&key).await;
+    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    assert!(
+        h.owner.retained_cleanup.is_none(),
+        "ready cleanup must retire its orphaned task"
+    );
+    *h.placement.create_refused.lock().unwrap() = true;
+    assert!(h.owner.converge(&env).await.is_err());
+    assert!(!h.owner.replaced_stops.contains_key(&key));
+}
+
+#[tokio::test]
+async fn retained_workspace_cleanup_adopts_legacy_authority_before_provider_calls() {
+    for explicit in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let key = retained_workspace_predecessor(&mut h);
+        let prior_authority = Authority {
+            actor: "retained-actor".into(),
+            organization: "retained-org".into(),
+            conversation: "retained-conversation".into(),
+            runtime: crate::openshell::runtime::Runtime::Standard,
+        };
+        h.owner
+            .store
+            .update(&key, |mut record| {
+                record.authority = None;
+                let mut prior: Record = serde_json::from_value(record.replaced[0].clone()).unwrap();
+                prior.authority = explicit.then(|| prior_authority.clone());
+                record.replaced[0] = serde_json::to_value(prior).unwrap();
+                record
+            })
+            .unwrap();
+        let mut env = active_workspace();
+        env["phase"] = json!("lost");
+        assert!(
+            h.owner.reconcile_replaced_workspace_compute(&env).await,
+            "legacy authority adoption must precede the retained cleanup gate"
+        );
+        finish_retained_cleanup(&mut h, &env).await;
+        let adopted =
+            workspace_authority(&env, crate::openshell::runtime::Runtime::Docker).unwrap();
+        assert_eq!(
+            h.owner.store.get(&key).unwrap().authority.as_ref(),
+            Some(&adopted)
+        );
+        let expected = if explicit { &prior_authority } else { &adopted };
+        let lookups = h.placement.sandbox_authorities.lock().unwrap();
+        assert_eq!(
+            &lookups
+                .iter()
+                .find(|(name, _)| name == "tw-project1")
+                .unwrap()
+                .1,
+            expected
+        );
+        assert_eq!(
+            h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+            Some(&(SANDBOX.into(), Phase::Stopped))
+        );
+    }
+}
+
+#[tokio::test]
+async fn historical_cleanup_failure_does_not_change_workspace_start_status() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    retained_workspace_predecessor(&mut h);
+    *h.placement.stop_refused.lock().unwrap() = true;
+    let env = active_workspace();
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
+    assert!(h.sent("workspace_start_status").await.is_empty());
+    assert!(h.owner.retained_checks.is_empty());
+}
+
+#[tokio::test]
+async fn changed_retained_predecessors_cannot_reuse_a_cached_stop_confirmation() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            let mut old: Record = serde_json::from_value(record.replaced[0].clone()).unwrap();
+            old.name = "tw-older".into();
+            old.sandbox_id = Some("older-2".into());
+            record.replaced.push(serde_json::to_value(old).unwrap());
+            record
+        })
+        .unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tw-older".into(), ("older-2".into(), Phase::Ready));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.placement.stop_gate.lock().unwrap() = Some(gate.clone());
+    *h.placement.create_refused.lock().unwrap() = true;
+    h.owner.converge(&env).await.unwrap();
+    assert_eq!(h.placement.calls(), ["stop tw-project1", "stop tw-older"]);
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-older"),
+        Some(&("older-2".into(), Phase::Ready))
+    );
+    gate.notify_one();
+    tokio::task::yield_now().await;
+    assert!(h.owner.stop_replaced_workspace_compute(&key).await.unwrap());
+    assert_eq!(
+        h.owner.retained_checks.len(),
+        2,
+        "each stopped allocation keeps its own confirmation"
+    );
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "stop tw-older", "create tw-project1-4"]
+    );
+}
+
+#[tokio::test]
+async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            name: "tw-project1".into(),
+            sandbox_id: Some(SANDBOX.into()),
+            promotion: Some(state::Promotion {
+                target_name: "tw-project1-5".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![],
+                workspace_image_revision: Some("next-image".into()),
+                create: None,
+            }),
+            ..record
+        })
+        .unwrap();
+    let error = h
+        .owner
+        .stop_replaced_workspace_compute(&key)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("still the current workspace"));
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1"],
+        "changed source protection must be checked without stopping the current source"
+    );
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.replaced.clear();
+            record
+        })
+        .unwrap();
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
 }
 
 #[path = "promotion_retry_tests.rs"]

@@ -227,7 +227,9 @@ mod admission {
     struct Boundary {
         response: Envelope,
         lookup: Envelope,
+        lookup_sequence: Vec<Envelope>,
         lose_first: bool,
+        stop_refused: bool,
         creates: Arc<Mutex<Vec<CreateRequest>>>,
         lookups: Arc<Mutex<Vec<wire::Get>>>,
     }
@@ -245,8 +247,10 @@ mod admission {
             };
             Self {
                 lookup: response.clone(),
+                lookup_sequence: vec![],
                 response,
                 lose_first: false,
+                stop_refused: false,
                 creates: Default::default(),
                 lookups: Default::default(),
             }
@@ -275,6 +279,9 @@ mod admission {
                         Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
                             .unary(LookupRpc(state), request)
                             .await)
+                    }
+                    "/openshell.v1.OpenShell/StopSandbox" if state.stop_refused => {
+                        Ok(Status::failed_precondition("sandbox is already Starting").into_http())
                     }
                     other => panic!("unexpected admission call {other}"),
                 }
@@ -315,8 +322,15 @@ mod admission {
         type Response = Envelope;
         type Future = Pin<Box<dyn Future<Output = Result<Response<Envelope>, Status>> + Send>>;
         fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
-            self.0.lookups.lock().unwrap().push(request.into_inner());
-            let response = self.0.lookup.clone();
+            let mut lookups = self.0.lookups.lock().unwrap();
+            let response = self
+                .0
+                .lookup_sequence
+                .get(lookups.len())
+                .or_else(|| self.0.lookup_sequence.last())
+                .unwrap_or(&self.0.lookup)
+                .clone();
+            lookups.push(request.into_inner());
             Box::pin(async move { Ok(Response::new(response)) })
         }
     }
@@ -443,6 +457,55 @@ mod admission {
                 f.server.abort();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_admitted_provisioning_sandbox_waits_without_another_start() {
+        let mut boundary = Boundary::new(ID, "target", Some(1));
+        boundary.lookup_sequence = vec![
+            boundary.lookup.clone(),
+            Boundary::new(ID, "target", Some(2)).response,
+        ];
+        let f = Fixture::start_service(boundary.clone()).await;
+        f.adapter.start(&f.authority, "target", ID).await.unwrap();
+        assert_eq!(boundary.lookups.lock().unwrap().len(), 2);
+        assert!(boundary.creates.lock().unwrap().is_empty());
+        f.server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_automatic_restart_racing_a_failed_observation_keeps_its_identity() {
+        let mut boundary = Boundary::new(ID, "target", Some(3));
+        boundary.stop_refused = true;
+        boundary.lookup_sequence = vec![
+            boundary.lookup.clone(),
+            Boundary::new(ID, "target", Some(8)).response,
+            Boundary::new(ID, "target", Some(8)).response,
+            Boundary::new(ID, "target", Some(2)).response,
+        ];
+        let f = Fixture::start_service(boundary.clone()).await;
+        f.adapter.start(&f.authority, "target", ID).await.unwrap();
+        assert_eq!(boundary.lookups.lock().unwrap().len(), 4);
+        assert!(boundary.creates.lock().unwrap().is_empty());
+        f.server.abort();
+    }
+
+    #[tokio::test]
+    async fn provisioning_cannot_resume_under_a_different_sandbox_identity() {
+        let mut boundary = Boundary::new(ID, "target", Some(1));
+        boundary.lookup_sequence = vec![
+            boundary.lookup.clone(),
+            Boundary::new("replacement-id", "target", Some(2)).response,
+        ];
+        let f = Fixture::start_service(boundary.clone()).await;
+        let error = f
+            .adapter
+            .start(&f.authority, "target", ID)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("identity changed"), "{error:#}");
+        assert_eq!(boundary.lookups.lock().unwrap().len(), 2);
+        f.server.abort();
     }
 
     #[tokio::test]

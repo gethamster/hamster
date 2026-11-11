@@ -2723,6 +2723,38 @@ CREATE TABLE public.team_delivery_suspensions (
 );
 
 --
+-- Name: team_message_recipients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_message_recipients (
+    message_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    responded_at timestamp with time zone,
+    CONSTRAINT team_message_recipients_check CHECK (((state = 'pending'::text) = (responded_at IS NULL))),
+    CONSTRAINT team_message_recipients_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'replied'::text, 'acknowledged'::text])))
+);
+
+--
+-- Name: team_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_messages (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    sender_id uuid NOT NULL,
+    reply_to uuid,
+    body text NOT NULL,
+    operation_id text NOT NULL,
+    digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
+    CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
+);
+
+--
 -- Name: team_questions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2824,6 +2856,10 @@ CREATE TABLE public.team_workspaces (
     agent_principal_id uuid,
     provider_revision bigint DEFAULT 1 NOT NULL,
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
+    start_failure_class text,
+    start_failed_at timestamp with time zone,
+    start_retry_at timestamp with time zone,
+    start_attempt_at timestamp with time zone,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
 );
 
@@ -4004,7 +4040,7 @@ ALTER TABLE public.mcp_event_subscriptions
 --
 
 ALTER TABLE public.mcp_event_subscriptions
-    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text]))) NOT VALID;
+    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text, 'message.updated'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_last_delivery_error_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4634,6 +4670,27 @@ ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_pkey PRIMARY KEY (thread_id, generation);
 
 --
+-- Name: team_message_recipients team_message_recipients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_pkey PRIMARY KEY (message_id, recipient_id);
+
+--
+-- Name: team_messages team_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_pkey PRIMARY KEY (id);
+
+--
+-- Name: team_messages team_messages_project_id_sender_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_project_id_sender_id_operation_id_key UNIQUE (project_id, sender_id, operation_id);
+
+--
 -- Name: team_questions team_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5227,6 +5284,24 @@ CREATE INDEX team_delivery_order ON public.team_deliveries USING btree (thread_i
 --
 
 CREATE INDEX team_delivery_unlinked_continuation ON public.team_deliveries USING btree (thread_id) WHERE ((recovery_generation IS NULL) AND (origin_actor_id IS NULL) AND (operation_id ~~ 'replacement:%'::text));
+
+--
+-- Name: team_message_recipients_inbox; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_message_recipients_inbox ON public.team_message_recipients USING btree (recipient_id, message_id);
+
+--
+-- Name: team_messages_reply_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_reply_to ON public.team_messages USING btree (reply_to) WHERE (reply_to IS NOT NULL);
+
+--
+-- Name: team_messages_sender_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (project_id, sender_id, created_at);
 
 --
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -
@@ -7281,6 +7356,41 @@ ALTER TABLE ONLY public.team_delivery_suspensions
 
 ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
+
+--
+-- Name: team_message_recipients team_message_recipients_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.team_messages(id) ON DELETE CASCADE;
+
+--
+-- Name: team_message_recipients team_message_recipients_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: team_messages team_messages_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
+
+--
+-- Name: team_messages team_messages_reply_to_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_reply_to_fkey FOREIGN KEY (reply_to) REFERENCES public.team_messages(id) ON DELETE SET NULL;
+
+--
+-- Name: team_messages team_messages_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_messages
+    ADD CONSTRAINT team_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
 -- Name: team_questions team_questions_answered_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

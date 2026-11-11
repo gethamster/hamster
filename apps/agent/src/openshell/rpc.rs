@@ -60,8 +60,9 @@ pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
 /// gets the same answer a moment later, and all but the 429 spend the tenant's
 /// access limit (120 a minute), so such a read is not replayed.
 fn refused_by_request(status: &tonic::Status) -> bool {
-    status.code() == tonic::Code::Internal
-        && http_refusal(status).is_some_and(|http| http.is_client_error())
+    status.code() == tonic::Code::PermissionDenied
+        || (status.code() == tonic::Code::Internal
+            && http_refusal(status).is_some_and(|http| http.is_client_error()))
 }
 
 /// A refused call as one error shape: `describe`'s explanation after `context`, marked
@@ -97,10 +98,8 @@ type AccessChannel = tower::util::AndThen<
 
 /// Access refuses a call with an HTTP error and a JSON body, not a gRPC status. Tonic
 /// would decode that body as a frame and report only "invalid compression flag: 123",
-/// so the refusal becomes the same `Internal` status carrying the HTTP status and the
-/// start of its body, bounded to `MAX_DETAIL` characters like `describe`. Access error
-/// bodies carry no secrets (its `ApiError` is a fixed code, never provider details or
-/// tokens), so they may reach logs. An empty body keeps tonic's HTTP status mapping.
+/// so the refusal carries its HTTP status and bounded safe explanation. Preserve
+/// permission denial as a typed status so lifecycle retries can park it.
 fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> HttpErrorFuture<E> {
     Box::pin(async move {
         let grpc = response
@@ -112,6 +111,9 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
             return Ok(response);
         }
         let (parts, mut body) = response.into_parts();
+        if parts.status == http::StatusCode::FORBIDDEN {
+            return Ok(tonic::Status::permission_denied("sandbox access denied").into_http());
+        }
         let mut detail = Vec::new();
         let mut unreadable = false;
         // A UTF-8 character is at most four bytes, so this many keep `MAX_DETAIL` whole
@@ -187,6 +189,10 @@ impl Rpc {
         })
     }
     async fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
+        let token = self.identity.bearer().await?;
+        self.request_as(value, operation, &token)
+    }
+    fn request_as<T>(&self, value: T, operation: &str, token: &str) -> Result<Request<T>> {
         let mut request = Request::new(value);
         if let Some(runtime) = self.runtime {
             request
@@ -194,10 +200,7 @@ impl Rpc {
                 .insert("x-openshell-runtime", runtime.as_str().parse()?);
         }
         for (name, value) in [
-            (
-                "authorization",
-                format!("Bearer {}", self.identity.bearer().await?),
-            ),
+            ("authorization", format!("Bearer {token}")),
             ("x-studio-actor-id", self.context.actor_id.clone()),
             (
                 "x-studio-organization-id",
@@ -397,9 +400,11 @@ impl Rpc {
                 payload: Some(wire::forward::Payload::Data(bytes.to_vec())),
             }
         }));
-        let request = self
-            .request(frames, &uuid::Uuid::new_v4().to_string())
-            .await?;
+        // Sandbox access rechecks an open stream with the token that opened it and ends
+        // the stream when that token expires, so a stream gets one with most of its
+        // lifetime left, not the cached one a request may use until its last 15 seconds.
+        let token = self.identity.stream_bearer().await?;
+        let request = self.request_as(frames, &uuid::Uuid::new_v4().to_string(), &token)?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
@@ -562,6 +567,9 @@ mod http_error_tests {
             );
             assert!(refused_by_request(&call(http, body).await), "{http}");
         }
+        assert!(refused_by_request(&tonic::Status::permission_denied(
+            "placement refused"
+        )));
         let unavailable = call(
             http::StatusCode::SERVICE_UNAVAILABLE,
             br#"{"error":{"code":"upstream_unavailable","message":"upstream_unavailable"}}"#,

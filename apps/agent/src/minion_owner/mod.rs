@@ -47,6 +47,7 @@ use std::{
 use tokio::task::JoinHandle;
 
 pub fn main(arguments: &[String]) -> i32 {
+    log_warnings();
     let outcome = Config::parse(arguments).and_then(|config| {
         tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config).await?.run().await })
     });
@@ -57,6 +58,20 @@ pub fn main(arguments: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Sends the owner's `tracing` events to standard error, warnings and errors unless
+/// `RUST_LOG` says otherwise. Standard output stays the JSON event journal. Without a
+/// subscriber every warning in this process was dropped: the relays' failures (which
+/// hop, how long) never reached the service log.
+fn log_warnings() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .try_init();
 }
 
 struct Owner {
@@ -84,6 +99,8 @@ struct Owner {
     idle_checks: HashMap<String, (i64, u32)>,
     /// Paces provider refreshes that keep failing, per environment.
     provider_refreshes: providers::RefreshPacing,
+    /// Provider installation waits must not hold up another project's startup.
+    provider_updates: HashMap<String, providers::Pending>,
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
@@ -118,6 +135,13 @@ struct Owner {
     booting: HashMap<String, Booting>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
+    replaced_stops: HashMap<String, cleanup::RetainedStops>,
+    retained_cleanup: Option<cleanup::RetainedStops>,
+    retained_checks: HashMap<String, Instant>,
+    next_retained_cleanup: Instant,
+    /// Failed start publications reconcile on every desired-state poll, even when
+    /// provider work is backed off or parked.
+    workspace_start_status: HashMap<String, Value>,
     /// Journaled cleanup RPCs may wait on a driver without stalling other environments.
     deletions: HashMap<String, cleanup::Pending>,
 }
@@ -126,10 +150,19 @@ struct Owner {
 /// the owner loop. Ending the owner cancels its pending publications.
 impl Drop for Owner {
     fn drop(&mut self) {
+        for pending in self.provider_updates.values() {
+            pending.task.abort();
+        }
         for pending in self.deletions.values() {
             pending.task.abort();
         }
         for pending in self.workspace_steps.values() {
+            pending.task.abort();
+        }
+        if let Some(pending) = &self.retained_cleanup {
+            pending.task.abort();
+        }
+        for pending in self.replaced_stops.values() {
             pending.task.abort();
         }
         for booting in self.booting.values() {
@@ -446,6 +479,7 @@ impl Owner {
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
+            provider_updates: HashMap::new(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
@@ -453,6 +487,11 @@ impl Owner {
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             workspace_steps: HashMap::new(),
+            replaced_stops: HashMap::new(),
+            retained_cleanup: None,
+            retained_checks: HashMap::new(),
+            next_retained_cleanup: Instant::now(),
+            workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
             config,
         })
@@ -508,6 +547,17 @@ impl Owner {
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
+                    self.provider_updates.retain(|key, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                let subject = if env["kind"] == "workspace" {
+                                    env["projectId"].as_str().map(workspace_key)
+                                } else {
+                                    env["threadId"].as_str().map(str::to_owned)
+                                };
+                                subject.as_deref() == Some(key.as_str())
+                            })
+                    });
                     self.workspace_steps.retain(|_, pending| {
                         !pending.task.is_finished()
                             || environments.iter().any(|env| {
@@ -523,6 +573,10 @@ impl Owner {
                             .to_owned();
                         let state = format!("{}:{}", env["phase"], env["generation"]);
                         let workspace_key = workspace_key(&subject);
+                        if env["kind"] == "workspace" {
+                            self.publish_workspace_start_status(&env).await;
+                            self.reconcile_replaced_workspace_compute(&env).await;
+                        }
                         let pending = env["kind"] == "workspace"
                             && self.workspace_steps.contains_key(&workspace_key);
                         if !pending
@@ -534,17 +588,57 @@ impl Owner {
                         if self.awaiting_boot(&env, &subject) {
                             continue;
                         }
+                        if env["kind"] == "workspace"
+                            && !pending
+                            && env["want"] == "run"
+                            && matches!(
+                                env["phase"].as_str(),
+                                Some("requested" | "lost" | "suspended")
+                            )
+                        {
+                            self.workspace_start_status.insert(
+                                subject.clone(),
+                                json!({
+                                    "action":"workspace_start_status", "projectId":subject,
+                                    "generation":env["generation"], "phase":env["phase"],
+                                    "status":"starting"
+                                }),
+                            );
+                            self.publish_workspace_start_status(&env).await;
+                        }
                         let result = self.converge(&env).await;
                         if env["kind"] != "workspace"
-                            || !self.workspace_steps.contains_key(&workspace_key)
+                            || (!self.workspace_steps.contains_key(&workspace_key)
+                                && !self.replaced_stops.contains_key(&workspace_key))
                         {
-                            self.settled(
-                                &subject,
-                                &env["want"],
-                                &env["phase"],
-                                &env["generation"],
-                                result,
-                            );
+                            let (phase, generation) = if env["kind"] == "workspace" {
+                                self.workspace_start_fence(
+                                    &subject,
+                                    &env["phase"],
+                                    &env["generation"],
+                                )
+                            } else {
+                                (env["phase"].clone(), env["generation"].clone())
+                            };
+                            let failure =
+                                self.settled(&subject, &env["want"], &phase, &generation, result);
+                            if env["kind"] == "workspace"
+                                && env["want"] == "run"
+                                && matches!(
+                                    env["phase"].as_str(),
+                                    Some("requested" | "starting" | "lost" | "suspended")
+                                )
+                                && let Some((class, retry_at)) = failure
+                            {
+                                self.queue_workspace_start_failure(
+                                    &subject,
+                                    &phase,
+                                    &generation,
+                                    class,
+                                    retry_at,
+                                );
+                                self.publish_workspace_start_status(&env).await;
+                            }
                         }
                     }
                 }
@@ -568,9 +662,12 @@ impl Owner {
         phase: &Value,
         generation: &Value,
         result: Result<()>,
-    ) {
+    ) -> Option<(&'static str, Option<String>)> {
         match result {
-            Ok(()) => self.backoff.succeeded(subject),
+            Ok(()) => {
+                self.backoff.succeeded(subject);
+                None
+            }
             Err(error) => {
                 let permanent = backoff::permanent(&error);
                 let retry = if permanent {
@@ -585,7 +682,84 @@ impl Owner {
                     "retryAfterMs": retry.as_millis() as u64,
                     "permanent": permanent,
                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+                let retry_at = (!permanent).then(|| {
+                    (chrono::Utc::now()
+                        + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
+                    .to_rfc3339()
+                });
+                Some((backoff::failure_class(&error), retry_at))
             }
+        }
+    }
+
+    fn workspace_start_fence(
+        &self,
+        project: &str,
+        phase: &Value,
+        generation: &Value,
+    ) -> (Value, Value) {
+        self.workspace_start_status
+            .get(project)
+            .filter(|pending| pending["generation"].as_i64() > generation.as_i64())
+            .map(|pending| (pending["phase"].clone(), pending["generation"].clone()))
+            .unwrap_or_else(|| (phase.clone(), generation.clone()))
+    }
+
+    fn queue_workspace_start_failure(
+        &mut self,
+        project: &str,
+        phase: &Value,
+        generation: &Value,
+        class: &str,
+        retry_at: Option<String>,
+    ) {
+        let (phase, generation) = self.workspace_start_fence(project, phase, generation);
+        self.workspace_start_status.insert(
+            project.to_owned(),
+            json!({
+                "action":"workspace_start_status", "projectId":project,
+                "generation":generation, "phase":phase, "status":"failed",
+                "failureClass":class, "nextAttemptAt":retry_at,
+            }),
+        );
+    }
+
+    async fn publish_workspace_start_status(&mut self, env: &Value) {
+        let Some(project) = env["projectId"].as_str() else {
+            return;
+        };
+        let Some(mut body) = self.workspace_start_status.get(project).cloned() else {
+            return;
+        };
+        // A readiness loss fences the boot before this poll observes it.
+        if body["phase"] == "starting"
+            && env["phase"] == "lost"
+            && body["generation"] == env["generation"]
+        {
+            body["phase"] = env["phase"].clone();
+            self.workspace_start_status
+                .insert(project.to_owned(), body.clone());
+        }
+        // Activation can advance the generation during the current convergence.
+        // Wait for the next desired-state observation before publishing its fence.
+        if body["generation"].as_i64() > env["generation"].as_i64() {
+            return;
+        }
+        if body["generation"] != env["generation"]
+            || body["phase"] != env["phase"]
+            || env["want"] != "run"
+        {
+            self.workspace_start_status.remove(project);
+            return;
+        }
+        match self.api(body).await {
+            Ok(_) => {
+                self.workspace_start_status.remove(project);
+            }
+            Err(error) => self
+                .store
+                .record(json!({"event":"workspace_start_status_pending",
+                "projectId":project, "error":format!("{error:#}")})),
         }
     }
 
@@ -647,7 +821,9 @@ impl Owner {
                     if refused.get() {
                         error.context(crate::openshell::rpc::CallerRefused)
                     } else {
-                        error
+                        error.context(tonic::Status::deadline_exceeded(
+                            "agent readiness wait elapsed",
+                        ))
                     }
                 })?;
             Ok(publication.run().await)
@@ -678,7 +854,11 @@ impl Owner {
             let generation = json!(ready.generation());
             let readiness = match probe.await {
                 Ok(Ok(outcome)) => self.settle_publication(&ready, outcome).await,
-                Ok(Err(error)) if backoff::refused_by_caller(&error) => Readiness::Again(error),
+                Ok(Err(error))
+                    if backoff::refused_by_caller(&error) || backoff::permanent(&error) =>
+                {
+                    Readiness::Again(error)
+                }
                 Ok(Err(error)) => {
                     // A refused boot never arms a wait, so it never reaches this count.
                     match self.store.get(&key).cloned() {
@@ -698,14 +878,30 @@ impl Owner {
                 Readiness::Settled(result) => (result, false),
                 Readiness::Again(error) => (Err(error), true),
             };
-            self.settled(
+            let failure = self.settled(
                 &subject,
                 &json!("run"),
                 &json!("starting"),
                 &generation,
                 result,
             );
-            if again && let Ok(record) = self.store.get(&key) {
+            if matches!(ready, Ready::Workspace { .. })
+                && let Some((class, retry_at)) = failure
+            {
+                self.queue_workspace_start_failure(
+                    &subject,
+                    &json!("starting"),
+                    &generation,
+                    class,
+                    retry_at,
+                );
+            }
+            if again
+                && !self
+                    .backoff
+                    .parked(&subject, &format!("{}:{}", json!("starting"), generation))
+                && let Ok(record) = self.store.get(&key)
+            {
                 let delay = self.backoff.retry_in(&subject, Instant::now());
                 let port = record.port;
                 self.await_ready_after(&key, port, ready, delay);
@@ -827,6 +1023,27 @@ impl Owner {
         }
     }
 
+    /// System's authority is the source for records that predate placement authority.
+    fn adopt_environment_authority(&mut self, env: &Value, key: &str) -> Result<()> {
+        if self
+            .store
+            .records
+            .get(key)
+            .is_some_and(|record| record.authority.is_none())
+        {
+            let authority = if env["kind"] == "workspace" {
+                workspace_authority(env, crate::openshell::runtime::Runtime::Docker)?
+            } else {
+                thread_authority(env, crate::openshell::runtime::Runtime::Docker)?
+            };
+            self.store.update(key, |record| Record {
+                authority: Some(authority),
+                ..record
+            })?;
+        }
+        Ok(())
+    }
+
     /// Moves one environment toward System's desired state (ADR 0010). A phase
     /// that needs a new generation acts at once; a serving one is checked against
     /// the provider on its schedule, and a loss is reported for System to fence.
@@ -837,23 +1054,23 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if workspace
+            && let Some(record) = self.store.records.get(&key)
+            && record.sandbox_id.as_deref().is_some_and(|id| {
+                record
+                    .replaced
+                    .iter()
+                    .any(|old| old["sandboxId"].as_str() == Some(id))
+            })
+        {
+            bail!("retained predecessor is still the current workspace");
+        }
+        if self.settle_provider_refresh(env, &key).await? {
+            return Ok(());
+        }
+        self.adopt_environment_authority(env, &key)?;
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
-        }
-        // System's authority is the source: a record written before placement
-        // authority, or by another owner, adopts it.
-        if let Some(record) = self.store.records.get(&key).cloned()
-            && record.authority.is_none()
-        {
-            let authority = if workspace {
-                workspace_authority(env, crate::openshell::runtime::Runtime::Docker)?
-            } else {
-                thread_authority(env, crate::openshell::runtime::Runtime::Docker)?
-            };
-            self.store.update(&key, |r| Record {
-                authority: Some(authority),
-                ..r
-            })?;
         }
         self.reconcile_prior_cleanup(&key).await?;
         match (want(env)?, workspace, text(env, "phase")?) {
@@ -879,13 +1096,7 @@ impl Owner {
                 if self.upgrade_quiet_workspace(&key, env, generation).await {
                     return Ok(());
                 }
-                let revision = env["providerRevision"].as_i64().map(|revision| {
-                    (
-                        generation,
-                        revision,
-                        thread_providers(None, vec![], None, env),
-                    )
-                });
+                let revision = providers::revision(env);
                 let providers_changed = providers::bindings_changed(env)
                     || revision.as_ref().is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(revision)
@@ -896,15 +1107,7 @@ impl Owner {
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
                 {
-                    if let Err(error) = self.refresh_provider_bindings(env).await {
-                        self.provider_refreshes
-                            .failed(&key, &desired, Instant::now());
-                        return Err(error);
-                    }
-                    self.provider_refreshes.succeeded(&key);
-                    if let Some(revision) = revision {
-                        self.checked_provider_bindings.insert(key, revision);
-                    }
+                    self.begin_provider_refresh(env, &key, revision, desired)?;
                 }
                 Ok(())
             }
@@ -1584,10 +1787,20 @@ impl Owner {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
             } else {
-                self.presence(record).await
+                let lookup = self
+                    .placement
+                    .sandbox(&self.authority(&key)?, &record.name)
+                    .await?;
+                presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
             match presence {
+                Presence::Unschedulable => {
+                    return Err(crate::openshell::rpc::status_error(
+                        "OpenShell workspace placement returned",
+                        &tonic::Status::resource_exhausted("sandbox has no schedulable capacity"),
+                    ));
+                }
                 Presence::Deleting => {
                     let id = record
                         .sandbox_id
@@ -1655,6 +1868,9 @@ impl Owner {
     /// may have an admitted driver operation whose effects are not settled; retain
     /// its runtime state and reconcile that operation instead of replacing it.
     async fn replaceable(&mut self, key: &str, error: anyhow::Error) -> Result<()> {
+        if backoff::permanent(&error) || backoff::refused_by_caller(&error) {
+            return Err(error);
+        }
         let record = self.store.get(key)?.clone();
         let presence = self.presence(&record).await;
         self.store.record(
@@ -1822,6 +2038,11 @@ impl Owner {
             ..record
         };
         self.store.put(&key, record.clone())?;
+        // The predecessor is already revoked and journaled. Preserve its disk,
+        // but release its compute before asking the provider for another slot.
+        if !self.stop_replaced_workspace_compute(&key).await? {
+            return Ok(());
+        }
         let providers: Vec<String> = self
             .installation_model_provider(work)
             .into_iter()
@@ -1831,18 +2052,12 @@ impl Owner {
         // journaled, unrecorded allocation is reconciled; any other name collision
         // still fails explicitly in `create`.
         let launched = if uncertain {
-            let lookup = self
-                .placement
-                .sandbox(&authority, &record.name)
-                .await
-                .map_err(|error| format!("{error:#}"));
-            match presence::classify(None, lookup.clone()) {
+            let lookup = self.placement.sandbox(&authority, &record.name).await?;
+            match presence::classify(None, Ok(lookup.clone())) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
                 Presence::Deleting | Presence::Failed(_) => {
-                    let found = lookup
-                        .map_err(anyhow::Error::msg)?
-                        .context("cleanup sandbox vanished")?;
+                    let found = lookup.context("cleanup sandbox vanished")?;
                     self.store.update(&key, |r| Record {
                         sandbox_id: Some(found.id.clone()),
                         ..r
@@ -1852,9 +2067,19 @@ impl Owner {
                     bail!("earlier allocation deleted; retrying a fresh physical name");
                 }
                 _ => {
-                    let found = lookup
-                        .map_err(anyhow::Error::msg)?
-                        .context("reconciled sandbox vanished")?;
+                    let found = lookup.context("reconciled sandbox vanished")?;
+                    if found.unschedulable {
+                        self.store.update(&key, |r| Record {
+                            sandbox_id: Some(found.id.clone()),
+                            ..r
+                        })?;
+                        return Err(crate::openshell::rpc::status_error(
+                            "OpenShell workspace placement returned",
+                            &tonic::Status::resource_exhausted(
+                                "sandbox has no schedulable capacity",
+                            ),
+                        ));
+                    }
                     self.placement
                         .start(&authority, &record.name, &found.id)
                         .await?;
@@ -1905,6 +2130,10 @@ impl Owner {
 
     /// Replaced workspace environments are deleted once a successor serves.
     async fn delete_replaced(&mut self, key: &str) {
+        if self.config.retain_replaced_workspaces {
+            // Retained disks are stopped through the paced background cleanup.
+            return;
+        }
         let Ok(record) = self.store.get(key).cloned() else {
             return;
         };
@@ -1915,15 +2144,6 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
-            if self.config.retain_replaced_workspaces {
-                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
-                    && self.placement.stop(authority, &old.name, id).await.is_ok()
-                {
-                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
-                }
-                kept.push(value);
-                continue;
-            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
@@ -1965,6 +2185,13 @@ impl Owner {
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
                 "routeUrl": route::url(&self.config.ingress_url, &record.name)}))
             .await?;
+        self.workspace_start_status.insert(
+            project.to_owned(),
+            json!({
+                "action":"workspace_start_status", "projectId":project,
+                "phase":"starting", "generation":generation, "status":"starting",
+            }),
+        );
         let binding =
             boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;

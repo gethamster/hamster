@@ -10,6 +10,8 @@ real Chief and model twice and may start one delivery thread in the eval project
 3. With `--research` (needs a connected repository): ask a question only the code answers.
    Chief must find the place by search and read a part of the file, not the whole file.
    `--no-handoff` runs this part alone.
+4. With `--prose`: the same handoff for a request written in prose, with its own acceptance
+   criteria and no accepted document. It is most telling against a real codebase.
 
 The Discovery transcript is read from the slot's PostgreSQL (`docker exec`), because an ask's
 model calls and tool results are not part of what a client sees over MCP.
@@ -57,9 +59,10 @@ def transcript(conversation):
 
 def measure(events):
     calls = [e["data"].get("usage") or {} for e in events if e["type"] == "step.completed"]
-    tools = [a["toolName"] for e in events if e["type"] == "actions.requested"
-             for a in e["data"].get("actions", [])]
-    inputs = [a for e in events if e["type"] == "actions.requested" for a in e["data"].get("actions", [])]
+    # An action that is not a tool call (a skill load, for example) has no tool name.
+    inputs = [dict(a, toolName=a.get("toolName") or a.get("kind", "action"))
+              for e in events if e["type"] == "actions.requested" for a in e["data"].get("actions", [])]
+    tools = [a["toolName"] for a in inputs]
     results = [e for e in events if e["type"] == "action.result"]
     return {
         "modelCalls": len(calls),
@@ -134,6 +137,7 @@ def handoff():
     ev.expect(delegated is not None, "COL-35: Chief delegates the accepted work", seen["tools"])
     before = seen["tools"][: delegated if delegated is not None else len(seen["tools"])]
     ev.expect(not RESEARCH & set(before), "COL-35: no repository search or read before the handoff", before)
+    ev.expect("knowledge_context" in before, "COL-35: the knowledge context is read before the handoff", before)
     ev.expect(seen["modelCalls"] <= HANDOFF_CALLS, f"COL-35: at most {HANDOFF_CALLS} model calls", seen["modelCalls"])
     ev.expect(seen["inputTokens"] <= HANDOFF_INPUT_TOKENS,
               f"COL-35: at most {HANDOFF_INPUT_TOKENS} input tokens in all", seen["inputTokens"])
@@ -145,6 +149,45 @@ def handoff():
 
 if "--no-handoff" not in sys.argv:
     handoff()
+
+# The request that ran 38 repository lookups on Foundry before it delegated (11 November
+# 2026). It gives the problem, the wanted behaviour and the acceptance in the member's own
+# words and names no accepted document, so nothing about it needs the code to hand over.
+PROSE = """Please start a delivery thread on this project's repository that removes the requirement that a thread's current commit be published on origin's refs/heads/threads/<threadId> before team_complete can record a delivery.
+
+Problem: team_complete currently fails with "The current commit in /sandbox/repos/<repo> is not published on origin's refs/heads/threads/<threadId>; push it before completing delivery." Checkout-only and read-only scopes forbid pushes and branch creation, so those threads can never complete.
+
+Wanted behaviour: there should be no publish requirement at completion. Record the delivery against the thread's current commit as it is in the sandbox, whether or not any remote ref exists. Threads that do push keep working as they do today.
+
+Acceptance:
+- team_complete succeeds for a thread whose commit exists only locally and records that commit.
+- No remote ref is created or required by completion.
+- Existing push-and-submit deliveries are unaffected.
+- Tests cover both the unpublished and published cases.
+
+Push the work to Our Git and submit it for review. Do not merge."""
+
+if "--prose" in sys.argv:
+    # `--prose-request "<text>"` hands over another request written the same way: a first
+    # run in a project, against the repository it is about, is the telling one.
+    request = sys.argv[sys.argv.index("--prose-request") + 1] if "--prose-request" in sys.argv else PROSE
+    invocation, settled = ask("prose", request)
+    ev.expect(settled.get("status") in ("completed", "input_required"), "COL-35: the prose handoff settles", settled)
+    seen = measure(transcript(invocation))
+    print(json.dumps({k: v for k, v in seen.items() if k not in ("inputs", "reads")}, indent=2))
+    delegated = seen["tools"].index("create_thread") if "create_thread" in seen["tools"] else None
+    ev.expect(delegated is not None, "COL-35: Chief delegates a request stated in prose", seen["tools"])
+    before = seen["tools"][: delegated if delegated is not None else len(seen["tools"])]
+    ev.expect(not RESEARCH & set(before), "COL-35: no repository search or read before the prose handoff", before)
+    ev.expect("knowledge_context" in before, "COL-35: the knowledge context is read before the prose handoff", before)
+    ev.expect(seen["modelCalls"] <= HANDOFF_CALLS, f"COL-35: at most {HANDOFF_CALLS} model calls", seen["modelCalls"])
+    ev.expect(seen["inputTokens"] <= HANDOFF_INPUT_TOKENS,
+              f"COL-35: at most {HANDOFF_INPUT_TOKENS} input tokens in all", seen["inputTokens"])
+    ev.expect(not seen["budgetRequests"], "COL-35: no token-budget request", seen["budgetRequests"])
+    # A request with its own acceptance needs no scope written for it. A repeat of the same
+    # request in one project may reuse the scope an earlier run was given; that is not authoring.
+    ev.expect("write_file" not in before, "COL-35: no scope is authored for a request with its own acceptance", before)
+    print(json.dumps({"answer": settled.get("result", {}).get("text")}, indent=2))
 
 QUESTION = (
     "Do not start delivery. In this project's connected repository, find the README and tell me "

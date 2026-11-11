@@ -119,6 +119,41 @@ fn error_key(error: &ErrorRecord) -> String {
     }
 }
 
+/// The sidecar beside the executable that names the source revision Studio was built from.
+/// The image build and the native payload write it after compiling, so a commit that leaves
+/// the backend unchanged reuses the cached compile instead of rebuilding to embed its SHA.
+const REVISION_FILE: &str = "studio.revision";
+
+/// Studio's source revision: the sidecar beside the running executable, otherwise the
+/// `GIT_SHA` stamped at compile time by native builds that compile Studio directly.
+/// Resolved once; `main` resolves it at startup, so a root upgraded in place while this
+/// process runs cannot make it report the new root's revision.
+pub(super) fn source_revision() -> Option<String> {
+    static REVISION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    REVISION
+        .get_or_init(|| {
+            let sidecar = std::env::current_exe()
+                .ok()
+                .and_then(|studio| sidecar_revision(&studio));
+            resolved_revision(sidecar.as_deref(), option_env!("GIT_SHA"))
+        })
+        .clone()
+}
+
+/// The contents of the revision sidecar beside `executable`, if it has one.
+pub(super) fn sidecar_revision(executable: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(executable.parent()?.join(REVISION_FILE)).ok()
+}
+
+pub(super) fn resolved_revision(sidecar: Option<&str>, compiled: Option<&str>) -> Option<String> {
+    [sidecar, compiled]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .map(|value| identifier(value, 128))
+}
+
 pub(super) fn identifier(value: &str, limit: usize) -> String {
     value
         .chars()
@@ -177,9 +212,7 @@ pub(super) fn error_record(
         trace_id: trace
             .filter(|id| id.len() == 32 && id.bytes().all(|ch| ch.is_ascii_hexdigit()))
             .map(str::to_ascii_lowercase),
-        source_revision: option_env!("GIT_SHA")
-            .filter(|value| !value.is_empty())
-            .map(|value| identifier(value, 128)),
+        source_revision: source_revision(),
         release: None,
         track: None,
         count: 1,

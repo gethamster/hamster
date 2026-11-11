@@ -10,7 +10,9 @@
 //! changes are taken oldest first across its projects, so the cursor is the earliest point
 //! every project was observed through.
 use super::{
-    DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
+    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, OFFERS, SUBSCRIPTION_HEADER,
+    THREAD_UPDATED, event_id,
+    message::{self, MessageKey},
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, decision_payload, describe,
         finish_summary, invocation_payload, thread_payload, with_card,
@@ -101,6 +103,18 @@ impl Observed for DecisionKey {
     }
 }
 
+impl Observed for MessageKey {
+    fn of(status: &Value) -> Self {
+        MessageKey::of(status)
+    }
+    fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        MessageKey::changes(previous, now)
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        message::payload(change, status)
+    }
+}
+
 /// One signed event waiting to be sent.
 pub(super) struct Outgoing {
     subscription: Subscription,
@@ -168,6 +182,9 @@ async fn sweep_grant(
             }
             DECISION_REQUESTED => {
                 observe::<DecisionKey>(&mut scopes, subscription, now, &mut outgoing).await
+            }
+            MESSAGE_UPDATED => {
+                observe::<MessageKey>(&mut scopes, subscription, now, &mut outgoing).await
             }
             _ => Ok(()),
         };
@@ -343,6 +360,18 @@ pub(super) async fn observe<K: Observed>(
             store::changed_threads(&pool, &scopes.home, &projects, only, since).await?,
             now,
         ),
+        MESSAGE_UPDATED => paged(
+            crate::team_messages::changed(
+                &pool,
+                &scopes.home,
+                &projects,
+                only,
+                since,
+                store::CHANGED_LIMIT as i64,
+            )
+            .await?,
+            now,
+        ),
         DECISION_REQUESTED => {
             let projects = start_from(scopes, subscription, projects, only, &mut complete).await?;
             let mut changed = Vec::new();
@@ -370,7 +399,7 @@ pub(super) async fn observe<K: Observed>(
         }
         _ => return Ok(()),
     };
-    let cards = offer.name == DECISION_REQUESTED
+    let cards = matches!(offer.name, DECISION_REQUESTED | MESSAGE_UPDATED)
         && !changed.is_empty()
         && mcp_apps::enabled(&scopes.state, &scopes.home)
             .await
@@ -400,6 +429,12 @@ pub(super) async fn observe<K: Observed>(
                 match external_agents::execute(state, grant, offer.operation, &args).await {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,
+                    // A starting workspace is retried next sweep; it is not a platform error.
+                    Err(error) if crate::team_work::workspace::is_starting(&error) => {
+                        tracing::debug!(%resource, %error, "MCP Events status read pending");
+                        complete = false;
+                        continue;
+                    }
                     Err(error) => {
                         tracing::warn!(%resource, %error, "MCP Events status read pending");
                         complete = false;

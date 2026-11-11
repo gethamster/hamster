@@ -288,6 +288,16 @@ post-creation operations it checks the immutable sandbox ID. A shared fence
 allows concurrent exec while excluding create/delete for that name until active
 streams finish. Privileged direct gateway administration remains trusted.
 
+Policy refusals at method selection and protobuf target validation return
+trailers-only gRPC `PermissionDenied` (status 7, HTTP 200), not an HTTP 403 JSON
+body. The gRPC message retains `method_denied` or `target_denied` and a bounded,
+literal policy diagnostic. Access logs that same code and diagnostic without
+request values, tokens, or private configuration; dynamic parser/configuration
+errors use a fixed protocol diagnostic instead. These responses do not relax
+method, target, template, or policy checks. Other HTTP errors retain their existing
+behavior. REST errors remain `{"error":{"code":"…","message":"…"}}` with their
+original HTTP status.
+
 System's `/internal/sandbox/authorize` endpoint requires the registered runtime
 service principal and configured deployment tenant ID. It resolves the project
 from the stored conversation, checks current Casbin permission under the
@@ -302,7 +312,16 @@ The proxy uses only the enrolled tenant certificate to verify its private
 Studio connection. An independent per-call watchdog checks enrollment and
 Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
-cancels both request and response directions on failure. A bounded response
+cancels both request and response directions on failure. The watchdog presents
+the token that opened the call, and a caller's token lives 300 seconds at most.
+An open stream therefore ends at the first check after that token expires: a
+ForwardTcp stream lasts no longer than the time its token had left when it opened.
+A client that needs a long stream opens it with a new token
+(`ServiceClient::stream_bearer`) and expects it to end. A check that ends a
+stream logs the tenant, the method, the sandbox, the seconds the stream was open
+and the reason: `open stream ended: the token that opened it is no longer accepted`
+at debug level for Studio's 401, and `open stream ended: its authorization recheck
+failed` at warn level for any other reason (a refusal, no answer in five seconds). A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
 600/minute per tenant and caller role (runtime and owner) for ForwardTcp
 streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.

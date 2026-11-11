@@ -1186,6 +1186,142 @@ fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
         .expect("test fixture succeeds")
 }
 
+fn assert_policy_denied(response: &Response<Body>, code: &str) {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/grpc");
+    let status = tonic::Status::from_header_map(response.headers()).expect("gRPC refusal");
+    assert_eq!(status.code(), tonic::Code::PermissionDenied);
+    assert!(status.message().starts_with(&format!("{code}: ")));
+}
+
+#[tokio::test]
+async fn refused_create_returns_grpc_permission_denied_without_json_frames() {
+    use system_sandbox_access::proto::openshell::{
+        sandbox::v1::SandboxPolicy,
+        v1::{CreateSandboxRequest, SandboxSpec},
+    };
+    let f = fixture().await;
+    let mut registration = f
+        .app
+        .store
+        .registration("tenant-a")
+        .expect("registration")
+        .expect("tenant");
+    registration.owner_subject = Some("tenant:tenant-a:owner".into());
+    registration.studio_subject = Some("tenant:tenant-a:studio".into());
+    f.app
+        .store
+        .register_identity("tenant-a", &registration)
+        .expect("registered roles");
+    let mut binding = f
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("binding")
+        .expect("tenant");
+    binding.owner_principal = Some(
+        system_identity::Principal::new(&f.app.config.issuer, "tenant:tenant-a:owner")
+            .expect("owner principal")
+            .gateway_subject(),
+    );
+    f.app.store.publish(binding).expect("owner binding");
+    let app = system_sandbox_access::router(f.app.clone());
+    for (subject, workspace, spec, code, reason) in [
+        (
+            "tenant:tenant-a:studio",
+            "tenant-a",
+            None,
+            "method_denied",
+            "unsupported method",
+        ),
+        (
+            "tenant:tenant-a:owner",
+            "tenant-b",
+            None,
+            "target_denied",
+            "workspace mismatch",
+        ),
+        (
+            "tenant:tenant-a:owner",
+            "tenant-a",
+            None,
+            "target_denied",
+            "missing target",
+        ),
+        (
+            "tenant:tenant-a:owner",
+            "tenant-a",
+            Some(SandboxSpec {
+                policy: Some(SandboxPolicy {
+                    version: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            "target_denied",
+            "placement differs from the operator-pinned template and policy",
+        ),
+    ] {
+        let payload = CreateSandboxRequest {
+            name: "job".into(),
+            workspace_scope: scope(workspace),
+            workload_template: "unapproved-template".into(),
+            spec,
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let mut call = request(&f, "CreateSandbox", payload);
+        call.headers_mut().remove("x-openshell-sandbox-id");
+        call.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", mint(&f.state, subject))
+                .parse()
+                .expect("bearer header"),
+        );
+        let response = app.clone().oneshot(call).await.expect("proxy response");
+        assert_policy_denied(&response, code);
+        let status = tonic::Status::from_header_map(response.headers()).expect("gRPC status");
+        assert_eq!(status.message(), format!("{code}: {reason}"));
+        assert!(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("empty gRPC refusal")
+                .to_bytes()
+                .is_empty(),
+            "trailers-only refusal must not expose JSON as a compression flag"
+        );
+    }
+    let response = app
+        .oneshot(request(&f, "CreateSandbox", vec![0xff; 32]))
+        .await
+        .expect("malformed protobuf refusal");
+    assert_policy_denied(&response, "target_denied");
+    let status = tonic::Status::from_header_map(response.headers()).expect("gRPC status");
+    assert_eq!(
+        status.message(),
+        "target_denied: request does not match the supported protocol"
+    );
+    assert!(
+        response
+            .into_body()
+            .collect()
+            .await
+            .expect("empty gRPC refusal")
+            .to_bytes()
+            .is_empty()
+    );
+    assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+    assert!(
+        f.state
+            .studio_bodies
+            .lock()
+            .expect("authorization calls")
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn authorization_and_workspace_checks_precede_real_grpc_forwarding() {
     let f = fixture().await;
@@ -1195,13 +1331,12 @@ async fn authorization_and_workspace_checks_precede_real_grpc_forwarding() {
         workspace_scope: scope("tenant-b"),
     }
     .encode_to_vec();
-    assert_eq!(
-        app.clone()
+    assert_policy_denied(
+        &app.clone()
             .oneshot(request(&f, "GetSandbox", other))
             .await
-            .expect("test fixture succeeds")
-            .status(),
-        StatusCode::FORBIDDEN
+            .expect("test fixture succeeds"),
+        "target_denied",
     );
     assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
     let own = GetSandboxRequest {
@@ -1336,13 +1471,12 @@ async fn scoped_policy_updates_require_identity_and_operator_network_ceiling_bef
         .expect("rule")
         .endpoints[0]
         .port = 22;
-    assert_eq!(
-        app.clone()
+    assert_policy_denied(
+        &app.clone()
             .oneshot(request(&f, "UpdateConfig", widened.encode_to_vec()))
             .await
-            .expect("response")
-            .status(),
-        StatusCode::FORBIDDEN
+            .expect("response"),
+        "target_denied",
     );
     assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
     f.state.allowed.store(false, Ordering::SeqCst);
@@ -1710,13 +1844,12 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
         workspace_scope: scope("tenant-a"),
     }
     .encode_to_vec();
-    assert_eq!(
-        app.clone()
+    assert_policy_denied(
+        &app.clone()
             .oneshot(request(&f, "GetSandbox", other))
             .await
-            .expect("response")
-            .status(),
-        StatusCode::FORBIDDEN
+            .expect("response"),
+        "target_denied",
     );
     let response = app
         .oneshot(

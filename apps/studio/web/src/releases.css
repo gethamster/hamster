@@ -1,4 +1,8 @@
-.release-workspace { display: grid; gap: 24px; min-width: 0; }
+.release-workspace { display: grid; gap: var(--space-3); min-width: 0; }
+.release-workspace > .page-header { margin-bottom: 0; }
+.release-workspace > div > [role="tabpanel"] { padding-top: var(--space-3); }
+.release-workspace > .list-toolbar-container .list-panel-toolbar { margin: 0; }
+.release-workspace > .list-toolbar-container .list-panel-filters { flex-wrap: wrap; }
 .release-detail { display: grid; gap: 20px; min-width: 0; }
 .release-detail-header { display: flex; align-items: start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .release-detail-header h2 { font-size: 18px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
@@ -29,16 +33,10 @@
 }
 .release-collection { min-width: 0; }
 .release-collection .list-panel-toolbar { margin-top: 0; }
-.release-table { table-layout: fixed; }
-.release-table th:first-child { width: 26%; }
-.release-table th:nth-child(2) { width: 14%; }
-.release-table th:nth-child(3) { width: 20%; }
-.release-table th:nth-child(4) { width: 14%; }
-.release-table th:nth-child(5) { width: 12%; }
-.release-table th:nth-child(6) { width: 14%; }
-.release-table td { overflow-wrap: anywhere; padding-top: 12px; padding-bottom: 12px; }
-.release-table-title { width: 100%; height: auto; min-height: 32px; padding: 0; justify-content: start; text-align: left; white-space: normal; }
-.release-table-title > span { min-width: 0; overflow-wrap: anywhere; }
+.release-table { table-layout: auto; width: max-content; min-width: 100%; }
+.release-table th, .release-table td { white-space: nowrap; }
+.release-table td { padding-top: var(--space-2); padding-bottom: var(--space-2); }
+.release-table-title { width: 100%; height: auto; min-height: 32px; padding: 0; justify-content: start; text-align: left; white-space: nowrap; }
 .release-table-title.release-table-title:hover { background: transparent; }
 .release-table-meta { display: block; margin-top: 4px; font-size: 12px; color: var(--text-muted); }
 .release-table td:first-child .release-table-meta { padding-left: 24px; }
@@ -60,7 +58,6 @@
 .release-board-meta code { font-size: 11px; color: var(--text-muted); }
 .release-build-result { display: grid; gap: 24px; }
 @media (max-width: 720px) {
-  .release-table { min-width: 660px; }
   .release-detail-header .release-detail-actions { margin-left: 0; width: 100%; }
   .release-detail-actions > :last-child { margin-left: auto; }
   .release-board { grid-auto-columns: minmax(240px, 85%); }

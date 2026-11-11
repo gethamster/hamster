@@ -51,7 +51,8 @@ fn card_tools_are_complete_and_explicit() {
             "show_decision",
             "capture",
             "show_thread",
-            "get_guidance"
+            "get_guidance",
+            "show_message"
         ]
     );
     // Each says what it returns, then when to use it, then that card hosts show a card.
@@ -62,6 +63,7 @@ fn card_tools_are_complete_and_explicit() {
         "Saves a decision or intent from this conversation",
         "Returns a delivery thread's status",
         "Returns the guidance a feature or change must follow",
+        "Returns one message a teammate sent the person",
     ];
     let titles = [
         "Decisions",
@@ -70,6 +72,7 @@ fn card_tools_are_complete_and_explicit() {
         "Capture to Studio",
         "Show threads",
         "Get guidance",
+        "Open message",
     ];
     for ((tool, start), title) in definitions.iter().zip(returns).zip(titles) {
         let description = tool["description"].as_str().unwrap();
@@ -255,6 +258,12 @@ fn cards_translate_to_one_routed_operation() {
             "knowledge.context",
             json!({"request":"A billing page"}),
         ),
+        (
+            Card::ShowMessage,
+            json!({"message_id":document}),
+            "messages.get",
+            json!({"messageId":document.to_string()}),
+        ),
     ];
     for (card, arguments, operation, expected) in cases {
         let call = routed(&translated(card, arguments));
@@ -273,6 +282,7 @@ fn cards_translate_to_one_routed_operation() {
         (Card::Capture, json!({"kind":"decision","title":"t"})),
         (Card::ShowThread, json!({"thread_id":"x"})),
         (Card::GetGuidance, json!({})),
+        (Card::ShowMessage, json!({"message_id":"x"})),
     ] {
         let Err(refusal) = card.request(&arguments) else {
             panic!("{} accepted {arguments}", card.name());
@@ -895,13 +905,21 @@ fn every_card_result_carries_its_text_and_studio_url() {
             json!({"request":"A"}),
             json!({"applicableDecisions":[],"method":[],"openProposals":[],"openQuestions":[],"selection":{}}),
         ),
+        (
+            Card::ShowMessage,
+            json!({"message_id":id}),
+            json!({"messageId":id,"from":{"memberId":id,"name":"Ana"},"to":[],"body":"Hi","replyTo":null,"sentAt":"2026-11-04T00:00:00Z","replies":[]}),
+        ),
     ];
     for (card, arguments, content) in samples {
         let result = card_of(card, arguments, content);
         let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())
             .unwrap_or_else(|error| panic!("{}: {error}", card.name()));
         assert_eq!(text, result["structuredContent"], "{}", card.name());
-        assert!(text.to_string().contains("studioUrl"), "{}", card.name());
+        // Messages have no Studio page yet, so their card links nowhere rather than somewhere wrong.
+        if card != Card::ShowMessage {
+            assert!(text.to_string().contains("studioUrl"), "{}", card.name());
+        }
     }
 }
 
@@ -958,14 +976,14 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 17);
+    assert_eq!(listed.len(), 18);
     assert_eq!(
-        listed[7..13],
+        listed[7..14],
         tools_json()[..],
         "the SDK passes every card field through"
     );
-    assert_eq!(listed[13], serde_json::to_value(decide_definition())?);
-    for (listed, action) in listed[14..].iter().zip(ChangeAction::ALL) {
+    assert_eq!(listed[14], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[15..].iter().zip(ChangeAction::ALL) {
         assert_eq!(listed, &serde_json::to_value(action.definition())?);
     }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
@@ -1014,7 +1032,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 17, "{listed}");
+    assert_eq!(names.len(), 18, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
     for action in ChangeAction::ALL {
         assert!(names.contains(&action.name()), "{listed}");
@@ -1033,7 +1051,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13, "{kind}: cards, never decide");
+        assert_eq!(tools.len(), 14, "{kind}: cards, never decide");
         assert!(
             tools.iter().all(|tool| tool["name"] != DECIDE
                 && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),

@@ -7,7 +7,7 @@ const contracts = readFileSync(new URL("../../docs/invite-eval-contracts.md", im
 const results = readFileSync(new URL("../../evals/invite/results.md", import.meta.url), "utf8");
 const flow = JSON.parse(readFileSync(new URL("./flows/13-invite.json", import.meta.url), "utf8"));
 const catalog = parseEvalCatalog(contracts, results);
-const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 20, 23, 24, 29, 30]
+const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 23, 24, 29, 30]
   .map(number => `INV-${String(number).padStart(2, "0")}`);
 const mechanism = /\bprovider\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
 const connection = /\b(?:account|instance) connection\b/i;
@@ -45,5 +45,26 @@ test("invite illustrations contain only real bot interactions in customer words"
         assert.doesNotMatch(turn.text, /I (?:pressed|clicked) Accept|the (?:account )?page (?:says|shows)|I cannot report/i, step.id);
       }
     }
+  }
+});
+
+test("invitation result illustrations repeat the pinned account messages verbatim", () => {
+  const sent = "Invitation sent to marcus@tessera.dev.";
+  const bothSent = `${sent} Invitation sent to priya@tessera.dev.`;
+  const expected = {
+    "INV-01": bothSent,
+    "INV-02": "marcus@tessera.dev already has an invitation waiting; I did not send another.",
+    "INV-03": sent,
+    "INV-04": "marcus@tessera.dev is already in Tessera; they now have access to Tessera.",
+    "INV-16": "The invitation for marcus@tessera.dev is now for Admin. I did not send another email.",
+    "INV-19": bothSent,
+    "INV-23": "jordan@tessera.dev is already in Tessera and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already in Tessera; they now have access to Tessera. Invitation sent to priya@tessera.dev. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name.",
+    "INV-24": "marcus@tessera.dev is already in Tessera and has access to Tessera.",
+  };
+  for (const [id, message] of Object.entries(expected)) {
+    const step = flow.steps.find(step => step.evals.includes(id));
+    const replies = step.screens.flatMap(screen => screen.conversation.screens)
+      .flatMap(screen => screen.chat ?? []).filter(turn => turn.from === "bot").map(turn => turn.text);
+    assert.equal(replies.join(" "), message, id);
   }
 });

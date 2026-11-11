@@ -169,14 +169,18 @@ pub async fn forward(
         .config
         .for_runtime(initial_runtime)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
-    let mut policy = Policy::for_caller(
+    let mut policy = match Policy::for_caller(
         &method,
         &binding.workspace_id,
         caller,
         app.config.network_profile.as_ref(),
         crate::policy::OwnerRules::from_config(&policy_config),
-    )
-    .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return Ok(policy_refusal("method_denied", &error)),
+    };
+    // Only admitted protocol method names reach span attributes.
+    platform_telemetry::attribute("rpc.method", method.as_str());
     let (_, body) = request.into_parts();
     let mut framed = Framed {
         body,
@@ -187,9 +191,10 @@ pub async fn forward(
         .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_message"))?
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "missing_message"))?;
-    let operation = policy
-        .accept(&first[5..])
-        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "target_denied"))?;
+    let operation = match policy.accept(&first[5..]) {
+        Ok(operation) => operation,
+        Err(error) => return Ok(policy_refusal("target_denied", &error)),
+    };
     if operation
         .request_id
         .as_ref()
@@ -277,18 +282,39 @@ pub async fn forward(
     let watch_context = context.clone();
     let watch_operation = operation.clone();
     let watch_token = token.clone();
+    let watch_method = method.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(
             watch_app.config.authorization_recheck_seconds.min(25),
         ));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
+        let opened = std::time::Instant::now();
         loop {
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
                     let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
-                    if !matches!(check,Ok(Ok(_))){watch_cancel.cancel();break;}
+                    let (reason, expired) = match check {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(error)) => (
+                            format!("{error:#}"),
+                            error.downcast_ref::<Denied>().is_some_and(|denied| denied.0 == reqwest::StatusCode::UNAUTHORIZED),
+                        ),
+                        Err(_) => ("Studio did not answer in 5 seconds".to_owned(), false),
+                    };
+                    // The recheck presents the token that opened the stream. A caller's
+                    // token lives 300 seconds at most, so every stream open longer than
+                    // that ends here with Studio's 401: expected, and logged at debug
+                    // level. Any other reason ends streams that should have stayed open.
+                    let open_seconds = opened.elapsed().as_secs();
+                    if expired {
+                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, %reason, "open stream ended: the token that opened it is no longer accepted");
+                    } else {
+                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, %reason, "open stream ended: its authorization recheck failed");
+                    }
+                    watch_cancel.cancel();
+                    break;
                 }
             }
         }
@@ -359,6 +385,19 @@ pub async fn forward(
         parts,
         Body::new(StreamBody::new(stream)),
     ))
+}
+
+fn policy_refusal(code: &'static str, error: &anyhow::Error) -> Response<Body> {
+    // Literal policy diagnostics contain no request values. Never format dynamic
+    // parser/configuration errors, which can contain credentials or private data.
+    let reason = error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .filter(|reason| reason.len() <= 256)
+        .unwrap_or("request does not match the supported protocol");
+    tracing::warn!(code, reason, "sandbox policy refused request");
+    platform_telemetry::failure("rejected", code, "sandbox-access", code);
+    tonic::Status::permission_denied(format!("{code}: {reason}")).into_http()
 }
 
 /// A create pinned to an earlier request that never produced a sandbox (the gateway
@@ -641,7 +680,9 @@ pub async fn authorize(
         }
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
-    ensure!(status.is_success(), "authorization denied");
+    if !status.is_success() {
+        return Err(Denied(status).into());
+    }
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
     ensure!(
         result.get("authorized") == Some(&json!(true)),
@@ -649,6 +690,17 @@ pub async fn authorize(
     );
     Ok(())
 }
+
+/// Studio answered an authorization request with an error status. A 401 says Studio no
+/// longer accepts the caller's token, which is how an expired one reads.
+#[derive(Debug)]
+pub struct Denied(pub reqwest::StatusCode);
+impl std::fmt::Display for Denied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "authorization denied ({})", self.0)
+    }
+}
+impl std::error::Error for Denied {}
 
 /// Send one authorization request and read its bounded response.
 async fn post_authorization(

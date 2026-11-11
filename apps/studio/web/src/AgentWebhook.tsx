@@ -13,6 +13,7 @@ const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
   { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
+  { value: 'message.updated', label: 'Messages: a teammate’s message to you, and acknowledgements of yours' },
 ];
 
 /**

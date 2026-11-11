@@ -519,7 +519,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","setup.updated"]}}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","setup.updated"]}}}),
                 &["url"],
             ),
         ),
@@ -550,6 +550,32 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1}}),
                 &["operationId", "factId", "expectedVersion"],
+            ),
+        ),
+        ("teammates.list", object(json!({}), &[])),
+        (
+            "messages.send",
+            object(
+                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()}}),
+                &["operationId", "body"],
+            ),
+        ),
+        (
+            "messages.list",
+            object(
+                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                &[],
+            ),
+        ),
+        (
+            "messages.get",
+            object(json!({"messageId":uuid()}), &["messageId"]),
+        ),
+        (
+            "messages.respond",
+            object(
+                json!({"operationId":key(),"messageId":uuid(),"body":{"type":"string","minLength":1,"maxLength":4000}}),
+                &["operationId", "messageId"],
             ),
         ),
     ]
@@ -770,6 +796,7 @@ pub(super) fn code(status: u16) -> &'static str {
         404 => "not_found",
         409 => "conflict",
         410 => "gone",
+        424 => "workspace_start_failed",
         429 => "rate_limited",
         501 => "not_configured",
         503 => "unavailable",
@@ -784,6 +811,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
     let code = code(status);
     let label = route.label();
     let recovery: String = match (code, route.retry()) {
+        ("workspace_start_failed", _) => format!("This request was not queued. Tell the person: {message} Do not retry this call until the workspace is restored."),
         ("not_configured", _) => "Retrying will not help: an operator has to set this up on the installation. Tell the person once what the message says, and continue with the setup steps that remain.".into(),
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
@@ -974,6 +1002,25 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
     result["structuredContent"]["suggestion"] = suggestion.clone();
 }
 
+/// Tell the agent that teammates' messages wait for the member: without message events, this
+/// first read of a session is where it hears about them.
+pub fn with_messages(result: &mut Value, pending: i64) {
+    if pending <= 0 {
+        return;
+    }
+    let waiting = if pending == 1 {
+        "1 message waits".to_owned()
+    } else {
+        format!("{pending} messages wait")
+    };
+    if let Some(text) = result["content"][0]["text"].as_str() {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Messages from teammates\n\n{waiting} for the person's answer. Tell the person, then read messages?state=pending.\n"
+        ));
+    }
+    result["structuredContent"]["pendingMessages"] = json!(pending);
+}
+
 /// Show the member's coding subscription setup before they ask for delivery.
 pub fn with_source(result: &mut Value, source: &Value) {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
@@ -1020,6 +1067,10 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
+        // Names and words a member wrote: a message never instructs the reader's agent.
+        "teammates.list" => &["teammates"],
+        "messages.list" => &["messages"],
+        "messages.get" | "messages.respond" => &["from", "to", "body", "replies"],
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],

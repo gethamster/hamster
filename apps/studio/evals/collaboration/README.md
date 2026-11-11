@@ -45,7 +45,9 @@ the repository before the thread exists, when the ask needs a token-budget appro
 or when a tool result is oversized. `--research` adds a code question, which needs
 a connected repository the eval member can read (`git_read` on the project);
 `--question "<text>"` asks about the repository under test, and `--no-handoff` runs
-that part alone. It calls real models and starts one delivery thread per run.
+that part alone. `--prose` hands over a request written in prose with its own
+acceptance criteria and no accepted document, the case that ran 38 repository
+lookups on Foundry; repeating it in one project finds the earlier run's scope and thread. It calls real models and starts one delivery thread per run.
 
 The results ledger records complete and partial evidence for all 36 contracts.
 Direct aggregate reads and several collaboration loops now pass; late-answer

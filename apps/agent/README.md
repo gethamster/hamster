@@ -149,3 +149,7 @@ and recovery of a missing, deleting, stopped, or persistently failed sandbox.
 Final frozen export and destination verification remain mandatory. This preserves
 the helper's existing limits; it does not expand them or establish native
 cancellation acknowledgement.
+
+Predecessor compute cleanup and owner-reported failed-start details take effect only
+when the tenant's owner runs a build containing the fix; an owner on an older build
+is unaffected.
