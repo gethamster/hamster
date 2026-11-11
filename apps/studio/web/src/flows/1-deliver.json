@@ -40,7 +40,7 @@
       "when": "she finishes each step {bot} hands her: sign-up and approval, the card, the instance sign-in, the GitHub App on tesseralabs and her Claude sign-in code",
       "then": "read source shows ready true for Lena, and {bot} says she can deliver and creates a Discovery ask with her request in her words",
       "falsifier": "{bot} says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery",
-      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, today this takes the twelve steps of the sign-up journey, and on a hosted instance it stops at \"Code delivery still needs an operator to configure this installation's GitHub App.\""
+      "friction": "From the code, today this takes the twelve steps of the sign-up journey."
     },
     {
       "id": "her-change-is-ready-to-look-at",
@@ -57,7 +57,7 @@
       "when": "the thread finishes and opens its pull request on tesseralabs/tessera-app",
       "then": "{bot} tells Lena through her Studio updates that the thread is delivered, with its pull request on GitHub and its Studio link, and the walkthrough screenshots are on the thread in Studio",
       "falsifier": "no message comes, the message links another pull request, or the thread has no screenshots",
-      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, on a hosted instance this can't run yet, because the build never starts without Studio's GitHub App (the ship journey's \"Ask for the Frankfurt label\" step), and Grok Bot hears it only through the webhook routine Lena sets up herself (the sign-up journey's \"Turn on updates in this chat\" step)."
+      "friction": "From the code, Grok Bot hears it only through the webhook routine Lena sets up herself (the sign-up journey's \"Turn on updates in this chat\" step)."
     },
     {
       "id": "approve-it-and-merge-on-github",
@@ -73,7 +73,7 @@
       "when": "she opens the change from its Studio link and presses Approve and merge",
       "then": "Studio approves the head she reviewed on GitHub and merges the pull request at that head, and the change shows Merged",
       "falsifier": "a different head commit is merged than the one she reviewed, or a member without manage_org can approve it",
-      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (the ship journey's \"Lena approves and merges\" step)."
+      "friction": "From the code, Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (the ship journey's \"Lena approves and merges\" step)."
     }
   ],
   "observed": {
