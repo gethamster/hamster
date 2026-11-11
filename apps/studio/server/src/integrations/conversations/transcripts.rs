@@ -108,6 +108,14 @@ pub(crate) async fn recover_workspace_session(
     {
         return Ok(());
     }
+    let current = super::super::clients::organization_execution(conversation.org)?;
+    if conversation.application_revision.as_deref() != Some(current.revision.as_str()) {
+        // The shared workspace now authenticates the new execution grant. An old
+        // grant cannot probe or resume its retained run. Leave generation changes
+        // to dispatch, which can create a transcript-seeded session on the current
+        // grant instead of blocking that transition with a rejected probe.
+        return Ok(());
+    }
     // Use the send lock, without waiting when a caller already holds it. Never
     // revive an earlier generation while another message is creating its successor.
     let mut tx = state.pool.begin().await?;
@@ -123,16 +131,30 @@ pub(crate) async fn recover_workspace_session(
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
-        .map_err(|_| {
-            AppError::Unavailable("Retained agent session could not be checked.".into())
+        .map_err(|error| {
+            tracing::warn!(
+                conversation = %conversation.id,
+                %session,
+                binding = %route,
+                error = %error.without_url(),
+                "Retained agent session probe is unavailable"
+            );
+            AppError::AgentSessionStarting
         })?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(());
     }
     if !response.status().is_success() {
-        return Err(AppError::Unavailable(
-            "Retained agent session could not be checked.".into(),
-        ));
+        tracing::warn!(
+            conversation = %conversation.id,
+            %session,
+            binding = %route,
+            status = %response.status(),
+            "Retained agent session probe is unavailable"
+        );
+        // A failed probe proves neither that the session was lost nor that an
+        // earlier message was delivered. Preserve it until the route recovers.
+        return Err(AppError::AgentSessionStarting);
     }
     let generation: i64 = row.get("generation");
     let rebound = sqlx::query("UPDATE conversation_sessions SET state='active',ended_reason=NULL,ended_at=NULL,route_binding=$3 WHERE conversation_id=$1 AND generation=$2 AND (state='active' OR ended_reason=$4) AND NOT EXISTS(SELECT 1 FROM conversation_sessions newer WHERE newer.conversation_id=$1 AND newer.generation>$2)")

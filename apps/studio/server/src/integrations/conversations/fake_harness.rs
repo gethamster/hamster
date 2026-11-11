@@ -36,6 +36,8 @@ pub(crate) struct Harness {
     pub lose_next_response: Arc<AtomicBool>,
     /// The active workspace accepts only its configured execution revision.
     pub required_revision: Arc<Mutex<Option<String>>>,
+    /// A temporary response while a retained session is unavailable.
+    pub stream_status: Arc<Mutex<Option<StatusCode>>>,
     /// Live (unbounded) reads opened, to observe reconnects across lease ends.
     pub live_reads: Arc<AtomicUsize>,
     /// Bounded (catch-up) reads served.
@@ -211,7 +213,14 @@ async fn stream(
     State(harness): State<Harness>,
     Path(session): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
+    if !revision_matches(&harness, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(status) = *harness.stream_status.lock().unwrap() {
+        return status.into_response();
+    }
     let sessions = harness.sessions.lock().unwrap();
     let Some(events) = sessions.get(&session) else {
         return (

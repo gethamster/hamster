@@ -413,14 +413,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(lost_acceptance["state"], "complete");
     assert_eq!(lost_acceptance["deliveryId"], replay["deliveryId"]);
     assert!(lost_acceptance["result"]["agentSessionId"].is_string());
+    // A workspace can retain its session while its new route is still starting.
+    // Keep the accepted input pending until the session can be checked, then
+    // deliver exactly once to that same session with the original identity.
     let prior_session = loaded.session.clone().unwrap();
-    // A replacement sandbox has lost the prior session; a retained one would
-    // correctly keep that session and its original execution revision.
-    harness.replace_sandbox();
-    unsafe {
-        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"third-revision"}}).to_string());
-    }
-    *harness.required_revision.lock().unwrap() = Some("third-revision".into());
+    let prior_generation = transcripts::active(&pool, chief).await?.unwrap().number;
+    let retained_binding = Uuid::new_v4();
     sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE project_id=$1")
         .bind(project)
         .execute(&pool)
@@ -429,7 +427,90 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(project)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'replacement','test',$3)").bind(Uuid::new_v4()).bind(project).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'retained','test',$3)")
+        .bind(retained_binding).bind(project).bind(format!("{runtime}/sandboxes/test/"))
+        .execute(&pool).await?;
+    enqueue(&restarted, user, chief, "retained", "Tell me more").await?;
+    for status in [
+        StatusCode::BAD_GATEWAY,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::GATEWAY_TIMEOUT,
+    ] {
+        *harness.stream_status.lock().unwrap() = Some(status);
+        assert!(!admission::dispatch_one(&restarted).await?);
+        let error = match load(&restarted, actor, chief, "read").await {
+            Err(error) => error,
+            Ok(_) => anyhow::bail!("unavailable retained session was routed"),
+        };
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let response = body(response).await;
+        assert_eq!(response["code"], "agent_session_starting");
+        assert_eq!(response["retryable"], true);
+        let observed = admission::observe(
+            State(restarted.clone()),
+            user,
+            Path((chief, "retained".into())),
+            Query(admission::ObserveQuery::default()),
+        )
+        .await?
+        .0;
+        assert_eq!(
+            observed["state"], "pending",
+            "probe status {status}: {observed}"
+        );
+        let session = transcripts::active(&pool, chief).await?.unwrap();
+        assert_eq!(session.session, prior_session);
+        assert_eq!(session.number, prior_generation);
+        assert_eq!(session.route_binding, Some(binding));
+        assert_eq!(harness.messages.lock().unwrap().len(), 2);
+    }
+    *harness.stream_status.lock().unwrap() = None;
+    assert!(admission::dispatch_one(&restarted).await?);
+    let retained = transcripts::active(&pool, chief).await?.unwrap();
+    assert_eq!(retained.session, prior_session);
+    assert_eq!(retained.number, prior_generation);
+    assert_eq!(retained.route_binding, Some(retained_binding));
+    assert_eq!(harness.messages.lock().unwrap().len(), 3);
+    assert_eq!(
+        harness.messages.lock().unwrap().last().unwrap()["deliveryId"],
+        format!("{actor}:retained")
+    );
+
+    // A changed execution grant retires the old session even when its files
+    // survived the workspace restart. The real stream checks that grant before
+    // looking up the session, so probing with the old revision would return 403.
+    assert!(
+        harness
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&prior_session)
+    );
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"third-revision"}}).to_string());
+    }
+    *harness.required_revision.lock().unwrap() = Some("third-revision".into());
+    sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_workspaces SET generation=3 WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,3,'replacement','test',$3)").bind(Uuid::new_v4()).bind(project).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    let active_old = load(&restarted, actor, chief, "read").await?;
+    assert_eq!(active_old.session.as_deref(), Some(prior_session.as_str()));
+    // A history read may already have retired this generation after observing
+    // the replacement. It must not revive that run with the obsolete grant.
+    transcripts::end(&pool, chief, &prior_session, transcripts::SANDBOX_REPLACED).await?;
+    assert!(
+        load(&restarted, actor, chief, "read")
+            .await?
+            .session
+            .is_none()
+    );
     enqueue(
         &restarted,
         user,
@@ -449,6 +530,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         harness.messages.lock().unwrap().last().unwrap()["deliveryId"],
         format!("{actor}:replacement")
+    );
+    assert!(
+        harness.messages.lock().unwrap().last().unwrap()["context"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part
+                .as_str()
+                .is_some_and(|text| text.contains("Repeated text"))),
+        "the new session receives the stored prior conversation"
     );
     // Unnegotiated browser requests retain the synchronous receipt contract.
     let sync = message(
@@ -576,7 +667,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(!admission::dispatch_one(&restarted).await?);
     let row: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id='revoked'").bind(org).bind(actor).fetch_one(&pool).await?;
     assert_eq!(row, "rejected");
-    assert_eq!(harness.messages.lock().unwrap().len(), 6);
+    assert_eq!(harness.messages.lock().unwrap().len(), 7);
     assert!(matches!(
         admission::observe(
             State(restarted),

@@ -134,6 +134,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   async function observe(targetId:string,sessionId:string|undefined,controller:AbortController,current:number){
     const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
     let retries=0;
+    let readinessAttempts=0;
     try{
       while(isCurrent()){
         let leaseEnded=false;
@@ -148,6 +149,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
               leaseEnded=event.$eve==="stream.lease-ended";
               return;
             }
+            readinessAttempts=0;
             nextIndex++;
             if(sessionId)streamCursor.current={sessionId,nextIndex};
             const next=appendAgentEvent(events.current,event);
@@ -164,6 +166,12 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
           if(!isCurrent())return;
           if(cause instanceof ApiError&&cause.code==="workspace_starting"){
             await new Promise<void>(resolve=>window.setTimeout(resolve,500));
+            continue;
+          }
+          if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
+            setError("");
+            readinessAttempts++;
+            await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(readinessAttempts,5)*1000));
             continue;
           }
           interrupted=isTransientError(cause)||cause instanceof TypeError;

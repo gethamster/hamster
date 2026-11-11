@@ -20,25 +20,26 @@ async function studioFetch(path: string, options: RequestInit) {
   try { return await fetch(path, options); }
   catch (cause) { throw cause instanceof TypeError ? new NetworkError({ cause }) : cause; }
 }
+async function responseError(response: Response): Promise<ApiError> {
+  const error = await response.json().catch(() => ({}));
+  if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
+  // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
+  const fallback = response.status === 502 || response.status === 504
+    ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
+    : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again in a few minutes.'
+    : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Refresh the page.`
+    : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
+    : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
+    : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
+  return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined);
+}
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   // JSON is the default body; a caller sending raw bytes (a File) names its own type.
   if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (options.method && options.method !== 'GET') headers.set('X-Studio-CSRF', session?.csrfToken || '');
   const response = await studioFetch(path, { ...options, headers, credentials: 'same-origin' });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
-    // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
-    const fallback = response.status === 502 || response.status === 504
-      ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
-      : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again in a few minutes.'
-      : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Refresh the page.`
-      : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
-      : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
-      : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
-    throw new ApiError(error.error || fallback, response.status, typeof error.code === "string" ? error.code : undefined);
-  }
+  if (!response.ok) throw await responseError(response);
   if (response.status === 204) return undefined as T;
   return response.json();
 }
@@ -88,10 +89,7 @@ export function resendCommand(id: string, message: UndeliveredMessage) {
 }
 export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
   const response = await studioFetch(path, { credentials: 'same-origin', signal });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new ApiError(`Live updates are unavailable (${response.status}). Reload to reconnect.`, response.status, typeof error?.code === 'string' ? error.code : undefined);
-  }
+  if (!response.ok) throw await responseError(response);
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();
