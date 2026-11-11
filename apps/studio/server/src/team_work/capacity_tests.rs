@@ -244,6 +244,56 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(want(&state, second).await?, "stop");
     assert_eq!(want(&state, unfinished).await?, "stop");
 
+    // Leave storage room for both queued starts; isolate the running-slot boundary.
+    unsafe {
+        std::env::set_var(RETAINED_VAR, "4");
+    }
+    // An idle failed thread has no draft checkpoint. The entire stop handshake
+    // keeps its running slot until the exact sandbox's physical-stop receipt.
+    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+        .bind(running)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '2 hours',last_preview_at=NULL WHERE thread_id=$1")
+        .bind(running).execute(&pool).await?;
+    assert!(crate::team_work::minion::idle_one(&state).await?);
+    assert_eq!(want(&state, second).await?, "stop");
+    let phase: String =
+        sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+            .bind(running)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(phase, "suspend_requested");
+    // History quiescence is exercised by the minion lifecycle contract.
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
+        .bind(running)
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "stop");
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"acknowledge","threadId":running,"generation":1}),
+    )
+    .await?;
+    assert_eq!(
+        want(&state, second).await?,
+        "stop",
+        "acknowledgement is not physical stop"
+    );
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"stopped","threadId":running,"generation":1,"sandboxId":running.to_string()}),
+    ).await?;
+    assert_eq!(want(&state, second).await?, "run");
+    let retained: (String, Option<String>, String) = sqlx::query_as("SELECT e.phase,e.retire_reason,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.sandbox_id=$2")
+        .bind(running).bind(running.to_string()).fetch_one(&pool).await?;
+    assert_eq!(retained, ("suspended".into(), None, "failed".into()));
+    assert_eq!(
+        want(&state, running).await?,
+        "stop",
+        "no wake means no restart loop"
+    );
+
     // A deployment that declares no budget admits every start.
     unsafe {
         std::env::remove_var(RUNNING_VAR);

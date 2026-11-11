@@ -36,16 +36,23 @@ checkpoints and calls `team.suspend` once, at the end of its turn. System record
 that ask and moves it to `suspend_requested` once no preview of the thread has been
 used for 10 minutes, or at the latest 60 minutes after the ask; a delivery before
 then withdraws it. System also asks for a generation a preview woke with no message
-to run, and requests suspension of any thread whose runtime never asks, 70 minutes
-after its last message, completion and preview use or 60 minutes into a preview's
-hold, and only 70 minutes after its generation's last code checkpoint (a running
-coding session takes one about once a minute), even mid-turn; its stop then waits
-for that turn. System observes the
-finished turn from Adam history (no inference); the
-owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
-holds every message from `suspend_requested` until then. Each wake activates the
-next System generation; System refuses stale or concurrent activations, and the
-owner holds an exclusive lock on its runtime so a second owner cannot start.
+to run, and requests suspension of any thread whose runtime never asks, including
+failed or blocked threads that saved no draft, 70 minutes after its last message,
+completion and preview use or 60 minutes into a preview's hold. It also waits
+70 minutes after the generation's last code checkpoint and leaves potentially
+writing coding attempts running. System observes the finished turn from Adam
+history before allowing the stop; validation within that turn must finish too.
+The owner acknowledges, stops exactly that sandbox, confirms its stopped phase
+and records `stopped`. Admission holds every message from `suspend_requested`
+until then. A retained stop preserves the disk, including uncommitted files;
+without a saved checkpoint it does not protect against later provider disk loss.
+Each wake activates the next System generation on the retained sandbox, without
+restoring an older checkpoint over its files. System refuses stale or concurrent
+activations, and the owner holds an exclusive lock on its runtime so a second
+owner cannot start. A failed thread remains failed until retry; suspension alone
+never retries it. Already queued deliveries and `team.retry` wake the thread
+without Chief execution, though a new composer reply to blocked work can still
+require Chief routing.
 
 After each provider start the owner first delivers the installed release's agent
 (`apps/agent/src/minion_owner/delivery.rs`): images carry only the operating
