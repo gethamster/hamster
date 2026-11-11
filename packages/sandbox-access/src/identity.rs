@@ -19,6 +19,43 @@ pub(crate) struct Presented {
     pub(crate) expires: tokio::time::Instant,
 }
 
+/// A private validation cause paired with the unchanged public response.
+#[derive(Debug)]
+pub(crate) struct IdentityRefusal {
+    pub(crate) reason: &'static str,
+    pub(crate) error: ApiError,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum IdentityContext {
+    Validator,
+    Authenticate,
+    Forward,
+    Renewal,
+}
+
+impl IdentityRefusal {
+    pub(crate) fn diagnostic(
+        &self,
+        context: IdentityContext,
+    ) -> Option<(&'static str, &'static str)> {
+        let site = match context {
+            IdentityContext::Validator => return None,
+            IdentityContext::Authenticate => "access_authenticate",
+            IdentityContext::Forward => "forward_identity_authentication",
+            IdentityContext::Renewal => "stream_renewal",
+        };
+        Some((site, self.reason))
+    }
+
+    pub(crate) fn report(self, context: IdentityContext) -> Self {
+        if let Some((site, reason)) = self.diagnostic(context) {
+            tracing::warn!(site, reason, "sandbox_identity_refused");
+        }
+        self
+    }
+}
+
 /// Canonical issuer verification and a separate host-only policy service identity.
 #[derive(Clone)]
 pub struct Identity {
@@ -64,7 +101,10 @@ impl Identity {
         store: &crate::store::Store,
         headers: &HeaderMap,
     ) -> Result<system_identity::Principal, ApiError> {
-        let presented = self.authenticate_token(store, bearer(headers)?).await?;
+        let presented = self
+            .authenticate_token(store, bearer(headers)?)
+            .await
+            .map_err(|refusal| refusal.report(IdentityContext::Authenticate).error)?;
         Ok(presented.principal)
     }
     /// The registered caller a token belongs to and when the token expires, however it
@@ -74,7 +114,7 @@ impl Identity {
         &self,
         store: &crate::store::Store,
         token: &str,
-    ) -> Result<Presented, ApiError> {
+    ) -> Result<Presented, IdentityRefusal> {
         let principal = token_principal(token).map_err(|reason| {
             identity_refusal(reason, StatusCode::UNAUTHORIZED, "invalid_identity")
         })?;
@@ -250,13 +290,16 @@ impl Identity {
     }
 }
 
-fn identity_refusal(reason: &'static str, status: StatusCode, code: &'static str) -> ApiError {
-    tracing::warn!(
-        site = "access_authenticate_token",
+fn identity_refusal(
+    reason: &'static str,
+    status: StatusCode,
+    code: &'static str,
+) -> IdentityRefusal {
+    IdentityRefusal {
         reason,
-        "sandbox_identity_refused"
-    );
-    ApiError(status, code)
+        error: ApiError(status, code),
+    }
+    .report(IdentityContext::Validator)
 }
 
 fn token_principal(token: &str) -> Result<system_identity::Principal, &'static str> {
@@ -451,6 +494,7 @@ mod refusal_tests {
                 StatusCode::UNAUTHORIZED,
                 "invalid_identity",
             )
+            .error
             .into_response();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(
@@ -473,14 +517,23 @@ mod refusal_tests {
                 base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)
             )
         };
-        for token in [
-            "x".repeat(32769),
-            "not-a-token".into(),
-            "header.!.signature".into(),
-            payload("not JSON"),
-            payload(r#"{"iss":"","sub":"caller"}"#),
-            mint(&f.state, "unregistered"),
-            format!("{}.invalid", mint(&f.state, "tenant:tenant-a")),
+        for (token, reason) in [
+            ("x".repeat(32769), "token_too_large"),
+            ("not-a-token".into(), "token_payload_missing"),
+            (
+                "header.!.signature".into(),
+                "token_payload_encoding_invalid",
+            ),
+            (payload("not JSON"), "token_payload_invalid"),
+            (
+                payload(r#"{"iss":"","sub":"caller"}"#),
+                "token_principal_invalid",
+            ),
+            (mint(&f.state, "unregistered"), "registration_missing"),
+            (
+                format!("{}.invalid", mint(&f.state, "tenant:tenant-a")),
+                "invalid_token",
+            ),
         ] {
             let error = match f
                 .app
@@ -491,7 +544,17 @@ mod refusal_tests {
                 Err(error) => error,
                 Ok(_) => panic!("token must be refused"),
             };
-            let response = error.into_response();
+            assert_eq!(error.reason, reason);
+            assert_eq!(error.diagnostic(IdentityContext::Validator), None);
+            assert_eq!(
+                error.diagnostic(IdentityContext::Authenticate),
+                Some(("access_authenticate", reason)),
+            );
+            assert_eq!(
+                error.diagnostic(IdentityContext::Forward),
+                Some(("forward_identity_authentication", reason)),
+            );
+            let response = error.error.into_response();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(
                 axum::body::to_bytes(response.into_body(), 1024)
@@ -538,7 +601,7 @@ mod local_refusal_response_tests {
                 "invalid_identity",
             ),
         ] {
-            let response = identity_refusal(reason, status, code).into_response();
+            let response = identity_refusal(reason, status, code).error.into_response();
             assert_eq!(response.status(), status);
             let expected: &[u8] = if status == StatusCode::UNAUTHORIZED {
                 br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#

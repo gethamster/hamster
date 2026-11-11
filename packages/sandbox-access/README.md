@@ -317,7 +317,8 @@ The new structured `sandbox_identity_refused` events use fixed reason codes;
 `site` identifies the boundary, with tenant, sandbox, workspace and operation
 identifiers where already available, and `upstream_status` where an upstream
 answered. At
-`access_authenticate_token`, `token_too_large`, `token_payload_missing`,
+`access_authenticate`, `forward_identity_authentication` and `stream_renewal`,
+`token_too_large`, `token_payload_missing`,
 `token_payload_encoding_invalid`, `token_payload_invalid` and
 `token_principal_invalid` identify the corresponding token size, payload, encoding,
 JSON or principal validation failure; `registration_lookup_failed`,
@@ -325,7 +326,7 @@ JSON or principal validation failure; `registration_lookup_failed`,
 `authority_configuration_invalid` identify a failed registry read, an unenrolled
 principal, unusable registration data or invalid authority configuration;
 `verified_principal_mismatch` means verification returned a different principal.
-Both this site and Studio's `studio_principal_auth` report typed verification
+These owner sites and Studio's `studio_principal_auth` report typed verification
 causes as `invalid_principal` (invalid identity), `invalid_trust` (unusable trust
 or credential configuration), `invalid_token` (invalid, expired, revoked or
 inconsistent token), `identity_unavailable` (identity service or local verification
@@ -333,6 +334,8 @@ prerequisite unavailable), `identity_rejected` (identity service rejected the
 request), `identity_not_served` (issuer discovery returned not found), or
 `identity_failed` (another unusable identity response). These typed causes do not
 distinguish expiry from revocation, or issuer failure from introspection failure.
+Token validation itself emits nothing: each new-call or renewal owner emits the
+single event for its refusal.
 Studio also records `service_identity_file_unavailable` when its identity-file
 environment setting is missing or unusable, `service_identity_load_failed` when
 the identity file cannot be read or validated, `service_identity_cache_unavailable`

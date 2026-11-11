@@ -8,7 +8,7 @@
 //! Sandbox access consumes the frame and never sends it to the gateway.
 use crate::{
     App,
-    identity::ContextClaims,
+    identity::{ContextClaims, IdentityContext},
     policy::Operation,
     recheck::{Answer, ask},
     store::Binding,
@@ -158,7 +158,19 @@ impl Renewal {
             .identity
             .authenticate_token(&self.app.store, offered)
             .await
-            .map_err(|error| dropped(format!("it did not verify ({})", error.1)))?;
+            .map_err(|refusal| {
+                if let Some((site, reason)) = refusal.diagnostic(IdentityContext::Renewal) {
+                    tracing::warn!(
+                        site,
+                        reason,
+                        tenant = %self.binding.tenant_id,
+                        sandbox = %self.operation.sandbox_ref,
+                        operation_id = %self.context.operation_id,
+                        "sandbox_identity_refused"
+                    );
+                }
+                Declined::Dropped(format!("it did not verify ({})", refusal.error.1))
+            })?;
         if presented.principal != self.principal {
             tracing::warn!(
                 site = "stream_renewal",
@@ -377,12 +389,49 @@ mod tests {
                 .await,
             Err(Declined::Dropped("it belongs to another caller".into()))
         );
-        assert_eq!(
-            stream(&f).accept("not-a-token").await,
-            Err(Declined::Dropped(
-                "it did not verify (invalid_identity)".into()
-            ))
-        );
+    }
+
+    #[tokio::test]
+    async fn invalid_renewals_select_the_actual_identity_reason_and_keep_the_stream_token() {
+        use crate::test_fixture::{fixture, mint};
+        let f = fixture().await;
+        for (token, reason) in [
+            ("not-a-token".into(), "token_payload_missing"),
+            (mint(&f.state, "unregistered"), "registration_missing"),
+            (
+                format!("{}.invalid", mint(&f.state, "tenant:tenant-a")),
+                "invalid_token",
+            ),
+        ] {
+            let refusal = match f
+                .app
+                .identity
+                .authenticate_token(&f.app.store, &token)
+                .await
+            {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("renewal token must be refused"),
+            };
+            assert_eq!(refusal.diagnostic(IdentityContext::Validator), None);
+            assert_eq!(
+                refusal.diagnostic(IdentityContext::Renewal),
+                Some(("stream_renewal", reason)),
+            );
+            let mut stream = stream(&f);
+            assert_eq!(
+                stream.accept(&token).await,
+                Err(Declined::Dropped(
+                    "it did not verify (invalid_identity)".into()
+                )),
+            );
+            stream.attempted = None;
+            assert!(
+                stream.offer(token).await,
+                "invalid renewal keeps the stream open"
+            );
+            assert_eq!(stream.current.get().token, "opening");
+            assert_eq!(stream.current.renewals(), 0);
+        }
     }
 
     /// Studio's refusal of the caller ends the stream. Its 401 is about the offered

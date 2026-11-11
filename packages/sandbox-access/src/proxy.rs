@@ -1,7 +1,7 @@
 //! Authenticated HTTP/2 proxy that validates protobuf targets and revokes live streams.
 use crate::{
     ApiError, App,
-    identity::{ContextClaims, bearer},
+    identity::{ContextClaims, IdentityContext, bearer},
     policy::{MAX_MESSAGE, Operation, Policy},
     store::Binding,
 };
@@ -91,7 +91,11 @@ pub async fn forward(
         ));
     }
     let token = bearer(headers)?.to_owned();
-    let presented = app.identity.authenticate_token(&app.store, &token).await?;
+    let presented = app
+        .identity
+        .authenticate_token(&app.store, &token)
+        .await
+        .map_err(|refusal| refusal.report(IdentityContext::Forward).error)?;
     let (principal, token_expires) = (presented.principal, presented.expires);
     let (binding, caller) = app
         .store
@@ -264,8 +268,6 @@ pub async fn forward(
             Ok(()) => {}
             Err(LookupRefusal::Access(error)) => return Err(error),
             Err(LookupRefusal::Gateway(status)) => {
-                // The answer is HTTP 200 with a gRPC status, so nothing else records it.
-                tracing::warn!(tenant = %binding.tenant_id, %method, sandbox = %operation.sandbox_ref, "the gateway declined the sandbox identity lookup");
                 platform_telemetry::failure(
                     "platform_error",
                     "gateway_declined_lookup",
