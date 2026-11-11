@@ -11,7 +11,11 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
 
 export type ConsentView = {
-  client: { name: string; verified: boolean; redirectHost: string };
+  client: {
+    name: string; verified: boolean; redirectHost: string;
+    /** The host whose client metadata document names this client. */
+    publisher?: string | null;
+  };
   userName: string;
   projects: { id: string; name: string; orgId?: string }[];
   /** Organizations where a member with no project yet may create one. */
@@ -131,6 +135,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
     <PageHeader title={`Connect ${view.client.name}`} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <p>Signed in as {view.userName}.</p>
+    {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
     {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
     <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>
     <p>The connection expires in 30 days. You can revoke it at any time in Settings → Agents.</p>

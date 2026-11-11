@@ -32,7 +32,7 @@ impl AuthorizationRequest {
             || self.code_challenge_method != "S256"
             || self.code_challenge.len() != 43
             || URL_SAFE_NO_PAD.decode(&self.code_challenge).is_err()
-            || !client.redirect_uris.contains(&self.redirect_uri)
+            || !client.allows_redirect(&self.redirect_uri)
             || self.state.as_ref().is_some_and(|s| s.len() > 2048)
             // `scope` is not checked: clients such as ChatGPT also ask for `openid email
             // offline_access`. RFC 6749 §3.3 lets the server grant less than requested, and
@@ -78,6 +78,7 @@ pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Respons
     });
     if registration::open() {
         metadata["registration_endpoint"] = json!(format!("{origin}/oauth/register"));
+        metadata["client_id_metadata_document_supported"] = json!(true);
     }
     Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(metadata)).into_response())
 }
@@ -158,8 +159,11 @@ pub(super) async fn token(
     if input.grant_type != "authorization_code" {
         return Ok(oauth_error("unsupported_grant_type"));
     }
-    let client = registration::find(&state, &input.client_id).await?;
-    if client.is_none_or(|c| !c.redirect_uris.contains(&input.redirect_uri)) {
+    let client = match registration::find(&state, &input.client_id).await {
+        Err(AppError::Invalid(_)) => None,
+        found => found?,
+    };
+    if client.is_none_or(|c| !c.allows_redirect(&input.redirect_uri)) {
         return Ok(oauth_error("invalid_client"));
     }
     if input.code.len() != 43
@@ -298,6 +302,7 @@ pub(super) mod tests {
             metadata["authorization_endpoint"],
             "https://studio.example/oauth/authorize"
         );
+        assert_eq!(metadata["client_id_metadata_document_supported"], true);
         Ok(())
     }
 }

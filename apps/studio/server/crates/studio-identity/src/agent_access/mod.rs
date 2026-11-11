@@ -1,4 +1,5 @@
 //! Studio-owned delegation of existing human permissions to external agents.
+mod client_metadata;
 mod connections;
 mod consent;
 mod guard;
