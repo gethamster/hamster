@@ -260,7 +260,8 @@ try {
  tracksMode='empty';
  await page.getByRole('button',{name:'Try again',exact:true}).click();
  await page.getByText('System tracks aren’t connected to this installation.',{exact:true}).waitFor();
- tracksMode='ready';
+ const saved={changes,tracksMode,sourceProvider};
+ changes=[ready,blocked,ongoing];tracksMode='ready';sourceProvider='github';
  const repositories=[{repositoryId:'42',name:'example/studio'},{repositoryId:'43',name:'example/other'}];
  const overview=async route=>{
   const path=decodeURIComponent(new URL(route.request().url()).pathname);
@@ -280,7 +281,7 @@ try {
  await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).waitFor();
  await shown('Builds',/view=builds&repository=42/);
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
- await page.getByRole('button',{name:/Publish signed release artifacts/}).waitFor();
+ await page.getByRole('textbox',{name:'Search changes',exact:true}).waitFor();
  await page.waitForTimeout(500);
  await shown('Changes',/^#releases\?project=project-1$/);
  await page.getByRole('tab',{name:'Builds',exact:true}).click();
@@ -307,6 +308,7 @@ try {
  await shown('Tracks',/view=tracks/);
  await page.unroute('**/projects/*/releases**',overview);
  await page.evaluate(()=>localStorage.removeItem('studio:releases:project-1:builds'));
+ ({changes,tracksMode,sourceProvider}=saved);
  console.log('Release tabs: clicks, Back/Forward, remembered repository and reload keep the visible tab on the hash.');
  gitMember=true;
  changes=[{...ready,id:'submission:member-review',provider:'our_git',title:'Git member review'}];
