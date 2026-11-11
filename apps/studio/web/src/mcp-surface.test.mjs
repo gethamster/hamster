@@ -30,6 +30,14 @@ function uniqueNames(records) {
   assert.equal(new Set(names).size, names.length, "Names must be unique within each server");
 }
 
+test("account installation copy uses the product noun instance", () => {
+  for (const record of [...atlas.tools, ...atlas.operations].filter(item => item.server === "account")) {
+    for (const field of ["object", "description", "caller"]) {
+      assert.doesNotMatch(record[field] ?? "", /\bworkspace\b/i, `${record.name}: ${field}`);
+    }
+  }
+});
+
 test("atlas carries dated source metadata and explicit coverage boundaries", () => {
   assert.equal(atlas.date, "2026-11-11");
   assert.deepEqual(atlas.sources.map(source => source.server).sort(), ["account", "instance"]);
