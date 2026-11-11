@@ -189,20 +189,22 @@ impl Authority {
         {
             return Ok(cached);
         }
-        let discovery: Discovery = self
-            .read(
-                self.request(
-                    reqwest::Method::GET,
-                    self.endpoint(&format!(
-                        "{}/.well-known/openid-configuration",
-                        self.issuer.trim_end_matches('/')
-                    ))?,
-                )
-                .send()
-                .await
-                .map_err(Error::from_transport)?,
+        let response = self
+            .request(
+                reqwest::Method::GET,
+                self.endpoint(&format!(
+                    "{}/.well-known/openid-configuration",
+                    self.issuer.trim_end_matches('/')
+                ))?,
             )
-            .await?;
+            .send()
+            .await
+            .map_err(Error::from_transport)?;
+        // No credential was sent yet: a 404 here is a missing route, not a refusal.
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(Error::NotServed);
+        }
+        let discovery: Discovery = self.read(response).await?;
         if discovery.issuer != self.issuer {
             return Err(Error::InvalidTrust);
         }

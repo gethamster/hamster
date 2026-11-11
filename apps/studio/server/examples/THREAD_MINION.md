@@ -62,8 +62,30 @@ keeps the agent it started with until its next start: threads are short and stop
 settled. The always-on team workspace moves to a newly installed agent once Studio has
 seen it quiet for five minutes (`quietSeconds`, the signal idle stopping uses): the owner
 ends that generation and reboots the same sandbox in place, keeping its files and Chief's
-sessions, so no Chief turn is interrupted. The image's `/usr/local/bin/system-agent` runs
+sessions, so no Chief turn is interrupted. Activity is a message, a workspace callback, or
+events that a session produced (Studio copies them every two seconds). Reading is not
+activity: neither Studio's transcript copy itself nor a browser that keeps a conversation
+open. A turn counts as quiet only when it produces no event and makes no callback for five
+minutes, for example one command that runs that long. A workspace that is never quiet
+moves after 24 hours on an agent that is no longer the installed one, the limit a
+workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
+
+A release also changes the application revision in the organization execution grant
+(`execution.json`). The agent in a generation accepts only conversations signed for the
+revision it booted with, so the owner reports that revision when it activates a workspace
+generation (`applicationRevision` in `workspace_activate`). Studio records it on the
+generation's binding, signs for it while that binding is active, and returns it in the
+workspace's desired state. While Studio returns the revision a generation booted with,
+the owner keeps that generation serving when only the revision changes, or the revision
+and the host Agent's address (`runtimeUrl`, which no sandbox uses and a Standalone install
+moves with each Agent revision); it takes the current grant with its next generation,
+usually the agent upgrade above. The conversations of such a workspace take the
+organization's current owner (`runtime_url` and revision) within five minutes and keep
+their sessions, so they hold no retained Agent (`current_owner.rs`). A change to an
+organization, tenant, project or application, or a generation Studio signs no such revision for (an owner or a Studio from
+before this report), still ends the generation at once with "organization execution
+grant changed".
 
 A new team-workspace image alone replaces no workspace: its digest changes on every
 build. A workspace is copied into a sandbox from the installed image only when the
