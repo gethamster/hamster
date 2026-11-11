@@ -155,6 +155,9 @@ async fn repositories(
     State(stand_in): State<Arc<Inner>>,
     Path((member, id)): Path<(Uuid, u64)>,
 ) -> Response {
+    if let Some((status, code)) = *stand_in.status.lock().expect("status") {
+        return instead(status, code);
+    }
     match tenant(&stand_in)
         .repositories(&stand_in.github, member, id)
         .await

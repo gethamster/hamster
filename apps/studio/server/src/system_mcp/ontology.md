@@ -270,6 +270,8 @@ not cover a teammate. An organization admin connects GitHub from this chat with 
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository already selected keeps the member who chose it; only its base branch may change. A newly listed one binds to you and must be one you could push to when you last connected GitHub. One left out is removed. To take over a repository, send the list without it, then send it again with it. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
 A known disconnected installation keeps its per-account recovery without blocking healthy repositories in Studio's picker.
+Other lookup failures keep the picker's existing unavailable behavior. `sandbox_contract_mismatch` requires an operator
+to check Studio and sandbox access compatibility; a GitHub access refusal still requires an installation administrator.
 
 ## decisions
 

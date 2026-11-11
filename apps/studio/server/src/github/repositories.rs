@@ -280,6 +280,7 @@ pub(crate) async fn reachable(
                     AppError::Unavailable(_) => ("github_unavailable", true),
                     AppError::Forbidden => ("github_access_refused", false),
                     AppError::NotConfigured(_) => ("app_not_configured", false),
+                    AppError::Internal(_) => ("sandbox_contract_mismatch", false),
                     _ => ("lookup_failed", false),
                 };
                 reached.unreachable.push(UnreachableAccount {

@@ -160,6 +160,8 @@ async fn execute_with(
                     json!({"actor": "bot", "tool": "read", "path": "source/repositories"})
                 } else if account.reason == "installation_not_connected" {
                     crate::source::readiness::github_connection_step(true)
+                } else if account.reason == "sandbox_contract_mismatch" {
+                    json!({"actor": "operator", "action": "check_studio_sandbox_access_compatibility", "readAfter": "source/repositories"})
                 } else {
                     json!({"actor": "installation_admin", "action": "check_github_access", "readAfter": "source/repositories"})
                 },
@@ -606,6 +608,8 @@ mod tests {
                 ),
             );
             let failed = execute_with(&state, Ok(&offline), &grant, LIST_OPERATION, &Value::Null).await?;
+            assert_eq!(failed["githubMemberAuthorized"], Value::Null);
+            assert_eq!(failed["mustConnectGitHub"], false);
             assert_eq!(failed["available"], json!([]));
             assert_eq!(failed["repositoriesComplete"], false);
             assert_eq!(failed["unreachableAccounts"][0]["account"], "acme");
@@ -615,6 +619,77 @@ mod tests {
             assert!(!failed["unreachableAccounts"].to_string().contains("127.0.0.1"));
             Ok(())
         })
+        .await
+    }
+
+    async fn lookup_recovery(
+        status: (u16, Option<&'static str>),
+        reason: &'static str,
+        actor: &'static str,
+        action: &'static str,
+    ) -> anyhow::Result<()> {
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_lookup_recovery", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Lookup recovery','lookup-recovery')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,10,'writer','{}')")
+                .bind(member).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            let (_, api) = GitHub::serve().await?;
+            let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
+            holder.link(member);
+            holder.answer_with(Some(status));
+            let app = holder.app(&api);
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: member, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            let result = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
+            let account = &result["unreachableAccounts"][0];
+            assert_eq!(account["reason"], reason);
+            assert_eq!(account["retryable"], false);
+            assert_eq!(account["nextStep"]["actor"], actor);
+            assert_eq!(account["nextStep"]["action"], action);
+            assert!(!account.to_string().contains("upstream-secret-marker"));
+            assert!(!account.to_string().contains("127.0.0.1"));
+            assert!(!account.to_string().contains("HTTP 418"));
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_internal_lookup_failure_directs_the_operator() -> anyhow::Result<()> {
+        for status in [(200, None), (418, Some("upstream-secret-marker"))] {
+            lookup_recovery(
+                status,
+                "sandbox_contract_mismatch",
+                "operator",
+                "check_studio_sandbox_access_compatibility",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_github_refusal_keeps_installation_admin_recovery() -> anyhow::Result<()> {
+        lookup_recovery(
+            (
+                403,
+                Some(system_github_authority::wire::Refusal::GitHubRefused.code()),
+            ),
+            "github_access_refused",
+            "installation_admin",
+            "check_github_access",
+        )
         .await
     }
 
