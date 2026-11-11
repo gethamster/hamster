@@ -8,7 +8,7 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
-B6 and C6 stay plain because their available authored steps still contain stale consent or approval assumptions; repair those steps before linking. Repeated entry actions in the summary row and zoom strips are intentional.
+B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
 
 **Overview proof**
 
@@ -96,6 +96,8 @@ A browser or Studio step is never a splice. Friction, our note on the gap, shows
 The known gaps today: `ship` and `deliver` have no unblocked recording past their first step, so for seeing a change and shipping it the page shows our journey alone; and many `sign-up` recordings differ because of the starting state, not the product.
 
 `npm test` checks every file. After `npm run build`, `npm run test:dev-components` renders every step and every platform's ground truth in Chrome, first on the dev server and then on the production preview. Set `STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR` to an absolute output directory from `vite build --outDir` to check an isolated production build; build its card assets with `vite build --config vite.mcp-apps.config.ts --outDir <output>/chatgpt/<version>` so both builds share that output directory.
+
+Fit stays active while cards or the viewport resize, until manual pan, manual zoom or a new artboard selection. For cold verification, set `STUDIO_DEV_COMPONENTS_CACHE_DIR` to a fresh temporary directory for each run; this isolates the dev cache from running previews. The isolated output directory also supplies the dev server's card assets.
 
 ## Illustrated collaboration journeys
 

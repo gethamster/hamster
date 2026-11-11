@@ -27,9 +27,11 @@ const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cas
 const root = fileURLToPath(new URL('..', import.meta.url));
 const previewMode = process.argv.includes('--preview');
 const mode = previewMode ? 'production preview' : 'dev server';
+const config = { root, cacheDir: process.env.STUDIO_DEV_COMPONENTS_CACHE_DIR,
+  build: { outDir: process.env.STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR || 'dist' } };
 const server = previewMode
-  ? await preview({ root, build: { outDir: process.env.STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR || 'dist' }, preview: { host: '127.0.0.1', port: 0 } })
-  : await createServer({ root, server: { host: '127.0.0.1', port: 0 } });
+  ? await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } })
+  : await createServer({ ...config, server: { host: '127.0.0.1', port: 0 } });
 if (!previewMode) await server.listen();
 console.log(`Testing dev components with ${mode} at ${server.resolvedUrls.local[0]}`);
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
@@ -223,17 +225,58 @@ try {
   await page.getByRole('button', { name: 'Pan canvas', exact: true }).click();
   console.log('PASS: the canvas contains overflow, zooms, fits, and pans');
 
+  const isFitted = id => {
+    const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+    const board = [...document.querySelectorAll('.journey-artboard')].find(item => item.dataset.artboard === id)?.getBoundingClientRect();
+    return board && board.left >= viewport.left && board.right <= viewport.right && board.top >= viewport.top && board.bottom <= viewport.bottom
+      && Math.abs((board.top + board.bottom - viewport.top - viewport.bottom) / 2) < 3;
+  };
+  const { promise: cardScripts, resolve: releaseCardScripts } = Promise.withResolvers();
+  const holdCardScript = async route => { await cardScripts; await route.continue(); };
+  const cardScript = `**/chatgpt/${viewVersion}/view.js`;
+  await page.route(cardScript, holdCardScript);
+  try {
+    await Promise.all([
+      page.waitForRequest(request => new URL(request.url()).pathname === `/chatgpt/${viewVersion}/view.js`),
+      index.locator('button[title="ship"]').click(),
+    ]);
+    const lateBoard = page.locator('.journey-artboard[data-artboard="ship"]');
+    await lateBoard.waitFor();
+    const initialHeight = await lateBoard.evaluate(board => board.offsetHeight);
+    await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+    releaseCardScripts();
+    await lateBoard.frameLocator('iframe').first().locator('body[data-status="ready"] #root > *').first().waitFor();
+    await page.waitForFunction(height => document.querySelector('.journey-artboard[data-artboard="ship"]').offsetHeight !== height, initialHeight);
+    await page.waitForFunction(isFitted, 'ship');
+    const canvasViewport = page.locator('.journey-canvas-viewport');
+    await canvasViewport.focus();
+    await page.keyboard.press('Home');
+    await page.waitForFunction(() => document.querySelector('.journey-canvas-viewport').scrollTop === 0);
+    const manualZoom = await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent();
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.waitForFunction(() => Math.abs(parseFloat(document.querySelector('.journey-canvas-stage').style.height)
+      - document.querySelector('.journey-canvas').getBoundingClientRect().height) < 1);
+    assert.equal(await canvasViewport.evaluate(viewport => viewport.scrollTop), 0, 'resize preserves keyboard pan');
+    assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), manualZoom);
+    await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+    await page.waitForFunction(isFitted, 'ship');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(isFitted, 'ship');
+    await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
+    await page.setViewportSize({ width: 1568, height: 900 });
+    await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('80%', { exact: true }).waitFor();
+    console.log(`PASS: ${mode} keeps Fit centered after real late-loading MCP cards resize`);
+  } finally {
+    releaseCardScripts();
+    await page.unroute(cardScript, holdCardScript);
+  }
+
   for (const journey of FLOWS) {
     await index.locator(`button[title="${journey.id}"]`).click();
     assert.equal(await page.locator('.journey-artboard').count(), 1);
     await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('80%', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
-    await page.waitForFunction(id => {
-      const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
-      const board = [...document.querySelectorAll('.journey-artboard')].find(item => item.dataset.artboard === id).getBoundingClientRect();
-      return board.left >= viewport.left && board.right <= viewport.right && board.top >= viewport.top && board.bottom <= viewport.bottom
-        && Math.abs((board.top + board.bottom - viewport.top - viewport.bottom) / 2) < 3;
-    }, journey.id);
+    await page.waitForFunction(isFitted, journey.id);
   }
   await page.reload();
   await index.locator('button[aria-current="page"]').waitFor();
