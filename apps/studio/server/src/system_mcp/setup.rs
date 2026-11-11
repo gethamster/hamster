@@ -158,16 +158,39 @@ type Receiver = (String, Vec<String>, bool, String, Option<String>);
 /// same retries as other events, and records each outcome as that webhook's latest delivery
 /// (`read webhook`), so the agent can tell the person without being told it is done.
 pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail: &str) {
+    notify_in_organization(state, member, None, step, ok, detail).await;
+}
+
+pub(crate) async fn notify_github(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    ok: bool,
+    detail: &str,
+) {
+    notify_in_organization(state, member, org, "github", ok, detail).await;
+}
+
+async fn notify_in_organization(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    step: &str,
+    ok: bool,
+    detail: &str,
+) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
     // when it subscribed to setup.updated, and then carries its subscription ID.
     let rows: Vec<(String, bool, String, String, Option<String>)> = match sqlx::query_as(
         "SELECT s.id, s.origin='studio', s.url, s.secret, s.auth_header \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
+         AND ($2::uuid IS NULL OR c.org_id=$2) \
          AND (s.origin='studio' OR s.event='setup.updated') \
          AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",
     )
     .bind(member)
+    .bind(org)
     .fetch_all(&state.pool)
     .await
     {
@@ -186,7 +209,10 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
         }
     }
     let summary = summary(step, ok, detail);
+    #[cfg(not(test))]
     let sender = Sender::default();
+    #[cfg(test)]
+    let sender = Sender::for_config(&state.config);
     // Concurrently: a dead receiver's retries must not hold back a live one.
     futures::future::join_all(
         receivers

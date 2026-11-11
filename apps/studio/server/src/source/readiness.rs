@@ -219,7 +219,12 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
         "refresh" => "The available repositories reflect the member's last GitHub authorization.",
         _ => reason,
     };
-    let (step, instruction) = if readiness["githubDeviceCode"] == "waiting" {
+    let (step, instruction) = if readiness["githubAuthorizationContextUnknown"] == true {
+        (
+            json!({"actor": "bot", "tool": "read", "path": "source", "action": "check_current_github_authorization"}),
+            "Read source and follow its githubNextStep for the current member and organization. The current authorization context could not be identified; do not choose an authorization to replace.".to_owned(),
+        )
+    } else if readiness["githubDeviceCode"] == "waiting" {
         (
             json!({
                 "actor": "bot", "tool": "read", "path": "source",
@@ -227,7 +232,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "userCode": readiness["userCode"], "verificationUri": readiness["verificationUri"],
             }),
             format!(
-                "Wait for the existing GitHub device approval: send userCode {} with verificationUri {}. Install the App with installUrl first only if needed. Do not start another authorization. Studio connects GitHub by itself after approval; read source again to confirm.",
+                "Wait for the existing GitHub device approval; its code is still valid: send userCode {} with verificationUri {}. Install the App with installUrl first only if needed. Do not start another authorization. Studio connects GitHub by itself after approval; read source again to confirm.",
                 readiness["userCode"].as_str().unwrap_or("already returned"),
                 readiness["verificationUri"]
                     .as_str()

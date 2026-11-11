@@ -267,6 +267,11 @@ per-account `nextStep`, including their actor and action. A pending authorizatio
 finish with its original `userCode` and `verificationUri`; do not call
 `update github/installations` to replace it. Start or restart authorization only when the
 returned guidance calls for it. Use `redirectUrl` only when no `userCode` is returned.
+GitHub browser failures and `setup.updated` failures use the same current-attempt guidance.
+A failed browser step does not invalidate a waiting device code. Its failure response and
+event retain that code and verification URI; an unidentifiable callback asks for `read source`
+without choosing an authorization to replace. Identified GitHub outcomes go only to the member's
+agent connections in the attempt's organization; superseded device attempts send no outcome.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
