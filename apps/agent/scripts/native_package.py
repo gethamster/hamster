@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build, verify and launch System's credential-free native release package."""
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -106,24 +108,70 @@ def source_digest(files):
     return hashlib.sha256(canonical(files)).hexdigest()
 
 
-def stage_source(root, destination, files):
-    destination.mkdir(parents=True, exist_ok=False)
+def sync_file(source, target, expected=None):
+    """Write target only when its bytes differ.
+
+    Cargo decides freshness from mtimes, so an unchanged file must keep its old
+    one. A changed file is replaced, never edited, because a previous package
+    left it read-only."""
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    elif target.is_symlink():
+        target.unlink()
+    if target.is_file() and digest(target) == (expected or digest(source)):
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pending = target.with_name("." + target.name + ".staging")
+    shutil.copyfile(source, pending)
+    os.replace(pending, target)
+
+
+def prune(destination, keep):
+    """Remove files the current inventory no longer names, then emptied directories."""
+    for path in sorted(destination.rglob("*"), reverse=True):
+        if path.is_symlink() or path.is_file():
+            if not keep(path.relative_to(destination).as_posix()):
+                path.unlink()
+        elif path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+
+
+def stage_source(root, destination, files, reuse=False):
+    """Copy the authored inventory into destination.
+
+    With reuse, destination may hold an earlier stage: unchanged files keep their
+    mtimes, so Cargo does not recompile crates whose sources did not change.
+    Every file the inventory does not name is removed, including extension
+    manifests a build script generated; the script regenerates missing ones."""
+    destination.mkdir(parents=True, exist_ok=reuse)
+    if reuse:
+        prune(destination, lambda name: name in files)
     for name, expected in files.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         source = identity_source(root) / name[len(IDENTITY_PREFIX):] if name.startswith(IDENTITY_PREFIX) else root / name
-        shutil.copyfile(source, target)
+        if reuse:
+            sync_file(source, target, expected)
+        else:
+            shutil.copyfile(source, target)
         require(digest(target) == expected, "Authored source changed during staging")
 
 
-def stage_build_dependencies(app):
+def stage_build_dependencies(app, reuse=False):
     identity = identity_source(app)
     if identity:
         # Preserve the checked-in Cargo paths during compilation. The same
         # sources remain inside app/shared for packaged identity verification.
         destination = app.parent.parent / "packages/identity"
-        require(not destination.exists(), "Shared build dependency destination already exists")
-        shutil.copytree(identity, destination)
+        if not reuse:
+            require(not destination.exists(), "Shared build dependency destination already exists")
+            shutil.copytree(identity, destination)
+            return
+        wanted = {path.relative_to(identity).as_posix() for path in identity.rglob("*") if path.is_file()}
+        destination.mkdir(parents=True, exist_ok=True)
+        prune(destination, lambda name: name in wanted)
+        for name in sorted(wanted):
+            sync_file(identity / name, destination / name)
 
 
 def valid_model_id(value, provider="openai"):
@@ -287,6 +335,24 @@ def verify_sandbox(root, manifest):
     require(delivered == manifest["artifacts"]["binarySha256"], "Sandbox agent is not this package's executable")
 
 
+@contextlib.contextmanager
+def stage_root(directory):
+    """A fresh temporary stage, or a persistent one held under an exclusive lock.
+
+    A persistent stage keeps a stable path and unchanged mtimes, so Cargo reuses
+    every crate whose sources did not change. Use one directory per execution
+    configuration and per Cargo target directory: the binary records this path."""
+    if directory is None:
+        with tempfile.TemporaryDirectory(prefix="system-native-package-") as temporary:
+            yield pathlib.Path(temporary).resolve()
+        return
+    root = pathlib.Path(directory).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "stage.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield root
+
+
 def build(args):
     require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                             "modelProvider": args.model_provider, "modelId": args.model_id,
@@ -310,13 +376,30 @@ def build(args):
     out = pathlib.Path(args.output).resolve()
     require(not out.is_relative_to(root / ".adam"), "Output must not be runtime state")
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="system-native-package-") as temporary:
+    with stage_root(args.stage_dir) as temporary:
         # Cargo canonicalizes CARGO_MANIFEST_DIR. Adam's filesystem-backed
         # bindings must name that same root (macOS /var aliases /private/var).
-        stage = pathlib.Path(temporary).resolve() / f"system-agent-{version}-{rust_target}"
+        stage = temporary / f"system-agent-{version}-{rust_target}"
         app = stage / "app"
-        stage_source(root, app, files)
-        stage_build_dependencies(app)
+        reuse = args.stage_dir is not None
+        if reuse:
+            # One stage tree per target directory: Cargo keys path crates by their path
+            # relative to the workspace, so stages of two versions would share fingerprints
+            # and a revert could reuse objects built from the other stage. A new version
+            # starts from a fresh copy whose mtimes postdate every target entry.
+            for other in temporary.iterdir():
+                if other.name.startswith("system-agent-") and other != stage and other.is_dir() and not other.is_symlink():
+                    shutil.rmtree(other)
+            # Only the authored app tree is reused; every package output is rebuilt.
+            for name in (stage / "app/.adam", stage / "app/delivery/.adam", stage / "bin", stage / "sandbox"):
+                if name.exists():
+                    shutil.rmtree(name)
+            for name in (stage / "manifest.json", stage / "manifest.schema.json"):
+                name.unlink(missing_ok=True)
+            if stage.exists():
+                prune(stage, lambda name: name.startswith("app/"))
+        stage_source(root, app, files, reuse=reuse)
+        stage_build_dependencies(app, reuse=reuse)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
         binaries = ["--bin", APPLICATION]
@@ -575,6 +658,7 @@ def main():
     package = commands.add_parser("build")
     package.add_argument("--output", default="target/packages")
     package.add_argument("--target-dir")
+    package.add_argument("--stage-dir", help="persistent stage, one per execution configuration and target directory")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")

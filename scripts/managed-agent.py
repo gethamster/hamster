@@ -71,6 +71,12 @@ def build(inputs, identity, output, cache):
     key = {'source': identity, 'sdk_commit': sdk_heads[0], 'compiler': compiler,
            'platform': [platform.system(), platform.machine()], 'configuration': values}
     identifier = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+    # Each execution configuration keeps its own stage and Cargo target directory,
+    # keyed only on its settings, never on the commit. Projects with different
+    # settings then never wait on each other's build-directory lock, and the stable
+    # stage path the binary records always matches the target that linked it.
+    # The commit reaches the package only in manifest.json and the build receipt.
+    configuration = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
     root = cache / 'managed-agent' / identifier
     root.mkdir(parents=True, exist_ok=True)
     with (root / 'build.lock').open('a') as lock:
@@ -96,7 +102,8 @@ def build(inputs, identity, output, cache):
                                 '--execution-profile', values['EXECUTION_PROFILE'], '--sandbox-backend', values['SANDBOX_BACKEND'],
                                 '--model-provider', values['MODEL_PROVIDER'], '--model-id', values['MODEL_ID'],
                                 '--context-window', values['CONTEXT_WINDOW_TOKENS'], '--output', str(artifacts),
-                                '--target-dir', str(cache / 'agent-target')], cwd=source, env=env, check=True)
+                                '--target-dir', str(cache / ('agent-target-' + configuration)),
+                                '--stage-dir', str(cache / ('agent-stage-' + configuration))], cwd=source, env=env, check=True)
                 shutil.copyfile(source / 'LICENSE', artifacts / 'LICENSE')
                 files = {path.name: digest(path) for path in artifacts.iterdir() if path.is_file()}
                 require(any(name.endswith('.tar.gz') for name in files), 'Agent package is missing')

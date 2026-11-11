@@ -17,9 +17,9 @@
     "secret_versions_argument": "secret-versions"
   },
   "source_paths": [
-    ".cargo",
-    ".dagger",
-    "Cargo.lock",
+    ".dagger/agent.json",
+    ".dagger/pyproject.toml",
+    ".dagger/src/system_build",
     "Cargo.toml",
     "LICENSE",
     "apps/agent",

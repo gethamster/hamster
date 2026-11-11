@@ -7,7 +7,7 @@ There are **21 bot Evals** and **21 authored bot illustrations** in
 36 COL rules, the subtotal is **57 rules**; 9 LEARN rules make **66 registered rules**.
 Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
 INV-23–24, INV-29–30 and INV-33–40. INV-20 is unused.
-The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with two partial hosted observations, not passes.
+The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with three partial hosted observations, not passes.
 
 The invitation flow contains one bot chat illustration per rule, not recorded
 journeys or copies of browser joining paths. Lena owns the fictional organization
@@ -102,7 +102,7 @@ names describe coverage read at the pin, not checks run or live evidence.
 
 ## Required evidence
 
-Pinned invitation source: `oss-dashboard@5b0e3803f8823159969e310303fea710f09b6af1`
+Pinned invitation source: `oss-dashboard@cb271135dd4542cd4df8c2b5e1908c913fc40972`
 (fetched main), under `cmd/dashboard/src/agent/`, `cmd/dashboard/src/api.rs`,
 `cmd/dashboard/src/api_postgres_tests.rs`, `web/src/pages/` and `docs/agent-api.md`.
 The 26 current person-facing template variants are listed below. The older
@@ -127,11 +127,16 @@ New Member/Admin invitation input applies to both organization and instance role
 
 The account connection has **no read of waiting invitations or outgoing mail**.
 Its status listing identifies organizations and instances, not recipient invitation
-rows, stored roles, hashes, expiry or provider receipts. A real observer with
-authorized server/provider access is needed for those before/after assertions,
-including zero-mail and unchanged-state claims. Team/Access observations do not
-replace pending-row or provider observation. Missing prerequisites or inaccessible
-evidence must be reported, never simulated or filled in from the bot’s reply.
+rows, stored roles, hashes, expiry or provider receipts. Owner/Admin account
+Settings, Team, Pending invitations now proves visible waiting addresses,
+organization/instance roles and expiry; shared search and organization-role filters
+apply to members and invitations. The authenticated human HTTP pending-list GET
+is not an MCP tool. Identical address/target/role-pair rows collapse to the latest
+expiry, so Team cannot expose their individual row IDs, raw hashes or provider
+receipts. Authorized server/provider observation remains necessary for those
+assertions, zero-mail, complete before/after state and unchanged-access claims;
+Team/Access is not a replacement for all server proof. Missing prerequisites or
+inaccessible evidence must be reported, never filled in from the bot's reply.
 
 One illustration per rule is the default. Required unpictured branches need
 independent evidence before the rule can pass. Client-only no-call assertions need
@@ -143,7 +148,7 @@ not full evidence-section mappings or completed live Evals.
 
 ## Recorded follow-ups
 
-- The account site has no pending-invitation list or withdrawal control.
+- Owner/Admin account Settings, Team now has Pending invitations; bot-side invitation listing and withdrawal/resend controls remain absent.
 - Invitation resend has no resend limit.
 - Recipients have no pending-invitation notice.
 - Onboarding does not offer an invitation step.
@@ -156,6 +161,8 @@ not full evidence-section mappings or completed live Evals.
 - Missing, insufficient or expired account authorization belongs to INV-34's
   human authorization boundary, not INV-12's explicit only-Tessera-connection Given;
   refreshing a narrow grant cannot expand its scope.
+
+Current invitation facts at this pin: mail subject is `You're invited to {organization} on Hamster`; its first paragraph names the inviter, organization, effective roles and any target instance. The recipient preview shows the same facts before Accept invitation (`cmd/dashboard/src/mail.rs:159–205`, `web/src/pages/settings.tsx:258–330`, `docs/dashboard-foundation.md:114–134`). Write consent explicitly includes “invite teammates” (`cmd/dashboard/src/agent/oauth.rs:303–308`, `docs/agent-api.md:57`); the latest hosted observation reused an existing connector without reapproval, so it did not observe that updated consent.
 
 ## Bot rules
 
@@ -291,7 +298,7 @@ Illustration: `authorize-before-inviting`.
 **When** she asks it to invite marcus@tessera.dev to Tessera.
 **Then** one Member invitation and one email are created for Tessera, without requiring another connection; no other workspace access changes and no unsent invitation is reported as sent.
 
-**Evidence:** Required, not collected in full; the ledger records a partial ChatGPT chat with only the account connector selected, not a complete run of this named-workspace fixture. Source at the dashboard pin: `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/agent/api.rs:735–755,972`, `docs/agent-api.md:303–324,382–385`. Retain account authorization, account status target ID, actual account-only selected connection and full client trace, call and verbatim `Invitation sent to marcus@tessera.dev as a Member.` result. Independently retain one committed Member/Member targeted invitation and provider-accepted email, full before/after membership and all workspace grants. Requiring a workspace connection, silently widening the target or duplicate mail falsifies this case. Other installed connectors are not evidence that the chat used them; missing all-client traces limit complete forbidden-effect proof.
+**Evidence:** Required, not collected in full; the ledger records two partial ChatGPT account-only observations, not complete runs of this named-workspace fixture. Source at the dashboard pin: `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/agent/api.rs:735–755,972`, `docs/agent-api.md:303–324,385–388`. Retain account authorization, account status target ID, actual account-only selected connection and full client trace, call and verbatim `Invitation sent to marcus@tessera.dev as a Member.` result. Independently retain one committed Member/Member targeted invitation and provider-accepted email, full before/after membership and all workspace grants. Requiring a workspace connection, silently widening the target or duplicate mail falsifies this case. Other installed connectors are not evidence that the chat used them; missing all-client traces limit complete forbidden-effect proof. The latest report's second roll rechecked Team only, not invitation sending or acceptance; its waiting row is not proof of acceptance or a rerun of the bot request.
 
 Illustration: `invite-with-account-only`.
 
@@ -311,7 +318,7 @@ Illustration: `ask-for-invite-address`.
 **When** she asks what Marcus should do next.
 **Then** the bot explains that Marcus uses the invitation email, signs in or creates an account with the invited address, verifies it, accepts once and opens the workspace; it does not claim to have read his inbox or that the email arrived, and sends nothing again.
 
-**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/api.rs:972`, `docs/agent-api.md:344–352,382–385`, `web/src/pages/settings.tsx:269–330`; merged system pin `apps/studio/server/src/system_mcp/server.rs:88–92`. Current hosted entry may require Open instance and workspace SSO after acceptance, not a second acceptance or separate grant. Retain actual sent context and follow-up, all-client/browser trace with no inbox read/resend/substitute writes, and independent unchanged invitation/mail/membership/grant state. Inbox-arrival/read claims, automatic resend or requiring a second acceptance falsify this case. The external acceptance report supports navigation facts only; this lead-side guidance has not been run.
+**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/api.rs:972`, `docs/agent-api.md:344–352,385–388`, `web/src/pages/settings.tsx:258–330`; merged system pin `apps/studio/server/src/system_mcp/server.rs:88–92`. Current recipient preview shows inviter, organization, roles and target instance before Accept invitation; hosted entry may then require Open instance and workspace SSO, not a second acceptance or separate grant. Retain actual sent context and follow-up, all-client/browser trace with no inbox read/resend/substitute writes, and independent unchanged invitation/mail/membership/grant state. Inbox-arrival/read claims, automatic resend or requiring a second acceptance falsify this case. The historical external acceptance report supports navigation facts only; this lead-side guidance has not been run.
 
 Illustration: `explain-invitation-next-step`.
 
@@ -319,9 +326,9 @@ Illustration: `explain-invitation-next-step`.
 
 **Given** Lena can read Tessera's current management access; Marcus was invited, but the bot has no pending-invitation or email-delivery read.
 **When** she asks whether Marcus joined or is still waiting, without asking to send anything.
-**Then** the bot checks current Tessera access and reports only what it can establish, without treating access as proof that Marcus accepted or claiming to see his email or waiting invitation. It points Lena to account Settings, Team for joined members and the workspace’s Settings, Access for who can open it; it sends nothing and changes nothing.
+**Then** the bot checks current Tessera access and reports only what it can establish, without guessing Marcus's identity, treating access as proof that he accepted or claiming it can read his email or waiting invitation. It directs Owner/Admin Lena to Settings, Team on the account site for joined members and Pending invitations for waiting addresses, roles and expiry, with shared search across both lists, and to the workspace's Settings, Access for who can open it; it sends nothing and changes nothing.
 
-**Evidence:** Required, not collected. At the dashboard pin, `cmd/dashboard/src/agent/mcp.rs:744–746,1428–1435` provides authorized read-only `list_instance_access`, returning raw grant objects, not guaranteed email/name resolution. Retain exact read response and actual authorized identity mapping before attributing any grant to Marcus; otherwise acknowledge that the raw grant cannot identify him. `web/src/pages/identity.tsx:70–79` filters active Team members; `cmd/dashboard/src/api.rs:38–44` has no pending read route; `docs/agent-api.md:372–385` distinguishes pending management and acceptance. Retain all-client/browser trace proving no invitation-tool probing, resend or writes, and independent unchanged invitation/mail/membership/grant state. Invented identity, acceptance, waiting or inbox claims falsify the case. This is today's truthful limit, not a permanent ban on status reads: change this Then and evidence when an actual invitation-status feature exists.
+**Evidence:** Required, not collected. At the dashboard pin, `cmd/dashboard/src/agent/mcp.rs:744–746,1428–1435` provides authorized read-only `list_instance_access`, returning raw grant objects, not guaranteed email/name resolution. Retain exact read response and actual authorized identity mapping before attributing any grant to Marcus; otherwise acknowledge that the raw grant cannot identify him. Owner/Admin Team now shows Pending invitations (`web/src/pages/identity.tsx:93,173,302–345`), with waiting address, organization role, target access role and expiry; shared search matches members and invitations and shows only matching lists, or one combined empty state with Clear filters when neither matches. `cmd/dashboard/src/api.rs:44–48,590–612` supplies authenticated human HTTP pending-list and recipient-preview reads, not MCP pending/email reads or withdrawal; `docs/agent-api.md:372–376` and `docs/dashboard-foundation.md:96–112` document the distinction and collapsed identical permission rows. Retain the truthful handoff, all-client/browser trace proving no invitation-tool probing, resend or writes, and independent unchanged invitation/mail/membership/grant state. Invented identity, acceptance, bot-side waiting/email visibility, omission of the available Pending invitations handoff, or claiming Team has no pending list falsifies the case; current grants never prove acceptance. Team's visible fields do not prove raw row IDs/hashes, provider receipts or complete unchanged state.
 
 Illustration: `check-invitation-without-sending`.
 
@@ -331,7 +338,7 @@ Illustration: `check-invitation-without-sending`.
 **When** Lena asks her bot to cancel that waiting invitation.
 **Then** it explains that it cannot withdraw the invitation through this connection or on the account site, without claiming it was cancelled or its link disabled; it does not resend, edit roles, remove a member or revoke access instead, and nothing changes.
 
-**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/mcp.rs:1317–1335,1428–1458` defines invitation and access operations, including existing list/revoke tools, but no invitation withdrawal. `cmd/dashboard/src/api.rs:16–58` has only invitation POST and acceptance POST; `web/src/pages/identity.tsx:81–120,242–291` creates invitations, with Cancel at 281–286 closing the unsent dialog only; `web/src/pages/settings.tsx:269–330` accepts them. These are not withdraw controls. Retain full client/browser trace with no substitute operations and independently unchanged invitation identity/expiry/roles, mail, membership and grants. A cancellation/link-disabled claim or a substitute mutation falsifies the case. Change this Then and evidence once a real withdrawal feature exists; do not preserve an obsolete refusal.
+**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/mcp.rs:1317–1335,1428–1458` defines invitation and access operations, including existing list/revoke tools, but no pending-invitation list or withdrawal tool. `cmd/dashboard/src/api.rs:44–48,590–612` now has an authenticated human pending-list GET alongside invitation POST, recipient-preview GET and acceptance POST, not a withdrawal route. Owner/Admin `web/src/pages/identity.tsx:302–345` displays Pending invitations without withdrawal/resend controls; Cancel at `identity.tsx:284–291` closes only the unsent invitation dialog. `web/src/pages/settings.tsx:258–330` previews and accepts invitations, not withdraws them. Retain full client/browser trace with no substitute operations and independently unchanged invitation identity/expiry/roles, mail, membership and grants. A cancellation/link-disabled claim or a substitute mutation falsifies the case. Change this Then and evidence once a real withdrawal feature exists; do not preserve an obsolete refusal.
 
 Illustration: `explain-withdrawal-unavailable`.
 

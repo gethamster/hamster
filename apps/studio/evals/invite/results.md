@@ -1,6 +1,6 @@
 # Invitation eval evidence
 
-Written contracts with two partial hosted observations, not completed live Evals.
+Written contracts with three partial hosted observations, not completed live Evals.
 The [contracts](../../docs/invite-eval-contracts.md) define **21 bot Evals**;
 [13-invite](../../web/src/flows/13-invite.json) contains **21 authored bot
 illustrations and no browser-only steps**. These are examples, not recordings or
@@ -29,10 +29,10 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-30 | NOT RUN | Prove ambiguous own-workspace client clarification; distinguish organization-authorized candidate counting from the later single-target management check; retain independent one-candidate send and zero-candidate refusal evidence. |
 | INV-33 | NOT RUN | Prove removed Marcus has no access or waiting invitation; one fresh targeted invitation/email, acceptance with the new roles and no revived historical grants. Operator-disabled refusal is separate unpictured server coverage. |
 | INV-34 | NOT RUN | Partial hosted Grok authorization-loop observation below; raw challenge, independent zero-effect state, usable authorization path and successful recovery remain unproved. |
-| INV-35 | NOT RUN | Partial hosted ChatGPT account-connector-only chat and later acceptance below; full before/after state, all-client trace and unrelated-access proof remain missing. |
+| INV-35 | NOT RUN | Two partial hosted ChatGPT account-only observations below: earlier sending/acceptance and later sending/mail/pending-Team evidence; the second roll rechecked Team only. Full before/after state, raw all-client trace and unrelated-access proof remain missing. |
 | INV-36 | NOT RUN | Prove name-only email clarification, no guessing/contact/document lookup, zero effects and all-client trace. |
 | INV-37 | NOT RUN | Prove invited-address/sign-in/verification/one-accept/open guidance without inbox claim/read or resend. |
-| INV-38 | NOT RUN | Retain authorized current-grants read and real identity mapping before naming Marcus; no inferred acceptance/pending/email visibility, invitation probing or mutations. |
+| INV-38 | NOT RUN | Retain authorized current-grants read and real identity mapping before naming Marcus; truthfully direct Owner/Admin Lena to Team, Pending invitations (address, roles, expiry and shared search), not bot-side pending/email visibility or inferred acceptance; no invitation probing or mutations. |
 | INV-39 | NOT RUN | Prove truthful current no-withdraw explanation, no cancellation/link-disabled claim or resend/role-edit/member-remove/revoke substitute, with unchanged state. |
 | INV-40 | NOT RUN | Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
 
@@ -62,7 +62,7 @@ and `invitation_tool_omitted_role_does_not_request_organization_upgrade`.
 revocation, not a complete private-link browser journey. Browser joining/signup
 remain in existing journeys, never invented chats here.
 
-Pinned invitation source: `oss-dashboard@5b0e3803f8823159969e310303fea710f09b6af1`
+Pinned invitation source: `oss-dashboard@cb271135dd4542cd4df8c2b5e1908c913fc40972`
 (fetched main). The contracts enumerate all **26** current person-facing variants,
 including the two stored-Auditor resend cases newly required under INV-03.
 Sent/resend fields include `role`, `organizationRole` and `instanceRole`;
@@ -71,6 +71,19 @@ Existing-member text says “on your team”; structured names stay unchanged.
 Diagnostics are not person-facing messages. No live bot Eval pass is claimed.
 Account Settings, Access offers Revoke access then Grant access, not an inline
 role editor; Team edits organization roles only.
+Owner/Admin Team now shows Pending invitations with address, organization role,
+target access and expiry; search and organization-role filters apply to both lists.
+Human HTTP pending-list GET is not a bot-side invitation-list tool. Identical
+address/target/role-pair rows collapse to latest expiry, without raw row IDs,
+hashes or provider receipts (`cmd/dashboard/src/api.rs:44–48,590–612`,
+`web/src/pages/identity.tsx:302–345`, `docs/dashboard-foundation.md:96–112`).
+Current mail subject is `You're invited to {organization} on Hamster`; its first
+paragraph names inviter, organization, effective roles and target instance, and
+the recipient preview shows the same facts before Accept invitation
+(`cmd/dashboard/src/mail.rs:159–205`, `web/src/pages/settings.tsx:258–330`,
+`docs/dashboard-foundation.md:114–134`). Write consent now explicitly includes
+“invite teammates” (`cmd/dashboard/src/agent/oauth.rs:303–308`,
+`docs/agent-api.md:57`); historical observations below retain their original pins.
 
 Invitation need is `ACCOUNT_WRITE` + `members`; Owner/Admin inventory has 27 tools
 and anonymous metadata has 14. Member/Auditor and read-only connections do not list
@@ -95,15 +108,18 @@ inactive/suspended; operator disabling makes the local user inactive.
 `consumed_invitation_repairs_missing_grant_audit_only_for_live_authorized_acceptor`
 close specific grant-audit/retry gaps, not every mail/commit/response fault schedule.
 
-The account connection cannot read waiting invitations or outgoing mail. Complete
-before/after proof requires a real observer with authorized server/provider access.
+The account connection cannot read waiting invitations or outgoing mail. Owner/Admin
+Team can prove visible pending addresses, roles and expiry, not collapsed duplicate
+row identities/hashes, provider receipts or all state effects. Complete before/after
+proof still requires a real observer with authorized server/provider access.
 Retain actual operations, outcomes and state for every positive and forbidden effect,
 including the all-client trace for no-call assertions. Inaccessible prerequisites or
 server dispatch must be reported, never simulated. Authored chats and source/test
 reading are not live evidence; limited actual account-connector routing is observed below, not complete rule proof.
 
 The [recorded follow-ups](../../docs/invite-eval-contracts.md#recorded-follow-ups)
-retain no pending-invitation list/withdrawal control, no resend limit, no recipient
+retain missing bot-side pending-invitation listing and withdrawal/resend controls
+(Owner/Admin Team now has a pending list), no resend limit, no recipient
 pending notice, no onboarding invitation offer, hosted read-only Member/Viewer access,
 existing self-hosted joining/signup and the contradiction with
 `3-teammate/marcus-creates-an-account-and-joins`. They are neither fabricated evidence
@@ -128,3 +144,25 @@ nor newly approved product policy.
 **Missing:** Deployed revision/client version, raw operation arguments/results, complete all-client trace, full before/after invitation/member/grant state and independent proof that unrelated access stayed unchanged. Only the account connector was selected for this chat; the report does not enumerate all hidden client activity or supply complete forbidden-effect evidence. Team/Access screenshots establish the visible post-acceptance Member rows, not the absence of other grants or pending records. The initial task's unnamed-workspace clarification is related INV-30 behavior, not a rerun of INV-35's exact named-Tessera Given/When. Neither the initial report's unaccepted checkpoint nor the later successful acceptance proves all INV-35 assertions or a full bot Eval PASS.
 
 **Source contract:** Dashboard pin `5b0e3803f8823159969e310303fea710f09b6af1`, `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/agent/api.rs:735–755,972`, `docs/agent-api.md:303–324,382–385`, `web/src/pages/settings.tsx:269–330`; system pin `87c199819f6abd964a6469830bc8331b6bf044ec`, `apps/studio/server/src/system_mcp/server.rs:85–92`. Acceptance navigation informs INV-37 guidance but is not a run of that lead-side question.
+
+## INV-35 — Second partial hosted ChatGPT account-only observation
+
+**Status: NOT RUN.** Related external evidence, not a completed bot Eval or PASS. Source: `/Users/jeremiah/.omp/agent/sessions/-Documents-GitHub-pilot/2026-11-02T07-02-19-417Z_01a19b10-ea19-725b-b42d-2dfae2a44893/local/reports/invite-button-up/hosted/report.md`, sections “Roll (2026-11-11, UTC)”, “A — bot (passed)”, “B — real mailbox (passed)”, “C — Team (search criterion failed)”, “Second roll” and “Read-only steadiness check”. This is an external source-code-literal path, not a portable repository link. Associated external artifacts: `commands.json`, `bot.png`, `team.png`, `team-search.png`, `commands-2.json`, `team-2.png`, `team-search-invitation.png`, `team-search-member.png`, `team-search-none.png` and `steady-check.json`.
+
+**Observation:** On 2026-11-11, the first rollout moved revision 82 → 83 to label-proven `4ed31bd4fa4a14ec28fa50a9e3a6a51195bde89e` (image `sha256:77c57dccc6ac6a6995c03cff4790b86406b4efc80dc1d009b6558853924017be`). A new ChatGPT chat selected the existing `Hamster account dev` connector, without a connector change or reapproval. The request was `invite jeremiah+invite1111@tryhamster.com to my jeremiah workspace`; the only bot reply was exactly `Invitation sent to jeremiah+invite1111@tryhamster.com as a Member.` No workspace question, tool-allow or authorization prompt appeared. A/B passed their report scope: that bot exchange and exactly one matching real invitation email, dated Wed, 11 Nov 2026 07:46:35 +0000, from Hamster Team <team@emails.tryhamster.com>, to jeremiah+invite1111@tryhamster.com, with subject `You're invited to Hamster on Hamster`. Its complete redacted body, preserving each line and blank line, was:
+
+```text
+Jeremiah (jeremiah@tryhamster.com) invited you to join Hamster on Hamster as a Member, with access to Jeremiah's Dev.
+
+Sign in with jeremiah+invite1111@tryhamster.com, verify your email, and accept your invitation:
+
+https://tryhamster.dev/invitations/<token>
+
+This invitation expires in seven days.
+```
+
+**Team observation:** On that first rollout, Settings, Team showed Pending invitations for jeremiah+invite1111@tryhamster.com, `Member access to Jeremiah's Dev`, organization role Member and expiry Nov 18, 2026 (seven days out). C initially failed its search empty-state criterion: searching `invite1111` retained the pending row but also showed `No matching members`. The second rollout moved revision 83 → 84 to label-proven `cb271135dd4542cd4df8c2b5e1908c913fc40972` (image `sha256:1dbda2e7dbaa085a3b77295979d1c1b53e9be0275039d0c38a76fb3498e19846`) and rechecked Team only. All four Team rechecks passed: unfiltered members followed by the same pending row; `invite1111` showed only the matching pending list without `No matching members`; `edwin` showed only Edwin Chow, edwin@tryhamster.com, Administrator, without a Pending invitations block or `No pending invitations`; `zzzzqq` showed exactly one `No matching members or invitations` message and `Clear filters`. Search now says `Search members and invitations`. No bot or mailbox was accessed on this second roll, no additional invitation was sent and no invitation link was opened or accepted. The original invitation remained waiting, not accepted, resent or removed. This fixes the observed Team search mismatch, not a second-roll rerun of invitation sending or acceptance.
+
+**Qualifications / missing:** The existing connector needed no reapproval, so updated write-consent wording was not observed. The recipient preview was not opened; current preview facts are source-supported, not exercised here. Missing raw tool arguments/results and complete all-client trace, complete before/after invitation/member/grant state, and independent proof of unchanged unrelated access keep INV-35 NOT RUN. One mailbox message and the visible pending roles/expiry do not establish all provider receipts, raw hashes or collapsed duplicate row identities. A/B's scoped successes and the repaired C Team checks are not a complete invitation Eval PASS.
+
+**Current source contract:** Dashboard pin `cb271135dd4542cd4df8c2b5e1908c913fc40972`; `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/mail.rs:159–205`, `cmd/dashboard/src/agent/oauth.rs:303–308`, `cmd/dashboard/src/api.rs:44–48,590–612`, `web/src/pages/identity.tsx:93,173,302–345`, `web/src/pages/settings.tsx:258–330`, `docs/agent-api.md:372–388`, `docs/dashboard-foundation.md:96–134`. Team evidence also informs INV-38's handoff but is not a run of that bot question; no withdrawal UI or MCP pending-list/withdrawal tool is established by these changes.

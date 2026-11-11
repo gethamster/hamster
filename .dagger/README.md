@@ -171,6 +171,11 @@ content instead of reusing the earlier one.
 
 - `environments.json`: the environment Dockerfile, contract and launcher
   (`sandboxes/environments`) and the dependency restore the images carry.
+- `agent.json`: `apps/agent`, `packages/identity`, `scripts/managed-agent.py`
+  and the root `Cargo.toml`, whose workspace `exclude` keeps `apps/agent` out of
+  the root workspace when `cargo fetch` runs at the checkout root. The root
+  `Cargo.lock` and `.cargo` are not inputs: the package compiles in a staged copy
+  of `apps/agent` with its own lock, outside the root configuration.
 - `model-broker.json`: the broker, its `model-federation` path dependency and
   the root `.cargo` configuration Cargo reads from the mounted source.
 - `tenant-service-studio.json`, `tenant-service-sandbox-access.json` and
@@ -193,7 +198,10 @@ once more.
 
 All also name `.dagger`, `dagger.json` and `LICENSE`; those that build a
 Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
-its context.
+its context. `agent.json` and `environments.json` name their recipe JSON,
+`.dagger/pyproject.toml` and the whole `.dagger/src/system_build` package
+(`main.py` imports every module in it) instead of all of `.dagger`, so edits to
+other recipes' JSON no longer rebuild them.
 
 ## Delivery thread environment images
 
