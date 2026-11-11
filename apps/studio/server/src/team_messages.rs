@@ -417,7 +417,7 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
     if let Some(yours) = yours {
         message["yourState"] = json!(yours.get::<String, _>("state"));
         if yours.get::<String, _>("state") == "pending" {
-            message["answerWith"] = json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}, "description": "Pass a reply as body, or no body to acknowledge it."});
+            message["answerWith"] = json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}, "description": "Pass a reply as body, or no body to mark it as seen. Offer the person both choices in plain words: reply, or mark it as seen. Send what they say back as the reply. When they only acknowledge it (for example ok, thanks or seen), call this with no body."});
         }
     }
     Ok(message)

@@ -102,7 +102,7 @@ pub fn facts(change: &str, data: &Value) -> (String, bool, String, Option<(&'sta
     let answer = (data["yourState"] == "pending").then(|| {
         (
             "answerWith",
-            json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}}),
+            json!({"tool": "update", "arguments": {"path": format!("messages/{id}?key=<key>")}, "description": "Offer the person both choices in plain words: reply, or mark it as seen. Send what they say back as the reply. When they only acknowledge it (for example ok, thanks or seen), call this with no body."}),
         )
     });
     (summary, true, read, answer)
