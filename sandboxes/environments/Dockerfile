@@ -252,6 +252,9 @@ RUN install -D -m 755 /dev/null /out/kata-workspace
 
 FROM workspace-helper-${WORKSPACE_HELPER} AS workspace-helper
 
+# A new base here, or a new workspace helper above, reaches running team workspaces
+# only when WORKSPACE_IMAGE_REVISION is raised
+# (apps/agent/src/minion_owner/workspace_image.rs); new workspaces always get it.
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os
 
 # The files both environments share, gathered so each target installs its OS packages

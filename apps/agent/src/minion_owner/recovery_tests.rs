@@ -2068,6 +2068,7 @@ fn standard_workspace(h: &mut Harness) -> String {
     record.kind = Some("workspace".into());
     record.name = "tw-project1".into();
     record.authority.as_mut().unwrap().runtime = crate::openshell::runtime::Runtime::Standard;
+    record.workspace_image_revision = Some("image-1".into());
     let prior = h.placement.sandboxes.lock().unwrap().remove(NAME);
     if let Some(prior) = prior {
         h.placement
@@ -2222,9 +2223,10 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
         .lock()
         .unwrap()
         .insert(old.name.clone(), prior);
+    old.workspace_image_revision = Some("contract-1/workspace-0".into());
     h.owner.store.remove(THREAD).unwrap();
     h.owner.store.put(&key, old).unwrap();
-    let revision = format!("sha256:{}", "a".repeat(64));
+    let revision = "contract-1/workspace-1".to_owned();
     h.owner.config.workspace_image_revision = Some(revision.clone());
     h.owner.config.retain_replaced_workspaces = true;
     // Stop before activation; this test owns no real runtime or provider.
@@ -5105,8 +5107,16 @@ async fn image_preflight_rejection_preserves_source_without_fencing() {
     h.owner.config.workspace_image_revision = Some("image-2".into());
     *h.placement.preflight_fails.lock().unwrap() = true;
     let before = h.owner.store.get(&key).unwrap().clone();
-    assert!(!h.owner.observe(&key, 3).await);
-    assert_eq!(h.owner.store.get(&key).unwrap(), &before);
+    assert!(!h.owner.observe(&key, 3, Some(300)).await);
+    let after = h.owner.store.get(&key).unwrap().clone();
+    assert!(after.image_behind_since.is_some());
+    assert_eq!(
+        Record {
+            image_behind_since: None,
+            ..after
+        },
+        before
+    );
     assert!(h.system.received_requests().await.unwrap().is_empty());
     assert!(h.placement.calls().is_empty());
     assert!(h.placement.create_requests.lock().unwrap().is_empty());
@@ -5306,7 +5316,10 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                 THREAD.to_owned()
             };
             let work = if image {
-                active_workspace()
+                // Quiet, so the image replacement is due and asks for the preflight.
+                let mut work = active_workspace();
+                work["quietSeconds"] = json!(3600);
+                work
             } else {
                 desired("run", "active")
             };
@@ -5369,12 +5382,18 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
             }
             let probes = health.received_requests().await.unwrap().len();
             let losses = h.sent(action).await.len();
+            // The owner notes when it first saw the image behind; nothing else changes.
+            let unchanged = Record {
+                image_behind_since: None,
+                ..h.owner.store.get(&key).unwrap().clone()
+            };
             if first.is_err()
                 || probes == 0
                 || early_loss != 0
                 || losses != usize::from(!healthy)
                 || opened == healthy
-                || h.owner.store.get(&key).unwrap() != &before
+                || unchanged != before
+                || h.placement.preflight_requests.lock().unwrap().is_empty()
                 || !h.placement.create_requests.lock().unwrap().is_empty()
                 || !h.placement.delete_requests.lock().unwrap().is_empty()
             {
@@ -5499,3 +5518,6 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
         }
     }
 }
+
+#[path = "workspace_image_tests.rs"]
+mod workspace_image_tests;

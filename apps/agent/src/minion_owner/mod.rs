@@ -33,6 +33,7 @@ mod state;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
+mod workspace_image;
 mod workspace_lifecycle;
 
 use anyhow::{Context, Result, bail};
@@ -151,6 +152,9 @@ struct Owner {
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
+    /// The workspace the owner last ended for its image, and when
+    /// (`workspace_image.rs`).
+    image_replacement: Option<(String, Instant)>,
     next_retained_cleanup: Instant,
     /// Failed start publications reconcile on every desired-state poll, even when
     /// provider work is backed off or parked.
@@ -329,7 +333,7 @@ const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
 const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
-// access rate limit (120/min per tenant) caps this near 30 environments.
+// owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// How long Studio must have seen a team workspace quiet before the owner moves it to
 /// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
@@ -340,8 +344,8 @@ const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The wait before a generation that is not serving is checked again, by the
 /// checks in a row that found it so: RECHECK_INTERVAL twice, then doubling up to
-/// CHECK_INTERVAL. Every check is one access lookup against the tenant's limit
-/// (120 a minute, shared with Studio and the runtime), whatever it answers. A
+/// CHECK_INTERVAL. Every check is one access lookup against the owner's limit
+/// (600 a minute for all its environments), whatever it answers. A
 /// generation that serves within seconds is seen as soon as before; ten that stay
 /// down, or whose lookups Access refuses, cost 2 lookups a minute each, not 12,
 /// which alone spent the limit.
@@ -508,6 +512,7 @@ impl Owner {
             replaced_stops: HashMap::new(),
             retained_cleanup: None,
             retained_checks: HashMap::new(),
+            image_replacement: None,
             next_retained_cleanup: Instant::now(),
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
@@ -1182,7 +1187,9 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
-                if self.check(&key, generation).await
+                if self
+                    .check(&key, generation, env["quietSeconds"].as_i64())
+                    .await
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
                 {
@@ -1861,6 +1868,9 @@ impl Owner {
             return self.promote(work).await;
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
+        // A workspace that starts a generation behind the installed image is replaced
+        // at this start (`workspace_image.rs`).
+        let behind = self.workspace_image_behind(&key);
         let prior = self.store.records.get(&key).cloned();
         let mut allow_wake = true;
         let mut running = false;
@@ -1897,11 +1907,9 @@ impl Owner {
             }
         }
         if allow_wake
+            && behind
             && let Some(revision) = self.config.workspace_image_revision.clone()
-            && let Some(record) = prior.as_ref().filter(|record| {
-                record.sandbox_id.is_some()
-                    && record.workspace_image_revision.as_ref() != Some(&revision)
-            })
+            && let Some(record) = prior.as_ref()
         {
             let target_name = cleanup::next_name(&record.name, generation)?;
             let create = self.promotion_create(record, work, true, &target_name, true)?;
@@ -1918,15 +1926,7 @@ impl Owner {
             })?;
             return self.promote(work).await;
         }
-        if allow_wake
-            && prior
-                .as_ref()
-                .filter(|record| {
-                    self.config.workspace_image_revision.is_none()
-                        || record.workspace_image_revision == self.config.workspace_image_revision
-                })
-                .is_some_and(|p| p.sandbox_id.is_some())
-        {
+        if allow_wake && !behind && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
@@ -2007,6 +2007,11 @@ impl Owner {
     /// keep their agent until their next start: they are short and stop when settled.
     /// True when the generation was ended.
     async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
+        // A workspace behind the installed image gets the installed agent with its
+        // replacement, which the owner starts for one workspace at a time.
+        if self.workspace_image_behind(key) {
+            return false;
+        }
         let Some(record) = self.store.records.get(key).cloned() else {
             return false;
         };
@@ -2312,7 +2317,7 @@ impl Owner {
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
     /// it serves, and after `recheck_pause` while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64) -> bool {
+    async fn check(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
         if self
             .next_check
             .get(key)
@@ -2320,7 +2325,7 @@ impl Owner {
         {
             return false;
         }
-        let serving = self.observe(key, generation).await;
+        let serving = self.observe(key, generation, quiet_seconds).await;
         let wait = if serving {
             self.idle_checks.remove(key);
             CHECK_INTERVAL
@@ -2355,7 +2360,8 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    async fn observe(&mut self, key: &str, generation: i64) -> bool {
+    /// `quiet_seconds` is how long Studio has seen a team workspace quiet.
+    async fn observe(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
         // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
             let reason = "the owner holds no record of this environment";
@@ -2413,23 +2419,13 @@ impl Owner {
                 false
             }
             Presence::Ready => {
-                // A replaced image cannot become current by waiting for its old sandbox.
-                if record.kind.as_deref() == Some("workspace")
-                    && self.config.workspace_image_revision.is_some()
-                    && record.workspace_image_revision != self.config.workspace_image_revision
+                // A workspace behind the installed image keeps serving until it is
+                // quiet and no other is being replaced (`workspace_image.rs`).
+                if self
+                    .replace_workspace_image(key, generation, quiet_seconds)
+                    .await
                 {
-                    match self.preflight_workspace(&record).await {
-                        Err(error) => self
-                            .store
-                            .record(json!({"event":"workspace_transfer_preflight_failed",
-                            "subject":key,"error":format!("{error:#}")})),
-                        Ok(()) => {
-                            let reason = "workspace image revision changed";
-                            self.lose(key, &record, generation, reason, Loss::Uncounted)
-                                .await;
-                            return false;
-                        }
-                    }
+                    return false;
                 }
                 // Open tunnels are kept: a check must not interrupt live traffic.
                 if !self.tunnels.contains_key(key)

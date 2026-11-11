@@ -65,6 +65,15 @@ ends that generation and reboots the same sandbox in place, keeping its files an
 sessions, so no Chief turn is interrupted. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
 
+A new team-workspace image alone replaces no workspace: its digest changes on every
+build. A workspace is copied into a sandbox from the installed image only when the
+workspace image revision changes (`apps/agent/src/minion_owner/workspace_image.rs`): the
+sandbox contract the installed agent needs, or the declared `WORKSPACE_IMAGE_REVISION`,
+which a change that running workspaces must receive raises. The owner then ends one
+workspace at a time, each once it has been quiet for five minutes, or after 24 hours if
+it is never quiet. A workspace recorded with an image digest, or with no revision, is
+taken to be at the installed revision.
+
 Then the owner uploads the generation's boot: `binding.json` first, the ready marker
 (the generation) last. The entry consumes a boot once the two agree. A boot already
 in `boot/` when the sandbox starts is an earlier generation's upload that no entry
