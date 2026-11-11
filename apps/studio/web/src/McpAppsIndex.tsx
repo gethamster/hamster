@@ -18,14 +18,12 @@ import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
 import { JourneyBrand } from "./JourneyBrand";
 import { JourneyNotification } from "./JourneyNotification";
-import { JourneyOverview, type OverviewData } from "./JourneyOverview";
-import overviewData from "./flows/overview.json";
+import { JourneyOverview, overview } from "./JourneyOverview";
 import "./components/nav-row.css";
 import "./mcp-apps-index.css";
 import "./journey-brand.css";
 import "./component-theme.css";
 
-const overview: OverviewData = overviewData;
 /** Numbered journey files, in file-name order; the overview is a separate entry. */
 const FLOW_FILES = import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/overview.json"], { eager: true, import: "default" });
 const FLOWS = Object.entries(FLOW_FILES)

@@ -38,22 +38,6 @@
   font: 400 var(--brand-label)/1.35 var(--brand-font-ui);
 }
 
-.journeys-overview [data-actor="you"] {
-  --overview-actor: var(--brand-info);
-}
-
-.journeys-overview [data-actor="bot"] {
-  --overview-actor: var(--success);
-}
-
-.journeys-overview [data-actor="system"] {
-  --overview-actor: var(--warning);
-}
-
-.journeys-overview [data-actor="teammate"] {
-  --overview-actor: var(--chart-2);
-}
-
 .journeys-overview :is(ul, ol, p, h3) {
   margin: 0;
 }
@@ -61,70 +45,6 @@
 .journeys-overview :is(ul, ol) {
   list-style: none;
   padding: 0;
-}
-
-.journeys-overview .overview-key {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-6);
-  font-size: var(--text-meta);
-}
-
-.journeys-overview :is(.overview-actors, .overview-proof-key, .overview-border-key) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-4);
-}
-
-.journeys-overview :is(.overview-actors li, .overview-proof-key > span, .overview-border-key > span) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.journeys-overview .overview-actor-swatch {
-  width: var(--space-3);
-  height: var(--space-3);
-  border: 1px solid color-mix(in oklab, var(--overview-actor) 70%, var(--brand-ink));
-  border-radius: 3px;
-  background: color-mix(in oklab, var(--overview-actor) 15%, var(--brand-panel));
-}
-
-.journeys-overview .overview-proof-key time {
-  color: var(--brand-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.journeys-overview .overview-proof {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 1.1rem;
-  height: 1.1rem;
-  font: 600 var(--brand-label)/1 var(--brand-font-ui);
-  color: var(--brand-ink);
-}
-
-.journeys-overview .overview-proof[data-proof="hosted"] {
-  color: color-mix(in oklab, var(--success) 65%, var(--brand-ink));
-}
-
-.journeys-overview .overview-proof[data-proof="blocked"] {
-  border: 1px solid currentColor;
-  border-radius: 3px;
-  color: color-mix(in oklab, var(--destructive) 70%, var(--brand-ink));
-}
-
-.journeys-overview .overview-border-key i {
-  display: inline-block;
-  width: var(--space-6);
-  border-top: 2px solid var(--brand-muted);
-}
-
-.journeys-overview .overview-border-key i[data-built="false"] {
-  border-top-style: dashed;
 }
 
 .journeys-overview .overview-row-scroll {
@@ -169,9 +89,9 @@
   min-width: 0;
   min-height: 5rem;
   padding: var(--space-2);
-  border: 1px solid color-mix(in oklab, var(--overview-actor) 55%, var(--brand-ink));
+  border: 1px solid color-mix(in oklab, var(--map-part) 55%, var(--brand-ink));
   border-radius: var(--brand-radius);
-  background: color-mix(in oklab, var(--overview-actor) 9%, var(--brand-panel));
+  background: color-mix(in oklab, var(--map-part) 9%, var(--brand-panel));
   color: var(--brand-ink);
   text-decoration: none;
   overflow-wrap: anywhere;
@@ -200,8 +120,17 @@
   font-weight: 500;
 }
 
+.journeys-overview .overview-box-actor {
+  color: color-mix(in oklab, var(--brand-muted) 70%, var(--brand-ink));
+  font-size: var(--text-meta);
+}
+
+.journeys-overview .overview-box-actor[data-blocked="true"] {
+  color: color-mix(in oklab, var(--destructive) 85%, var(--brand-ink));
+}
+
 .journeys-overview a.overview-box:focus-visible {
-  outline: 3px solid var(--brand-info);
+  outline: 3px solid var(--brand-ink);
   outline-offset: 2px;
 }
 
@@ -267,22 +196,9 @@
   font: 500 var(--brand-label)/1.35 var(--brand-font-ui);
 }
 
-.journeys-overview .overview-strip-heading h3 {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.journeys-overview .overview-strip-heading h3 > span {
-  color: var(--brand-muted);
-}
-
-.journeys-overview :is(.overview-strip-heading p, .overview-zoom, .overview-strip-boundary, .overview-strip-notes) {
+.journeys-overview :is(.overview-strip-heading p, .overview-strip-boundary, .overview-strip-notes) {
   color: var(--brand-muted);
   font-size: var(--text-meta);
-}
-
-.journeys-overview .overview-zoom {
-  margin-left: auto;
 }
 
 .journeys-overview .overview-strip-notes {
@@ -308,7 +224,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .journeys-overview a.overview-box:hover {
-    background: color-mix(in oklab, var(--overview-actor) 17%, var(--brand-panel));
+    background: color-mix(in oklab, var(--map-part) 17%, var(--brand-panel));
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -348,10 +264,6 @@
 
   .journeys-overview .overview-row-content {
     width: max-content;
-  }
-
-  .journeys-overview .overview-zoom {
-    margin-left: 0;
   }
 
   .journeys-overview .overview-catches ul {

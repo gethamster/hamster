@@ -1,6 +1,10 @@
+import type { CSSProperties } from "react";
+import { getJourneyPart, JourneyTag, MAP_STATE_NAMES, MapLegend, ProofScale } from "./MapLanguage.mjs";
+import type { JourneyPartId, ProofState } from "./MapLanguage.mjs";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { JourneyArtboard } from "./JourneyArtboard";
 import overviewData from "./flows/overview.json";
+import "./map-language.css";
 import "./journey-overview.css";
 
 type OverviewBox = {
@@ -8,7 +12,8 @@ type OverviewBox = {
   label: string;
   actor: string;
   built: boolean;
-  proof: string | null;
+  proof: ProofState | null;
+  blockedOnHosted?: boolean;
   link?: { file: string; step: string };
 };
 
@@ -17,17 +22,14 @@ export type OverviewData = {
   title: string;
   subtitle: string;
   proofAsOf: string;
-  proofDateLabel: string;
   actors: { id: string; label: string }[];
-  proofStates: { id: string; label: string; mark: string }[];
-  borderLegend: { built?: string; unbuilt: string };
-  steps?: OverviewBox[];
+  steps?: (OverviewBox & { part: JourneyPartId })[];
   loop?: { from: string; to: string; label: string };
   strips: {
     id: string;
+    part: JourneyPartId;
     title: string;
     subtitle?: string;
-    zoom?: string;
     entersAt?: string;
     endsAt?: string;
     boxes: OverviewBox[];
@@ -37,24 +39,31 @@ export type OverviewData = {
   catches: string[];
 };
 
-const overview = overviewData as OverviewData;
+export const overview = overviewData as OverviewData;
 
-function OverviewBox({ box, href, number }: { box: OverviewBox; href?: string; number?: number }) {
+function partStyle(part: JourneyPartId): CSSProperties {
+  return { "--map-part": `var(${getJourneyPart(part).token})` } as CSSProperties;
+}
+
+function OverviewBox({ box, href, number, part }: { box: OverviewBox; href?: string; number?: number; part?: JourneyPartId }) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
-  const proof = box.built ? overview.proofStates.find(proof => proof.id === box.proof) : undefined;
   const content = <>
-    <span className="overview-box-meta"><span>{number}</span><span className="sr-only">{box.id}</span><span className="sr-only">{actor.label}</span>
-      {proof && <span className="overview-proof" data-proof={proof.id} role="img" aria-label={proof.label} title={proof.label}>{proof.mark}</span>}
+    <span className="overview-box-meta"><span>{number}</span><span className="sr-only">{box.id}</span>
+      {box.built && box.proof && <ProofScale state={box.proof} />}
     </span>
     <span className="overview-box-label">{box.label}</span>
+    <span className="overview-box-actor" data-blocked={box.blockedOnHosted || undefined} title={box.blockedOnHosted ? actor.label : undefined}>
+      {box.blockedOnHosted ? <>{MAP_STATE_NAMES.blocked}<span className="sr-only"> · {actor.label}</span></> : actor.label}
+    </span>
   </>;
-  return <li data-actor={box.actor} data-built={box.built}>
+  return <li data-built={box.built} style={part ? partStyle(part) : undefined}>
     {href ? <a className="overview-box" data-overview-box={box.id} href={href}>{content}</a> : <div className="overview-box" data-overview-box={box.id}>{content}</div>}
   </li>;
 }
 
 export function JourneyOverview({ links }: { links: Record<string, string> }) {
   const { steps, loop } = overview;
+  const boxes = [...(steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
   const fromIndex = steps?.findIndex(box => box.id === loop?.from) ?? -1;
   const toIndex = steps?.findIndex(box => box.id === loop?.to) ?? -1;
   const hasLoop = loop && fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex;
@@ -65,23 +74,14 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
   return <ArtboardCanvas artboardId="overview" label={overview.entryName}>
     <JourneyArtboard id="overview" title={overview.title} story={overview.subtitle}>
       <div className="journeys-overview">
-        <div className="overview-key">
-          <ul className="overview-actors" aria-label={overview.entryName}>
-            {overview.actors.map(actor => <li key={actor.id} data-actor={actor.id}><span className="overview-actor-swatch" aria-hidden="true" />{actor.label}</li>)}
-          </ul>
-          <div className="overview-proof-key">
-            <time dateTime={overview.proofAsOf}>{overview.proofDateLabel}</time>
-            {overview.proofStates.map(proof => <span key={proof.id}><span className="overview-proof" data-proof={proof.id} aria-hidden="true">{proof.mark}</span>{proof.label}</span>)}
-          </div>
-          <div className="overview-border-key">
-            {overview.borderLegend.built && <span><i data-built="true" aria-hidden="true" />{overview.borderLegend.built}</span>}
-            {overview.borderLegend.unbuilt && <span><i data-built="false" aria-hidden="true" />{overview.borderLegend.unbuilt}</span>}
-          </div>
-        </div>
+        <MapLegend present={{
+          proof: boxes.flatMap(box => box.built && box.proof ? [box.proof] : []),
+          notBuilt: boxes.some(box => !box.built),
+        }} proofAsOf={overview.proofAsOf} />
         {steps?.length ? <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
           <div className="overview-row-content">
             <ol className="overview-row overview-main-row" aria-label={overview.title}>
-              {steps.map((box, index) => <OverviewBox key={box.id} box={box} href={links[box.id]} number={index + 1} />)}
+              {steps.map((box, index) => <OverviewBox key={box.id} box={box} part={box.part} href={links[box.id]} number={index + 1} />)}
             </ol>
             {hasLoop && <div className="overview-loop" data-direction={fromIndex < toIndex ? "forward" : "backward"} style={{
               marginLeft: anchorMargin(Math.min(fromIndex, toIndex)),
@@ -90,11 +90,10 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
           </div>
         </div> : null}
         <div className="overview-strips">
-          {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`}>
+          {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`} style={partStyle(strip.part)}>
             <header className="overview-strip-heading">
-              <h3 id={`overview-strip-${strip.id}`}>{strip.title}</h3>
+              <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
               {strip.subtitle && <p>{strip.subtitle}</p>}
-              {strip.zoom && <span className="overview-zoom">{strip.zoom}</span>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}
             </header>

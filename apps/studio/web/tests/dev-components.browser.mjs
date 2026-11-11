@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { BROWSER, SURFACES, fillBot, flowCast, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
+import { getJourneyPart, MAP_STATE_NAMES, PROOF_STATES } from '../src/MapLanguage.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -61,15 +62,47 @@ try {
   for (const strip of OVERVIEW.strips) {
     const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
-    assert.equal(await section.locator('h3').textContent(), strip.title);
+    assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
     assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
   }
-  assert.deepEqual(await overview.locator('.overview-border-key > span').evaluateAll(entries => entries.map(entry => ({
-    built: entry.querySelector('i').dataset.built, label: entry.textContent,
-  }))), Object.entries(OVERVIEW.borderLegend).filter(([, label]) => label).map(([state, label]) => ({
-    built: String(state === 'built'), label,
-  })));
-  assert.equal(await overview.locator('.overview-proof-note').count(), 0);
+  const usedProof = PROOF_STATES.filter(proof => overviewBoxes.some(box => box.built && box.proof === proof.id));
+  assert.equal(await overview.locator('.map-legend').count(), 1);
+  assert.deepEqual(await overview.locator('.map-legend-entry').allTextContents(),
+    [...usedProof.map(proof => proof.label), ...(overviewBoxes.some(box => !box.built) ? [MAP_STATE_NAMES.notBuilt] : [])]);
+  assert.equal(await overview.locator('.map-legend time').getAttribute('datetime'), OVERVIEW.proofAsOf);
+  const proofDate = new Date(`${OVERVIEW.proofAsOf}T00:00:00Z`).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+  });
+  assert.equal(await overview.locator('.map-legend time').textContent(), `Proof as of ${proofDate}`);
+  assert.equal(await overview.locator('.overview-zoom').count(), 0);
+  assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(items => items.map(item => {
+    const actor = item.querySelector('.overview-box-actor');
+    return {
+      id: item.dataset.overviewBox,
+      actor: actor.firstChild.textContent,
+      actorTitle: actor.getAttribute('title'),
+      accessibleActor: actor.querySelector('.sr-only')?.textContent ?? null,
+      proof: [...item.querySelectorAll('.map-proof-scale')].map(scale => ({
+        state: scale.dataset.proof,
+        label: scale.getAttribute('aria-label'),
+        cells: [...scale.querySelectorAll('.map-proof-cell')].map(cell => cell.dataset.filled),
+      })),
+    };
+  })), overviewBoxes.map(box => {
+    const actor = OVERVIEW.actors.find(actor => actor.id === box.actor).label;
+    const proof = PROOF_STATES.find(proof => proof.id === box.proof);
+    return {
+      id: box.id,
+      actor: box.blockedOnHosted ? MAP_STATE_NAMES.blocked : actor,
+      actorTitle: box.blockedOnHosted ? actor : null,
+      accessibleActor: box.blockedOnHosted ? ` · ${actor}` : null,
+      proof: box.built ? [{
+        state: proof.id,
+        label: proof.label,
+        cells: [0, 1].map(index => String(index < proof.filled)),
+      }] : [],
+    };
+  }));
   const linkedBox = overviewBoxes.find(box => box.link);
   assert.ok(linkedBox, 'overview has an authored journey link');
   const linkedFlow = JSON.parse(readFileSync(new URL(linkedBox.link.file, flowsDir), 'utf8'));

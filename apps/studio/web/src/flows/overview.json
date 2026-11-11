@@ -3,7 +3,6 @@
   "title": "How it works",
   "subtitle": "From a first prompt to a merged change.",
   "proofAsOf": "2026-11-11",
-  "proofDateLabel": "Proof as of Nov 11, 2026",
   "actors": [
     {
       "id": "you",
@@ -22,26 +21,6 @@
       "label": "A teammate"
     }
   ],
-  "proofStates": [
-    {
-      "id": "hosted",
-      "label": "Proven on hosted",
-      "mark": "✓"
-    },
-    {
-      "id": "local",
-      "label": "Proven locally",
-      "mark": "◇"
-    },
-    {
-      "id": "unproven",
-      "label": "Not proven yet",
-      "mark": "○"
-    }
-  ],
-  "borderLegend": {
-    "unbuilt": "Dashed: not built yet"
-  },
   "loop": {
     "from": "A8",
     "to": "A5",
@@ -50,6 +29,7 @@
   "steps": [
     {
       "id": "A1",
+      "part": "getting-in",
       "label": "Sign up",
       "actor": "you",
       "built": true,
@@ -61,6 +41,7 @@
     },
     {
       "id": "A2",
+      "part": "getting-in",
       "label": "Connect your bot",
       "actor": "you",
       "built": true,
@@ -72,6 +53,7 @@
     },
     {
       "id": "A3",
+      "part": "getting-in",
       "label": "Connect the repo",
       "actor": "you",
       "built": true,
@@ -83,6 +65,7 @@
     },
     {
       "id": "A4",
+      "part": "bringing-the-team-in",
       "label": "Bring the team in",
       "actor": "you",
       "built": true,
@@ -94,6 +77,7 @@
     },
     {
       "id": "A5",
+      "part": "request-to-merged-change",
       "label": "Say what you want",
       "actor": "you",
       "built": true,
@@ -105,6 +89,7 @@
     },
     {
       "id": "A6",
+      "part": "ask-and-decide",
       "label": "Align with the team",
       "actor": "bot",
       "built": true,
@@ -116,6 +101,7 @@
     },
     {
       "id": "A7",
+      "part": "request-to-merged-change",
       "label": "Deliver the change",
       "actor": "system",
       "built": true,
@@ -127,6 +113,7 @@
     },
     {
       "id": "A8",
+      "part": "request-to-merged-change",
       "label": "Approve and merge",
       "actor": "you",
       "built": true,
@@ -140,9 +127,9 @@
   "strips": [
     {
       "id": "B",
+      "part": "getting-in",
       "title": "Getting in",
       "subtitle": "One person goes from nothing to a workspace their bot can work in.",
-      "zoom": "Zooms into 1 and 2",
       "boxes": [
         {
           "id": "B1",
@@ -221,9 +208,9 @@
     },
     {
       "id": "C",
+      "part": "bringing-the-team-in",
       "title": "Bringing the team in",
       "subtitle": "The lead asks once. Each teammate joins and works with their own bot.",
-      "zoom": "Zooms into 4",
       "boxes": [
         {
           "id": "C1",
@@ -306,8 +293,8 @@
     },
     {
       "id": "D",
+      "part": "request-to-merged-change",
       "title": "From a request to a merged change",
-      "zoom": "Zooms into 5, 7 and 8",
       "boxes": [
         {
           "id": "D1",
@@ -335,6 +322,7 @@
           "id": "D3",
           "label": "Built in a sandbox",
           "actor": "system",
+          "blockedOnHosted": true,
           "built": true,
           "proof": "local"
         },
@@ -386,9 +374,9 @@
     },
     {
       "id": "E",
+      "part": "ask-and-decide",
       "title": "Ask and decide without a meeting",
       "subtitle": "The bot gets one answer from the right person, and the work carries on.",
-      "zoom": "Zooms into 6",
       "boxes": [
         {
           "id": "E1",

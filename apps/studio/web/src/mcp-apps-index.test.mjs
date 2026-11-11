@@ -4,6 +4,7 @@ import test from "node:test";
 import { BROWSER, SURFACES, fillBot, illustrated, indexHash, lane, parseIndexHash, seen, splice, state } from "./mcp-apps-index.mjs";
 import { putOver } from "./mcp-apps-fixtures.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
+import { JOURNEY_PARTS, PROOF_STATES } from "./MapLanguage.mjs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
@@ -18,9 +19,14 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
   assert.match(overview.proofAsOf, /^\d{4}-\d{2}-\d{2}$/, "proof date in ISO format");
   if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
   assert.ok(Array.isArray(overview.strips), "overview strips");
+  const partIds = new Set(JOURNEY_PARTS.map(part => part.id));
+  const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
+  for (const step of overview.steps ?? []) assert.ok(partIds.has(step.part), `${step.id}: journey part`);
   for (const strip of overview.strips) {
+    assert.ok(partIds.has(strip.part), `${strip.id}: journey part`);
     assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
     assert.ok(strip.boxes.length <= 7, `${strip.id}: at most seven detail boxes`);
+    for (const box of strip.boxes) assert.equal(box.part, undefined, `${box.id}: inherits the strip's part`);
   }
   const boxes = [...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
   assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique overview box ids");
@@ -29,8 +35,9 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
     assert.ok(box.label?.trim(), `${box.id}: label`);
     assert.ok(["you", "bot", "system", "teammate"].includes(box.actor), `${box.id}: actor`);
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
-    if (box.built) assert.ok(["hosted", "local", "unproven", "blocked"].includes(box.proof), `${box.id}: proof state`);
-    else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof mark`);
+    if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
+    else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof scale`);
+    if (box.blockedOnHosted !== undefined) assert.equal(typeof box.blockedOnHosted, "boolean", `${box.id}: hosted availability flag`);
     if (box.link) {
       assert.ok(FILES.includes(box.link.file), `${box.id}: journey file ${box.link.file}`);
       assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: authored step ${box.link.step}`);
