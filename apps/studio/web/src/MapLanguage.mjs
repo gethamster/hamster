@@ -5,7 +5,7 @@ export const JOURNEY_PARTS = [
   { id: "bringing-the-team-in", name: "Bringing the team in", token: "--map-part-2" },
   { id: "request-to-merged-change", name: "Request to merged change", token: "--map-part-3" },
   { id: "ask-and-decide", name: "Ask and decide", token: "--map-part-4" },
-  { id: "operating-the-workspace", name: "Operating the instance", token: "--map-part-5" },
+  { id: "operating-the-instance", name: "Operating the instance", token: "--map-part-5" },
 ];
 
 export const PROOF_STATES = [
