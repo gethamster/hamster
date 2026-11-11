@@ -65,7 +65,12 @@ tokens remain in the native agent process outside sandbox guests.
 `--profile dev --allow-dirty` is available for local package qualification; these
 flags do not make a development package release evidence. Sources changing during
 the build cause packaging to fail. `--target-dir` selects a build cache; no
-arbitrary prebuilt executable can be supplied.
+arbitrary prebuilt executable can be supplied. `--stage-dir` keeps the staged
+source at a stable path between builds and rewrites only files whose content
+changed, so Cargo does not recompile crates whose sources did not change. The executable records
+the stage path, so use one stage directory per execution configuration and per
+target directory, as `scripts/managed-agent.py` does. Without it, each build
+stages into a new temporary directory.
 
 Local Rust dependencies must be inside the authored snapshot. The shared sandbox
 network profile crate lives under `extensions/sandbox-network-profile`, so it is

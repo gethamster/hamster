@@ -140,6 +140,46 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             self.assertNotEqual(package.source_digest(package.source_files(app)),
                                 package.source_digest(original))
 
+    def test_reused_stage_matches_a_fresh_stage_and_keeps_unchanged_mtimes(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        original = package.source_files(root)
+        with tempfile.TemporaryDirectory() as temporary:
+            fresh = pathlib.Path(temporary) / "fresh/release/app"
+            package.stage_source(root, fresh, original)
+            package.stage_build_dependencies(fresh)
+            reused = pathlib.Path(temporary) / "reused/release/app"
+            package.stage_source(root, reused, original, reuse=True)
+            package.stage_build_dependencies(reused, reuse=True)
+            # Leave the earlier stage as a package does: read-only files, a changed
+            # source, a removed source, compiler output and a generated manifest
+            # (its build script regenerates it).
+            changed, kept = reused / "src/main.rs", reused / "Cargo.toml"
+            generated = reused / "extensions/system-shared/extension/_manifest.json"
+            generated.write_text("{}\n")
+            for path in reused.rglob("*"):
+                if path.is_file():
+                    path.chmod(0o444)
+            changed.chmod(0o644)
+            changed.write_text("// stale\n")
+            changed.chmod(0o444)
+            (reused / "src/removed.rs").write_text("// removed\n")
+            (reused / ".adam/compile").mkdir(parents=True)
+            (reused / ".adam/compile/stale.json").write_text("{}\n")
+            identity = reused.parent.parent / "packages/identity"
+            (identity / "src/removed.rs").write_text("// removed\n")
+            os.utime(kept, ns=(1_000_000_000, 1_000_000_000))
+            package.stage_source(root, reused, original, reuse=True)
+            package.stage_build_dependencies(reused, reuse=True)
+            self.assertFalse(generated.exists())
+            self.assertEqual(package.source_files(reused, generated=True), package.source_files(fresh, generated=True))
+            self.assertFalse((reused / ".adam").exists())
+            self.assertEqual(kept.stat().st_mtime_ns, 1_000_000_000)
+            self.assertEqual(package.digest(changed), original["src/main.rs"])
+            listing = lambda base: sorted(p.relative_to(base).as_posix() for p in base.rglob("*"))
+            self.assertEqual(listing(identity), listing(fresh.parent.parent / "packages/identity"))
+            with self.assertRaises(FileExistsError):
+                package.stage_source(root, fresh, original)
+
     def test_staging_rejects_changes_after_the_authored_inventory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary) / "source"
