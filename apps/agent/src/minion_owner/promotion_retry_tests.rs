@@ -239,6 +239,192 @@ async fn owned_target_retry_cut_copy_is_not_reused_without_every_reuse_condition
     }
 }
 
+/// The owner loop records a failed copy when it settles the transfer task. It may
+/// never do that: the owner can stop first, and the loop drops a finished task
+/// whose workspace is absent from the desired list. The copy still failed.
+#[tokio::test]
+async fn owned_target_retry_failed_copy_the_loop_never_settled_still_discards_its_target() {
+    for unsettled in ["owner stops", "task dropped"] {
+        let (mut h, key, work) = pending(true).await;
+        *h.placement.transfer_fails.lock().unwrap() = true;
+        h.owner.promote(&work).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !h.owner.promotions[&key].task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the copy fails");
+        let failed = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+        let target = failed.target_name.clone();
+        assert!(
+            failed.create.as_ref().unwrap().reusable,
+            "the loop has not settled the task, so the record does not know yet"
+        );
+        if unsettled == "owner stops" {
+            h = reopen(h);
+        } else {
+            drop(h.owner.promotions.remove(&key));
+        }
+        *h.placement.transfer_fails.lock().unwrap() = false;
+        complete_promotion(&mut h, &work).await.unwrap();
+        let retry = h.owner.store.get(&key).unwrap();
+        let intent = retry.promotion.as_ref().unwrap();
+        assert_ne!(intent.target_name, target, "{unsettled}");
+        assert!(intent.target_id.is_none(), "{unsettled}");
+        assert!(
+            !h.placement.sandboxes.lock().unwrap().contains_key(&target),
+            "{unsettled}"
+        );
+        assert_eq!(
+            h.placement
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("transfer "))
+                .count(),
+            1,
+            "{unsettled}: nothing more is copied into the failed target"
+        );
+        // The note is spent once the record holds the failure.
+        assert!(
+            !h.owner
+                .failed_copies
+                .noted(&target, failed.target_id.as_ref().unwrap()),
+            "{unsettled}"
+        );
+    }
+}
+
+/// After a failed copy the task brings the source back before it ends: it starts
+/// the source, waits for it and thaws it, which can take minutes. An owner that
+/// stops in that time ends the task where it waits.
+#[tokio::test]
+async fn owned_target_retry_owner_stopped_during_source_recovery_still_discards_its_target() {
+    let (mut h, key, work) = pending(true).await;
+    let source = h.owner.store.get(&key).unwrap().name.clone();
+    let copy = Arc::new(tokio::sync::Notify::new());
+    h.placement
+        .transfer_gates
+        .lock()
+        .unwrap()
+        .insert(source.clone(), copy.clone());
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    h.owner.promote(&work).await.unwrap();
+    let intent = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    let (target, target_id) = (
+        intent.target_name.clone(),
+        intent.target_id.clone().unwrap(),
+    );
+    let starts = |h: &Harness| {
+        h.placement
+            .calls()
+            .iter()
+            .filter(|call| **call == format!("start {source}"))
+            .count()
+    };
+    let copying = format!("transfer {source} {target}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.placement.calls().contains(&copying) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the copy starts");
+    assert_eq!(starts(&h), 1);
+    assert!(!h.owner.failed_copies.noted(&target, &target_id));
+    // The copy fails, and the recovery's start of the source does not return.
+    h.placement
+        .start_gates
+        .lock()
+        .unwrap()
+        .insert(source.clone(), Arc::new(tokio::sync::Notify::new()));
+    copy.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while starts(&h) < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the recovery starts the source");
+    assert!(!h.owner.promotions[&key].task.is_finished());
+    assert!(h.owner.failed_copies.noted(&target, &target_id));
+    // The owner stops; dropping it ends the task.
+    h.placement.start_gates.lock().unwrap().clear();
+    h.placement.transfer_gates.lock().unwrap().clear();
+    h = reopen(h);
+    let record = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    assert!(
+        record.create.unwrap().reusable,
+        "no owner loop settled the task"
+    );
+    *h.placement.transfer_fails.lock().unwrap() = false;
+    complete_promotion(&mut h, &work).await.unwrap();
+    let retry = h.owner.store.get(&key).unwrap();
+    let next = retry.promotion.as_ref().unwrap();
+    assert_ne!(next.target_name, target);
+    assert!(next.target_id.is_none());
+    assert!(!h.placement.sandboxes.lock().unwrap().contains_key(&target));
+    assert_eq!(
+        h.placement
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("transfer "))
+            .count(),
+        1,
+        "nothing more is copied into the failed target"
+    );
+    assert!(!h.owner.failed_copies.noted(&target, &target_id));
+}
+
+/// The error of a failed copy carries the text of a failed source recovery. A copy
+/// that Access answered with 502, followed by a thaw refused with 429, read as a
+/// rate-limit wait and kept its target.
+#[tokio::test]
+async fn owned_target_retry_copy_failure_is_judged_without_the_recovery_error() {
+    let rate_limited = || {
+        tonic::Status::internal(r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#)
+    };
+    for (copy, thaw, usable) in [
+        (
+            tonic::Status::internal("HTTP 502 Bad Gateway: "),
+            Some(rate_limited()),
+            false,
+        ),
+        // The copy itself met the rate limit: nothing says the target is bad.
+        (rate_limited(), None, true),
+        (
+            rate_limited(),
+            Some(tonic::Status::internal("HTTP 502 Bad Gateway: ")),
+            true,
+        ),
+    ] {
+        let (mut h, key, work) = pending(true).await;
+        *h.placement.transfer_refused.lock().unwrap() = Some(copy.clone());
+        *h.placement.thaw_refused.lock().unwrap() = thaw.clone();
+        let error = complete_promotion(&mut h, &work).await.unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains(copy.message()), "{text}");
+        if let Some(thaw) = &thaw {
+            assert!(text.contains(thaw.message()), "{text}");
+        }
+        if !usable {
+            // The whole error reads as a rate-limit wait. Judging it kept the target.
+            assert!(crate::openshell::rpc::rate_limited(&error), "{text}");
+        }
+        let intent = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+        assert_eq!(
+            intent.create.as_ref().unwrap().reusable,
+            usable,
+            "copy {copy:?}, thaw {thaw:?}"
+        );
+        assert!(
+            !h.owner
+                .failed_copies
+                .noted(&intent.target_name, intent.target_id.as_ref().unwrap())
+        );
+    }
+}
+
 /// A `cargo dev` stack, 11 November 2026: a source the gateway would not start made
 /// the owner create and delete one target every 13 seconds.
 #[tokio::test]

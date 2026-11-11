@@ -75,6 +75,10 @@ struct Scripted {
     /// The gateway declines sandbox commands at its admission limit.
     exec_refused: Mutex<bool>,
     transfer_fails: Mutex<bool>,
+    /// Access answers the copy with this status.
+    transfer_refused: Mutex<Option<tonic::Status>>,
+    /// Access answers the thaw of the source with this status.
+    thaw_refused: Mutex<Option<tonic::Status>>,
     transfer_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     restore_definitions_fails: Mutex<bool>,
     docker_cli_missing: Mutex<bool>,
@@ -187,6 +191,12 @@ impl Placement for Scripted {
             .unwrap()
             .insert(target_name.to_owned());
         self.set(source_name, source_id, Phase::Other)?;
+        if let Some(status) = self.transfer_refused.lock().unwrap().as_ref() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                status,
+            ));
+        }
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
         Ok(())
     }
@@ -571,6 +581,12 @@ impl Placement for Scripted {
             );
         }
         if command.get(1).is_some_and(|value| value == "thaw") {
+            if let Some(status) = self.thaw_refused.lock().unwrap().as_ref() {
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell access returned",
+                    status,
+                ));
+            }
             ensure!(
                 self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Ready)),
                 "thaw requires a running verified source"

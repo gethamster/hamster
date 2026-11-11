@@ -149,6 +149,8 @@ struct Owner {
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
     promotions: HashMap<String, promotion_transfer::Pending>,
+    /// Targets a copy failed in, noted by the transfer tasks themselves.
+    failed_copies: promotion_transfer::FailedCopies,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
@@ -478,13 +480,29 @@ impl Owner {
         placement: Arc<dyn Placement>,
         routes: route::Routes,
     ) -> Result<Self> {
+        let store = Store::open(&config.root)?;
+        let failed_copies = promotion_transfer::FailedCopies::new(&config.root);
+        failed_copies.prune(
+            &store
+                .records
+                .values()
+                .filter_map(|record| record.promotion.as_ref())
+                .filter_map(|intent| {
+                    intent
+                        .target_id
+                        .as_ref()
+                        .map(|id| promotion_transfer::FailedCopies::name(&intent.target_name, id))
+                })
+                .collect(),
+        );
         Ok(Self {
             model_broker: crate::model_broker::owner_config()?.is_some(),
             ingress: Arc::new(ingress::Ingress::new(
                 config.system_url.clone(),
                 config.vault_dir.clone(),
             )?),
-            store: Store::open(&config.root)?,
+            store,
+            failed_copies,
             placement,
             http: reqwest::Client::builder()
                 .no_proxy()
