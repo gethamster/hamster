@@ -90,8 +90,9 @@ pub async fn forward(
             "grpc_required",
         ));
     }
-    let principal = app.identity.authenticate(&app.store, headers).await?;
     let token = bearer(headers)?.to_owned();
+    let presented = app.identity.authenticate_token(&app.store, &token).await?;
+    let (principal, token_expires) = (presented.principal, presented.expires);
     let (binding, caller) = app
         .store
         .caller(&principal)
@@ -300,7 +301,7 @@ pub async fn forward(
     // The watchdog presents the stream's current token. A ForwardTcp caller replaces it
     // with a newer one before it expires (`stream_token`); every other call keeps the
     // token that opened it.
-    let stream_token = crate::stream_token::Current::new(token.clone());
+    let stream_token = crate::stream_token::Current::new(token.clone(), token_expires);
     let mut renewal = (method == "ForwardTcp").then(|| crate::stream_token::Renewal {
         app: app.clone(),
         binding: binding.clone(),
@@ -310,51 +311,16 @@ pub async fn forward(
         current: stream_token.clone(),
         attempted: None,
     });
-    let watch_cancel = cancellation.clone();
-    let watch_app = app.clone();
-    let watch_binding = binding.clone();
-    let watch_context = context.clone();
-    let watch_operation = operation.clone();
-    let watch_token = stream_token;
-    let watch_method = method.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            watch_app.config.authorization_recheck_seconds.min(25),
-        ));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        let opened = std::time::Instant::now();
-        loop {
-            tokio::select! {
-                _=watch_cancel.cancelled()=>break,
-                _=interval.tick()=>{
-                    let token=watch_token.get();
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&token)).await;
-                    let (reason, expired) = match check {
-                        Ok(Ok(())) => continue,
-                        Ok(Err(error)) => (
-                            format!("{error:#}"),
-                            error.downcast_ref::<Denied>().is_some_and(|denied| denied.0 == reqwest::StatusCode::UNAUTHORIZED),
-                        ),
-                        Err(_) => ("Studio did not answer in 5 seconds".to_owned(), false),
-                    };
-                    // The recheck presents the stream's current token. A caller's token
-                    // lives 300 seconds at most, so a stream whose caller sent no newer
-                    // one ends here with Studio's 401: expected, and logged at debug
-                    // level. Any other reason ends streams that should have stayed open.
-                    let open_seconds = opened.elapsed().as_secs();
-                    let renewals = watch_token.renewals();
-                    if expired {
-                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its token is no longer accepted");
-                    } else {
-                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its authorization recheck failed");
-                    }
-                    watch_cancel.cancel();
-                    break;
-                }
-            }
+    tokio::spawn(
+        crate::recheck::Watch {
+            app: app.clone(),
+            binding: binding.clone(),
+            context: context.clone(),
+            operation: operation.clone(),
+            token: stream_token,
         }
-    });
+        .run(cancellation.clone()),
+    );
     let input_cancel = cancellation.clone();
     let stream = async_stream::try_stream! {
         if input_cancel.is_cancelled(){Err(io::Error::other("authorization revoked"))?;}
@@ -367,11 +333,12 @@ pub async fn forward(
             let Some(message)=message else{break};
             // A renewal frame is for sandbox access alone: it never reaches the gateway.
             if let Some(renewal)=renewal.as_mut() && let Some(offered)=crate::stream_token::offered(&message[5..]){
-                let revoked=tokio::select!{
-                    _=input_cancel.cancelled()=>true,
-                    ()=renewal.offer(offered)=>false,
+                let open=tokio::select!{
+                    _=input_cancel.cancelled()=>false,
+                    open=renewal.offer(offered)=>open,
                 };
-                if revoked{Err(io::Error::other("authorization revoked"))?;}
+                // Studio's refusal of the newer token is a revocation: both directions end.
+                if !open{input_cancel.cancel();Err(io::Error::other("authorization revoked"))?;}
                 continue;
             }
             if let Err(error)=policy.accept(&message[5..]){input_cancel.cancel();Err(io::Error::other(error))?;}
@@ -733,6 +700,9 @@ pub async fn authorize(
         }
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
+    if status.is_server_error() {
+        return Err(anyhow::anyhow!("Studio answered {status}").context(Unavailable));
+    }
     if !status.is_success() {
         return Err(Denied(status).into());
     }
@@ -755,6 +725,18 @@ impl std::fmt::Display for Denied {
 }
 impl std::error::Error for Denied {}
 
+/// Studio gave no decision on an authorization request: it was not reached, its answer
+/// did not arrive, or it failed with a 5xx status. Nothing new is known about the
+/// caller. A request for a new call fails as it does on a refusal; an open call is
+/// asked about again (`recheck`).
+#[derive(Debug)]
+pub struct Unavailable;
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("authorization unavailable")
+    }
+}
+
 /// Send one authorization request and read its bounded response.
 async fn post_authorization(
     client: &reqwest::Client,
@@ -769,9 +751,9 @@ async fn post_authorization(
         .timeout(Duration::from_secs(5))
         .send()
         .await
-        .context("authorization unavailable")?;
+        .context(Unavailable)?;
     let status = response.status();
-    let bytes = response.bytes().await?;
+    let bytes = response.bytes().await.context(Unavailable)?;
     ensure!(bytes.len() <= 16384, "invalid authorization response");
     Ok((status, bytes))
 }

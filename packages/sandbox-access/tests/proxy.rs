@@ -87,6 +87,16 @@ pub(crate) struct ServerState {
     pub(crate) forwarded: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     /// A full Studio authorization response replacing `{"authorized": allowed}`.
     pub(crate) studio_reply: Arc<std::sync::Mutex<Option<Value>>>,
+    /// A status Studio answers every authorization request with, whatever it would have
+    /// decided, and with an empty body.
+    pub(crate) studio_status: Arc<std::sync::Mutex<Option<StatusCode>>>,
+    /// How long Studio waits before it answers an authorization request.
+    pub(crate) studio_delay: Arc<std::sync::Mutex<Option<Duration>>>,
+    /// A bearer token Studio answers 403 to, while it authorizes the caller's others.
+    pub(crate) studio_refuses: Arc<std::sync::Mutex<Option<String>>>,
+    /// Every bearer token an authorization request presented to Studio, in order,
+    /// whatever Studio answered.
+    pub(crate) studio_asked: Arc<std::sync::Mutex<Vec<String>>>,
     /// Every authorization request body Studio received.
     pub(crate) studio_bodies: Arc<std::sync::Mutex<Vec<Value>>>,
     /// Studio answers as a release before project snapshots, which refuses the
@@ -269,6 +279,10 @@ pub(crate) async fn fixture() -> Fixture {
         studio_tokens: Default::default(),
         forwarded: Default::default(),
         studio_reply: Default::default(),
+        studio_status: Default::default(),
+        studio_delay: Default::default(),
+        studio_refuses: Default::default(),
+        studio_asked: Default::default(),
         studio_bodies: Default::default(),
         studio_legacy: Default::default(),
         calls: Arc::new(AtomicUsize::new(0)),
@@ -319,6 +333,18 @@ pub(crate) async fn fixture() -> Fixture {
                         .and_then(|value| value.strip_prefix("Bearer "))
                         .unwrap_or_default()
                         .to_owned();
+                    state
+                        .studio_asked
+                        .lock()
+                        .expect("studio fixture")
+                        .push(token.clone());
+                    let delay = *state.studio_delay.lock().expect("studio fixture");
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    if let Some(status) = *state.studio_status.lock().expect("studio fixture") {
+                        return axum::response::IntoResponse::into_response(status);
+                    }
                     if expired(&state, &token) {
                         return axum::response::IntoResponse::into_response(
                             StatusCode::UNAUTHORIZED,
@@ -328,7 +354,12 @@ pub(crate) async fn fixture() -> Fixture {
                         .studio_tokens
                         .lock()
                         .expect("studio fixture")
-                        .push(token);
+                        .push(token.clone());
+                    if state.studio_refuses.lock().expect("studio fixture").as_deref()
+                        == Some(token.as_str())
+                    {
+                        return axum::response::IntoResponse::into_response(StatusCode::FORBIDDEN);
+                    }
                     let body: Value = serde_json::from_slice(&bytes).expect("studio fixture");
                     state
                         .studio_bodies
