@@ -89,6 +89,17 @@ async fn overview(
 ) -> AppResult<Json<Value>> {
     let z = authorize(&s, &u, org).await?;
     let manage_identity = manages_identity(&s, &u, &z).await?;
+    let (invite_new_identity, invitation_policy_error) = if manage_identity {
+        match z.private_password_invitations_available(&s.config.federation).await {
+            Ok(available) => (available, None),
+            Err(error) => {
+                tracing::warn!(organization = %org, %error, "Identity invitation policy check failed");
+                (false, Some("Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page."))
+            }
+        }
+    } else {
+        (false, None)
+    };
     let rows=sqlx::query("SELECT u.id,u.name,u.email,m.active,e.issuer,e.subject,e.recovery FROM memberships m JOIN users u ON u.id=m.user_id LEFT JOIN external_identities e ON e.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name").bind(org).fetch_all(&s.pool).await?;
     let users=rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"email":r.get::<Option<String>,_>("email"),"active":r.get::<bool,_>("active"),"issuer":r.get::<Option<String>,_>("issuer"),"subject":r.get::<Option<String>,_>("subject"),"recovery":r.get::<Option<bool>,_>("recovery").unwrap_or(false)})).collect::<Vec<_>>();
     let rows = sqlx::query("SELECT id,name FROM identity_providers WHERE org_id=$1 ORDER BY name")
@@ -102,7 +113,7 @@ async fn overview(
         .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name")}))
         .collect::<Vec<_>>();
     Ok(Json(
-        json!({"issuer":z.config.issuer,"mode":if z.config.hosted{"hosted"}else{"local"},"users":users,"providers":providers,"invitations":invitations,"capabilities":{"manageIdentity":manage_identity}}),
+        json!({"issuer":z.config.issuer,"mode":if z.config.hosted{"hosted"}else{"local"},"users":users,"providers":providers,"invitations":invitations,"invitationPolicyError":invitation_policy_error,"capabilities":{"manageIdentity":manage_identity,"inviteNewIdentity":invite_new_identity}}),
     ))
 }
 #[derive(Deserialize)]
@@ -187,9 +198,13 @@ async fn invite_subject(
     // A new identity account comes with a password code, so it needs the installation
     // admin's own recent sign-in.
     let z = authorize_identity(&s, &u, org).await?;
-    if z.config.hosted {
+    if !z.private_password_invitations_available(&s.config.federation).await? {
         return Err(AppError::Invalid(
-            "Invite an existing SSO identity by its user ID.".into(),
+            if z.config.permits_private_invitations(&s.config.federation) {
+                super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into()
+            } else {
+                "Invite an existing SSO identity by its user ID.".into()
+            },
         ));
     }
     let email = i
