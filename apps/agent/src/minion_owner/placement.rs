@@ -171,6 +171,17 @@ pub trait Placement: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+    /// Tells the placement service that one hosted model call is in progress, from
+    /// before the call is sent to the model broker until its response has reached the
+    /// sandbox, so that a stop of the service waits for the call. The call is in
+    /// progress until the returned hold is dropped.
+    /// - `Ok(None)`: there is no hold to take (a placement without the service, or a
+    ///   service that gave neither a hold nor a refusal). The call goes ahead.
+    /// - `Err`: the service is stopping or did not answer. The response could not reach
+    ///   the sandbox, so the call must not be sent.
+    async fn hold_model_call(&self) -> Result<Option<super::model_relay::ModelCallHold>> {
+        Ok(None)
+    }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
     /// Admits a create and returns its authoritative identity without waiting for Ready.
     async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted>;

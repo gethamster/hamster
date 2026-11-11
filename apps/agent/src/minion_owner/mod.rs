@@ -12,6 +12,7 @@ mod config;
 #[cfg(test)]
 mod deletion_tests;
 mod delivery;
+mod drain;
 #[cfg(test)]
 mod exec_status_tests;
 mod ingress;
@@ -50,7 +51,14 @@ use tokio::task::JoinHandle;
 pub fn main(arguments: &[String]) -> i32 {
     log_warnings();
     let outcome = Config::parse(arguments).and_then(|config| {
-        tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config).await?.run().await })
+        let runtime = tokio::runtime::Runtime::new()?;
+        let outcome = runtime.block_on(async {
+            let stop = drain::stop_requests();
+            Owner::new(config).await?.serve(stop).await
+        });
+        // The exit must not wait for a background task that never ends.
+        runtime.shutdown_background();
+        outcome
     });
     match outcome {
         Ok(()) => 0,
@@ -85,6 +93,8 @@ struct Owner {
     /// declined by the gateway or Access, so a failed probe learned nothing.
     refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
+    /// The model relay workers with a hosted call in hand, which a stop waits for.
+    drain: drain::Drain,
     ingress: Arc<ingress::Ingress>,
     routes: route::Routes,
     model_broker: bool,
@@ -481,6 +491,7 @@ impl Owner {
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
+            drain: drain::Drain::default(),
             routes,
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
@@ -529,7 +540,38 @@ impl Owner {
         .await
     }
 
+    /// Runs the owner until `stop` resolves (the platform's stop request, see
+    /// `drain::stop_requests`). A stop request ends nothing at once: convergence,
+    /// tunnels and callbacks keep running while the model relay workers finish the
+    /// hosted calls they have in hand, for at most `drain::BOUND`. Exiting then ends
+    /// what is left, as any exit does.
+    async fn serve(mut self, stop: impl Future<Output = ()>) -> Result<()> {
+        let drain = self.drain.clone();
+        let stopped = async {
+            stop.await;
+            let started = Instant::now();
+            tracing::warn!(
+                bound_seconds = drain::BOUND.as_secs(),
+                "stop requested: waiting for hosted model calls in progress"
+            );
+            (drain.finish(drain::BOUND).await, started.elapsed())
+        };
+        let (unfinished, waited) = tokio::select! {
+            result = self.converge_forever() => return result,
+            stopped = stopped => stopped,
+        };
+        self.store.record(json!({"event": "stopped",
+            "unfinishedModelCalls": unfinished, "waitedMs": waited.as_millis() as u64}));
+        Ok(())
+    }
+
+    /// The convergence loop alone, without the stop handling of [`Self::serve`].
+    #[cfg(test)]
     async fn run(mut self) -> Result<()> {
+        self.converge_forever().await
+    }
+
+    async fn converge_forever(&mut self) -> Result<()> {
         // Convergence must not start while the issuer is starting.
         while let Err(error) = self.config.identity.access_token().await {
             self.store
@@ -2645,6 +2687,8 @@ impl Owner {
             self.config.system_url.clone(),
             self.config.identity.clone(),
             self.ingress.clone(),
+            self.placement.clone(),
+            self.drain.clone(),
         )?;
         self.relays.insert(key.to_owned(), task);
         Ok(())

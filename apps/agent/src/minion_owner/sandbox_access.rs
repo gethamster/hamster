@@ -1197,6 +1197,10 @@ impl Placement for SandboxAccess {
             .forward(name, port, input)
             .await
     }
+
+    async fn hold_model_call(&self) -> Result<Option<super::model_relay::ModelCallHold>> {
+        self.rpc.hold_model_call().await
+    }
 }
 
 impl SandboxAccess {

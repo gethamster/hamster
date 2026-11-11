@@ -155,6 +155,8 @@ pub struct Rpc {
     pub sandbox_id: Option<String>,
     pub runtime: Option<super::runtime::Runtime>,
     channel: AccessChannel,
+    /// The same connection without `surface_http_errors`, for Access's plain HTTP routes.
+    plain: Channel,
     identity: system_identity::ServiceClient,
 }
 impl Rpc {
@@ -172,6 +174,7 @@ impl Rpc {
             .connect()
             .await
             .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
+        let plain = channel.clone();
         let channel = tower::ServiceExt::and_then(channel, surface_http_errors as fn(_) -> _);
         let identity = system_identity::ServiceClient::load(&config.identity_file)?;
         Ok(Self {
@@ -181,6 +184,7 @@ impl Rpc {
             context,
             sandbox_id: None,
             channel,
+            plain,
         })
     }
     pub fn scope(&self) -> Option<wire::Workspace> {
@@ -441,6 +445,40 @@ impl Rpc {
                 }),
         ))
     }
+    /// Holds `POST /v1/owner/model-calls` open on Access while one hosted model call is
+    /// in progress, so a stop of Access waits for the call (`system_sandbox_access::drain`).
+    /// Dropping the returned hold closes the request.
+    /// - `Ok(None)`: Access gave neither a hold nor a refusal (an Access without the
+    ///   route answers 404). The call goes ahead without a hold.
+    /// - `Err`: Access is stopping (503), or did not answer in 5 seconds. A response
+    ///   could not reach the sandbox through it, so the call must not be sent.
+    pub async fn hold_model_call(&self) -> Result<Option<Box<dyn Send>>> {
+        let token = self.identity.bearer().await?;
+        let mut authorization = http::HeaderValue::try_from(format!("Bearer {token}"))?;
+        authorization.set_sensitive(true);
+        let request = http::Request::post("/v1/owner/model-calls")
+            .header(http::header::AUTHORIZATION, authorization)
+            .body(Body::empty())?;
+        let mut channel = self.plain.clone();
+        let response = tokio::time::timeout(Duration::from_secs(5), async {
+            tower::ServiceExt::ready(&mut channel).await?;
+            tower::Service::call(&mut channel, request).await
+        })
+        .await
+        .map_err(|_| unreachable_access())?
+        .map_err(|_| unreachable_access())?;
+        match response.status() {
+            // The open response body is the hold.
+            http::StatusCode::OK => Ok(Some(Box::new(response.into_body()))),
+            http::StatusCode::SERVICE_UNAVAILABLE => {
+                Err(anyhow::Error::new(CallerRefused).context("OpenShell access is stopping"))
+            }
+            status => {
+                tracing::warn!(%status, "sandbox access gave no hold for a hosted model call");
+                Ok(None)
+            }
+        }
+    }
     pub fn verify(
         &self,
         sandbox: &wire::Sandbox,
@@ -685,5 +723,105 @@ mod http_error_tests {
                     .starts_with("OpenShell execution returned ")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod model_call_hold_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Open(Arc<AtomicUsize>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// An Access that answers the hold route with `status`. A 200 keeps its body open,
+    /// as Access does, and `open` counts the holds whose request is still open.
+    async fn access(status: http::StatusCode) -> (Rpc, Arc<AtomicUsize>, impl Drop) {
+        let open = Arc::new(AtomicUsize::new(0));
+        let route = {
+            let open = open.clone();
+            move |headers: http::HeaderMap| {
+                let open = open.clone();
+                async move {
+                    assert!(headers.contains_key(http::header::AUTHORIZATION));
+                    if status != http::StatusCode::OK {
+                        return status.into_response();
+                    }
+                    open.fetch_add(1, Ordering::SeqCst);
+                    let held = futures::stream::unfold(Open(open), |open| async move {
+                        futures::future::pending::<()>().await;
+                        Some((Ok::<_, std::io::Error>(bytes::Bytes::new()), open))
+                    });
+                    axum::body::Body::from_stream(held).into_response()
+                }
+            }
+        };
+        use axum::response::IntoResponse;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().route("/v1/owner/model-calls", axum::routing::post(route));
+        let serve = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let config =
+            Config::transport(endpoint, "local".into(), identity.path.clone(), None).unwrap();
+        let context = Context {
+            actor_id: String::new(),
+            organization_id: String::new(),
+            conversation_id: String::new(),
+            project_id: String::new(),
+            external_grant_id: None,
+        };
+        let rpc = Rpc::connect(Arc::new(config), context).await.unwrap();
+        struct Fixture {
+            serve: tokio::task::JoinHandle<()>,
+            _identity: system_identity::test_util::IdentityFixture,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                self.serve.abort();
+            }
+        }
+        let fixture = Fixture {
+            serve,
+            _identity: identity,
+        };
+        (rpc, open, fixture)
+    }
+
+    /// The hold is one open request on the owner's own connection to Access. Access
+    /// counts the call in progress until the owner drops the hold.
+    #[tokio::test]
+    async fn a_hold_is_open_at_access_until_it_is_dropped() {
+        let (rpc, open, _fixture) = access(http::StatusCode::OK).await;
+        let held = rpc.hold_model_call().await.unwrap().expect("a hold");
+        assert_eq!(open.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(open.load(Ordering::SeqCst), 1, "held while the call runs");
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while open.load(Ordering::SeqCst) != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("dropping the hold closes its request at Access");
+    }
+
+    /// A stopping Access (503) could not carry the response, so the call is not sent.
+    /// An Access without the route (404) changes nothing: the call goes ahead unheld.
+    #[tokio::test]
+    async fn a_stopping_access_refuses_and_an_access_without_the_route_is_ignored() {
+        let (rpc, _, _fixture) = access(http::StatusCode::SERVICE_UNAVAILABLE).await;
+        let refused = rpc.hold_model_call().await.err().expect("refused");
+        assert!(
+            refused.downcast_ref::<CallerRefused>().is_some(),
+            "{refused:#}"
+        );
+        let (rpc, _, _fixture) = access(http::StatusCode::NOT_FOUND).await;
+        assert!(rpc.hold_model_call().await.unwrap().is_none());
     }
 }

@@ -473,6 +473,7 @@ pub(crate) async fn fixture() -> Fixture {
         limits: Default::default(),
         fences: Default::default(),
         github_apps: Default::default(),
+        drain: Default::default(),
     };
     Fixture {
         app,
@@ -1941,4 +1942,161 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
         "profile never replaces verified provisioner identity"
     );
     assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
+}
+
+fn model_call_hold(f: &Fixture) -> http::Request<Body> {
+    http::Request::builder()
+        .method("POST")
+        .uri("/v1/owner/model-calls")
+        .header("authorization", format!("Bearer {}", f.token))
+        .body(Body::empty())
+        .expect("test fixture succeeds")
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_a_held_model_call_and_refuses_new_ones() {
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let anonymous = http::Request::builder()
+        .method("POST")
+        .uri("/v1/owner/model-calls")
+        .body(Body::empty())
+        .expect("test fixture succeeds");
+    let refused = app
+        .clone()
+        .oneshot(anonymous)
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(f.app.drain.open(), 0);
+
+    let held = app
+        .clone()
+        .oneshot(model_call_hold(&f))
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(f.app.drain.open(), 1);
+
+    let drain = f.app.drain.clone();
+    let stop = tokio::spawn(async move { drain.finish(Duration::from_secs(30)).await });
+    // The stop is under way: a new call is refused before it is sent anywhere.
+    let late = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let response = app
+                .clone()
+                .oneshot(model_call_hold(&f))
+                .await
+                .expect("test fixture succeeds");
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                return response;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a stopping service refuses new holds");
+    let body = late
+        .into_body()
+        .collect()
+        .await
+        .expect("test fixture succeeds")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&body).expect("JSON refusal");
+    assert_eq!(body["error"]["code"], "stopping");
+    assert!(!stop.is_finished(), "the held call is still in progress");
+
+    // The caller closes its request when the sandbox has the whole response.
+    drop(held);
+    let unfinished = tokio::time::timeout(Duration::from_secs(5), stop)
+        .await
+        .expect("the stop ends with the last held call")
+        .expect("test fixture succeeds");
+    assert_eq!(unfinished, 0);
+}
+
+/// What a restart does to a stream in progress. The platform stops the service with
+/// SIGTERM. While the owner holds a hosted model call, the service keeps serving: the
+/// stream that carries the response keeps flowing, and only new calls are refused. It
+/// stops when the call ends.
+#[tokio::test]
+async fn sigterm_ends_no_stream_while_a_model_call_is_held() {
+    // Listening starts here, before the signal is sent: an unhandled SIGTERM would end
+    // the test process.
+    let stop = system_sandbox_access::drain::stop_requests();
+    let f = fixture().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test fixture succeeds");
+    let origin = format!("http://{}", listener.local_addr().expect("bound"));
+    let mut served = tokio::spawn(system_sandbox_access::serve(listener, f.app.clone(), stop));
+    // HTTP/2 over TCP, as the owner's channel speaks it.
+    let client = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .expect("test fixture succeeds");
+    let hold = || {
+        client
+            .post(format!("{origin}/v1/owner/model-calls"))
+            .bearer_auth(&f.token)
+            .send()
+    };
+    let held = hold().await.expect("test fixture succeeds");
+    assert_eq!(held.status(), StatusCode::OK);
+
+    // A stream through the proxy: the gateway sends a frame every 100 ms for 10 seconds.
+    let command = ExecSandboxRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        command: vec!["sleep".into(), "20".into()],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (parts, body) = request(&f, "ExecSandbox", command).into_parts();
+    let body = body.collect().await.expect("fixture body").to_bytes();
+    let mut stream = client
+        .post(format!("{origin}{}", parts.uri))
+        .headers(parts.headers)
+        .body(body)
+        .send()
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert!(stream.chunk().await.expect("stream").is_some());
+
+    let terminated = std::process::Command::new("kill")
+        .args(["-TERM", &std::process::id().to_string()])
+        .status()
+        .expect("test fixture succeeds");
+    assert!(terminated.success());
+
+    // New calls are refused once the stop request has arrived.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hold().await.expect("still serving").status() != StatusCode::SERVICE_UNAVAILABLE {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a stopping service refuses new holds");
+    // The stream in progress keeps flowing for as long as the call is held.
+    let flowing = tokio::time::Instant::now();
+    while flowing.elapsed() < Duration::from_secs(2) {
+        let frame = tokio::time::timeout(Duration::from_secs(1), stream.chunk())
+            .await
+            .expect("the stream keeps flowing after SIGTERM")
+            .expect("the stream is not cut");
+        assert!(frame.is_some(), "the stream ended early");
+    }
+    assert!(
+        !served.is_finished(),
+        "the service stopped during a held call"
+    );
+
+    // The sandbox has the whole response: the owner lets go, and the service stops.
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), &mut served)
+        .await
+        .expect("the service stops when the last held call ends")
+        .expect("test fixture succeeds")
+        .expect("served without error");
 }
