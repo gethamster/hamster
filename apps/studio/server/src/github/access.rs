@@ -109,6 +109,21 @@ impl Client {
             .await
     }
 
+    pub(crate) async fn device(&self, member: Uuid) -> AppResult<wire::DeviceStarted> {
+        let request = wire::DeviceRequest { member };
+        self.send(Method::POST, wire::route::DEVICE, Some(&request))
+            .await
+    }
+
+    pub(crate) async fn device_link(&self, handle: &str, member: Uuid) -> AppResult<wire::Linked> {
+        let request = wire::DeviceLinkRequest {
+            handle: handle.to_owned(),
+            member,
+        };
+        self.send(Method::POST, wire::route::DEVICE_LINK, Some(&request))
+            .await
+    }
+
     pub(crate) async fn unlink(&self, member: Uuid) -> AppResult<()> {
         let path = wire::path(wire::route::MEMBER, &[("member", &member.to_string())]);
         self.send(Method::DELETE, &path, NONE).await
@@ -136,6 +151,9 @@ impl Client {
         self.send(Method::DELETE, wire::route::APP, NONE).await
     }
 }
+
+/// The member has not approved their device authorization yet.
+pub(super) const DEVICE_PENDING: &str = "The GitHub device code is not approved yet.";
 
 /// The error a failed sandbox access GitHub request means.
 fn failed(path: &str, error: Error) -> AppError {
@@ -177,6 +195,7 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
             "GitHub did not accept this GitHub App. Check its App ID, client ID, slug, private key and client secret, then try again."
                 .into(),
         ),
+        Refusal::DevicePending => AppError::Conflict(DEVICE_PENDING.into()),
         Refusal::InvalidRequest => {
             AppError::Invalid("Sandbox access refused the GitHub request.".into())
         }
