@@ -37,18 +37,13 @@
       "id": "unproven",
       "label": "Not proven yet",
       "mark": "○"
-    },
-    {
-      "id": "blocked",
-      "label": "Blocked on hosted now",
-      "mark": "!"
     }
   ],
   "borderLegend": {
     "built": "Solid: in the product today",
     "unbuilt": "Dashed: not there yet"
   },
-  "proofNote": "Borders show implementation, not hosted proof. Marks cover the evidenced part: hosted invited signup and one Member invitation; local merge, not deployment.",
+  "proofNote": "Borders show implementation, not hosted proof. Marks cover the evidenced part: hosted invited signup, repository connection and one Member invitation; local merge, not deployment.",
   "loop": {
     "from": "A8",
     "to": "A5",
@@ -82,7 +77,7 @@
       "label": "Connect the repo",
       "actor": "you",
       "built": true,
-      "proof": "blocked",
+      "proof": "hosted",
       "link": {
         "file": "2-sign-up.json",
         "step": "connect-tesseras-github-repository"
@@ -481,7 +476,7 @@
     "B/C: After verifying email, sign in again to continue.",
     "C: Joining gives access, not permission to approve code.",
     "C6: A new teammate connecting their own bot remains unproven.",
-    "3: Hosted repository connection is blocked; delivery needs a coding subscription.",
+    "7: Delivery needs a coding subscription.",
     "7: Hosted work can stall; no free build slots are available.",
     "D/E: Previews are optional; merge is not deployment; ask approved teammates."
   ]
