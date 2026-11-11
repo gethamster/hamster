@@ -17,6 +17,16 @@ answer); `delete` removes or ends something (stopping a thread's work, or the ca
 `search` finds knowledge by words or by a feature request; `message` sends a message to an
 agent conversation (a thread or an ask).
 
+Every path acts in one project. Without a prefix that is the connection's home project;
+`projects/<project>/` before any path, with a covered project's slug or ID, acts in that
+project, and `read projects` lists the projects the connection covers. The prefix is
+resolved before routing, so the rest of the path, its query and its body mean what they mean
+at home, and the result names its `project`. `read projects` also gives each project's
+`waiting`: the threads with a question asked of the person and the proposals they may
+decide. A card tool names another project with its `project` argument instead of a prefix,
+and events name the project they come from. See
+[Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
+
 A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
 tool errors, returns something wrong or confusing, lacks what the task needs or has a
 misleading description, once per problem, and when the person asks to send feedback. It
@@ -82,6 +92,52 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
+`read invitations` is a read-only invitation handoff, not an invitation API. It returns
+guidance for the installation's invitation mode; it neither sends an invitation nor
+changes membership or starts a Discovery ask. Mutation verbs, including
+`create invitations`, return `method_not_allowed` with recovery to `read invitations`.
+The read includes this message:
+
+> This connection cannot send invitations. No invitation was sent.
+
+Local agent instruction:
+
+> Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
+
+Hosted agent instruction:
+
+> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password.
+
+The returned steps substitute this installation's public origin for `{studioOrigin}`
+and the public account-site origin for `{accountOrigin}`. Never use a private API
+origin or manufacture account/instance deep links: Studio does not know the account
+ID, and its federation organization UUID is not that ID. If no public account-site
+origin is available, hosted guidance names the account site without a fabricated
+link and returns `accountSiteNote`:
+"This instance has not supplied the account site's address."
+
+Local:
+
+1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
+2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.
+3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.
+4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
+5. Do not use Create an account on the login page to join this team. It creates a separate workspace.
+
+Hosted (federation tenant or hosted dedicated identity):
+
+1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.
+2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.
+3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.
+4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, selects this instance ({studioOrigin}) in the Instance field if that field is available, and sends an email invitation.
+5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.
+6. Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
+7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
+8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
+
+This path adds no first-run offer and leaves `read /` and `read help` suggestions
+and their ordering unchanged.
+
 A retry is a `create`: each call records a new keyed retry, and for failed work starts a
 new session and sends the latest message again as a new delivery, or, when the latest
 never reached the agent (such as System's recovery notices after a lost environment),
@@ -145,6 +201,12 @@ answer returns the moment the turn ends. A request with `_meta.progressToken` re
 running. Reusing the key with the same body returns the same ask and, once finished, its
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
+
+For a question routed to a teammate, the asker's `inputRequests` entry includes
+`outreach`: `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`,
+and `guidance`. These describe the current route and fallback, not callback
+success, readership or an answer. Missing notifications leave the question
+available for polling; an unavailable route does not resolve the question.
 
 `message discovery/<invocationId>?key=<key>` sends a follow-up into a finished
 ask's conversation so the agent keeps its context; the result keeps that
@@ -277,11 +339,19 @@ profile (protocol `2026-07-28`): `initialize` and `server/discover` advertise
 `capabilities.events`, and `events/list`, `events/subscribe` and `events/unsubscribe`
 are served at `/mcp` with the same grant as the tools.
 
-| Event | Argument | `change` |
+| Event | Arguments | `change` |
 | --- | --- | --- |
-| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
-| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
+| `discovery.updated` | `invocationId?`, `project?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
+| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
+| `decision.requested` | `documentId?`, `project?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
+
+A subscription hears every project its connection covers. `project`, a covered project's
+slug or ID, limits it to that project; a subscription that names only a thread, ask or
+document hears the home project, so one outside it names its `project` too. Every payload
+carries `project` (`id`, `slug`, `name`, `home` and `path`): the calls the payload gives are
+relative to that project, so a client puts `project.path` before their paths unless
+`project.home` is true. A `decision.requested` payload's `mcpApp` call already names the
+project.
 
 Every payload also carries `summary`, the short message Studio writes for the person. When
 they must decide or are being told an outcome, it names the work and quotes the question,
@@ -388,3 +458,15 @@ instructions a Studio-configured routine is given.
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
   the change is stored.
+
+
+A `discovery.updated` event may report `answered` for a routed teammate question.
+Its `answeredRequests` contains only that recipient's previously shared questions,
+committed answers and attribution, never the initiating private conversation's
+result or progress. Its `readWith` points to
+`read discovery/<invocationId>/requests/<requestId>` for authorized outcome
+readback after the question closes. A competing response returns
+`alreadyAnswered: true` and the committed outcome; it neither replaces that answer
+nor resumes the work again. A saved answer's `deliveryState` distinguishes its
+commitment from delivery to the waiting agent. Current route and source permissions
+still apply to reads, retries and event delivery.

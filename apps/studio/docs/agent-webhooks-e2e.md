@@ -53,11 +53,12 @@ routines are Cursor automations whose webhook URLs look like
    **Connect agent**.
 3. Ask Grok Bot anything, or "read help". Grok Bot reads `help` at the start: expect
    `client: cursor`, no webhooks, and a `suggestion`. Grok Bot asks you one yes-or-no
-   question: "Do you want Supabuild updates in this chat? …", with "Supabuild" as the
+   question: "Do you want Supabuild updates in this chat? …", with "Supabuild updates" as the
    routine's name.
 4. Answer yes (optionally with another name). Grok Bot creates the routine with a webhook
-   trigger. Grok Bot's platform shows the routine's URL and key only to you, so Grok Bot gives you links to both in the same message, without being asked;
-   open them and paste both into the chat. Grok Bot then calls `update webhook?url=<its URL>` with its `Authorization` value as body.
+   trigger. In the next message, without being asked, Grok Bot says the routine exists but is not connected yet and gives you one link that opens the routine where its webhook URL and key are shown.
+   Copy both and paste them into the chat. Grok Bot then calls `update webhook?url=<its URL>` with the key as body.
+   A bare key, `Bearer <key>`, and `Authorization: Bearer <key>` are stored as the Authorization header.
    Studio sends a signed `webhook.test` event, which the routine must accept; Grok Bot then
    tells you the host (`api2.cursor.sh`).
 5. Check the Studio side: **Settings → Agents → Cursor → Webhook** shows the same webhook,

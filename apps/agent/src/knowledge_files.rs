@@ -23,6 +23,16 @@ const MAP: &str = "/workspace/knowledge/MAP.md";
 const MAX_FILES: usize = 2048;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Decision {
+    pub operation_id: String,
+    pub id: String,
+    pub revision: String,
+    pub action: String,
+    pub rationale: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
     Read {
@@ -715,7 +725,12 @@ pub async fn execute(
             copy.revision = latest["revision"].as_str().map(str::to_owned);
             copy.checkpoint = None;
             save(sandbox.as_ref(), &copy).await?;
-            Ok(json!({"baseRevision":copy.revision,"files":copy.files,"published":false}))
+            Ok(
+                json!({"baseRevision":copy.revision,"files":copy.files.iter().map(|f| json!({
+                "id":f.id,"path":f.path,"bytes":f.content.len(),"sha256":format!("{:x}",Sha256::digest(f.content.as_bytes()))
+            })).collect::<Vec<_>>(),"published":false,
+                "guidance":"Reconciled files are available in the working tree. Read only the paths needed for the current task."}),
+            )
         }
         Input::Accepted { .. } => {
             anyhow::bail!("Accepted read must resolve before working-copy mutation")
@@ -1099,6 +1114,10 @@ pub struct Question {
     pub operation_id: String,
     pub respondent_id: String,
     pub question: String,
+    /// False for judgment that may remain open while authorized delivery continues.
+    /// Omitted questions wait for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_answer: Option<bool>,
 }
 /// Chief delegation: one thread per operation, bound to accepted scope.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1109,8 +1128,9 @@ pub struct Delegate {
     pub message: String,
     /// Stable ID of the accepted scope document the thread must deliver. System
     /// binds every applicable accepted decision and the method at that revision.
-    /// Omit it for a small, clear request: System drafts the scope from title and
-    /// message and accepts it when the requesting member may approve.
+    /// Omit it when the request gives the outcome and how to tell it is done: System
+    /// drafts the scope from title and message and accepts it when the requesting
+    /// member may approve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_id: Option<String>,
     /// Optional published knowledge file IDs the minion should have on hand. System pins
@@ -1118,6 +1138,21 @@ pub struct Delegate {
     /// read-only at /sandbox/knowledge in the minion's sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+}
+/// A scoped adjustment to delivery already underway, with a stable retry identity.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadMessage {
+    pub thread_id: String,
+    pub operation_id: String,
+    pub message: String,
+}
+/// Stop existing delivery through its owning lifecycle, preserving its history.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadStop {
+    pub thread_id: String,
+    pub operation_id: String,
 }
 /// A feature request to prepare context for; no lookup key is needed.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1372,4 +1407,27 @@ mod tests {
             "/workspace/knowledge/drafts/decisions/review.md"
         );
     }
+}
+
+/// Read the same grouped decision overview available to external MCP clients.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionOverview {
+    /// mine, waitingOnOthers, or recent; omit to read all three groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+}
+
+/// Read recorded feature context without starting or steering work.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureContext {
+    /// Stable ID of the feature or scope document.
+    pub id: String,
 }

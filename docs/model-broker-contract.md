@@ -248,6 +248,61 @@ refusal gets 403, and a token step Studio or the identity service did not answer
 timeout, a broken reply) also gets 503, because the owner cannot tell a restarting
 Studio from a lost reply; a relayed reservation can therefore be retried (see above).
 
+The owner reaches the guest relay through sandbox access `ForwardTcp` streams, one for
+each connection. Sandbox access rechecks an open stream with the stream's token, and a
+token lives 300 seconds at most. The owner therefore sends each stream a newer token
+before the old one expires, when sandbox access says in its response headers that it
+takes one ([stream token renewal](../packages/sandbox-access/README.md#stream-token-renewal)).
+A response upload then stays open for as long as the response streams. Studio's
+authorization check still applies at every recheck: a stream whose authorization is
+revoked ends within 25 seconds.
+
+A sandbox access older than that rule takes no newer token. It ends a stream at its first
+recheck after the token that opened it expires. A poll that loses its stream polls again.
+A response upload that loses its stream loses the call, so the owner sends each upload on
+a new connection, whose stream opens with a token that has at least four fifths of its
+lifetime left (240 seconds by default). With such a sandbox access a response that streams
+for longer than that is still interrupted, and the call is not sent again.
+
+The probe that tells the owner the guest's consumer is gone stops the broker
+call only on the guest's own answer, or after five probes in a row got none.
+
+A restart of sandbox access or of the owner must not end a call in progress, because the
+call cannot be sent again. Both services therefore wait on a stop request (SIGTERM), for
+at most 45 seconds each:
+
+- The owner tells sandbox access about each call: it holds `POST /v1/owner/model-calls`
+  open from before it sends the request to the broker until the sandbox has the response
+  or the failure. On a stop request, sandbox access keeps serving every caller and takes
+  no new hold. It exits when the last hold ends. The owner answers a refused hold with
+  503: nothing was sent, so the native client waits and sends the call later with a new
+  permit. A sandbox access that does not answer the hold gets the same 503.
+- On a stop request, the owner keeps its tunnels, callbacks and convergence running. Its
+  model relay workers take no new request and finish the ones they have. It exits when
+  the last one has answered its sandbox. A request a sandbox queues meanwhile waits in
+  the guest relay for the next owner process. Studio accepts its permit for 60 seconds.
+
+A call that needs more than 45 seconds after the stop request is still interrupted, and
+so is every other stream (polls, callbacks, previews, transcripts), which reconnects.
+The stop timeout of the platform must be longer than the wait: `TimeoutStopSec` of the
+Standalone units (120 seconds) and `terminationGracePeriodSeconds` of the Kubernetes
+workloads (60 seconds). A restart of the model broker or of the OpenShell gateway still
+ends the calls in progress.
+
+Each hop writes the reason a response was interrupted, because the model client only
+reads a body that broke off:
+
+| Where | Line | Says |
+|---|---|---|
+| Owner service log | `model relay request failed` | The hop that ended the response (`the model broker ended the response body`, `the connection to the guest relay through the sandbox tunnel ended`, `the guest relay answered ...`), milliseconds and bytes |
+| Model broker service log | `hosted model stream ended early` | `ended_by` (the client, the provider, the broker's deadline or authorization check, the output byte reservation), bytes and milliseconds |
+| Sandbox access service log | `open stream ended: its authorization recheck failed` (warn), `open stream ended: its token is no longer accepted` (debug), `open stream kept its token: the newer one was not accepted` (warn) | Seconds the stream was open, the newer tokens it took (`renewals`) and the reason |
+| Sandbox output | `relayed model response ended before it was complete`, `hosted model stream interrupted` | The guest relay's and the model client's view |
+
+The owner and the broker write warnings and errors to standard error; `RUST_LOG` changes
+the level. Studio also stores the broker's outcome for each call in
+`model_call_permits.completion`.
+
 For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
 this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker
 authority. The owner uses the existing `SYSTEM_AGENT_MODEL_BROKER_*` settings.

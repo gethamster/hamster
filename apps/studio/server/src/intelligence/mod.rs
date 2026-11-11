@@ -206,6 +206,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
         "context"
             | "model.selection"
             | "telemetry.inference"
+            | "telemetry.agent"
             | "budget.reserve"
             | "budget.policy"
             | "budget.settle"
@@ -221,6 +222,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.code_checkpoint"
+            | "team.code_checkpoint.read"
             | "team.source.list"
             | "team.source.checkout"
             | "team.source.authorize_remote"
@@ -335,14 +337,20 @@ async fn native_context(
         .authz
         .check(claims.actor_id, claims.organization_id, id, "comment")
         .await?;
-    let mut context = browser_context(
-        state,
-        claims.actor_id,
-        claims.organization_id,
-        row.get::<Option<Uuid>, _>("thread_id")
-            .or(row.get::<Option<Uuid>, _>("project_id")),
-    )
-    .await?;
+    let resource = row
+        .get::<Option<Uuid>, _>("thread_id")
+        .or(row.get::<Option<Uuid>, _>("project_id"));
+    if let Some(resource) = resource {
+        state
+            .authz
+            .check(claims.actor_id, claims.organization_id, resource, "read")
+            .await?;
+    }
+    // Context is disclosed to this conversation's readers, not everyone who
+    // can read its project. Keep the project/thread as the work scope.
+    let mut context =
+        browser_context(state, claims.actor_id, claims.organization_id, Some(id)).await?;
+    context.resource_id = resource;
     context.conversation_id = Some(id);
     context.project_id = row.get("project_id");
     context.initiating_actor_id = row.get("creator_id");
@@ -393,6 +401,9 @@ async fn native_context(
 }
 
 fn specialist_permits(name: &str, capability: &str) -> bool {
+    if capability == "knowledge.decide" {
+        return false;
+    }
     if name == "signals-investigator" {
         return capability == "signals.investigate";
     }
@@ -416,6 +427,8 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.get"
             | "knowledge.neighbors"
             | "knowledge.context"
+            | "collaboration.decisions"
+            | "collaboration.feature"
             | "vocabulary.glossary"
             | "vocabulary.terms"
             | "vocabulary.term"
@@ -543,13 +556,17 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.code_checkpoint",
+        "team.code_checkpoint.read",
         "team.source.list",
         "team.source.checkout",
         "team.source.authorize_remote",
         "team.screenshot",
         "terminology.check",
         "knowledge.draft",
+        "knowledge.decide",
         "team.delegate",
+        "team.message",
+        "team.stop",
         "knowledge.read",
         "knowledge.accepted",
         "knowledge.publish",
@@ -577,6 +594,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "knowledge.get",
         "knowledge.neighbors",
         "knowledge.context",
+        "collaboration.decisions",
+        "collaboration.feature",
         "vocabulary.glossary",
         "vocabulary.terms",
         "vocabulary.term",
@@ -653,7 +672,13 @@ async fn native_operation(
         None => None,
     };
     let state = if let Some(id) = claims.external_grant_id {
-        let grant = crate::agent_access::active_grant(&state, id).await?;
+        let grant = crate::agent_access::conversation_grant(
+            &state,
+            id,
+            claims.organization_id,
+            claims.conversation_id,
+        )
+        .await?;
         if grant.actor_id != claims.actor_id || grant.org_id != claims.organization_id {
             return Err(AppError::Forbidden);
         }
@@ -696,6 +721,19 @@ async fn native_operation(
         return Ok(Json(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
+    }
+    if input.capability == "telemetry.agent" {
+        crate::telemetry_http::native_agent(
+            &context,
+            &claims.session_id,
+            crate::team_work::minion::requested_binding(&headers)?,
+            minion.is_some(),
+            input.arguments,
+        )?;
+        if let Some(guard) = guard {
+            guard.commit().await?;
+        }
+        return Ok(Json(serde_json::json!({"accepted":true})));
     }
     if input.capability == "telemetry.inference" {
         crate::telemetry_http::native_inference(
@@ -821,6 +859,12 @@ pub async fn execute(
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
     }
+    if capability == "team.stop" {
+        return crate::team_work::stop_native(state, context, &args).await;
+    }
+    if capability == "team.message" {
+        return crate::team_work::message_native(state, context, &args).await;
+    }
     if capability.starts_with("team.") || capability == "terminology.check" {
         return crate::team_work::native(state, context, capability, args).await;
     }
@@ -832,6 +876,14 @@ pub async fn execute(
             | "vocabulary.status"
     ) {
         return crate::vocabulary::execute(state, context, capability, args).await;
+    }
+    if capability == "collaboration.feature" {
+        return crate::integrations::external_agents::features::read_native(state, context, &args)
+            .await;
+    }
+    if capability == "collaboration.decisions" {
+        return crate::integrations::external_agents::decisions::read_native(state, context, &args)
+            .await;
     }
     if capability.starts_with("knowledge.")
         || matches!(

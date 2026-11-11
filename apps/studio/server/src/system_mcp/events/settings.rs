@@ -3,7 +3,7 @@
 //! or by the connection's own agent with `update webhook`. The receiver proves nothing beyond answering a signed test event with 2xx;
 //! an optional `Authorization` value is sent with every event, as the receiver expects.
 //! Also serves `read help`: what this connection's client needs to receive events.
-use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, THREAD_UPDATED, store, sweep};
+use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_UPDATED, store, sweep};
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -34,7 +34,7 @@ pub fn router() -> Router<AppState> {
 
 /// The caller's own live connection.
 async fn owned(state: &AppState, user: &CurrentUser, id: Uuid) -> AppResult<Grant> {
-    let grant = agent_access::active_grant(state, id)
+    let grant = agent_access::home_grant(state, id)
         .await
         .map_err(|_| AppError::NotFound)?;
     if grant.actor_id != user.user_id {
@@ -82,7 +82,14 @@ pub async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    execute_with(state, grant, operation, args, &Sender::default()).await
+    execute_with(
+        state,
+        grant,
+        operation,
+        args,
+        &Sender::for_config(&state.config),
+    )
+    .await
 }
 
 pub(super) async fn execute_with(
@@ -109,6 +116,7 @@ pub(super) async fn execute_with(
                     THREAD_UPDATED.into(),
                     DISCOVERY_UPDATED.into(),
                     DECISION_REQUESTED.into(),
+                    MESSAGE_UPDATED.into(),
                 ]
             });
             let webhook = Webhook {
@@ -123,7 +131,7 @@ pub(super) async fn execute_with(
                 .unwrap_or_default()
                 .to_owned();
             result["summary"] = json!(format!(
-                "Studio accepted the test event at {host} and now sends this connection's events there. Tell the person where their updates go."
+                "Studio accepted the test event at {host} and now sends this connection's events there. Tell the person where their updates go, and that the next real event proves delivery: read webhook shows lastDeliveryAt, or lastDeliveryError if it failed."
             ));
             Ok(result)
         }
@@ -150,7 +158,7 @@ async fn save(
     Json(input): Json<Webhook>,
 ) -> AppResult<Json<Value>> {
     let grant = owned(&state, &user, id).await?;
-    configure(&state, &grant, input, &Sender::default()).await?;
+    configure(&state, &grant, input, &Sender::for_config(&state.config)).await?;
     agent_access::audit_operation(&state, &grant, "events.webhook.save", &json!({}), true).await?;
     show(State(state), user, Path(id)).await
 }
@@ -182,11 +190,8 @@ pub(super) async fn configure(
     sender
         .check_url(url)
         .map_err(|error| AppError::Invalid(format!("Webhook URL: {error}.")))?;
-    let authorization = input
-        .authorization
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let authorization = input.authorization.as_deref().and_then(authorization_value);
+    let authorization = authorization.as_deref();
     if let Some(value) = authorization
         && (value.len() > MAX_HEADER || HeaderValue::from_str(value).is_err())
     {
@@ -197,14 +202,15 @@ pub(super) async fn configure(
     let mut events: Vec<&str> = Vec::new();
     for event in &input.events {
         match event.as_str() {
-            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | "setup.updated")
+            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | MESSAGE_UPDATED
+            | "setup.updated")
                 if !events.contains(&name) =>
             {
                 events.push(name)
             }
             _ => {
                 return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated, decision.requested and setup.updated.",
+                    "Choose any of thread.updated, discovery.updated, decision.requested, message.updated and setup.updated.",
                 ));
             }
         }
@@ -217,8 +223,10 @@ pub(super) async fn configure(
     // Read the proposals already waiting first; the transaction that saves the webhook
     // records them for its decision subscription, so they never arrive as events. The listing
     // reads object storage, so it cannot run inside that transaction.
+    // The webhook hears every project the connection covers.
     let seen = if events.contains(&DECISION_REQUESTED) {
-        sweep::seen(state, grant, None).await?
+        let projects = sweep::observed_projects(state, grant, None, false).await?;
+        sweep::seen(state, &projects, None).await?
     } else {
         store::Seen::default()
     };
@@ -240,6 +248,24 @@ pub(super) async fn configure(
         ));
     }
     Ok(())
+}
+
+/// The Authorization header value from what a person pasted: `Authorization: Bearer k`,
+/// `Bearer k`, a quoted value, or a bare key, which receivers expect as `Bearer k`.
+fn authorization_value(pasted: &str) -> Option<String> {
+    let value = pasted
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .trim();
+    let value = match value.split_once(':') {
+        Some((name, rest)) if name.trim().eq_ignore_ascii_case("authorization") => rest.trim(),
+        _ => value,
+    };
+    match value.split_once(char::is_whitespace) {
+        _ if value.is_empty() => None,
+        Some((scheme, key)) => Some(format!("{scheme} {}", key.trim())),
+        None => Some(format!("Bearer {value}")),
+    }
 }
 
 fn new_secret() -> AppResult<String> {
@@ -325,12 +351,16 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
     // What the client calls the thing that runs an agent on a webhook.
     let receiver = match provider {
         "grok" => "Grok routine",
+        "claude" => "Claude routine",
         "cursor" => "Cursor automation",
         _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
     };
-    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its Authorization header value (for example Bearer <key>) as body. Studio sends a signed test event first, so the receiver must answer it with 2xx.";
-    let studio = "Or, in Studio, open Settings > Agents, choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save.";
-    let steps: Vec<String> = match provider {
+    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>). Studio sends a signed test event first, so the receiver must answer it with 2xx.";
+    let agents = format!("{}/#settings/agents", state.config.origin());
+    let studio = format!(
+        "Or, in Studio, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save."
+    );
+    let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
             "Nothing to set up: this client subscribed itself (events/subscribe) to {}.",
             subscribed.join(", ")
@@ -346,9 +376,12 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             format!("Create a {receiver} with a webhook trigger, and get its URL and key."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
             save.into(),
-            studio.into(),
+            studio,
         ],
     };
+    if webhooks.is_empty() {
+        steps.push("If this host supports neither MCP Events nor a webhook receiver, explain that it cannot receive background updates. You can still read decisions for outstanding choices and requests for input, and follow the returned read references for detail. Read current state when the person asks; polling does not start or steer work. Do not claim monitoring is active until a subscription or webhook setup succeeds, or promise scheduled polling unless this host actually provides it.".into());
+    }
     let mut help = json!({
         "connectionId": grant.id,
         "client": provider,
@@ -357,6 +390,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             "thread.updated": "A delivery thread started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change was submitted for approval, approved, merged or held.",
             "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
+            "message.updated": "A teammate sent you a message or replied, or acknowledged one you sent.",
             "setup.updated": "A setup step finished in the browser or failed: GitHub, a coding subscription sign-in, or repositories. Always tell the person, as a Supabuild update.",
         },
         "steps": steps,
@@ -365,32 +399,53 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         help["suggestion"] = if provider == "openai" {
             watch_suggestion()
         } else {
-            suggestion(receiver)
+            suggestion(receiver, &agents, provider == "claude")
         };
     }
     Ok(help)
 }
 
 /// The product's name in what the agent says to the person.
-const PRODUCT: &str = "Studio";
+const PRODUCT: &str = "Supabuild";
 
 /// The default name of the routine an agent makes to hear events.
-const ROUTINE: &str = "Supabuild";
+const ROUTINE: &str = "Supabuild updates";
 
-/// The offer an agent makes once, when its connection cannot hear events yet.
-fn suggestion(receiver: &str) -> Value {
+/// A Claude routine's API trigger: Studio posts here with the routine's token, and the
+/// person never has to copy the URL, since the agent builds it from the routine's id.
+const CLAUDE_ROUTINE_URL: &str =
+    "https://api.anthropic.com/v1/claude_code/routines/<routine id>/fire";
+
+/// The offer an agent makes once, when its connection cannot hear events yet. `claude`: the
+/// agent can create a Claude routine itself (RemoteTrigger), and only its API token, shown once
+/// in claude.ai, has to come from the person.
+fn suggestion(receiver: &str, agents: &str, claude: bool) -> Value {
     let routine = ROUTINE;
+    if claude {
+        return json!({
+            "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you, and you can answer. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a Claude routine named \"{routine}\" for this; you copy one token for it. You can give it a different name."),
+            "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
+            "onYes": [
+                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"{routine}\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this {PRODUCT} instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools."),
+                format!("Its webhook URL is {CLAUDE_ROUTINE_URL}: build it yourself from the routine's id. Do not ask the person for it."),
+                "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.".to_string(),
+                format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
+            ],
+            "ifYouCannotCreateIt": format!("Without RemoteTrigger, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they add an API trigger (Edit, Add trigger, API) and paste its URL and token here, and you call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}."),
+            "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
+        });
+    }
     json!({
-        "ask": format!("Do you want {routine} updates in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
+        "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
         "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then, in the same message, tell the person that the routine exists but it is not connected yet, give them the platform's links to the routine's webhook URL and its webhook key so they can open each one, ask them to paste both here, and make the call with what they paste. Do not wait for the person to ask for the links.".to_string(),
-            format!("Only after update webhook succeeds, tell the person that {routine} updates now come to this chat, and name the host from the result."),
+            "Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Do not wait for the person to ask for the link. Send the key as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.".to_string(),
+            format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook."),
-        "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} updates at any time."),
+        "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}."),
+        "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
 }
 
@@ -398,18 +453,47 @@ fn suggestion(receiver: &str) -> Value {
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
 /// A decision.requested event is told in text, and its card opens when the person asks to see
 /// it (with `show_decision`, as `onYes` says).
-const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Studio link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Studio link. When a Discovery ask needs your answer, I tell you the question and the choices. When a delivery thread completes, or its change is submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
+const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Studio link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Studio link. When a Discovery ask needs your answer, I tell you the question and the choices. When a teammate messages you or replies, I tell you who it is and what they wrote, and send your reply or acknowledgement back. When a delivery thread completes, or its change is submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
 
 /// The offer a ChatGPT agent makes once, when it has subscribed to nothing yet: it subscribes
 /// itself, so the person only chooses what to watch, and approves how it tells them.
 fn watch_suggestion() -> Value {
     json!({
-        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposal is waiting for you to accept or reject it, and when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails. {WATCH_INSTRUCTIONS} Tell me which of these to watch, and anything you want told differently."),
+        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposal is waiting for you to accept or reject it, when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails, and when a teammate messages you. {WATCH_INSTRUCTIONS} Tell me which of these to watch, and anything you want told differently."),
         "howToAsk": "Ask the person this one time. Let them choose what to watch, and how you tell them, with their yes.",
         "onYes": [
-            "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks. Also subscribe to setup.updated, so setup steps finished in the browser reach the person.",
+            "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks, message.updated for teammates' messages. Also subscribe to setup.updated, so setup steps finished in the browser reach the person.",
             format!("Keep, as the watch's instructions for each event, what the person approved: {WATCH_INSTRUCTIONS} Use their words wherever they changed it. The decision card is show_decision with document_id set to the event's documentId."),
         ],
         "onNo": format!("Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),
     })
+}
+
+#[cfg(test)]
+mod authorization_tests {
+    use super::authorization_value;
+
+    #[test]
+    fn pasted_keys_become_one_header_value() {
+        for pasted in [
+            "k1",
+            " Bearer k1 ",
+            "Authorization: Bearer k1",
+            "authorization:Bearer   k1",
+            "\"Bearer k1\"",
+            "`k1`",
+        ] {
+            assert_eq!(
+                authorization_value(pasted).as_deref(),
+                Some("Bearer k1"),
+                "{pasted}"
+            );
+        }
+        assert_eq!(
+            authorization_value("Basic dXNlcg==").as_deref(),
+            Some("Basic dXNlcg==")
+        );
+        assert_eq!(authorization_value("  "), None);
+        assert_eq!(authorization_value("Authorization:"), None);
+    }
 }

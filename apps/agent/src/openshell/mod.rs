@@ -8,6 +8,7 @@ mod promotion;
 pub(crate) mod rpc;
 pub(crate) mod runtime;
 mod session;
+mod stream_renewal;
 pub(crate) mod wire;
 pub use backend::OpenShellBackend;
 pub use config::session_options;

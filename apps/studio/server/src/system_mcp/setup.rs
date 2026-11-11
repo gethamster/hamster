@@ -82,7 +82,7 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
     .bind(name)
     .fetch_optional(&state.pool)
     .await?;
-    let note = "This connection stays on its current project. A new agent connection is required to work in another project.";
+    let note = "This connection does not cover the new project yet. The person adds it to this connection in Studio, at Settings > Agents; then paths starting projects/<project>/ act in it.";
     if let Some(id) = existing {
         return Ok(json!({"id": id, "name": name, "created": false, "note": note}));
     }

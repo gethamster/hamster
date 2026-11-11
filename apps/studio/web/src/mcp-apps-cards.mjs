@@ -18,9 +18,31 @@ export function cardMeta(result) {
   return { kind: text(meta.kind), title: text(meta.title) };
 }
 
+/** The slug of the project a card's result is from, when its call named one; empty for the home project. The widget
+ * `_meta` says it, and the structured content for a host that drops `_meta`. */
+export function cardProject(result) {
+  const meta = object(object(object(object(result)._meta)["supabuild/card"]).project);
+  const data = object(object(object(result).structuredContent).project);
+  return text(meta.slug) || text(data.slug);
+}
+
+const PATH_TOOLS = new Set(["create", "read", "update", "delete", "search", "message"]);
+
+/** A follow-up call's arguments in the card's project: a card tool or card action takes `project`, a path tool takes
+ * the `projects/<project>/` prefix. A call that already names a project, or a card in the home project, is unchanged. */
+export function inProject(name, args, project) {
+  if (!project) return args;
+  if (!PATH_TOOLS.has(name)) return "project" in args ? args : { ...args, project };
+  if (typeof args.path !== "string") return args;
+  const path = args.path.replace(/^\/+/, "");
+  if (path === "projects" || path.startsWith("projects/") || path.startsWith("projects?")) return args;
+  return { ...args, path: `projects/${encodeURIComponent(project)}/${path}` };
+}
+
 const NOT_FOUND = {
   decision: "This decision isn't in this project, or you can't see it.",
   thread: "This thread isn't in this project, or you can't see it.",
+  message: "This message isn't in this project, or you can't see it.",
 };
 
 export function refusal(result, kind) {
@@ -221,6 +243,18 @@ export const CARD_WORDS = {
   chatCantRun: "This chat couldn’t run that. Decide in Studio.",
   nothingDecided: "Nothing was decided. Try again.",
   changed: "This proposal changed. Review it and decide again.",
+  /** The message card: the viewer's state as a pill, the recipients' states, and the one action. */
+  messageFrom: name => `${name} sent you a message`,
+  messageReplyFrom: name => `${name} replied`,
+  messageSent: "Your message",
+  messageStates: { pending: "Waiting for you", replied: "Replied", acknowledged: "Got it" },
+  recipientStates: { pending: "Waiting", replied: "Replied", acknowledged: "Got it" },
+  gotIt: "Got it",
+  gettingIt: "Sending…",
+  replyInChat: "Reply in chat.",
+  replies: "Replies",
+  recipients: "Sent to",
+  notRecorded: "Couldn’t record that: ",
 };
 
 /** Who stands behind the document, as a person chip: for a proposal who proposed it, else the newest decision on it.
@@ -344,6 +378,52 @@ export function captureCard(data, input) {
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
     studioUrl: text(source.studioUrl),
   };
+}
+
+const MESSAGE_STATES = ["pending", "replied", "acknowledged"];
+const messageState = value => MESSAGE_STATES.includes(value) ? value : "";
+
+function messagePerson(value) {
+  const person = object(value);
+  return { memberId: text(person.memberId), name: text(person.name) || "A teammate" };
+}
+
+function messageBody(value) {
+  const source = object(value);
+  return {
+    messageId: text(source.messageId),
+    from: messagePerson(source.from),
+    recipients: list(source.to).map(object).map(item => ({ ...messagePerson(item), state: messageState(item.state) || "pending", respondedAt: text(item.respondedAt) })),
+    body: text(source.body),
+    replyTo: text(source.replyTo),
+    sentAt: text(source.sentAt),
+  };
+}
+
+/** A direct teammate message (`read messages/<id>`). The viewer is a recipient when `yourState` is present, else the
+ * sender. Replies run oldest first. The server's `answerWith` is for the model and is ignored. */
+export function messageCard(data) {
+  const source = object(data);
+  return {
+    kind: "message",
+    ...messageBody(source),
+    yourState: messageState(source.yourState),
+    replies: list(source.replies).map(messageBody).sort((a, b) => a.sentAt.localeCompare(b.sentAt)),
+  };
+}
+
+/** The `update` path that acknowledges a message ("Got it"). The key is fixed per message, so a second click changes nothing. */
+export function ackPath(card) {
+  const id = encodeURIComponent(card.messageId);
+  return `messages/${id}?key=mcp-app:ack-${id}`;
+}
+
+/** An acknowledgement's result: done, or failed with what to tell the person; a changed or missing message re-reads. */
+export function ackOutcome(result) {
+  if (!result.isError) return { done: true, message: "", retry: false, refresh: false };
+  const error = object(object(result.structuredContent).error);
+  const { code, message } = refusal(result, "message");
+  return { done: false, message: `${CARD_WORDS.notRecorded}${message}`, retry: retries(error), refresh: stale(code) };
 }
 
 const DELIVERY_PROBLEMS = {
@@ -664,7 +744,7 @@ export function guidanceCard(data) {
 }
 
 // Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides.
-const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", get_guidance: "guidance" };
+const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
@@ -719,6 +799,7 @@ export function cardModel(kind, result, input) {
     case "decision": return decisionCard(data);
     case "capture": return captureCard(data, input);
     case "thread": return threadCard(data, result._meta);
+    case "message": return messageCard(data);
     case "threads": return threadsCard(data);
     case "guidance": return guidanceCard(data);
     default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };

@@ -89,6 +89,16 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
     })
 }
 
+/// The web app. The identity provider's hosted login sends people to
+/// `{origin}/login?authRequest=`, so that path answers as the app with 200;
+/// other unknown paths still serve the app shell with 404.
+fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Router<S> {
+    let index = ServeFile::new(web_dir.join("index.html"));
+    Router::new()
+        .route_service("/login", index.clone())
+        .fallback_service(ServeDir::new(web_dir).not_found_service(index))
+}
+
 pub fn router(state: AppState) -> Router {
     // Build the configured transport before accepting requests, so the first
     // Knowledge page does not pay for native TLS certificate discovery.
@@ -98,8 +108,6 @@ pub fn router(state: AppState) -> Router {
         tracing::warn!(%error, "Knowledge storage transport is unavailable");
     }
     let counters = std::sync::Arc::new(release_health::Counters::new());
-    let web = ServeDir::new(&state.config.web_dir)
-        .not_found_service(ServeFile::new(state.config.web_dir.join("index.html")));
     Router::new()
         .merge(health_routes(counters.clone()))
         .merge(auth::router())
@@ -127,7 +135,7 @@ pub fn router(state: AppState) -> Router {
         .merge(integrations::router())
         .merge(intelligence::router())
         .merge(workspace::router())
-        .fallback_service(web)
+        .merge(web_routes(&state.config.web_dir))
         .layer(axum::middleware::from_fn(telemetry_http::observe))
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
@@ -144,6 +152,31 @@ mod agent_access_capacity_smoke;
 mod agent_access_smoke;
 #[cfg(test)]
 mod identity_fixture;
+
+#[cfg(test)]
+mod web_routes_tests {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn hosted_login_path_serves_the_app_and_unknown_paths_stay_404() {
+        let dir = tempfile::tempdir().expect("web dir");
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>app").expect("index");
+        for (uri, status) in [
+            ("/login?authRequest=V2_1", StatusCode::OK),
+            ("/assets/missing.js", StatusCode::NOT_FOUND),
+        ] {
+            let response = super::web_routes::<()>(dir.path())
+                .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), status, "{uri}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod health_tests {
@@ -223,4 +256,5 @@ mod health_tests {
     }
 }
 
+pub mod team_messages;
 pub mod team_work;

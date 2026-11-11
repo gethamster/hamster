@@ -39,8 +39,9 @@ fn hash(value: &str) -> String {
 fn random() -> AppResult<String> {
     use base64::Engine;
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Model admission is unavailable.".into()))?;
+    getrandom::fill(&mut bytes).map_err(|_| {
+        AppError::Unavailable("Model access is unavailable. Try again in a few minutes.".into())
+    })?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 fn route(provider: &str) -> AppResult<()> {

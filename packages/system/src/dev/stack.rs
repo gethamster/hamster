@@ -3,7 +3,7 @@
 use super::{
     access,
     build::{self, Artifacts},
-    gateway, identity,
+    claude, gateway, identity,
     layout::{Layout, Slot, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
@@ -184,12 +184,16 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 /// Finite local budget. A Delivery thread spends one model call per tool step,
 /// so a coding task needs far more than a chat turn: 20 calls an hour ran out
 /// within about three minutes of real work. 100 is the most Studio accepts
-/// (`studio-core` `model_access_config`). Per-call limits stay unchanged.
+/// (`studio-core` `model_access_config`). Long collaboration histories also need
+/// room for repeated context: 4 MiB allowed only a few steps before an hour-long
+/// hold. Keep finite 64 MiB input and 8 MiB output windows: the former 1 MiB
+/// output window exhausted during a reviewed, multi-step delivery. Per-call token
+/// and aggregate limits remain, and existing windows retain their recorded limits.
 // ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
-        "max_calls": 100, "max_input_bytes": 4_194_304,
-        "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
+        "max_calls": 100, "max_input_bytes": 67_108_864,
+        "max_output_bytes": 8_388_608, "max_output_tokens": 4096,
         "duration_seconds": 3600,
         "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
             "max_output_bytes": 134_217_728, "window_seconds": 3600 }
@@ -211,6 +215,10 @@ fn vertex_binding() -> Value {
 
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
+    studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
+    if let Some(path) = env::var_os("SYSTEM_TEAM_IMPORT_CODEX") {
+        studio.env("SYSTEM_TEAM_IMPORT_CODEX", path);
+    }
     let model_settings = [
         "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
         "STUDIO_MODEL_TENANT_ID",
@@ -259,15 +267,27 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
         "SYSTEM_CLAUDE_BINARY",
         "SYSTEM_CODEX_BINARY",
-        "STUDIO_GITHUB_APP_ID",
-        "STUDIO_GITHUB_APP_SLUG",
-        "STUDIO_GITHUB_CLIENT_ID",
-        "STUDIO_GITHUB_CLIENT_SECRET",
-        "STUDIO_GITHUB_CLIENT_SECRET_FILE",
-        "STUDIO_GITHUB_PRIVATE_KEY_FILE",
+        // `hosted` makes a loopback stack use the paste-code sign-in hosted members get.
+        "STUDIO_PROVIDER_SIGNIN",
     ]) {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
+        }
+    }
+    // With the App in sandbox access, Studio gets none of its settings and learns
+    // it from access (`access.rs`); some of them would stop Studio's startup.
+    if !access::github_access_mode() {
+        for name in [
+            "STUDIO_GITHUB_APP_ID",
+            "STUDIO_GITHUB_APP_SLUG",
+            "STUDIO_GITHUB_CLIENT_ID",
+            "STUDIO_GITHUB_CLIENT_SECRET",
+            "STUDIO_GITHUB_CLIENT_SECRET_FILE",
+            "STUDIO_GITHUB_PRIVATE_KEY_FILE",
+        ] {
+            if let Some(value) = env::var_os(name) {
+                studio.env(name, value);
+            }
         }
     }
     studio.env(
@@ -353,6 +373,9 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
 /// sandbox-owner principal and serves Studio through its private ingress.
 fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
+    if let Some(deployments) = env::var_os("ADAM_COMPATIBLE_DEPLOYMENTS_JSON") {
+        owner.env("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", deployments);
+    }
     let ingress = format!("127.0.0.1:{}", ports().ingress);
     owner
         .env(
@@ -373,6 +396,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
+        .arg("--sandbox-agent")
+        .arg(&artifacts.sandbox_agent)
         .args([
             "--workspace-image-revision",
             &artifacts.workspace_image,
@@ -525,6 +550,17 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
+    // Only hosted Claude sign-in needs the client, so the rest of the stack runs without it.
+    match claude::pinned(layout) {
+        Ok(Some(client)) => {
+            studio.env(claude::BINARY_SETTING, client);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "warning: hosted Claude sign-in is unavailable: {error:#}. Set {} to the pinned Claude client to use it.",
+            claude::BINARY_SETTING
+        ),
+    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);

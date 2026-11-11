@@ -17,7 +17,8 @@
 
 .file-list-cloud { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .file-list-cloud > li { max-width: 100%; min-width: 0; }
-.file-list-cloud .list-row { max-width: 100%; width: auto; min-height: var(--height-control); height: auto; padding: var(--space-1_5) var(--space-3); gap: var(--space-2); border-radius: var(--radius-pill); background: var(--surface-subtle); }
+.file-list-cloud .list-row { max-width: 100%; width: auto; min-height: var(--height-control); height: auto; margin-inline: 0; padding: var(--space-1_5) var(--space-3); gap: var(--space-2); flex-wrap: nowrap; border-radius: var(--radius-pill); background: var(--surface-subtle); }
+.file-list-cloud .list-row-content { flex-basis: auto; }
 .file-list-cloud .list-row:is(:hover, :focus-visible) { background: var(--hover-solid); }
 .file-list-cloud .list-row-icon { flex: 0 0 16px; display: flex; width: 16px; height: 16px; }
 .file-list-cloud .list-row-icon svg { width: 16px; height: 16px; color: var(--text-muted); }

@@ -60,6 +60,7 @@ pub(super) fn router_with_configs(
         .route("/internal/models/claim", post(claim))
         .route("/internal/models/authorize", post(authorize))
         .route("/internal/models/complete", post(complete))
+        .route("/internal/models/telemetry", post(telemetry))
         .route("/internal/models/connections/enroll", post(enroll))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(Extension(config))
@@ -138,7 +139,7 @@ async fn create(
         || row.get::<String, _>("ownership") != "customer"
     {
         return Err(AppError::Conflict(
-            "Connection operation identity was reused.".into(),
+            "Studio already used this request for a different change. Reload the page and try again.".into(),
         ));
     }
     tx.commit().await?;
@@ -278,7 +279,34 @@ async fn complete(
             "output_tokens",
         ],
     )?;
-    Ok(private(permits::complete(&state, &cfg, &args).await?))
+    let error_code = headers
+        .get("x-hamster-model-error-code")
+        .and_then(|value| value.to_str().ok());
+    Ok(private(
+        permits::complete_with_error(&state, &cfg, &args, error_code).await?,
+    ))
+}
+
+async fn telemetry(
+    State(state): State<AppState>,
+    Extension(config): Extension<Option<config::Config>>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> AppResult<Response> {
+    let cfg = cfg(&config)?;
+    cfg.authenticate(&headers)?;
+    fields(
+        &args,
+        &[
+            "tenant_id",
+            "call_id",
+            "lease_id",
+            "connection_id",
+            "connection_revision",
+            "spans",
+        ],
+    )?;
+    Ok(private(permits::telemetry(&state, &cfg, &args).await?))
 }
 async fn enroll(
     State(state): State<AppState>,

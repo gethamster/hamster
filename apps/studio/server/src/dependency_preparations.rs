@@ -492,7 +492,9 @@ async fn reconcile(
     }
     for source in &sources {
         let source_result: AppResult<()> = async {
-        let commit = source.tip().await?;
+        let Some(commit) = source.tip().await? else {
+            return Ok(());
+        };
         for mut runtime in configured_runtimes.clone() {
             runtime["repository_name"] = json!(
                 source

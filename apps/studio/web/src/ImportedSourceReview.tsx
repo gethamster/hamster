@@ -5,6 +5,7 @@ import { Field, formClass } from './admin/AdminControls';
 import { Input } from './components/ui/input';
 import { Button } from './components/ui/button';
 import { ReleaseDiff } from './ReleaseDiff';
+import { userMessage } from "./api-errors.mjs";
 
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/source/our-git/imports`;
 type ImportedRevision = { repositoryId: string; baseSha: string; commitSha: string; treeSha: string; diff: string };
@@ -19,7 +20,7 @@ export function ImportedSourceReview({ org, project, onClose }: { org: string; p
   async function inspect() {
     setBusy(true); setError(''); setNotice('');
     try { setReview(await request<ImportedRevision>(`${path(org, project)}/${encodeURIComponent(commit.trim() || 'current')}`)); setOperation(crypto.randomUUID()); }
-    catch (failure) { setError((failure as Error).message); }
+    catch (failure) { setError(userMessage(failure)); }
     finally { setBusy(false); }
   }
   async function approve() {
@@ -28,7 +29,7 @@ export function ImportedSourceReview({ org, project, onClose }: { org: string; p
     try {
       await request(path(org, project), { method: 'POST', body: JSON.stringify({ operationId: operation, repositoryId: review.repositoryId, baseSha: review.baseSha, commitSha: review.commitSha, treeSha: review.treeSha }) });
       setNotice('Imported revision approved: ' + review.commitSha); setReview(null);
-    } catch (failure) { setError((failure as Error).message); }
+    } catch (failure) { setError(userMessage(failure)); }
     finally { setBusy(false); }
   }
   return <section aria-label="Imported source review" className="release-detail">

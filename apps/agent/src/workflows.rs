@@ -203,13 +203,42 @@ pub struct Empty {}
 pub struct ResearchRead {
     pub source_id: String,
     pub path: String,
+    /// First line to return, counted from 1. Use a search result's line, less a few, to read around a match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    /// Lines to return: 200 when omitted, 500 at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchSearchMode {
+    /// Matching lines with their path and line number.
+    Lines,
+    /// Paths of the files that contain a match.
+    Files,
+    /// Paths of files whose name contains the query; with no query, every file under `path`.
+    Paths,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResearchSearch {
     pub source_id: String,
-    pub query: String,
+    /// Text on one line. Literal unless `regex` is true. Optional only in `paths` mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// What to return: `lines` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ResearchSearchMode>,
+    /// Limit the search to a directory or glob, such as `apps/studio` or `**/*.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Read `query` as an extended regular expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regex: Option<bool>,
+    /// Most results: 10 lines when omitted and 50 at most; 50 paths when omitted and 200 at most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
@@ -234,6 +263,7 @@ pub enum SignalsInvestigationAction {
     Claim,
     Query,
     Complete,
+    Errors,
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ publish = false
 [dependencies]
 tempfile.workspace = true
 system-provider-library = { path = "../../../packages/provider-library" }
+system-github-authority = { path = "../../../packages/github-authority" }
 system-sandbox-credential-relay = { path = "../../../packages/sandbox-credential-relay" }
 system-product-inventory = { path = "../../../packages/product-inventory" }
 flate2 = "1"
@@ -74,6 +75,7 @@ futures = "0.3"
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
+http-body = "1"
 jsonschema = { version = "0.57", default-features = false }
 regex = "1"
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
@@ -104,6 +106,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 [dev-dependencies]
 ring = "0.17"
 studio-db = { workspace = true, features = ["test-util"] }
+system-github-authority = { path = "../../../packages/github-authority", features = ["test-util"] }
+system-identity = { workspace = true, features = ["test-util"] }
+studio-identity = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

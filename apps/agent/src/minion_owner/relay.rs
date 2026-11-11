@@ -1,5 +1,5 @@
 //! The host polls a single sandbox through its authenticated OpenShell forward.
-use super::{ingress::Ingress, state::Record};
+use super::{drain::Drain, ingress::Ingress, placement::Placement, state::Record};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
@@ -176,12 +176,31 @@ impl Callbacks {
         if !crate::system_relay::allowed_path(&request.path) {
             return refused("Unsupported callback");
         }
+        let started = std::time::Instant::now();
+        let path = request.path.clone();
         let outcome = match self.token().await {
-            Ok(token) => self
-                .ingress
-                .dispatch(request, &self.binding.to_string(), &token)
-                .await
-                .ok(),
+            Ok(token) => {
+                let credential_ms = started.elapsed().as_millis();
+                match self
+                    .ingress
+                    .dispatch(request, &self.binding.to_string(), &token)
+                    .await
+                {
+                    Ok(response) => Some(response),
+                    Err(error) => {
+                        // The caller only learns that nothing answered. This names the
+                        // step and its time, so a stall can be told from an outage.
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            path,
+                            credential_ms,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "forwarded sandbox callback got no answer"
+                        );
+                        None
+                    }
+                }
+            }
             // A revoked or stale binding stays refused: the caller fails now instead of
             // waiting for a Studio that is already up. A credential Studio did not issue
             // in an answer (no connection, its own 500, a timeout) is waited out below.
@@ -190,7 +209,15 @@ impl Callbacks {
                 *self.cached.lock().await = None;
                 return refused("System refused this sandbox binding");
             }
-            Err(_) => None,
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    path,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "sandbox callback credential got no answer"
+                );
+                None
+            }
         };
         // Studio's own answers, a refusal included, pass through as they are, as do the
         // vault callback's own 502 when System's authorize step fails, the ingress's 4xx
@@ -244,6 +271,8 @@ pub(super) fn start(
     system_url: String,
     identity: system_identity::ServiceClient,
     ingress: Arc<Ingress>,
+    placement: Arc<dyn Placement>,
+    drain: Drain,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let binding: uuid::Uuid = record
         .binding_id
@@ -273,10 +302,17 @@ pub(super) fn start(
         };
         let workers = futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker()));
         if let Some(broker) = broker {
-            tokio::join!(
-                workers,
-                super::model_relay::run(&base, broker, &system_url, &identity, binding, generation)
-            );
+            let models = super::model_relay::run(super::model_relay::Relay {
+                base: &base,
+                broker,
+                system_url: &system_url,
+                identity: &identity,
+                binding,
+                generation,
+                access: &placement,
+                drain: &drain,
+            });
+            tokio::join!(workers, models);
         } else {
             workers.await;
         }

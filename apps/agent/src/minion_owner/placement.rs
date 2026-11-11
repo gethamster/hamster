@@ -1,7 +1,7 @@
 //! The provider-neutral surface through which the owner places whole thread and
 //! team environments. OpenShell through sandbox-access is the one implementation;
 //! another provider implements the same operations.
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -44,6 +44,12 @@ pub struct Sandbox {
     /// The provider has no node that can take it yet, as while its node pool
     /// scales up.
     pub unschedulable: bool,
+}
+
+/// Identity returned by create admission, independent of readiness.
+pub struct Admitted {
+    pub sandbox_id: String,
+    pub start_image: Option<serde_json::Value>,
 }
 
 /// The operator-pinned workload template (image and resources) for each environment.
@@ -124,6 +130,11 @@ pub trait Placement: Send + Sync {
         Ok(ids)
     }
 
+    /// Counts the complete live export without quiescing; transfer validates frozen bytes.
+    async fn preflight_workspace(&self, _source: &Authority, _name: &str, _id: &str) -> Result<()> {
+        anyhow::bail!("placement does not support workspace preflight")
+    }
+
     /// Quiesces and exports the source in one admitted execution, then verifies its copy.
     async fn transfer_workspace(
         &self,
@@ -160,7 +171,20 @@ pub trait Placement: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+    /// Tells the placement service that one hosted model call is in progress, from
+    /// before the call is sent to the model broker until its response has reached the
+    /// sandbox, so that a stop of the service waits for the call. The call is in
+    /// progress until the returned hold is dropped.
+    /// - `Ok(None)`: there is no hold to take (a placement without the service, or a
+    ///   service that gave neither a hold nor a refusal). The call goes ahead.
+    /// - `Err`: the service is stopping or did not answer. The response could not reach
+    ///   the sandbox, so the call must not be sent.
+    async fn hold_model_call(&self) -> Result<Option<super::model_relay::ModelCallHold>> {
+        Ok(None)
+    }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
+    /// Admits a create and returns its authoritative identity without waiting for Ready.
+    async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted>;
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
     /// [`Placement::create`], with the image the provider reports the new
@@ -281,17 +305,22 @@ pub fn valid_name(name: &str) -> bool {
 /// The gateway's hint on a start refused because the sandbox is in an Error
 /// phase it only restarts after a stop (a failed main process restarts directly).
 const STOP_BEFORE_START: &str = "stop the sandbox before retrying start";
+/// A Podman sandbox whose main process completed keeps its container running, and
+/// the provider refuses to start it again until it is stopped.
+const ALREADY_RUNNING: &str = "Podman sandbox is already running generation";
 
 /// Whether the provider refused a start until the sandbox is stopped.
 pub fn start_needs_stop(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}");
     error
         .downcast_ref::<tonic::Status>()
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
-        && format!("{error:#}").contains(STOP_BEFORE_START)
+        && (message.contains(STOP_BEFORE_START) || message.contains(ALREADY_RUNNING))
 }
 
 /// Starts the exact recorded environment. A sandbox whose container exited into
-/// an Error phase is refused a start until it is stopped, so stop it, keeping its
+/// an Error phase, or whose main process completed while its Podman container
+/// still runs, is refused a start until it is stopped, so stop it, keeping its
 /// files, and start it again instead of retrying the refused start forever.
 pub async fn start(
     placement: &dyn Placement,
@@ -301,7 +330,34 @@ pub async fn start(
 ) -> Result<()> {
     match placement.start(authority, name, id).await {
         Err(error) if start_needs_stop(&error) => {
-            placement.stop(authority, name, id).await?;
+            let current = placement
+                .sandbox(authority, name)
+                .await?
+                .context("sandbox is missing")?;
+            ensure!(current.id == id, "sandbox identity changed");
+            if matches!(
+                current.phase,
+                Phase::Provisioning | Phase::Starting | Phase::Ready
+            ) {
+                return placement.start(authority, name, id).await;
+            }
+            if let Err(error) = placement.stop(authority, name, id).await {
+                // An automatic restart can begin after the lookup. Only a state
+                // refusal can be resolved by observing that same sandbox start.
+                if error
+                    .downcast_ref::<tonic::Status>()
+                    .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
+                    && let Ok(Some(current)) = placement.sandbox(authority, name).await
+                    && current.id == id
+                    && matches!(
+                        current.phase,
+                        Phase::Provisioning | Phase::Starting | Phase::Ready
+                    )
+                {
+                    return placement.start(authority, name, id).await;
+                }
+                return Err(error);
+            }
             placement.start(authority, name, id).await
         }
         started => started,
@@ -311,6 +367,24 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_completed_podman_sandbox_is_stopped_before_starting_again() {
+        let refused = |message: &str| {
+            crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(message.to_owned()),
+            )
+        };
+        assert!(start_needs_stop(&refused(
+            "start sandbox failed: Podman sandbox is already running generation \
+             c58fba43-69e0-40b9-9b70-72104ee52c9e: sandbox command exited 74: "
+        )));
+        assert!(start_needs_stop(&refused(
+            "sandbox must be Stopped to start (current phase: Error); stop the sandbox before retrying start"
+        )));
+        assert!(!start_needs_stop(&refused("sandbox is being deleted")));
+    }
 
     #[test]
     fn names_are_provider_safe() {

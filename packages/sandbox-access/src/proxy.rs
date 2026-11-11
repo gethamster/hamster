@@ -24,7 +24,10 @@ use std::{io, time::Duration};
 
 /// Pooled TLS HTTP/2 transport to the fixed private OpenShell gateway.
 #[derive(Clone)]
-pub struct Upstream(pub Client<HttpsConnector<HttpConnector>, Body>);
+pub struct Upstream {
+    pooled: Client<HttpsConnector<HttpConnector>, Body>,
+    connector: HttpsConnector<HttpConnector>,
+}
 impl Upstream {
     /// Trust the pinned private gateway CA; do not disable certificate verification.
     pub fn new(ca: &[u8]) -> anyhow::Result<Self> {
@@ -44,11 +47,29 @@ impl Upstream {
             .https_only()
             .enable_http2()
             .build();
-        Ok(Self(
+        Ok(Self {
+            pooled: Client::builder(TokioExecutor::new())
+                .http2_only(true)
+                .build(connector.clone()),
+            connector,
+        })
+    }
+
+    /// Forward an RPC with an independent connection for interactive exec.
+    pub async fn request(
+        &self,
+        request: Request<Body>,
+    ) -> Result<Response<hyper::body::Incoming>, hyper_util::client::legacy::Error> {
+        // A paused export can consume a connection's receive window. Its
+        // destination's acknowledgements must travel on another connection.
+        let client = if request.uri().path() == "/openshell.v1.OpenShell/ExecSandboxInteractive" {
             Client::builder(TokioExecutor::new())
                 .http2_only(true)
-                .build(connector),
-        ))
+                .build(self.connector.clone())
+        } else {
+            self.pooled.clone()
+        };
+        client.request(request).await
     }
 }
 
@@ -93,7 +114,10 @@ pub async fn forward(
             None
         };
     let (window, limit) = crate::limits::budget(&binding.tenant_id, &method, caller);
-    let permit = app.limits.admit(&window, limit).await?;
+    let permit = app
+        .limits
+        .admit_as(&window, limit, &crate::limits::spender(caller, &method))
+        .await?;
     let context = ContextClaims::parse(headers)?;
     let expected_id = match headers.get("x-openshell-sandbox-id") {
         Some(value) => {
@@ -166,14 +190,18 @@ pub async fn forward(
         .config
         .for_runtime(initial_runtime)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
-    let mut policy = Policy::for_caller(
+    let mut policy = match Policy::for_caller(
         &method,
         &binding.workspace_id,
         caller,
         app.config.network_profile.as_ref(),
         crate::policy::OwnerRules::from_config(&policy_config),
-    )
-    .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return Ok(policy_refusal("method_denied", &error)),
+    };
+    // Only admitted protocol method names reach span attributes.
+    platform_telemetry::attribute("rpc.method", method.as_str());
     let (_, body) = request.into_parts();
     let mut framed = Framed {
         body,
@@ -184,9 +212,10 @@ pub async fn forward(
         .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_message"))?
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "missing_message"))?;
-    let operation = policy
-        .accept(&first[5..])
-        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "target_denied"))?;
+    let operation = match policy.accept(&first[5..]) {
+        Ok(operation) => operation,
+        Err(error) => return Ok(policy_refusal("target_denied", &error)),
+    };
     if operation
         .request_id
         .as_ref()
@@ -268,24 +297,60 @@ pub async fn forward(
     };
     let cancellation = tokio_util::sync::CancellationToken::new();
     let lifetime = cancellation.clone().drop_guard();
+    // The watchdog presents the stream's current token. A ForwardTcp caller replaces it
+    // with a newer one before it expires (`stream_token`); every other call keeps the
+    // token that opened it.
+    let stream_token = crate::stream_token::Current::new(token.clone());
+    let mut renewal = (method == "ForwardTcp").then(|| crate::stream_token::Renewal {
+        app: app.clone(),
+        binding: binding.clone(),
+        context: context.clone(),
+        operation: operation.clone(),
+        principal,
+        current: stream_token.clone(),
+        attempted: None,
+    });
     let watch_cancel = cancellation.clone();
     let watch_app = app.clone();
     let watch_binding = binding.clone();
     let watch_context = context.clone();
     let watch_operation = operation.clone();
-    let watch_token = token.clone();
+    let watch_token = stream_token;
+    let watch_method = method.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(
             watch_app.config.authorization_recheck_seconds.min(25),
         ));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
+        let opened = std::time::Instant::now();
         loop {
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
-                    if !matches!(check,Ok(Ok(_))){watch_cancel.cancel();break;}
+                    let token=watch_token.get();
+                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&token)).await;
+                    let (reason, expired) = match check {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(error)) => (
+                            format!("{error:#}"),
+                            error.downcast_ref::<Denied>().is_some_and(|denied| denied.0 == reqwest::StatusCode::UNAUTHORIZED),
+                        ),
+                        Err(_) => ("Studio did not answer in 5 seconds".to_owned(), false),
+                    };
+                    // The recheck presents the stream's current token. A caller's token
+                    // lives 300 seconds at most, so a stream whose caller sent no newer
+                    // one ends here with Studio's 401: expected, and logged at debug
+                    // level. Any other reason ends streams that should have stayed open.
+                    let open_seconds = opened.elapsed().as_secs();
+                    let renewals = watch_token.renewals();
+                    if expired {
+                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its token is no longer accepted");
+                    } else {
+                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its authorization recheck failed");
+                    }
+                    watch_cancel.cancel();
+                    break;
                 }
             }
         }
@@ -300,6 +365,15 @@ pub async fn forward(
                 message=framed.message()=>message,
             }?;
             let Some(message)=message else{break};
+            // A renewal frame is for sandbox access alone: it never reaches the gateway.
+            if let Some(renewal)=renewal.as_mut() && let Some(offered)=crate::stream_token::offered(&message[5..]){
+                let revoked=tokio::select!{
+                    _=input_cancel.cancelled()=>true,
+                    ()=renewal.offer(offered)=>false,
+                };
+                if revoked{Err(io::Error::other("authorization revoked"))?;}
+                continue;
+            }
             if let Err(error)=policy.accept(&message[5..]){input_cancel.cancel();Err(io::Error::other(error))?;}
             yield message;
         }
@@ -321,10 +395,18 @@ pub async fn forward(
         .body(request_body)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
     let response =
-        receive_upstream_headers(&method, &cancellation, app.upstream.0.request(upstream)).await?;
+        receive_upstream_headers(&method, &cancellation, app.upstream.request(upstream)).await?;
     let (mut parts, mut body) = response.into_parts();
     if let Some(value) = start_image.and_then(|start| start.header_value()) {
         parts.headers.insert(crate::start_image::HEADER, value);
+    }
+    if method == "ForwardTcp" {
+        // Tells the caller that this stream takes a renewal frame. A caller that does
+        // not read the header sends none, and its stream ends when its token expires.
+        parts.headers.insert(
+            crate::stream_token::HEADER,
+            axum::http::HeaderValue::from_static(crate::stream_token::VERSION),
+        );
     }
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
@@ -356,6 +438,19 @@ pub async fn forward(
         parts,
         Body::new(StreamBody::new(stream)),
     ))
+}
+
+fn policy_refusal(code: &'static str, error: &anyhow::Error) -> Response<Body> {
+    // Literal policy diagnostics contain no request values. Never format dynamic
+    // parser/configuration errors, which can contain credentials or private data.
+    let reason = error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .filter(|reason| reason.len() <= 256)
+        .unwrap_or("request does not match the supported protocol");
+    tracing::warn!(code, reason, "sandbox policy refused request");
+    platform_telemetry::failure("rejected", code, "sandbox-access", code);
+    tonic::Status::permission_denied(format!("{code}: {reason}")).into_http()
 }
 
 /// A create pinned to an earlier request that never produced a sandbox (the gateway
@@ -638,7 +733,9 @@ pub async fn authorize(
         }
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
-    ensure!(status.is_success(), "authorization denied");
+    if !status.is_success() {
+        return Err(Denied(status).into());
+    }
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
     ensure!(
         result.get("authorized") == Some(&json!(true)),
@@ -646,6 +743,17 @@ pub async fn authorize(
     );
     Ok(())
 }
+
+/// Studio answered an authorization request with an error status. A 401 says Studio no
+/// longer accepts the caller's token, which is how an expired one reads.
+#[derive(Debug)]
+pub struct Denied(pub reqwest::StatusCode);
+impl std::fmt::Display for Denied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "authorization denied ({})", self.0)
+    }
+}
+impl std::error::Error for Denied {}
 
 /// Send one authorization request and read its bounded response.
 async fn post_authorization(

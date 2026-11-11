@@ -184,6 +184,9 @@ fn replacement_restores_branches_commits_and_uncommitted_work() {
     // The sandbox is lost; the replacement clones fresh and restores.
     let second = world.sandbox("tm-thread-2");
     let fresh = world.clone("tm-thread-2", &remote, "web");
+    // repository_checkout creates a delivery branch beside main, both still
+    // at the remote base. This is just as pristine as the entry's clone.
+    git(&fresh, &["checkout", "-qb", "threads/follow-up"]);
     assert_eq!(
         read(&fresh.join("app.txt")),
         "v1\n",
@@ -268,6 +271,18 @@ fn repeat_boot_and_existing_work_are_never_overwritten() {
         "{kept}"
     );
     assert_eq!(read(&fresh.join("app.txt")), "newer work\n");
+
+    // A clean checkout is not pristine when another local branch holds work.
+    let third = world.sandbox("three");
+    let branched = world.clone("three", &remote, "web");
+    git(&branched, &["checkout", "-qb", "local-work"]);
+    write(&branched.join("app.txt"), "committed work\n");
+    git(&branched, &["commit", "-qam", "keep local work"]);
+    let tip = git(&branched, &["rev-parse", "HEAD"]);
+    git(&branched, &["checkout", "-q", "main"]);
+    let kept = code_checkpoint::restore(&other, &third);
+    assert_eq!(repository(&kept, "repos/web")["status"], "kept_existing");
+    assert_eq!(git(&branched, &["rev-parse", "local-work"]), tip);
 }
 
 #[test]

@@ -90,11 +90,11 @@ pub(super) async fn complete(
     let scope: Value = row
         .get::<Option<Value>, _>("scope_binding")
         .ok_or_else(|| AppError::Conflict("Completion requires a bound accepted scope.".into()))?;
-    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL AND wait_for_answer) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
         .bind(binding.thread).fetch_one(&mut **tx).await?;
     if busy {
         return Err(AppError::Conflict(
-            "Resolve outstanding questions, messages and coding attempts before completing.".into(),
+            "Resolve blocking questions, messages and coding attempts before completing.".into(),
         ));
     }
     let new_terms = new_terms(args)?;
@@ -161,7 +161,7 @@ pub(super) async fn complete(
         &crate::knowledge_files::storage::Storage::configured()?,
     )
     .await?;
-    // The result inherits its thread's visibility, including private work. It is
+    // The result inherits its delivery thread's team visibility. It is
     // never widened to everyone who can read the containing project.
     let data = json!({"terminology":terminology,"newTerms":new_terms,"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs});
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6) ON CONFLICT(id) DO NOTHING")
@@ -171,7 +171,7 @@ pub(super) async fn complete(
     if live.generation != binding.generation {
         return Err(AppError::Forbidden);
     }
-    agent_access::active_grant(state, binding.grant).await?;
+    super::thread_grant(state, binding.grant, binding.thread).await?;
     state
         .authz
         .check(

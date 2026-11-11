@@ -253,7 +253,7 @@ async fn play(state: &AppState, vertex: &Vertex, persona: &mut Persona) -> anyho
 }
 
 /// A teammate in the first member's organization and project, with their own connection.
-async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow::Result<Grant> {
+pub(super) async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow::Result<Grant> {
     let actor = Uuid::new_v4();
     let grant = Grant {
         id: Uuid::new_v4(),

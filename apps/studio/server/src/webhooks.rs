@@ -4,7 +4,8 @@
 //! connection, redirects refused. One request carries one event of at most 256 KiB; a failed
 //! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
 //! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
-//! webhooks reuse it unchanged.
+//! webhooks reuse it unchanged. `cargo dev` explicitly allows loopback callbacks
+//! on a loopback-bound server with a local origin; signatures and delivery checks remain.
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
@@ -188,12 +189,13 @@ pub enum Delivery {
     Failed(Failure),
 }
 
-/// Which callback addresses may be contacted. Production is always [`AddressPolicy::Public`].
+/// Which callback addresses may be contacted. Default installations use public HTTPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressPolicy {
     Public,
-    /// Tests only: plain HTTP to a loopback listener.
-    #[cfg(test)]
+    /// Explicit local-development server: public HTTPS plus loopback callbacks.
+    Development,
+    /// Plain HTTP must resolve entirely to loopback, even in development.
     Loopback,
 }
 
@@ -212,7 +214,39 @@ impl Default for Sender {
     }
 }
 
+fn loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 impl Sender {
+    /// cargo dev opts in explicitly, and only a loopback-bound, local-origin server
+    /// can honor the opt-in. Ordinary installations keep public HTTPS callbacks.
+    pub fn for_config(config: &crate::config::Config) -> Self {
+        Self::development(
+            studio_core::env::var("STUDIO_DEV_WEBHOOKS").as_deref() == Ok("loopback"),
+            config.bind,
+            config.origin(),
+        )
+    }
+
+    fn development(enabled: bool, bind: SocketAddr, origin: &str) -> Self {
+        let local = enabled
+            && bind.ip().is_loopback()
+            && url::Url::parse(origin).is_ok_and(|url| loopback_host(&url));
+        Self {
+            policy: if local {
+                AddressPolicy::Development
+            } else {
+                AddressPolicy::Public
+            },
+            retry_waits: RETRY_WAITS,
+        }
+    }
     /// Tests only: deliver to a loopback HTTP listener without waiting between retries.
     #[cfg(test)]
     pub fn loopback() -> Self {
@@ -227,7 +261,9 @@ impl Sender {
         let parsed = url::Url::parse(url).context("invalid callback URL")?;
         let scheme_ok = match self.policy {
             AddressPolicy::Public => parsed.scheme() == "https",
-            #[cfg(test)]
+            AddressPolicy::Development => {
+                parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback_host(&parsed))
+            }
             AddressPolicy::Loopback => parsed.scheme() == "http",
         };
         if !scheme_ok {
@@ -242,7 +278,8 @@ impl Sender {
         Ok(parsed)
     }
 
-    /// One signed POST. `headers` are added beside the Standard Webhooks headers.
+    /// One signed POST. `headers`, and any the receiver's API requires, are added beside the
+    /// Standard Webhooks headers.
     pub async fn post(
         &self,
         url: &str,
@@ -251,66 +288,112 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Outcome, PostError> {
-        if body.len() > MAX_BODY {
-            return Err(PostError::new(
-                Failure::Refused,
-                anyhow!("event body exceeds 256 KiB"),
-            ));
-        }
-        let url = self
-            .check_url(url)
-            .map_err(|error| PostError::new(Failure::Refused, error))?;
-        let client = self
-            .pinned(&url)
-            .await
-            .map_err(|error| PostError::new(Failure::Refused, error))?;
-        let timestamp = chrono::Utc::now().timestamp();
-        let mut request = client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("webhook-id", id)
-            .header("webhook-timestamp", timestamp.to_string())
-            .header("webhook-signature", secret.sign(id, timestamp, body));
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let mut response = request
-            .body(body.to_vec())
-            .send()
-            .await
-            .map_err(PostError::transport)?;
-        let status = response.status().as_u16();
-        match status {
-            410 | 413 => Ok(Outcome::Rejected(status)),
-            200..=299 => {
-                let mut read = Vec::new();
-                while let Some(chunk) = response.chunk().await.map_err(|error| {
-                    let failure = if error.is_timeout() {
-                        Failure::Timeout
-                    } else {
-                        Failure::Response
-                    };
-                    PostError::new(failure, error)
-                })? {
-                    if read.len() + chunk.len() > MAX_RESPONSE {
-                        return Err(PostError::new(
-                            Failure::Response,
-                            anyhow!("callback response is too large"),
-                        ));
-                    }
-                    read.extend_from_slice(&chunk);
-                }
-                Ok(Outcome::Delivered(read))
+        let observation = headers
+            .iter()
+            .any(|(name, _)| *name == crate::system_mcp::events::SUBSCRIPTION_HEADER)
+            .then(|| crate::system_mcp::telemetry::Trace::new("outbound", "events/delivery"));
+        let result = async {
+            if body.len() > MAX_BODY {
+                return Err(PostError::new(
+                    Failure::Refused,
+                    anyhow!("event body exceeds 256 KiB"),
+                ));
             }
-            _ => Err(PostError::new(
-                Failure::Status(status),
-                anyhow!("callback answered {status}"),
-            )),
+            let url = self
+                .check_url(url)
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let client = self
+                .pinned(&url)
+                .await
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let timestamp = chrono::Utc::now().timestamp();
+            let required = receiver_headers(&url);
+            let mut request = client
+                .post(url)
+                .header("content-type", "application/json")
+                .header("webhook-id", id)
+                .header("webhook-timestamp", timestamp.to_string())
+                .header("webhook-signature", secret.sign(id, timestamp, body));
+            for (name, value) in headers.iter().chain(required) {
+                request = request.header(*name, *value);
+            }
+            let mut response = request
+                .body(body.to_vec())
+                .send()
+                .await
+                .map_err(PostError::transport)?;
+            let status = response.status().as_u16();
+            match status {
+                410 | 413 => Ok(Outcome::Rejected(status)),
+                200..=299 => {
+                    let mut read = Vec::new();
+                    while let Some(chunk) = response.chunk().await.map_err(|error| {
+                        let failure = if error.is_timeout() {
+                            Failure::Timeout
+                        } else {
+                            Failure::Response
+                        };
+                        PostError::new(failure, error)
+                    })? {
+                        if read.len() + chunk.len() > MAX_RESPONSE {
+                            return Err(PostError::new(
+                                Failure::Response,
+                                anyhow!("callback response is too large"),
+                            ));
+                        }
+                        read.extend_from_slice(&chunk);
+                    }
+                    Ok(Outcome::Delivered(read))
+                }
+                _ => Err(PostError::new(
+                    Failure::Status(status),
+                    anyhow!("callback answered {status}"),
+                )),
+            }
         }
+        .await;
+        if let Some(trace) = observation {
+            match &result {
+                Ok(Outcome::Delivered(_)) => {}
+                Ok(Outcome::Rejected(status)) => trace.failure(
+                    "rejected",
+                    "http",
+                    &status.to_string(),
+                    "MCP event receiver rejected delivery",
+                ),
+                Err(error) => {
+                    let code = match error.failure {
+                        Failure::Timeout => "timeout",
+                        Failure::Tls => "tls",
+                        Failure::Connect => "connect",
+                        Failure::Refused => "refused",
+                        Failure::Response => "response",
+                        Failure::Status(_) => "http_status",
+                    };
+                    trace.failure(
+                        "provider_error",
+                        "transport",
+                        code,
+                        error.failure.describe(),
+                    );
+                }
+            }
+            trace.finish(true);
+        }
+        result
     }
 
     /// A client that connects only to a vetted address of the URL's host.
     async fn pinned(&self, url: &url::Url) -> Result<reqwest::Client> {
+        let loopback = Self {
+            policy: AddressPolicy::Loopback,
+            retry_waits: self.retry_waits,
+        };
+        let addresses = if self.policy == AddressPolicy::Development && url.scheme() == "http" {
+            &loopback
+        } else {
+            self
+        };
         let port = url
             .port_or_known_default()
             .context("callback has no port")?;
@@ -320,12 +403,12 @@ impl Sender {
             .connect_timeout(CONNECT_TIMEOUT);
         match url.host().context("callback has no host")? {
             url::Host::Domain(host) => {
-                let address = self.vetted_address(host, port).await?;
+                let address = addresses.vetted_address(host, port).await?;
                 // Connect to the vetted address only; TLS still verifies the host name.
                 client = client.resolve(host, address);
             }
-            url::Host::Ipv4(ip) => self.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
-            url::Host::Ipv6(ip) => self.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
+            url::Host::Ipv4(ip) => addresses.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
+            url::Host::Ipv6(ip) => addresses.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
         }
         Ok(client.build()?)
     }
@@ -351,6 +434,9 @@ impl Sender {
         let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
+            if let Some(trace) = crate::system_mcp::telemetry::Trace::current() {
+                trace.attribute("mcp.retry_count", serde_json::json!(attempt));
+            }
             match self.post(url, id, secret, headers, body).await {
                 Ok(Outcome::Delivered(_)) => return Delivery::Delivered,
                 Ok(Outcome::Rejected(410)) => return Delivery::Gone,
@@ -378,7 +464,7 @@ impl Sender {
     fn vet(&self, host: &str, ips: &[IpAddr]) -> Result<()> {
         let allowed = |ip: IpAddr| match self.policy {
             AddressPolicy::Public => is_public(ip),
-            #[cfg(test)]
+            AddressPolicy::Development => is_public(ip) || ip.is_loopback(),
             AddressPolicy::Loopback => ip.is_loopback(),
         };
         if let Some(bad) = ips.iter().find(|ip| !allowed(**ip)) {
@@ -428,3 +514,49 @@ pub fn is_public(ip: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// Headers a known receiver's API requires beyond `Authorization`, which the webhook settings
+/// carry. A Claude routine's API trigger (`/v1/claude_code/routines/<id>/fire`) is an Anthropic
+/// API endpoint: it refuses a POST without `anthropic-version`, and with it accepts the event
+/// JSON as is. Matched on the exact host and path, so no other receiver
+/// gets them.
+fn receiver_headers(url: &url::Url) -> &'static [(&'static str, &'static str)] {
+    let path = url.path();
+    if url.scheme() == "https"
+        && url.host_str() == Some("api.anthropic.com")
+        && url.port().is_none()
+        && path.starts_with("/v1/claude_code/routines/")
+        && path.ends_with("/fire")
+    {
+        &[("anthropic-version", "2023-06-01")]
+    } else {
+        &[]
+    }
+}
+
+#[cfg(test)]
+mod receiver_header_tests {
+    use super::receiver_headers;
+
+    #[test]
+    fn only_claude_routine_triggers_get_anthropic_headers() {
+        let routine =
+            url::Url::parse("https://api.anthropic.com/v1/claude_code/routines/trig_01abc/fire")
+                .unwrap();
+        assert_eq!(
+            receiver_headers(&routine),
+            &[("anthropic-version", "2023-06-01")]
+        );
+        for other in [
+            "https://example.com/v1/claude_code/routines/trig_01abc/fire",
+            "https://api.anthropic.com/v1/messages",
+            "https://api.anthropic.com.example.com/v1/claude_code/routines/t/fire",
+            "https://api.anthropic.com:8443/v1/claude_code/routines/t/fire",
+        ] {
+            assert!(
+                receiver_headers(&url::Url::parse(other).unwrap()).is_empty(),
+                "{other}"
+            );
+        }
+    }
+}

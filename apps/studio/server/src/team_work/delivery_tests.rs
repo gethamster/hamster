@@ -481,5 +481,40 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .get::<Uuid, _>("id"),
         second
     );
+    // A lost receipt must not disappear when recovery supersedes unsent notices.
+    for (operation_state, work_state, restored) in [
+        ("unknown", "blocked", true),
+        ("dispatching", "running", true),
+        ("complete", "running", true),
+        ("rejected", "running", false),
+        ("unknown", "stopped", false),
+    ] {
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(recovered)
+            .bind(work_state)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded',recovery_generation=2 WHERE id=$1")
+            .bind(lost).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) SELECT org_id,conversation_id,actor_id,$2,'agent_message','fixture','{}',$3 FROM team_work WHERE thread_id=$1")
+            .bind(recovered).bind(format!("team:{lost}")).bind(operation_state).execute(&mut *tx).await?;
+        restore_uncertain_continuations(&mut tx).await?;
+        let status: String = sqlx::query_scalar("SELECT state FROM team_deliveries WHERE id=$1")
+            .bind(lost)
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(status, if restored { "queued" } else { "withdrawn" });
+        let receipt_state: String =
+            sqlx::query_scalar("SELECT state FROM backend_operations WHERE operation_id=$1")
+                .bind(format!("team:{lost}"))
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(
+            receipt_state, operation_state,
+            "recovery preserves the receipt"
+        );
+        tx.rollback().await?;
+    }
     Ok(())
 }

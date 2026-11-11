@@ -254,3 +254,62 @@ async fn redirects_are_not_followed() {
         .unwrap_err();
     assert!(error.to_string().contains("307"), "{error}");
 }
+
+#[tokio::test]
+async fn local_development_allows_only_explicit_loopback_http() {
+    let bind = "127.0.0.1:28800".parse().unwrap();
+    let local = Sender::development(true, bind, "http://localhost:28765");
+    let (callback, receiver) = serve(vec![200]).await;
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([9u8; 32]))).unwrap();
+    let delivered = local
+        .post(&callback, "local-dev-event", &secret, &[], b"{}")
+        .await
+        .unwrap();
+    assert!(matches!(delivered, Outcome::Delivered(_)));
+    assert_eq!(receiver.seen.lock().unwrap().len(), 1);
+
+    for url in [
+        "http://localhost:39996/hook",
+        "http://127.0.0.1:39996/hook",
+        "http://[::1]:39996/hook",
+    ] {
+        let parsed = local.check_url(url).unwrap();
+        assert!(local.pinned(&parsed).await.is_ok(), "{url}");
+    }
+    for url in [
+        "http://example.com/hook",
+        "http://10.1.2.3/hook",
+        "https://169.254.169.254/hook",
+        "https://10.1.2.3/hook",
+    ] {
+        let accepted = match local.check_url(url) {
+            Ok(parsed) => local.pinned(&parsed).await.is_ok(),
+            Err(_) => false,
+        };
+        assert!(!accepted, "{url}");
+    }
+    assert!(
+        local
+            .vet(
+                "mixed",
+                &["127.0.0.1".parse().unwrap(), "10.0.0.1".parse().unwrap()]
+            )
+            .is_err()
+    );
+    for sender in [
+        Sender::development(false, bind, "http://localhost:28765"),
+        Sender::development(
+            true,
+            "0.0.0.0:28800".parse().unwrap(),
+            "http://localhost:28765",
+        ),
+        Sender::development(true, bind, "https://studio.example.com"),
+    ] {
+        assert!(sender.check_url("http://127.0.0.1/hook").is_err());
+        assert!(
+            sender
+                .vet("localhost", &["127.0.0.1".parse().unwrap()])
+                .is_err()
+        );
+    }
+}

@@ -239,5 +239,241 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     let lapsed = send(owner, json!({"text":"Carry on."}), "steer-3").await;
     assert!(matches!(lapsed, Err(AppError::Conflict(_))), "{lapsed:?}");
+
+    // Chief uses the same queue and lifecycle guards, with conversation-scoped
+    // retry identity. It cannot impersonate another client or cross projects.
+    sqlx::query("UPDATE agent_connections SET revoked_at=NULL WHERE id=$1")
+        .bind(grant)
+        .execute(pool)
+        .await?;
+    let outside_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outside this project')")
+        .bind(outside_project)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(outside_project)
+        .execute(pool)
+        .await?;
+    let mut chief = crate::intelligence::browser_context(&state, owner, org, Some(project)).await?;
+    chief.conversation_id = Some(Uuid::new_v4());
+    chief.external_grant_id = Some(grant);
+    let scoped = AppState {
+        authz: Arc::new(state.authz.within_project(org, project, grant)),
+        ..state.clone()
+    };
+    let people =
+        crate::intelligence::guidance::execute(&scoped, &chief, "people.list", json!({})).await?;
+    let people = people["items"].as_array().unwrap();
+    assert!(people.iter().any(|person| person["id"] == json!(executor)));
+    assert!(
+        !people
+            .iter()
+            .any(|person| person["id"] == json!(outside_project))
+    );
+    let mut unscoped = chief.clone();
+    unscoped.project_id = None;
+    assert!(matches!(
+        crate::intelligence::guidance::execute(&scoped, &unscoped, "people.list", json!({})).await,
+        Err(AppError::Forbidden)
+    ));
+    let adjustment = json!({"threadId":thread,"operationId":"late-answer","message":"Ben answered: use thirty days instead of provisional seven."});
+    let receipt = message_native(&state, &chief, &adjustment).await?;
+    assert_eq!(receipt["threadId"], json!(thread));
+    assert_eq!(receipt["queued"], true);
+    assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND origin_grant_id=$2",
+    )
+    .bind(thread)
+    .bind(grant)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(count, 1, "Chief retries enqueue exactly once");
+    let mut changed = adjustment.clone();
+    changed["message"] = json!("Different instruction");
+    assert!(matches!(
+        message_native(&state, &chief, &changed).await,
+        Err(AppError::Conflict(_))
+    ));
+    let mut wrong = chief.clone();
+    wrong.project_id = Some(Uuid::new_v4());
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    wrong = chief.clone();
+    wrong.actor_id = commenter;
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    wrong = chief.clone();
+    wrong.conversation_id = Some(conversation);
+    assert!(matches!(
+        message_native(&state, &wrong, &adjustment).await,
+        Err(AppError::Forbidden)
+    ));
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    changed["operationId"] = json!("after-completion");
+    assert!(matches!(
+        message_native(&state, &chief, &changed).await,
+        Err(AppError::Conflict(_))
+    ));
+    // An identical retry remains a receipt even when the original work has ended.
+    assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
+    // Stopping has its own lifecycle route; an unanswered question is not a prerequisite.
+    let stop = json!({"threadId":thread,"operationId":"shelve-feature"});
+    assert!(matches!(
+        stop_native(&state, &chief, &stop).await,
+        Err(AppError::Conflict(_))
+    ));
+    sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let delivery = ExecutionContext {
+        conversation_id: Some(conversation),
+        ..chief.clone()
+    };
+    // Useful judgment can remain open during delivery and after completion.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let judgment = json!({"operationId":"nonblocking-judgment","respondentId":owner,
+        "question":"Merge or replace? Proceeding with merge provisionally.","waitForAnswer":false});
+    native(&state, &delivery, "team.question", judgment.clone()).await?;
+    native(&state, &delivery, "team.question", judgment.clone()).await?;
+    let snapshot = status(&state, owner, org, thread).await?;
+    assert_eq!(snapshot["state"], "running");
+    assert_eq!(snapshot["questions"][0]["waitForAnswer"], false);
+    let judgment_id = snapshot["questions"][0]["id"].clone();
+    let mut changed_judgment = judgment;
+    changed_judgment["waitForAnswer"] = json!(true);
+    assert!(matches!(
+        native(&state, &delivery, "team.question", changed_judgment).await,
+        Err(AppError::Conflict(_))
+    ));
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
+    let late = json!({"threadId":thread,"questionId":judgment_id,"operationId":"late-judgment","answer":"Replace"});
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    let answered = external(&state, &owner_grant, "team.answer", &late).await?;
+    assert_eq!(answered["state"], "completed");
+    assert_eq!(answered["questions"][0]["answer"], "Replace");
+    external(&state, &owner_grant, "team.answer", &late).await?;
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(
+        before, after,
+        "Late answer and retry do not reopen completed work"
+    );
+    sqlx::query("UPDATE team_work SET state='waiting' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    for (operation, respondent, question) in [
+        ("product-question", owner, "CSV or JSON?"),
+        ("integration-question", commenter, "Which filename prefix?"),
+    ] {
+        let args = json!({"operationId":operation,"respondentId":respondent,"question":question});
+        native(&state, &delivery, "team.question", args.clone()).await?;
+        native(&state, &delivery, "team.question", args).await?;
+    }
+    let pending = read_pending_questions(&state, thread).await?;
+    let questions = pending["questions"].as_array().unwrap();
+    assert_eq!(
+        questions.len(),
+        2,
+        "Independent questions coexist without retry duplicates"
+    );
+    let first = questions
+        .iter()
+        .find(|q| q["respondentId"] == json!(owner))
+        .unwrap()["id"]
+        .clone();
+    let second = questions
+        .iter()
+        .find(|q| q["respondentId"] == json!(commenter))
+        .unwrap()["id"]
+        .clone();
+    let steer = json!({"threadId":thread,"operationId":"question-access-update","message":"The integration respondent can now read this thread. Keep both questions pending until their own answers arrive."});
+    message_native(&state, &chief, &steer).await?;
+    message_native(&state, &chief, &steer).await?;
+    assert_eq!(
+        read_pending_questions(&state, thread).await?,
+        pending,
+        "Authorized steering neither answers nor withdraws pending questions"
+    );
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
+    let answer =
+        json!({"threadId":thread,"questionId":first,"operationId":"answer-product","answer":"CSV"});
+    external(&state, &owner_grant, "team.answer", &answer).await?;
+    external(&state, &owner_grant, "team.answer", &answer).await?;
+    assert!(matches!(external(&state, &owner_grant, "team.answer", &json!({"threadId":thread,"questionId":second,"operationId":"wrong-respondent","answer":"cart"})).await, Err(AppError::Forbidden)));
+    let pending = read_pending_questions(&state, thread).await?;
+    assert_eq!(pending["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pending["questions"][0]["id"], second,
+        "One answer leaves the other respondent's question pending"
+    );
+    let answers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND question_id=$2",
+    )
+    .bind(thread)
+    .bind(first.as_str().unwrap().parse::<Uuid>()?)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(answers, 1, "Answer retry queues only one continuation");
+    for invalid in [
+        ExecutionContext {
+            project_id: Some(Uuid::new_v4()),
+            ..chief.clone()
+        },
+        ExecutionContext {
+            actor_id: commenter,
+            ..chief.clone()
+        },
+        ExecutionContext {
+            conversation_id: Some(conversation),
+            ..chief.clone()
+        },
+    ] {
+        assert!(matches!(
+            stop_native(&state, &invalid, &stop).await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    let stopped = stop_native(&scoped, &chief, &stop).await?;
+    assert_eq!(stopped["state"], "stopped");
+    let withdrawn = stopped["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["id"] == second)
+        .unwrap();
+    assert_eq!(withdrawn["state"], "withdrawn");
+    assert!(withdrawn["answer"].is_null());
+    assert_eq!(
+        read_pending_questions(&state, thread).await?["questions"],
+        json!([])
+    );
+    assert_eq!(
+        stop_native(&scoped, &chief, &stop).await?["progress"],
+        stopped["progress"]
+    );
     Ok(())
 }

@@ -26,6 +26,7 @@
     "dagger.json",
     "distribution/dependency-preparation",
     "packages/dependency-preparation",
+    "packages/github-authority",
     "packages/identity",
     "packages/product-inventory",
     "packages/provider-library",

@@ -1,0 +1,668 @@
+use super::*;
+use fake::GitHub;
+
+async fn app() -> (App, GitHub) {
+    let (github, url) = GitHub::serve().await.expect("fake GitHub");
+    (App::fixture(1, &url), github)
+}
+
+fn account(login: &str) -> GitHubAccount {
+    GitHubAccount {
+        github_user_id: fake::user_id(login),
+        login: login.into(),
+    }
+}
+
+fn bound(repository_id: u64, account: &GitHubAccount) -> Bound<'_> {
+    Bound {
+        repository_id,
+        account,
+    }
+}
+
+#[test]
+fn only_write_and_admin_grant_write() {
+    for permission in ["write", "admin"] {
+        assert!(grants_write(permission), "{permission}");
+    }
+    for permission in ["read", "triage", "maintain", "none", ""] {
+        assert!(!grants_write(permission), "{permission}");
+    }
+}
+
+#[test]
+fn requested_permissions_stay_within_the_installation() {
+    let granted: Permissions = [
+        ("contents".into(), "write".into()),
+        ("metadata".into(), "read".into()),
+    ]
+    .into();
+    let request = |pairs: &[(&str, &str)]| -> Permissions {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    assert!(within(&request(&[("contents", "read")]), &granted));
+    assert!(within(&request(&[("contents", "write")]), &granted));
+    assert!(!within(&request(&[("contents", "admin")]), &granted));
+    assert!(!within(&request(&[("metadata", "write")]), &granted));
+    assert!(!within(&request(&[("administration", "read")]), &granted));
+    assert!(!within(&request(&[("contents", "owner")]), &granted));
+}
+
+#[test]
+fn the_apps_rate_limit_is_unavailable_not_a_refusal() {
+    use reqwest::{StatusCode, header::HeaderMap};
+    let headers = |pairs: &[(&'static str, &'static str)]| -> HeaderMap {
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                (
+                    reqwest::header::HeaderName::from_static(name),
+                    reqwest::header::HeaderValue::from_static(value),
+                )
+            })
+            .collect()
+    };
+    let none = headers(&[]);
+    assert!(classify(StatusCode::OK, &none).is_ok());
+    assert!(matches!(
+        classify(StatusCode::NOT_FOUND, &none),
+        Err(Error::NotFound)
+    ));
+    for (status, headers) in [
+        (StatusCode::TOO_MANY_REQUESTS, none.clone()),
+        (
+            StatusCode::FORBIDDEN,
+            headers(&[("x-ratelimit-remaining", "0")]),
+        ),
+        (StatusCode::FORBIDDEN, headers(&[("retry-after", "60")])),
+        (StatusCode::BAD_GATEWAY, none.clone()),
+    ] {
+        assert!(
+            matches!(classify(status, &headers), Err(Error::Unavailable)),
+            "{status}"
+        );
+    }
+    for status in [StatusCode::FORBIDDEN, StatusCode::UNPROCESSABLE_ENTITY] {
+        assert!(
+            matches!(classify(status, &none), Err(Error::Refused)),
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_measured_answers_decide_a_binders_outcome() {
+    let (app, _) = app().await;
+    for (login, expected) in [
+        ("writer", Outcome::Write),
+        ("admin", Outcome::Write),
+        ("reader", Outcome::Denied),
+        ("stranger", Outcome::Denied),
+        ("imposter", Outcome::Denied),
+        ("nobody", Outcome::Denied),
+    ] {
+        let binder = account(login);
+        let checked = app
+            .check_binders(5, &[bound(2, &binder)])
+            .await
+            .expect("answered");
+        assert_eq!(checked, vec![expected], "{login}");
+    }
+    for login in ["forbidden", "limited", "flaky"] {
+        let binder = account(login);
+        assert!(
+            matches!(
+                app.check_binders(5, &[bound(2, &binder)]).await,
+                Err(Error::Unavailable)
+            ),
+            "{login}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_binder_is_checked_on_the_repository_the_token_covers_not_a_name_it_was_given() {
+    let (app, github) = app().await;
+    // `two-only` can push to acme/two (id 2) only. Standing on it for both ids
+    // must not yield a token for id 3.
+    let binder = account("two-only");
+    let decided = app
+        .mint_checked(5, &[bound(3, &binder), bound(2, &binder)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Denied, Outcome::Write]);
+    assert!(decided.token.is_some());
+    assert_eq!(github.minted().last(), Some(&vec![2]));
+}
+
+#[tokio::test]
+async fn a_renamed_github_account_keeps_its_bindings() {
+    let (app, github) = app().await;
+    let binder = account("writer");
+    github.rename("writer", "writer-renamed");
+    let decided = app
+        .mint_checked(5, &[bound(2, &binder)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write]);
+    assert!(decided.token.is_some());
+}
+
+#[tokio::test]
+async fn a_mint_covers_exactly_the_repositories_that_kept_a_binder() {
+    let (app, github) = app().await;
+    let (writer, reader) = (account("writer"), account("reader"));
+    let decided = app
+        .mint_checked(5, &[bound(2, &writer), bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write, Outcome::Write]);
+    assert!(decided.token.is_some());
+    assert_eq!(github.minted(), vec![vec![2, 3]]);
+
+    // A repository with no binder left drops out; the token is re-minted for the rest.
+    let decided = app
+        .mint_checked(5, &[bound(2, &writer), bound(3, &reader)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write, Outcome::Denied]);
+    assert!(decided.token.is_some());
+    assert_eq!(github.minted()[2], vec![2]);
+    assert_eq!(github.calls("DELETE", "installation/token").len(), 1);
+
+    let decided = app
+        .mint_checked(5, &[bound(3, &reader)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Denied]);
+    assert!(decided.token.is_none());
+}
+
+#[tokio::test]
+async fn a_repository_has_one_binder() {
+    let (app, github) = app().await;
+    let (writer, reader) = (account("writer"), account("reader"));
+    let result = app
+        .mint_checked(5, &[bound(2, &writer), bound(2, &reader)], None)
+        .await;
+    assert!(matches!(result, Err(Error::Invalid(_))));
+    assert!(github.minted().is_empty());
+}
+
+#[tokio::test]
+async fn a_repository_that_left_the_installation_is_not_covered_and_the_rest_still_minted() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.leave(3);
+    let decided = app
+        .mint_checked(5, &[bound(2, &writer), bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write, Outcome::NotCovered]);
+    assert!(decided.token.is_some());
+    // Refused whole, listed with a metadata token, then minted for what remains.
+    assert_eq!(github.minted(), vec![vec![2, 3], vec![], vec![2]]);
+    let outcomes = app
+        .check_binders(5, &[bound(3, &writer)])
+        .await
+        .expect("outcomes");
+    assert_eq!(outcomes, vec![Outcome::NotCovered]);
+    let decided = app
+        .mint_checked(5, &[bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::NotCovered]);
+    assert!(decided.token.is_none());
+}
+
+#[tokio::test]
+async fn a_listing_cut_at_the_page_cap_refuses_instead_of_dropping_bindings() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.leave(3);
+    // One repository more than the pages read: the listing is cut.
+    github.crowd(MAX_PAGES as usize * PER_PAGE + 1);
+    assert!(matches!(
+        app.mint_checked(5, &[bound(2, &writer), bound(3, &writer)], None)
+            .await,
+        Err(Error::Refused)
+    ));
+    // Refused whole, then listed with a metadata token; nothing is minted again.
+    assert_eq!(github.minted(), vec![vec![2, 3], vec![]]);
+}
+
+#[tokio::test]
+async fn a_complete_listing_of_exactly_the_page_cap_still_re_mints() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.leave(3);
+    github.crowd(MAX_PAGES as usize * PER_PAGE);
+    let decided = app
+        .mint_checked(5, &[bound(2, &writer), bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write, Outcome::NotCovered]);
+    assert_eq!(github.minted(), vec![vec![2, 3], vec![], vec![2]]);
+}
+
+#[tokio::test]
+async fn listing_leaves_out_an_archived_repository() {
+    let (app, github) = app().await;
+    let writer = account("writer");
+    github.archive(3);
+    let listed = app.repositories(5, &[2, 3].into()).await.expect("listed");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|repository| repository.id)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+    // Archiving unbinds nothing: a bound repository still mints.
+    let decided = app
+        .mint_checked(5, &[bound(3, &writer)], None)
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write]);
+}
+
+#[test]
+fn an_identity_answer_with_a_field_added_later_still_reads() {
+    let identity: crate::wire::AppIdentity = serde_json::from_value(serde_json::json!({
+        "appId": 1, "clientId": "Iv1.x", "slug": "x", "callbackUrl": null, "addedLater": true
+    }))
+    .expect("identity");
+    assert_eq!(identity.slug, "x");
+}
+
+#[test]
+fn one_rule_for_the_slug_and_the_shared_callback() {
+    assert!(crate::valid_slug("hamster-system-dev"));
+    for slug in ["", "hamster app", "hamster/app", "hamster?"] {
+        assert!(!crate::valid_slug(slug), "{slug:?}");
+    }
+    for callback in [
+        "https://tryhamster.dev/api/v1/github/callback",
+        "http://127.0.0.1:8080/api/v1/github/callback",
+        "http://localhost/api/v1/github/callback",
+    ] {
+        assert_eq!(crate::check_shared_callback(callback), Ok(()), "{callback}");
+    }
+    for callback in [
+        "tryhamster.dev/api/v1/github/callback",
+        "http://tryhamster.dev/api/v1/github/callback",
+        "https://tryhamster.dev/api/v1/github/other",
+        "https://tryhamster.dev/api/v1/github/callback?next=x",
+        "https://tryhamster.dev/api/v1/github/callback#x",
+        "https://user@tryhamster.dev/api/v1/github/callback",
+    ] {
+        assert!(
+            crate::check_shared_callback(callback).is_err(),
+            "{callback}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_only_permissions_reach_every_mint() {
+    let (app, github) = app().await;
+    let (writer, reader) = (account("writer"), account("reader"));
+    let read: Permissions = [("contents".to_owned(), "read".to_owned())].into();
+    app.mint_checked(5, &[bound(2, &writer), bound(3, &reader)], Some(&read))
+        .await
+        .expect("decided");
+    let mints = github.calls("POST", "/access_tokens");
+    assert_eq!(mints.len(), 2, "the first mint and the narrowed one");
+    for mint in mints {
+        assert_eq!(mint.body["permissions"], json!({"contents": "read"}));
+    }
+}
+
+#[tokio::test]
+async fn the_apps_rate_limit_is_unavailable_not_refused() {
+    let (app, _) = app().await;
+    let writer = account("writer");
+    // 6: 403 with `x-ratelimit-remaining: 0`; 3: 429; 10: 403 with `retry-after`.
+    for installation in [6, 3, 10] {
+        let limited = app
+            .mint_checked(installation, &[bound(2, &writer)], None)
+            .await;
+        assert!(
+            matches!(limited, Err(Error::Unavailable)),
+            "{installation}: {limited:?}"
+        );
+    }
+    let refused = app.mint_checked(4, &[bound(2, &writer)], None).await;
+    assert!(matches!(refused, Err(Error::Refused)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn an_unanswered_check_mints_nothing() {
+    let (app, github) = app().await;
+    let (writer, limited) = (account("writer"), account("limited"));
+    let result = app
+        .mint_checked(5, &[bound(2, &writer), bound(3, &limited)], None)
+        .await;
+    assert!(matches!(result, Err(Error::Unavailable)));
+    assert_eq!(github.calls("DELETE", "installation/token").len(), 1);
+}
+
+#[tokio::test]
+async fn checking_binders_mints_once_and_leaves_no_token_behind() {
+    let (app, github) = app().await;
+    let (writer, reader) = (account("writer"), account("reader"));
+    let outcomes = app
+        .check_binders(5, &[bound(2, &writer), bound(3, &reader)])
+        .await
+        .expect("outcomes");
+    assert_eq!(outcomes, vec![Outcome::Write, Outcome::Denied]);
+    let minted = github.calls("POST", "/access_tokens");
+    assert_eq!(minted.len(), 1);
+    assert_eq!(
+        minted[0].body,
+        json!({"repository_ids": [2, 3], "permissions": {"metadata": "read"}})
+    );
+    assert_eq!(github.calls("DELETE", "installation/token").len(), 1);
+}
+
+#[tokio::test]
+async fn deciding_stands_only_on_members_the_key_holder_saw_linked() {
+    let (app, github) = app().await;
+    let (linked, stranger) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let links: BTreeMap<Uuid, GitHubAccount> = [(linked, account("writer"))].into();
+    let binders = [
+        wire::Standing {
+            repository_id: 2,
+            member: linked,
+        },
+        wire::Standing {
+            repository_id: 3,
+            member: stranger,
+        },
+    ];
+    let decided = app
+        .decide(5, &binders, &links, Ask::Mint(None))
+        .await
+        .expect("decided");
+    assert_eq!(decided.outcomes, vec![Outcome::Write, Outcome::NotLinked]);
+    assert_eq!(github.minted(), vec![vec![2]]);
+    let checked = app
+        .decide(5, &binders, &links, Ask::Check)
+        .await
+        .expect("checked");
+    assert!(checked.token.is_none());
+}
+
+#[tokio::test]
+async fn listing_names_only_what_the_member_reaches_with_a_metadata_only_token() {
+    let (app, github) = app().await;
+    let repositories = app
+        .repositories(5, &[2].into())
+        .await
+        .expect("repositories");
+    assert_eq!(
+        repositories.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![2]
+    );
+    assert_eq!(
+        github.calls("POST", "/access_tokens")[0].body,
+        json!({"permissions": {"metadata": "read"}})
+    );
+    assert_eq!(github.calls("DELETE", "installation/token").len(), 1);
+    assert!(
+        app.repositories(5, &BTreeSet::new())
+            .await
+            .expect("none")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_link_records_what_the_member_reaches_in_this_apps_installations() {
+    let (app, _) = app().await;
+    let link = |code: &str, installation: Option<u64>| wire::LinkRequest {
+        code: code.into(),
+        redirect_uri: "https://acme.example/cb".into(),
+        member: Uuid::from_u128(3),
+        installation,
+    };
+    let (token, linked) = app.link(&link("writer", None)).await.expect("linked");
+    assert_eq!(token.access_token, "ghu_writer");
+    assert_eq!(linked.account, account("writer"));
+    // 8 is read-only for the member and 9 is another App's.
+    assert_eq!(linked.reach, [(7, [2, 3].into())].into());
+    assert_eq!(
+        linked
+            .installations
+            .iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>(),
+        vec![7]
+    );
+    assert!(!linked.forbidden);
+    let (_, two) = app.link(&link("two-only", None)).await.expect("linked");
+    assert_eq!(two.reach, [(7, [2].into())].into());
+    let (_, reader) = app.link(&link("reader", None)).await.expect("linked");
+    assert!(reader.reach.is_empty() && reader.installations.is_empty());
+    for named in [8, 9, 404] {
+        let (_, refused) = app
+            .link(&link("writer", Some(named)))
+            .await
+            .expect("linked");
+        assert!(
+            refused.forbidden && refused.installations.is_empty(),
+            "{named}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_link_fails_when_github_cannot_answer_for_one_installation() {
+    let (app, github) = app().await;
+    let link = |installation: Option<u64>| wire::LinkRequest {
+        code: "writer".into(),
+        redirect_uri: "https://acme.example/cb".into(),
+        member: Uuid::from_u128(3),
+        installation,
+    };
+    github.fail_listing(8);
+    for installation in [None, Some(7)] {
+        let linked = app
+            .link(&link(installation))
+            .await
+            .map(|(_, linked)| linked);
+        assert!(matches!(linked, Err(Error::Unavailable)), "{linked:?}");
+    }
+}
+
+#[test]
+fn every_refusal_round_trips_its_code() {
+    for refusal in wire::Refusal::ALL {
+        assert_eq!(
+            wire::Refusal::from_code(refusal.code()),
+            Some(*refusal),
+            "{refusal:?}"
+        );
+    }
+    assert_eq!(wire::Refusal::from_code("not_a_refusal"), None);
+}
+
+#[tokio::test]
+async fn only_the_apps_own_client_secret_exchanges_a_code() {
+    let (app, _) = app().await;
+    let token = |refresh_token: Option<&str>, expires_in: Option<i64>| UserToken {
+        access_token: "ghu_fixture".into(),
+        refresh_token: refresh_token.map(Into::into),
+        expires_in,
+    };
+    let refresh = app
+        .refresh(&token(Some("ghr_fixture"), Some(28_800)))
+        .expect("refreshing");
+    assert_eq!(refresh.material["client_secret"], fake::CLIENT_SECRET);
+    assert_eq!(refresh.material["refresh_token"], "ghr_fixture");
+    assert!(
+        refresh
+            .secret_keys
+            .iter()
+            .all(|key| refresh.material.contains_key(*key))
+    );
+    let lead = refresh.expires_at - chrono::Utc::now();
+    assert!(lead > chrono::TimeDelta::hours(7) && lead <= chrono::TimeDelta::hours(8));
+    // A token that does not expire is stored as it is.
+    assert!(app.refresh(&token(Some("ghr_fixture"), None)).is_none());
+    assert!(app.refresh(&token(None, Some(28_800))).is_none());
+}
+
+#[test]
+fn a_key_that_is_not_rsa_is_refused() {
+    let config = Config {
+        app_id: 1,
+        client_id: "Iv1.x".into(),
+        slug: "x".into(),
+        callback_url: None,
+        client_secret: "s".into(),
+        private_key_pem: "not a key".into(),
+        api: "https://api.github.com".into(),
+        web: "https://github.com".into(),
+        user_agent: "hamster-system-test".into(),
+    };
+    assert!(matches!(App::new(config), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn the_provider_names_are_fixed() {
+    let id = Uuid::from_u128(0x0123_4567_89ab_4cde_8f01_2345_6789_abcd);
+    assert_eq!(user_provider(id), "github-user-0123456789ab");
+    assert!(user_provider(id).starts_with(USER_PROVIDER_PREFIX));
+    assert_eq!(repo_provider(id), "github-repo-0123456789ab");
+    assert!(repo_provider(id).starts_with(REPO_PROVIDER_PREFIX));
+}
+
+#[test]
+fn the_manifest_asks_least_privilege_and_returns_the_code_to_the_redirect() {
+    let origins = ["https://acme.tryhamster.dev".to_owned()];
+    let manifest = manifest(
+        "Acme System",
+        &origins,
+        "https://acme.tryhamster.dev/created",
+        false,
+    );
+    assert_eq!(manifest["url"], "https://acme.tryhamster.dev");
+    assert_eq!(
+        manifest["redirect_url"],
+        "https://acme.tryhamster.dev/created"
+    );
+    assert_eq!(
+        manifest["callback_urls"],
+        serde_json::json!(["https://acme.tryhamster.dev/api/v1/github/callback"])
+    );
+    assert_eq!(manifest["request_oauth_on_install"], false);
+    assert_eq!(manifest["public"], false);
+    assert!(manifest.get("hook_attributes").is_none());
+    assert_eq!(
+        manifest["default_permissions"],
+        serde_json::json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
+    );
+    assert_eq!(
+        new_app_url("https://github.com/", Some("acme corp"), "a.b"),
+        "https://github.com/organizations/acme+corp/settings/apps/new?state=a.b"
+    );
+    assert_eq!(
+        new_app_url("https://github.com", None, "s"),
+        "https://github.com/settings/apps/new?state=s"
+    );
+}
+
+#[test]
+fn an_identity_from_a_sandbox_access_older_than_tenant_apps_says_nothing_of_its_own() {
+    let older: crate::wire::AppIdentity = serde_json::from_value(serde_json::json!({
+        "appId": 1, "clientId": "Iv1.x", "slug": "x", "callbackUrl": null
+    }))
+    .expect("identity");
+    assert_eq!(older.own, None);
+    assert_eq!(App::fixture(1, "http://x").identity().own, Some(false));
+}
+
+/// A tenant's own App, as `credentials` would configure it against `url`.
+fn tenant_config(url: &str, app_id: u64, private_key_pem: String) -> Config {
+    Config {
+        app_id,
+        client_id: fake::TENANT_CLIENT_ID.into(),
+        slug: fake::TENANT_SLUG.into(),
+        callback_url: None,
+        client_secret: fake::TENANT_CLIENT_SECRET.into(),
+        private_key_pem,
+        api: url.into(),
+        web: url.into(),
+        user_agent: "hamster-system-test".into(),
+    }
+}
+
+#[tokio::test]
+async fn an_app_created_from_a_manifest_is_its_own_app_on_github() {
+    let (github, url) = GitHub::serve().await.expect("fake GitHub");
+    let key = fake::rsa_key();
+    github.tenant_app(&key);
+    let created = convert_manifest("code", &url, "hamster-system-test")
+        .await
+        .expect("converted");
+    assert_eq!(created.app_id, fake::TENANT_APP_ID);
+    assert_eq!(created.slug, fake::TENANT_SLUG);
+    assert_eq!(created.private_key, key);
+    assert_eq!(created.client_secret, fake::TENANT_CLIENT_SECRET);
+    let app =
+        App::new(tenant_config(&url, created.app_id, created.private_key)).expect("an RSA key");
+    app.verify()
+        .await
+        .expect("GitHub knows this App by its key");
+    // Its own client secret exchanges codes, and it reaches only its own installation.
+    let (_, linked) = app
+        .link(&wire::LinkRequest {
+            code: "writer".into(),
+            redirect_uri: format!("{url}/api/v1/github/callback"),
+            member: Uuid::from_u128(3),
+            installation: None,
+        })
+        .await
+        .expect("linked");
+    assert_eq!(linked.reach, [(9, [2, 3].into())].into());
+    // A code GitHub already exchanged is refused.
+    assert!(matches!(
+        convert_manifest(fake::SPENT_CODE, &url, "hamster-system-test").await,
+        Err(Error::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn only_the_app_github_has_under_that_id_and_key_verifies() {
+    let (github, url) = GitHub::serve().await.expect("fake GitHub");
+    let key = fake::rsa_key();
+    // Before GitHub has the App, its key verifies nothing.
+    let unknown = App::new(tenant_config(&url, fake::TENANT_APP_ID, key.clone())).expect("key");
+    assert!(matches!(unknown.verify().await, Err(Error::Refused)));
+    github.tenant_app(&key);
+    unknown.verify().await.expect("now GitHub has it");
+    // Another App's ID with this key, this App under another slug, or with a
+    // client secret that is not its own, is refused.
+    let other = App::new(tenant_config(&url, 3, key.clone())).expect("key");
+    assert!(other.verify().await.is_err());
+    // Another RSA key under this App's ID is not the key GitHub has for it.
+    let forged = App::new(tenant_config(&url, fake::TENANT_APP_ID, fake::rsa_key())).expect("key");
+    assert!(matches!(forged.verify().await, Err(Error::Refused)));
+    for unlike in [
+        Config {
+            slug: "another".into(),
+            ..tenant_config(&url, fake::TENANT_APP_ID, key.clone())
+        },
+        Config {
+            client_secret: "mistyped".into(),
+            ..tenant_config(&url, fake::TENANT_APP_ID, key.clone())
+        },
+    ] {
+        let app = App::new(unlike).expect("key");
+        assert!(matches!(app.verify().await, Err(Error::Invalid(_))));
+    }
+}

@@ -19,6 +19,15 @@ KATA_PLAN = 'kata-layer.json'
 KATA_STAGES = ('helper', 'compose')
 WORKSPACE_HELPER = '/usr/local/bin/kata-workspace'
 LAUNCH_ID = '00000000-0000-4000-8000-000000000001'
+# The sandbox contract (sandboxes/environments/contract, described in
+# apps/agent/scripts/sandbox_bundle.py): the launcher runs the agent the
+# owner delivers into /sandbox/.system-agent. The check delivers a stand-in that echoes its
+# arguments and exits 7, so the launcher's argument and exit-status passing is proven.
+CONTRACT = '/usr/local/share/system-sandbox/contract'
+LAUNCHER = '/usr/local/bin/system-agent'
+STAND_IN = ('mkdir -p /sandbox/.system-agent/bin'
+            " && printf '#!/bin/sh\\necho delivered \"$@\"\\nexit 7\\n' > /sandbox/.system-agent/bin/system-agent"
+            ' && chmod 755 /sandbox/.system-agent/bin/system-agent')
 # The environment Dockerfile's own pinned base; it carries git for the bundle checkout.
 GIT_IMAGE = 'rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6'
 REVISION_LABEL = 'org.opencontainers.image.revision'
@@ -39,9 +48,11 @@ async def images(source, source_inputs, source_identity, platform, variables, pl
     environment = await source.file('sandboxes/environments/Dockerfile').contents()
     context = (dag.directory().with_directory('.', source, exclude=['.git', 'target', 'dist-native'])
                .with_file('system.bundle', source_inputs.file('source.bundle'))
-               .with_file('sdk.bundle', source_inputs.file('sdk.bundle'))
                .with_new_file('.managed-environments.Dockerfile', environment))
-    arguments = {'SOURCE': 'bundles', 'SYSTEM_SOURCE_COMMIT': identity['commit_sha'], **values}
+    # The model variables stay part of this recipe's managed interface; the images no
+    # longer compile definitions, so they take none of them. The Kata layer's helper
+    # replaces kata-workspace below, so the Dockerfile skips compiling its own.
+    arguments = {'SOURCE': 'bundles', 'SYSTEM_SOURCE_COMMIT': identity['commit_sha'], 'WORKSPACE_HELPER': 'external'}
     helper, = (step['copy'] for step in plan['steps'] if step.get('target') == WORKSPACE_HELPER)
     helper_mode = int(plan['modes'][helper], 8)
     built = {name: context.docker_build(dockerfile='.managed-environments.Dockerfile',
@@ -170,34 +181,35 @@ async def test(source, source_inputs, source_identity, platform, variables):
     for image in built.values():
         protocol = await image.with_exec([WORKSPACE_HELPER, 'protocol']).stdout()
         require(protocol == 'openshell-kata-workspace/1\n', 'Environment image lacks the workspace launcher protocol')
-        await image.with_exec(['/usr/local/bin/system-agent', '--help']).sync()
+        declared = await source.file('sandboxes/environments/contract').contents()
+        require((await image.file(CONTRACT).contents()) == declared, 'Environment image must declare its sandbox contract')
         # The normal runtime's real launch (apps/agent/src/minion_owner/promotion.rs): the
         # helper runs the workload, then holds the transport. hold must stay up (timeout 124).
-        launch = (f"{WORKSPACE_HELPER} run {LAUNCH_ID} '[\"/usr/local/bin/system-agent\",\"--help\"]'"
+        launch = (f"{STAND_IN} && {{ {WORKSPACE_HELPER} run {LAUNCH_ID} '[\"{LAUNCHER}\",\"--help\"]'; test $? -eq 7; }}"
                   f' && {{ timeout 5 {WORKSPACE_HELPER} hold {LAUNCH_ID}; test $? -eq 124; }}')
-        await image.with_exec(['/bin/sh', '-c', launch]).sync()
-        for path in ('/usr/local/bin/system-agent', '/usr/local/share/system-minion/source.sha256',
-                     '/usr/local/share/system-minion/binary.sha256'):
-            if await image.file(path).size() <= 0:
-                raise ValueError('Environment image lacks a verified runtime input')
-    sizes = {name: await image.as_tarball().size() for name, image in built.items()}
-    if sum(sizes.values()) > 2 * 1024**3:
-        raise ValueError('Environment archives exceed the managed transfer allowance: ' + json.dumps(sizes))
+        output = await image.with_exec(['/bin/sh', '-c', launch]).stdout()
+        require('delivered --help' in output, 'The launcher did not run the delivered agent')
     # Verify the Kata guests publication will produce: the layer's own smoke steps run here.
     for name, image in built.items():
         guest = apply_layer(image, plan, files)
-        for path in ('/usr/local/sbin/openshell-kata-init', '/usr/local/bin/kata-workspace', '/usr/local/bin/system-agent'):
+        for path in ('/usr/local/sbin/openshell-kata-init', '/usr/local/bin/kata-workspace', LAUNCHER, CONTRACT):
             if await guest.file(path).size() <= 0:
                 raise ValueError(name + ' Kata guest lacks ' + path)
-    return json.dumps({'verified_images': list(COMPONENTS), 'archive_bytes': sizes,
-                       'kata_layer': plan['source_commit']}, sort_keys=True)
+    return json.dumps({'verified_images': list(COMPONENTS), 'kata_layer': plan['source_commit']}, sort_keys=True)
 
 
 async def build(source, source_inputs, source_identity, platform, variables):
     output = dag.directory().with_file('LICENSE', source.file('LICENSE'))
     plan, files = await kata_layer(source_inputs, platform)
-    for name, image in (await images(source, source_inputs, source_identity, platform, variables, plan, files)).items():
-        output = output.with_file(name + '.oci.tar', image.as_tarball())
+    built = await images(source, source_inputs, source_identity, platform, variables, plan, files)
+    # Each multi-gigabyte archive is exported once, here: the transfer allowance is
+    # measured on the files this build retains, so the check never exports an image.
+    archives = {name: image.as_tarball() for name, image in built.items()}
+    sizes = {name: await archive.size() for name, archive in archives.items()}
+    if sum(sizes.values()) > 2 * 1024**3:
+        raise ValueError('Environment archives exceed the managed transfer allowance: ' + json.dumps(sizes))
+    for name, archive in archives.items():
+        output = output.with_file(name + '.oci.tar', archive)
     output = output.with_new_file(KATA_PLAN, json.dumps(plan, indent=2, sort_keys=True) + '\n')
     for name, file in files.items():
         output = output.with_file(name, file)

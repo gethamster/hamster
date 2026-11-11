@@ -67,7 +67,12 @@ TENANT_RECIPES = {
 }
 
 
-def tenant_image(source, platform, variables):
+# Studio's source revision, written after its compile so unchanged backends stay cached;
+# Studio reads it beside its executable for error telemetry.
+STUDIO_REVISION = '/usr/local/bin/studio.revision'
+
+
+def tenant_image(source, platform, variables, *, source_commit=None):
     values = json.loads(variables)
     if platform not in {'linux/amd64', 'linux/arm64'} or set(values) != {'COMPONENT'}:
         raise ValueError('Select one Linux tenant service')
@@ -75,17 +80,22 @@ def tenant_image(source, platform, variables):
     if component not in TENANT_RECIPES:
         raise ValueError('Unknown tenant service')
     dockerfile, binary, arguments = TENANT_RECIPES[component]
+    if component == 'studio' and source_commit:
+        arguments = {**arguments, 'SYSTEM_SOURCE_COMMIT': source_commit}
     image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
                                 build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
     return component, binary, image
 
 
-async def test_tenant_image(source, platform, variables):
-    component, binary, image = tenant_image(source, platform, variables)
+async def test_tenant_image(source, platform, variables, *, source_commit=None):
+    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit)
     if await image.file(binary).size() <= 0 or await image.file('/usr/share/licenses/oss-system/LICENSE').size() <= 0:
         raise ValueError('The built image lacks its executable or license')
     if component == 'sandbox-access' and await image.file('/usr/local/bin/system-sandbox-credential-relay').size() <= 0:
         raise ValueError('The access image lacks its credential relay')
+    if component == 'studio' and source_commit:
+        if (await image.file(STUDIO_REVISION).contents()).strip() != source_commit:
+            raise ValueError('The Studio image does not name its source revision')
     if component == 'studio':
         pins = json.loads(await source.file(PROVIDER_CLIENTS).contents())['clients']
         listing = await image.with_exec(['sha256sum', *(f'/usr/local/bin/{name}' for name in sorted(pins))]).stdout()
@@ -95,8 +105,8 @@ async def test_tenant_image(source, platform, variables):
     return json.dumps({'component': component, 'image_build_verified': True}, sort_keys=True)
 
 
-def tenant_image_output(source, platform, variables):
-    component, binary, image = tenant_image(source, platform, variables)
+def tenant_image_output(source, platform, variables, *, source_commit=None):
+    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit)
     native_path = 'studio/bin/studio' if component == 'studio' else 'bin/' + binary.rsplit('/', 1)[1]
     native = (dag.directory().with_file(native_path, image.file(binary))
               .with_file('LICENSE', source.file('LICENSE')))
@@ -105,13 +115,17 @@ def tenant_image_output(source, platform, variables):
                   .with_directory('studio/migrations', source.directory('apps/studio/server/crates/studio-db/migrations'))
                   .with_file('studio/bin/claude', image.file('/usr/local/bin/claude'))
                   .with_file('studio/bin/codex', image.file('/usr/local/bin/codex')))
+        if source_commit:
+            native = native.with_file('studio/bin/studio.revision', image.file(STUDIO_REVISION))
     elif component == 'sandbox-preview':
         native = native.with_directory('web', image.directory('/app/web'))
     else:
         native = native.with_file('bin/system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    # pigz writes standard gzip on every core; single-threaded gzip took ~35 s for Studio's 715 MB payload.
     archive = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+               .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends pigz && rm -rf /var/lib/apt/lists/*'])
                .with_directory('/payload', native).with_workdir('/payload')
-               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > /native.tar.gz'])
+               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | pigz -n > /native.tar.gz'])
                .file('/native.tar.gz'))
     output = (dag.directory().with_file(component + '.oci.tar', image.as_tarball())
               .with_file(component + '-native-' + platform.replace('/', '-') + '.tar.gz', archive)

@@ -227,13 +227,31 @@ impl SandboxAccess {
                 {
                     return Err(Error::ExecutionScopeMismatch);
                 }
+                let repository_refresh =
+                    !allow_import && resolved.profile["annotations"]["system.library"] == "our-git";
+                let configuration_changed = repository_refresh
+                    && existing["profile"]["annotations"]["system.config"]
+                        != resolved.profile["annotations"]["system.config"];
+                let mut existing_annotations = existing["profile"]["annotations"].clone();
+                let mut desired_annotations = resolved.profile["annotations"].clone();
+                if repository_refresh {
+                    // Access checks the desired configuration against Studio's
+                    // current enrollment before forwarding the versioned update.
+                    // Keep every other identity and execution-scope annotation.
+                    for annotations in [&mut existing_annotations, &mut desired_annotations] {
+                        if let Some(annotations) = annotations.as_object_mut() {
+                            annotations.remove("system.config");
+                        }
+                    }
+                }
                 if existing["profile"]["id"] != profile
-                    || existing["profile"]["annotations"] != resolved.profile["annotations"]
+                    || existing_annotations != desired_annotations
                 {
                     return Err(Error::NotConfigured);
                 }
                 if wire::is_previous_profile(&bytes, resolved.execution_scope)
                     .map_err(|_| Error::Unavailable)?
+                    || configuration_changed
                 {
                     let version = version
                         .filter(|version| *version > 0)

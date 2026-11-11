@@ -131,6 +131,19 @@ configuration. OpenShell security-event bodies are not enabled by this setup.
 `signals/runtime/observe-openshell.py` can sample sandbox health every 60 seconds with a separate producer token; it performs no repairs. For individually managed processes, apply their producer environment through
 their ordinary service manager.
 
+Studio records Discovery and Delivery operation timing, eligible-queue delay,
+terminal outcomes, and structured service failures. Each Studio replica persists
+its own contribution before the installation reporter freezes a completed minute.
+The reporter retains the exact payload across retries and records delivery before
+retiring its pending state. Platform Operations receives grouped diagnostics with
+normalized error fingerprints and available source locations through the existing
+platform report, alongside operation counts and latency distributions.
+
+The native agent launcher also loads the Delivery producer token as
+`SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE` when that producer is configured at the
+same endpoint. Scope-specific producers keep System, inference, and Delivery
+observations queryable independently.
+
 Studio, the System agent, and the model broker each have a sibling inference
 producer directory. The launcher maps the sibling token file to
 `SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE` and verifies that both producers use

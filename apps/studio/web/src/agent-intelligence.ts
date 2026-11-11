@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, apiSession, operationId, post, request } from "./api";
 import { singleFlight } from "./single-flight.mjs";
+import { userMessage } from "./api-errors.mjs";
 
 export type NativeInput = {
   id:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
@@ -27,12 +28,24 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
     const params=new URLSearchParams({orgId});
     if(resourceId)params.set("resourceId",resourceId);
     if(conversationId)params.set("conversationId",conversationId);
+    let recoveryAttempts=0;
+    let recoveryTimer:number|undefined;
     const load=singleFlight(async()=>{
-      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);}}
-      catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);setLoaded(false);}}
+      window.clearTimeout(recoveryTimer);
+      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);recoveryAttempts=0;}}
+      catch(cause){
+        if(abort.signal.aborted)return;
+        if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
+          setError("");
+          recoveryAttempts++;
+          recoveryTimer=window.setTimeout(()=>void load(),Math.min(recoveryAttempts,5)*1000);
+          return;
+        }
+        setValue(empty());setError(userMessage(cause));setLoaded(false);
+      }
     });
     void load();const timer=poll?window.setInterval(()=>{if(!document.hidden)void load();},3000):undefined;
-    return()=>{abort.abort();window.clearInterval(timer);};
+    return()=>{abort.abort();window.clearInterval(timer);window.clearTimeout(recoveryTimer);};
   },[orgId,resourceId,conversationId,active,poll,revision]);
   return {...value,error,loaded,refresh};
 }

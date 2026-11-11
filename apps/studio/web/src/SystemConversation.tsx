@@ -20,9 +20,10 @@ import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
+import { userMessage } from "./api-errors.mjs";
 
 type ConversationScope="personal";
-type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{error?:string;agentSessionId?:string}};
+type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
 type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
 export function SystemConversation({active,orgId,projectId,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
@@ -75,18 +76,23 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     const merged=mergeAgentHistory(events.current,conversation.events||[]);
     const queued=(conversation.pendingMessages||[]).filter(item=>!receivedPendingMessage(merged,{...item,seen:[]}));
     setAdmissions(queued);
-    const waiting=queued.filter(item=>item.state!=="rejected").at(-1);
+    const waiting=queued.filter(item=>item.state!=="rejected"&&item.result?.code!=="workspace_start_failed").at(-1);
     if(waiting&&!awaitingDelivery.current)awaitingDelivery.current={...waiting,seen:[]};
     publish(merged);
     setLoadError("");
     return conversation;
   }
-  async function observeAccepted(targetId:string,operationId:string,controller:AbortController,current:number){
+  async function observeAccepted(targetId:string,operationId:string,controller:AbortController,current:number,startFailed=false){
     const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
     let failures=0;
     try{
       while(isCurrent()){
-        let status:{state:string;deliveryId?:string;result?:{error?:string;agentSessionId?:string}};
+        // Failed starts can recover server-side. Observe slowly without reopening the old session.
+        if(startFailed){
+          await new Promise<void>(resolve=>window.setTimeout(resolve,5000));
+          if(!isCurrent())return;
+        }
+        let status:{state:string;deliveryId?:string;result?:Admission["result"]};
         try{
           status=await request(`/api/v1/conversations/${targetId}/messages/${encodeURIComponent(operationId)}?wait=true`,{signal:controller.signal});
           failures=0;
@@ -94,17 +100,21 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
           if(!isCurrent())return;
           if(!isTransientError(cause))throw cause;
           failures++;
-          if(failures>1)setError((cause as Error).message);
+          if(failures>1)setError(userMessage(cause));
           await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(failures,5)*1000));
           continue;
         }
         if(!isCurrent())return;
         setError("");
-        if(status.state==="rejected"){
-          setAdmissions(items=>items.map(item=>item.operationId===operationId?{...item,state:"rejected",result:status.result}:item));
+        if(status.state==="rejected"||status.result?.code==="workspace_start_failed"){
+          setAdmissions(items=>items.map(item=>item.operationId===operationId?{...item,state:status.state,result:status.result}:item));
           setOutbox(null);awaitingDelivery.current=undefined;setResponding(false);
-          return;
+          if(status.state==="rejected")return;
+          startFailed=true;
+          continue;
         }
+        startFailed=false;
+        setAdmissions(items=>items.map(item=>item.operationId===operationId?{...item,state:status.state,result:status.result}:item));
         if(status.state==="complete"){
           if(status.deliveryId){
             if(awaitingDelivery.current)awaitingDelivery.current={...awaitingDelivery.current,deliveryId:status.deliveryId};
@@ -117,13 +127,14 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         }
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
-      setError((cause as Error).message);awaitingDelivery.current=undefined;setResponding(false);
+      setError(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
     }}
     finally{if(stream.current===controller){stream.current=null;controller.abort();}}
   }
   async function observe(targetId:string,sessionId:string|undefined,controller:AbortController,current:number){
     const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
     let retries=0;
+    let readinessAttempts=0;
     try{
       while(isCurrent()){
         let leaseEnded=false;
@@ -138,6 +149,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
               leaseEnded=event.$eve==="stream.lease-ended";
               return;
             }
+            readinessAttempts=0;
             nextIndex++;
             if(sessionId)streamCursor.current={sessionId,nextIndex};
             const next=appendAgentEvent(events.current,event);
@@ -148,12 +160,22 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
             let authorization=event;
             while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
             if(authorization?.type==="authorization.required"||authorization?.type==="authorization.completed")refreshConnections();
-            if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
+            if(event.error)setError(typeof event.error==="string"?event.error:"The agent stopped before it finished. Send your message again.");
           },controller.signal);
         }catch(cause){
           if(!isCurrent())return;
+          if(cause instanceof ApiError&&cause.code==="workspace_starting"){
+            await new Promise<void>(resolve=>window.setTimeout(resolve,500));
+            continue;
+          }
+          if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
+            setError("");
+            readinessAttempts++;
+            await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(readinessAttempts,5)*1000));
+            continue;
+          }
           interrupted=isTransientError(cause)||cause instanceof TypeError;
-          if(!interrupted||retries>0)setError((cause as Error).message);
+          if(!interrupted||retries>0)setError(userMessage(cause));
           if(cause instanceof ApiError&&[401,403,404].includes(cause.status))return;
         }
         if(!isCurrent())return;
@@ -175,7 +197,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         await new Promise<void>(resolve=>window.setTimeout(resolve,1000*retries));
       }
     }catch(cause){
-      if(isCurrent())setLoadError((cause as Error).message);
+      if(isCurrent())setLoadError(userMessage(cause));
     }finally{
       if(stream.current===controller){stream.current=null;controller.abort();}
     }
@@ -207,7 +229,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       if(disposed||generation.current!==current)return;loaded(rows);
       let newSelected=false;try{newSelected=sessionStorage.getItem(storageKey)==="";}catch{}
       if((!conversationId&&!newSelected)||(conversationId&&!rows.some(item=>item.id===conversationId))){if(rows.length){select(rows[0].id);}else{select(null);}}
-    }catch(cause){if(!disposed&&generation.current===current)setCatalogError((cause as Error).message);}}
+    }catch(cause){if(!disposed&&generation.current===current)setCatalogError(userMessage(cause));}}
     void load();return()=>{disposed=true;};
   },[active,orgId,historyOpen]);
   useEffect(()=>{
@@ -219,14 +241,15 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         const conversation=await readSnapshot(conversationId,abort.signal);
         if(conversation&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
           const queued=conversation.pendingMessages?.filter(item=>item.state!=="rejected").at(-1);
-          if(queued||conversation.agentSessionId){
+          const startFailed=conversation.pendingMessages?.some(item=>item.result?.code==="workspace_start_failed");
+          if(queued||conversation.agentSessionId&&!startFailed){
             const controller=new AbortController();stream.current=controller;
-            if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current);
+            if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current,queued.result?.code==="workspace_start_failed");
             else void observe(conversationId,conversation.agentSessionId,controller,generation.current);
           }
         }
       }catch(cause){
-        if(!abort.signal.aborted)setLoadError((cause as Error).message);
+        if(!abort.signal.aborted)setLoadError(userMessage(cause));
       }
     });
     const resume=()=>{
@@ -290,7 +313,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
-      setError((cause as Error).message);
+      setError(userMessage(cause));
       awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}
@@ -326,7 +349,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
           {messages.length===0&&!outbox&&!admissions.length&&<p className="conversation-empty">What’s on your mind?</p>}
           {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact frontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
-          {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
+          {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           {responding&&(pending||responseStage)&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it…':responseStage}</div>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>

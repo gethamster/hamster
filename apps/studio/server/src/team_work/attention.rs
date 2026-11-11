@@ -44,7 +44,7 @@ const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
- LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON true \
+ LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON true \
  LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state NOT IN ('delivered','withdrawn') ORDER BY sequence LIMIT 1) d ON true \
  WHERE w.thread_id=ANY($1)";
 
@@ -218,7 +218,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. From their agent chat: update providers/subscription with claude, codex or cursor. Or in Studio Settings → Providers. The thread continues once it is connected."}),
+            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. Connect it in Studio Settings → Providers. The thread continues once it is connected."}),
         );
     }
     if s.state == "failed" {

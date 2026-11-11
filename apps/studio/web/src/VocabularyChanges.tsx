@@ -5,6 +5,7 @@ import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { describeChange, changeDetail, canUndo, names } from "./vocabulary-feed.mjs";
+import { userMessage } from "./api-errors.mjs";
 
 type Change = { id: string; termId: string; operation: string; origin: string; summary: Record<string, any>; evidenceCount: number; at: string; by: string; undoneAt?: string | null; undoneBy?: string | null };
 type Status = { paused: boolean; capture: boolean; lastRunAt?: string | null; nextDueAt?: string | null; held: { name: string; reason: string }[]; runs: { runId: string; mode: string; state: string; createdAt: string; summary?: any }[] };
@@ -28,14 +29,14 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
       .catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setChanges(null); setStatus(null); setCanEdit(false); }
-        setError(failure instanceof Error ? failure.message : "The vocabulary feed is unavailable.");
+        setError(userMessage(failure, "The vocabulary feed is unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [projectId, reload, active]);
   async function act(key: string, path: string, body: unknown = {}) {
     setPending(key); setError("");
     try { await post(path, body); setCorrecting(null); setReload(v => v + 1); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "The change was not saved."); }
+    catch (failure) { setError(userMessage(failure, "The change was not saved. Refresh the page.")); }
     finally { setPending(""); }
   }
   return <section className="vocabulary-changes" aria-label="Vocabulary changed">

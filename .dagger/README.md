@@ -155,15 +155,63 @@ cohort service verification compares the observed tenant API image, its own
 Studio broker and secret, and Studio's runtime pins before recording readiness.
 Cache-reuse smoke evidence remains a separate required acceptance step.
 
+## Component inputs
+
+`environments.json`, `model-broker.json` and the three per-component
+tenant-service recipes declare
+`source_paths`, like the Studio and Agent recipes: Releases queues a build only
+when one of those files or trees, the recipe, or the project's configuration or
+inputs changes, and otherwise reuses the build it already holds for that exact
+content. Each list is every file its build reads, so add a path in the same
+change that makes the build read it; an omitted path ships a stale artifact.
+
+Releases reuses a build only while it is the project's newest non-failed
+build. Reverting a listed input therefore queues a new build of the restored
+content instead of reusing the earlier one.
+
+- `environments.json`: the environment Dockerfile, contract and launcher
+  (`sandboxes/environments`) and the dependency restore the images carry.
+- `model-broker.json`: the broker, its `model-federation` path dependency and
+  the root `.cargo` configuration Cargo reads from the mounted source.
+- `tenant-service-studio.json`, `tenant-service-sandbox-access.json` and
+  `tenant-service-sandbox-preview.json`: identical to `tenant-service.json`
+  (`build-tenant-service`, `test-tenant-service`, `publish-tenant-service`)
+  plus the inputs of one `COMPONENT`, so each builds exactly what the shared
+  recipe builds for it. Each list is the `COPY` lines of that component's
+  Dockerfile (`apps/studio/Dockerfile`, `packages/sandbox-access/Dockerfile`,
+  `packages/sandbox-preview/Dockerfile`) and what `services.py` reads from the
+  source directly; for Studio that is all of `apps/studio`, which holds its
+  Dockerfile, provider-client pins and migrations. Keep the recipe's `COMPONENT`
+  variable matching its file name.
+
+`tenant-service.json` declares none and rebuilds on every revision. The
+`oss-system-studio-linux-amd64`, `oss-system-sandbox-access-linux-amd64` and
+`oss-system-sandbox-preview-linux-amd64` projects build through it until they
+are re-enrolled to their per-component recipe with the same variables; remove it
+once no project uses it. Re-enrolling changes the recipe, so each project builds
+once more.
+
+All also name `.dagger`, `dagger.json` and `LICENSE`; those that build a
+Dockerfile name the root `.dockerignore`, which a Dockerfile build may apply to
+its context.
+
 ## Delivery thread environment images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
-`sandboxes/environments/Dockerfile` with the verified `source` and `sdk` bundles.
+`sandboxes/environments/Dockerfile` with the verified `source` bundle. The images
+carry no agent: the lifecycle owner delivers the installed release's agent at
+sandbox start, so the `images` check proves each image's declared sandbox contract
+and runs a stand-in delivered agent through its launcher.
 Its `kata` source input is oss-openshell-kata: the build also retains that
 revision's Kata guest layer (`runtime/Dockerfile.layer`) as `kata-layer.json`,
 the final `FROM ${BASE}` stage as ordered steps, plus the files it copies
 (`kata-layer-<n>.file`, from the layer's `helper` and `compose` stages or its
-source). The `images` check applies the layer to both images. Publication
+source). Both images take that revision's `kata-workspace` helper in place of the
+Dockerfile's own (built with `WORKSPACE_HELPER=external`, so that compile is skipped),
+and the `images` check runs its protocol and applies the layer to both images. The build measures
+the two retained archives against the 2 GiB managed transfer allowance as it
+exports them, so an oversized image fails the build and the check exports no
+archive. Publication
 pushes the two retained images and their Kata guests (`thread-minion-kata`,
 `team-workspace-kata`) under `REGISTRY_BASE`, tagged
 `<commit>-amd64-<build id>`, and returns each digest-pinned reference. Four image

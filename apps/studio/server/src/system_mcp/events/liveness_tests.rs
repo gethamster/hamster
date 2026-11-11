@@ -104,6 +104,7 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
     let changed = store::changed_invocations(
         &pool,
         &owner,
+        &[owner.project_id],
         Some(invocation),
         chrono::Utc::now() - chrono::Duration::minutes(5),
     )
@@ -165,6 +166,7 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
     let changed = store::changed_invocations(
         &pool,
         &owner,
+        &[owner.project_id],
         Some(invocation),
         chrono::Utc::now() - chrono::Duration::minutes(5),
     )

@@ -5,7 +5,7 @@ See [the complete candidate runbook](local-runtime.md) for startup, recovery, qu
 
 Build the backend with `cargo build --manifest-path server/Cargo.toml --locked` and frontend with `npm --prefix web ci && npm --prefix web run build`. Run `scripts/run-local.sh` with an operator-owned private environment file. PostgreSQL migrations run transactionally before the listener starts. `../../foundations/compose/studio-postgres.yaml` starts a digest-pinned, loopback-only database with credentials in a separate private environment file.
 
-Studio owns its PostgreSQL data, browser sessions and resource policies. Runtime credentials, signing keys, databases and model transcripts never belong in this repository. Use distinct databases and origins for each installation. The development smoke identity endpoint is enabled only by an explicit long random token and a loopback listener; it is not Google authentication and must never be enabled on a deployed network listener.
+Studio owns its PostgreSQL data, browser sessions and resource policies. Dedicated-identity browser sessions last 18 hours and renew automatically while Studio is open in a visible tab. Renewal preserves the browser session and its original authentication time, so sensitive account changes still require a recent sign-in. Runtime credentials, signing keys, databases and model transcripts never belong in this repository. Use distinct databases and origins for each installation. The development smoke identity endpoint is enabled only by an explicit long random token and a loopback listener; it is not Google authentication and must never be enabled on a deployed network listener.
 
 ## Independent local sign-in
 
@@ -18,6 +18,10 @@ the installation's identity service and its private configuration. The first
 owner uses a setup token when the installation requires one. Later local signups receive separate
 workspaces and do not gain installation administration or existing team access.
 Hosted installations keep their explicit invitation and SSO policies.
+
+Re-inviting the same identity renews the existing workspace invitation. The
+identity invitation API returns that row's stored `invitationId`, which can be
+used to revoke it.
 
 In **Settings → Security**, an authenticated user can add a password to their
 existing account. This changes no user identity, email, membership, or provider

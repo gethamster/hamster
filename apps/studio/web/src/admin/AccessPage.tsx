@@ -12,33 +12,26 @@ import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
+import { userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
+/** The project the member is working in, when the admin data lists it as a project resource; "" otherwise. */
+const projectResource = (data: PageProps['data'], projectId: string) => (data.resources || []).some(resource => resource.id === projectId && resource.kind === 'project') ? projectId : '';
+
 // Access is granted only on the project the member is working in; finer-grained resources are not offered here.
-export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & { projectId: string }) {
+export function AccessPage(props: PageProps & { projectId: string }) {
+  const selected = projectResource(props.data, props.projectId);
+  return <AccessView key={selected} {...props} {...useResourceAccess(props.base, selected)} />;
+}
+
+/** One resource's access, loaded from `base` and reloaded after a change. */
+export function useResourceAccess(base: string, resourceId: string) {
   const [access, setAccess] = useState<Access | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [subjectType, setSubjectType] = useState('user');
-  const [roleId, setRoleId] = useState('');
-  const [effect, setEffect] = useState('allow');
-  const [inheritance, setInheritance] = useState(false);
-  const [moving, setMoving] = useState(false);
-  const [revoking, setRevoking] = useState<string | null>(null);
   const generation = useRef(0);
   const alive = useRef(true);
-  const delegableId = useId();
-  const resources = data.resources || [];
-  const selected = resources.some(resource => resource.id === projectId && resource.kind === 'project') ? projectId : '';
-  const current = access?.resource.id === selected ? access : null;
-  const chosen = resources.find(resource => resource.id === selected);
-  const role = data.roles.find(item => item.id === roleId);
-  const resourceLabel = (resource: Resource) => {
-    const project = data.projects.find(item => item.id === resource.projectId);
-    return `${resource.name} · ${kindLabels[resource.kind] || 'Resource'}${resource.context ? ` · ${resource.context}` : project && project.id !== resource.id ? ` · ${project.name}` : ''}`;
-  };
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; ++generation.current; };
@@ -46,27 +39,52 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   useEffect(() => {
     const controller = new AbortController();
     const version = ++generation.current;
-    setAccess(null); setError(''); setAdding(false); setInheritance(false); setMoving(false);
-    if (!selected) { setLoading(false); return; }
+    setAccess(null); setError('');
+    if (!resourceId) { setLoading(false); return; }
     setLoading(true);
-    void request<Access>(`${base}/resources/${selected}/access`, { signal: controller.signal }).then(value => {
+    void request<Access>(`${base}/resources/${resourceId}/access`, { signal: controller.signal }).then(value => {
       if (version === generation.current && alive.current) setAccess(value);
     }).catch(failure => {
-      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(failure.message); setRetryable(isTransientError(failure)); }
+      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(userMessage(failure)); setRetryable(isTransientError(failure)); }
     }).finally(() => {
       if (version === generation.current && alive.current) setLoading(false);
     });
     return () => controller.abort();
-  }, [base, selected]);
+  }, [base, resourceId]);
   async function reload() {
     const version = generation.current;
     try {
-      const value = await request<Access>(`${base}/resources/${selected}/access`);
+      const value = await request<Access>(`${base}/resources/${resourceId}/access`);
       if (version === generation.current && alive.current) { setAccess(value); setError(''); }
     } catch (failure) {
-      if (version === generation.current && alive.current) { setError(failure instanceof Error ? failure.message : 'Access could not be loaded.'); setRetryable(isTransientError(failure)); }
+      if (version === generation.current && alive.current) { setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
     }
   }
+  return { access, loading, error, retryable, reload };
+}
+
+/** A project's access as loaded: who holds which role on it, its inheritance and parent, and the form to add access.
+ * Every change goes through `mutate`, then `reload`. */
+export function AccessView({ data, busy, base, mutate, projectId, access, loading, error, retryable, reload }: PageProps & {
+  projectId: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [subjectType, setSubjectType] = useState('user');
+  const [roleId, setRoleId] = useState('');
+  const [effect, setEffect] = useState('allow');
+  const [inheritance, setInheritance] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const delegableId = useId();
+  const resources = data.resources || [];
+  const selected = projectResource(data, projectId);
+  const current = access?.resource.id === selected ? access : null;
+  const chosen = resources.find(resource => resource.id === selected);
+  const role = data.roles.find(item => item.id === roleId);
+  const resourceLabel = (resource: Resource) => {
+    const project = data.projects.find(item => item.id === resource.projectId);
+    return `${resource.name} · ${kindLabels[resource.kind] || 'Resource'}${resource.context ? ` · ${resource.context}` : project && project.id !== resource.id ? ` · ${project.name}` : ''}`;
+  };
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -75,11 +93,11 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
       resourceId: selected, subjectType, subjectId: formValue(values, 'subject'), roleId: formValue(values, 'role'),
       effect, delegable: values.has('delegable'), expiresAt: expiry ? new Date(expiry).toISOString() : null,
     });
-    if (success && alive.current) { setAdding(false); await reload(); }
+    if (success) { setAdding(false); await reload(); }
   }
   async function changeInheritance() {
     if (current && await mutate(`${base}/resources/${selected}/access`, { private: !current.resource.private })) {
-      if (alive.current) { setInheritance(false); await reload(); }
+      setInheritance(false); await reload();
     }
   }
   const parentChoices = chosen ? resources.filter(resource => {
@@ -106,7 +124,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
         {chosen && chosen.kind !== 'organization' && <DividedList as="div" card><SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>} /></DividedList>}
         {moving && <form className={formClass} onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
-          if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') }) && alive.current) { setMoving(false); await reload(); }
+          if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') })) { setMoving(false); await reload(); }
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
           <p className="text-sm text-muted-foreground">Inherited permissions and denials will follow the new parent.</p><FormActions busy={busy} label="Change parent" /></fieldset></form>}
       </section>
@@ -131,7 +149,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
           actions={grant.depth === 0 && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} aria-expanded={revoking === grant.id} onClick={() => setRevoking(revoking === grant.id ? null : grant.id)}>Revoke</Button>}
           panel={grant.depth === 0 && revoking === grant.id && <ConfirmInline label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} message={`Revoke ${roleLabel(grant.roleName)} for ${subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
+            onConfirm={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE')) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
       })}</DividedList>
     </>}
   </>;

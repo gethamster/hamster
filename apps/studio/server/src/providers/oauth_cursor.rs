@@ -57,14 +57,14 @@ pub(super) async fn start() -> AppResult<NativeLogin> {
                     .await;
             }
             Err(AppError::Unavailable(
-                "Cursor sign-in expired. Please try again.".into(),
+                "Cursor sign-in expired. Start sign-in again.".into(),
             ))
         }),
     })
 }
 
 fn unavailable() -> AppError {
-    AppError::Unavailable("Cursor sign-in could not finish. Please try again.".into())
+    AppError::Unavailable("Cursor sign-in did not finish. Start sign-in again.".into())
 }
 
 async fn poll_once(client: &reqwest::Client, url: &url::Url) -> AppResult<Option<String>> {

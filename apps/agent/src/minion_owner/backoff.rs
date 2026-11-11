@@ -11,11 +11,18 @@ use std::{
 const FIRST: Duration = Duration::from_secs(5);
 const CAP: Duration = Duration::from_secs(30 * 60);
 
-#[derive(Default)]
 pub(super) struct Backoff {
     subjects: HashMap<String, (u32, Instant)>,
     /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
     parked: HashMap<String, String>,
+    /// The longest delay between two attempts.
+    cap: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::capped(CAP)
+    }
 }
 
 /// Whether the gateway's answer to this error will stay the same on a retry: it
@@ -30,6 +37,21 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Only a safe classification crosses the owner lifecycle API.
+pub(super) fn failure_class(error: &anyhow::Error) -> &'static str {
+    match error
+        .downcast_ref::<tonic::Status>()
+        .map(tonic::Status::code)
+    {
+        Some(tonic::Code::ResourceExhausted) => "capacity",
+        Some(tonic::Code::PermissionDenied | tonic::Code::Unauthenticated) => "access_denied",
+        Some(tonic::Code::DeadlineExceeded) => "provisioning_timeout",
+        Some(tonic::Code::Unavailable) => "unavailable",
+        _ if refused_by_caller(error) => "unavailable",
+        _ => "startup_failed",
+    }
+}
+
 /// Whether the gateway or Access declined the call for its own reasons (an admission
 /// or rate limit, or an overloaded or unreachable service) rather than anything about
 /// the sandbox. Such a failure is retried under backoff and is never evidence that the
@@ -42,7 +64,54 @@ pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
         .is_some()
 }
 
+/// An attempt that ended in a wait the owner expects to pass: a deletion the
+/// provider is still carrying out, or a name it has just freed. The next attempt
+/// follows after `delay` and the wait is not counted as a failure, so a replacement
+/// interrupted by an owner restart does not double its retry delay at every step.
+#[derive(Debug)]
+pub(super) struct Waiting {
+    pub delay: Duration,
+    pub state: &'static str,
+}
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.state)
+    }
+}
+
+impl std::error::Error for Waiting {}
+
+/// The longest an attempt waits after Access refused it because the tenant's calls
+/// for the minute are spent. The refusal spends nothing and ends when the minute
+/// does, so the wait does not grow with each refusal.
+const RATE_LIMITED: Duration = Duration::from_secs(20);
+
+/// The delay an attempt asked for when it ended in an expected wait: its own, or
+/// 10 to 20 s after a rate-limit refusal, spread so that the subjects refused in
+/// one minute do not all return in the same second of the next.
+pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
+    waiting_with(error, jitter())
+}
+
+fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
+    if let Some(waiting) = error.downcast_ref::<Waiting>() {
+        return Some(waiting.delay);
+    }
+    crate::openshell::rpc::rate_limited(error)
+        .then(|| RATE_LIMITED.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0)))
+}
+
 impl Backoff {
+    /// A backoff whose delay doubles from 5s to `cap`.
+    pub(super) fn capped(cap: Duration) -> Self {
+        Self {
+            subjects: HashMap::new(),
+            parked: HashMap::new(),
+            cap,
+        }
+    }
+
     /// Whether the subject's previous failure has waited out its delay.
     pub(super) fn ready(&self, subject: &str, now: Instant) -> bool {
         self.subjects
@@ -74,7 +143,7 @@ impl Backoff {
     }
 
     /// Records a failure and returns the delay before the next attempt:
-    /// 5s doubling to a 30-minute cap, jittered into its upper half.
+    /// 5s doubling to the cap (30 minutes by default), jittered into its upper half.
     pub(super) fn failed(&mut self, subject: &str, now: Instant) -> Duration {
         self.failed_with(subject, now, jitter())
     }
@@ -83,11 +152,27 @@ impl Backoff {
         let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n) + 1;
         let full = FIRST
             .saturating_mul(1u32 << (failures - 1).min(16))
-            .min(CAP);
+            .min(self.cap);
         let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
         self.subjects
             .insert(subject.to_owned(), (failures, now + delay));
         delay
+    }
+
+    /// Paces the next attempt after an expected wait, keeping the subject's failures.
+    pub(super) fn wait(&mut self, subject: &str, now: Instant, delay: Duration) -> Duration {
+        let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n);
+        self.subjects
+            .insert(subject.to_owned(), (failures, now + delay));
+        delay
+    }
+
+    /// Ends the subject's current delay, as if it had passed, keeping its failures.
+    #[cfg(test)]
+    pub(super) fn elapse(&mut self, subject: &str) {
+        if let Some((_, retry_at)) = self.subjects.get_mut(subject) {
+            *retry_at = Instant::now();
+        }
     }
 
     pub(super) fn succeeded(&mut self, subject: &str) {
@@ -104,6 +189,67 @@ pub(super) fn jitter() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 2026-11-11: an owner restart left each replacement a target to delete.
+    /// "Deletion still in flight" and "deletion confirmed" were counted as failures,
+    /// so the fresh target was created four minutes after a one-minute deletion.
+    #[test]
+    fn an_expected_wait_keeps_its_own_delay_and_adds_no_failure() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(5));
+        let waiting = anyhow::Error::from(Waiting {
+            delay: Duration::from_secs(10),
+            state: "recorded sandbox deletion is still in flight",
+        });
+        assert_eq!(
+            format!("{waiting:#}"),
+            "recorded sandbox deletion is still in flight"
+        );
+        assert!(!permanent(&waiting) && !refused_by_caller(&waiting));
+        for _ in 0..6 {
+            let delay = super::waiting(&waiting).unwrap();
+            assert_eq!(backoff.wait("p", now, delay), Duration::from_secs(10));
+            assert!(!backoff.ready("p", now + Duration::from_secs(9)));
+            assert!(backoff.ready("p", now + Duration::from_secs(10)));
+        }
+        assert_eq!(backoff.wait("p", now, Duration::ZERO), Duration::ZERO);
+        assert!(backoff.ready("p", now));
+        // The next real failure is the second, not the ninth.
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
+        assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
+    }
+
+    /// Foundry, 2026-11-11: an owner restart spent the tenant's 120 calls in 20 s.
+    /// Each workspace was then refused four times and waited 4, 8, 15 and 33 s, the
+    /// last one past the start of the next minute.
+    #[test]
+    fn a_rate_limit_refusal_waits_a_steady_time_and_adds_no_failure() {
+        let refused = crate::openshell::rpc::status_error(
+            "OpenShell lookup returned",
+            &tonic::Status::internal(
+                r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#,
+            ),
+        );
+        assert!(refused_by_caller(&refused) && !permanent(&refused));
+        assert_eq!(waiting_with(&refused, 0.0), Some(Duration::from_secs(10)));
+        assert_eq!(waiting_with(&refused, 1.0), Some(Duration::from_secs(20)));
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..8 {
+            let delay = super::waiting(&refused).unwrap();
+            assert!(delay >= Duration::from_secs(10) && delay <= RATE_LIMITED);
+            backoff.wait("p", now, delay);
+        }
+        // The first real failure after them is still the first.
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(5));
+        // Another refusal by the caller's side, such as a failing proxy, still backs off.
+        let proxy = crate::openshell::rpc::status_error(
+            "OpenShell access returned",
+            &tonic::Status::internal("HTTP 502 Bad Gateway: "),
+        );
+        assert!(refused_by_caller(&proxy) && super::waiting(&proxy).is_none());
+    }
 
     #[test]
     fn failures_double_to_a_cap_and_success_resets() {

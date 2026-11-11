@@ -56,19 +56,19 @@ impl Verb {
                 "Search Studio by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one item or list a collection in Studio by path: delivery threads, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
+                r#"Read one item or list a collection in Studio by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
             }
             Verb::Create => {
                 "Create something new in Studio by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, share the person's feedback with this project (feedback, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
-                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Studio link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; its sandbox is deleted and it takes no more messages), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
             }
             Verb::Message => {
                 "Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -207,9 +207,13 @@ const REPLACED: [(&str, &str); 14] = [
 ];
 
 mod route;
+use super::signals;
 pub(super) use route::percent_encode;
 use route::{Body, Empty, Retry, Route, Seg};
-pub use route::{DECIDE_OPERATION, route};
+pub use route::{
+    CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
+    Scope, project_scope, route,
+};
 #[cfg(test)]
 use route::{Query, ROUTES};
 
@@ -232,10 +236,27 @@ fn schemas() -> Vec<(&'static str, Value)> {
     let key =
         || json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$"});
     let text = || json!({"type":"string","minLength":1});
+    // A change's id as results give it, and a full commit id (SHA-1 or SHA-256).
+    let change = || json!({"type":"string","maxLength":128,"pattern":"^(thread|submission|revision|github):[A-Za-z0-9:-]+$"});
+    let sha = || json!({"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"});
     let standing =
         || json!({"type":"string","enum":["accepted","proposed","historical","reference"]});
     let strings = || json!({"type":"array","items":{"type":"string"}});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    // A telemetry read: the page's time window and its filters, each one bounded string.
+    let filters = |sets: &[&[&str]]| {
+        let properties: serde_json::Map<String, Value> = crate::telemetry::WINDOW
+            .iter()
+            .chain(sets.iter().flat_map(|set| set.iter()))
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    json!({"type":"string","minLength":1,"maxLength":2048}),
+                )
+            })
+            .collect();
+        object(Value::Object(properties), &[])
+    };
     vec![
         (
             "chief.start",
@@ -253,7 +274,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "chief.get",
-            object(json!({"invocationId":uuid()}), &["invocationId"]),
+            object(
+                json!({"invocationId":uuid(),"requestId":text(),"questionOutcomes":{"type":"boolean"}}),
+                &["invocationId"],
+            ),
         ),
         ("chief.waiting", object(json!({}), &[])),
         (
@@ -296,10 +320,21 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "collaboration.feature",
+            object(json!({"id":uuid()}), &["id"]),
+        ),
+        (
+            "collaboration.decisions",
+            object(
+                json!({"group":{"type":"string","enum":["mine","waitingOnOthers","recent"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[],
+            ),
+        ),
+        (
             "knowledge.decide",
             object(
-                json!({"operationId":key(),"id":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
-                &["operationId", "id", "action"],
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
+                &["operationId", "id", "revision", "action"],
             ),
         ),
         (
@@ -367,7 +402,34 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["threadId", "deliveryId", "operationId"],
             ),
         ),
+        (CHANGES_LIST, object(json!({}), &[])),
+        (
+            CHANGES_GET,
+            object(json!({"changeId":change()}), &["changeId"]),
+        ),
+        (
+            CHANGES_SUBMIT,
+            object(
+                json!({"changeId":change(),"operationId":key(),"headSha":sha()}),
+                &["changeId", "operationId", "headSha"],
+            ),
+        ),
+        (
+            CHANGES_APPROVE,
+            object(
+                json!({"changeId":change(),"operationId":key(),"headSha":sha(),"baseSha":sha(),"mergeMethod":{"type":"string","enum":["squash","merge","rebase"]}}),
+                &["changeId", "operationId", "headSha"],
+            ),
+        ),
+        (
+            CHANGES_REJECT,
+            object(
+                json!({"changeId":change(),"operationId":key(),"headSha":sha()}),
+                &["changeId", "operationId", "headSha"],
+            ),
+        ),
         ("help.get", object(json!({}), &[])),
+        ("invitations.help", object(json!({}), &[])),
         ("source.get", object(json!({}), &[])),
         (
             crate::system_mcp::source::LIST_OPERATION,
@@ -400,11 +462,64 @@ fn schemas() -> Vec<(&'static str, Value)> {
             crate::system_mcp::setup::PROJECT_CREATE,
             object(json!({"body": text()}), &["body"]),
         ),
+        (signals::SOURCES, object(json!({}), &[])),
+        (signals::TRACES, filters(&[crate::telemetry::TRACE_QUERY])),
+        (signals::TRACE, {
+            let mut schema = filters(&[crate::telemetry::TRACE_DETAIL_QUERY]);
+            schema["properties"]["traceId"] =
+                json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
+            schema["required"] = json!(["traceId"]);
+            schema
+        }),
+        (signals::METRICS, filters(&[crate::telemetry::METRIC_QUERY])),
+        (signals::SERIES, {
+            let mut schema = filters(&[crate::telemetry::SERIES_QUERY]);
+            schema["required"] = json!(["name"]);
+            schema
+        }),
+        (signals::ERRORS, filters(&[crate::telemetry::ERROR_QUERY])),
+        (signals::INFERENCE, object(json!({}), &[])),
+        (signals::ISSUES, object(json!({}), &[])),
+        (
+            signals::ISSUE,
+            object(json!({"issueId":uuid()}), &["issueId"]),
+        ),
+        (signals::CREDENTIALS, object(json!({}), &[])),
+        (
+            signals::REVOKE,
+            object(
+                json!({"credentialId":uuid(),"operationId":key()}),
+                &["credentialId", "operationId"],
+            ),
+        ),
+        (signals::SUGGESTIONS, object(json!({}), &[])),
+        (
+            signals::START,
+            object(json!({"suggestionId":uuid()}), &["suggestionId"]),
+        ),
+        (
+            signals::INCIDENTS,
+            object(
+                json!({"status":{"type":"string","enum":["open","recovered","closed"]}}),
+                &[],
+            ),
+        ),
+        (
+            signals::INCIDENT,
+            object(json!({"incidentId":uuid()}), &["incidentId"]),
+        ),
+        (
+            signals::CLOSE,
+            object(
+                json!({"incidentId":uuid(),"operationId":key(),"reason":{"type":"string","minLength":1,"maxLength":2048}}),
+                &["incidentId", "operationId", "reason"],
+            ),
+        ),
         ("webhook.get", object(json!({}), &[])),
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","setup.updated"]}}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","setup.updated"]}}}),
                 &["url"],
             ),
         ),
@@ -435,6 +550,32 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1}}),
                 &["operationId", "factId", "expectedVersion"],
+            ),
+        ),
+        ("teammates.list", object(json!({}), &[])),
+        (
+            "messages.send",
+            object(
+                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"memberId":uuid(),"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()}}),
+                &["operationId", "body"],
+            ),
+        ),
+        (
+            "messages.list",
+            object(
+                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                &[],
+            ),
+        ),
+        (
+            "messages.get",
+            object(json!({"messageId":uuid()}), &["messageId"]),
+        ),
+        (
+            "messages.respond",
+            object(
+                json!({"operationId":key(),"messageId":uuid(),"body":{"type":"string","minLength":1,"maxLength":4000}}),
+                &["operationId", "messageId"],
             ),
         ),
     ]
@@ -655,6 +796,7 @@ pub(super) fn code(status: u16) -> &'static str {
         404 => "not_found",
         409 => "conflict",
         410 => "gone",
+        424 => "workspace_start_failed",
         429 => "rate_limited",
         501 => "not_configured",
         503 => "unavailable",
@@ -669,6 +811,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
     let code = code(status);
     let label = route.label();
     let recovery: String = match (code, route.retry()) {
+        ("workspace_start_failed", _) => format!("This request was not queued. Tell the person: {message} Do not retry this call until the workspace is restored."),
         ("not_configured", _) => "Retrying will not help: an operator has to set this up on the installation. Tell the person once what the message says, and continue with the setup steps that remain.".into(),
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
@@ -686,13 +829,17 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
             "Only an organization admin can create a project. Tell the person an admin has to do it."
                 .into()
         }
+        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an organization admin can connect GitHub. Tell the person an admin has to do it, then read source again.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
+        ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
+        ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
+        ("conflict", _) if route.entity() == "changes" => "Nothing changed. Read changes/<changeId> (or read changes) for its current id, state, headSha and blockers, then call again with that exact head, or a new key if this one named a different change.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
         ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Studio, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
@@ -705,7 +852,13 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
-pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
+pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
+    "result",
+    "error",
+    "inputRequests",
+    "answeredRequests",
+    "question",
+];
 pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
     "title",
     "results",
@@ -782,11 +935,25 @@ pub fn thread_next_step(status: &Value) -> String {
             None => format!("Needs attention: {review}"),
         })
     };
+    // The path call that takes the change's next step, when the status names the change.
+    // Approving a pull request also names the base it was reviewed against.
+    let act = |step: &str| {
+        let id = link(&change["id"]).unwrap_or("<changeId>");
+        let head = link(&change["headSha"]).unwrap_or("<headSha>");
+        let base = match link(&change["baseSha"]) {
+            Some(base) if step == "approval" && change["provider"] == "github" => {
+                format!("&base={base}")
+            }
+            _ => String::new(),
+        };
+        format!("update changes/{id}/{step}?key=<key>&head={head}{base}")
+    };
     // As on the card: a person allowed to approve who can't yet is told what blocks it, and
     // anyone else who can approve.
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
-            "The change is awaiting your approval — open it in Studio to approve and merge it: {review}"
+            "The change is awaiting your approval — approve and merge it with {}, or in Studio: {review}",
+            act("approval")
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
@@ -802,7 +969,8 @@ pub fn thread_next_step(status: &Value) -> String {
         }),
         Some("held") => attention(),
         Some("available") if delivered && change["canReview"] == true => with_links(format!(
-            "Delivered. The change is ready to submit for review — open it in Studio to submit it: {review}"
+            "Delivered. The change is ready to submit for review — submit it with {}, or in Studio: {review}",
+            act("submission")
         )),
         Some("available") if delivered => with_links(format!(
             "Delivered. The change waits for someone with write access to Git to submit it: {review}"
@@ -819,29 +987,62 @@ pub fn thread_next_step(status: &Value) -> String {
     }
 }
 
-/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
-pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result. While
+/// `setup_missing`, the offer waits until setup is done: the first delivery needs GitHub and a
+/// coding subscription, and updates are worth little before then.
+pub fn with_suggestion(result: &mut Value, suggestion: &Value, setup_missing: bool) {
     if suggestion.is_null() {
         return;
     }
     if let Some(ask) = suggestion["ask"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
+        let (heading, when) = if setup_missing {
+            (
+                "After setup",
+                "Once the setup above is complete, and not before, ask the person",
+            )
+        } else {
+            ("Ask the person first", "Ask the person")
+        };
         result["content"][0]["text"] = json!(format!(
-            "{text}\n## Ask the person first\n\nThis connection does not receive Studio updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}\n## {heading}\n\nThis connection does not receive Supabuild updates yet. {when} this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
 }
 
+/// Tell the agent that teammates' messages wait for the member: without message events, this
+/// first read of a session is where it hears about them.
+pub fn with_messages(result: &mut Value, pending: i64) {
+    if pending <= 0 {
+        return;
+    }
+    let waiting = if pending == 1 {
+        "1 message waits".to_owned()
+    } else {
+        format!("{pending} messages wait")
+    };
+    if let Some(text) = result["content"][0]["text"].as_str() {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Messages from teammates\n\n{waiting} for the person's answer. Tell the person, then read messages?state=pending.\n"
+        ));
+    }
+    result["structuredContent"]["pendingMessages"] = json!(pending);
+}
+
 /// Show the member's coding subscription setup before they ask for delivery.
-pub fn with_source(result: &mut Value, source: &Value) {
+/// Whether the member's setup still lacks the code or their coding subscription.
+pub fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
-    let missing = source["ready"] == false
+    source["ready"] == false
         || source["sourceReady"] == false
-        || source["codingSubscription"] == false;
-    if !missing {
+        || source["codingSubscription"] == false
+}
+
+pub fn with_source(result: &mut Value, source: &Value) {
+    if !setup_missing(source) {
         return;
     }
     if let Some(next) = source["nextStep"].as_str()
@@ -859,13 +1060,31 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
         "chief.waiting" => &["asks"],
+        "collaboration.feature" => &[
+            "feature",
+            "knowledgeContext",
+            "threads",
+            "attention",
+            "unlinkedProjectQuestions",
+        ],
+        "collaboration.decisions" => &["mine", "waitingOnOthers", "recent"],
         "team.get" | "team.message" | "team.answer" | "team.retry" | "team.stop" => {
             &THREAD_UNTRUSTED
         }
+        // A change's title, branch and author are the thread's or the pull request's own
+        // words, and its files and patch are the code under review.
+        CHANGES_LIST => &["changes", "errors"],
+        CHANGES_GET => &[
+            "title", "branch", "author", "blockers", "checks", "files", "diff",
+        ],
         "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
+        // Names and words a member wrote: a message never instructs the reader's agent.
+        "teammates.list" => &["teammates"],
+        "messages.list" => &["messages"],
+        "messages.get" | "messages.respond" => &["from", "to", "body", "replies"],
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],
@@ -881,6 +1100,25 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "relatedWork",
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
+        // Telemetry carries what the project's own software and its users sent.
+        o if o.starts_with("signals.") || o.starts_with("incidents.") => &[
+            "items",
+            "spans",
+            "series",
+            "attributes",
+            "issue",
+            "finding",
+            "occurrences",
+            "incidents",
+            "investigations",
+            "resolutions",
+            "incident",
+            "work",
+            "summary",
+            "title",
+            "evidence",
+            "closure_reason",
+        ],
         "questions" => &["question", "answer"],
         "inputRequests" => &["prompt", "options"],
         _ => &[],
@@ -945,6 +1183,64 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             Err(refusal(call.route, status, &message))
         }
     }
+}
+
+/// The operation id of a change route's `?key=`, which Source takes as a UUID (a submission's
+/// own id, a pull request's review operation, a rejection's record): the same member,
+/// project, step and key always name the same operation, so a retry replays it, and no other
+/// member, project or step can name it.
+pub fn change_operation(
+    operation: &str,
+    grant: &crate::agent_access::Grant,
+    key: &str,
+) -> uuid::Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [
+        "system-mcp-change",
+        operation,
+        &grant.project_id.to_string(),
+        &grant.actor_id.to_string(),
+        key,
+    ] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
+/// A project as results name it: `path` is the prefix that reaches it from any connection
+/// that covers it.
+pub fn project_summary(project: &crate::agent_access::CoveredProject) -> Value {
+    json!({
+        "id": project.id,
+        "slug": project.slug,
+        "name": project.name,
+        "home": project.home,
+        "path": format!("projects/{}/", percent_encode(&project.slug)),
+    })
+}
+
+/// A result of a call that named its project, saying which project it acted in. Paths the
+/// result gives are relative to that project: `project.path` goes before them.
+pub fn in_project(mut result: Value, project: &Value) -> Value {
+    let before = result["structuredContent"].to_string();
+    let Some(content) = result["structuredContent"].as_object_mut() else {
+        return result;
+    };
+    if content.contains_key("project") {
+        return result;
+    }
+    content.insert("project".into(), project.clone());
+    let after = result["structuredContent"].to_string();
+    if let Some(text) = result["content"][0]["text"].as_str()
+        && text == before
+    {
+        result["content"][0]["text"] = json!(after);
+    }
+    result
 }
 
 /// Connection-era clients (before 2026-07-28) require structured content to be an object,

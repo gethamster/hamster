@@ -1,19 +1,27 @@
 //! Durable workspace transfers for capability requests and workspace image updates.
 use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
-use super::state::Promotion;
-use super::{Create, ENTRY, Owner, Record, compact, text, workspace_key};
+use super::promotion_transfer::{Pending, Transfer};
+use super::state::{Promotion, PromotionCreate};
+use super::{Create, Owner, Presence, Record, compact, text, workspace_key};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
-use serde_json::json;
+use prost::Message;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const HELPER: &str = "/usr/local/bin/kata-workspace";
+pub(super) const HELPER: &str = "/usr/local/bin/kata-workspace";
+
+/// Keep the original typed cause while putting its details before recovery context.
+pub(super) fn transfer_recovery_error(
+    error: anyhow::Error,
+    recovery: anyhow::Error,
+) -> anyhow::Error {
+    let detail = format!("{error:#}; source recovery pending: {recovery:#}");
+    error.context(detail)
+}
 
 /// Keep the transport alive after the controlled workload stops so the owner can export it.
-pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec<String>> {
-    if runtime == Runtime::Docker {
-        return Ok(argv.iter().map(|part| (*part).to_owned()).collect());
-    }
+pub(super) fn command(name: &str, argv: &[String]) -> Result<Vec<String>> {
     let digest = Sha256::digest(name.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
@@ -27,19 +35,25 @@ pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec
 }
 
 /// Transfer preserves mutable runtime state, while these two directories belong to
-/// the destination image. Keep their snapshot until the owner commits the transfer.
-fn definition_command(snapshot: &str, restore: bool) -> Vec<String> {
+/// the destination image when it carries its own agent. Keep their snapshot until the
+/// owner commits the transfer. An image that takes a delivered agent seeds none: its
+/// entry installs the delivered definitions at every boot.
+pub(super) fn definition_command(snapshot: &str, restore: bool) -> Vec<String> {
     let script = if restore {
         r#"test -f "$1/ready"
-rm -rf "$2/.adam/compile" "$2/.adam/discovery"
-cp -a "$1/compile" "$2/.adam/compile"
-cp -a "$1/discovery" "$2/.adam/discovery""#
+if [ -d "$1/compile" ]; then
+    rm -rf "$2/.adam/compile" "$2/.adam/discovery"
+    cp -a "$1/compile" "$2/.adam/compile"
+    cp -a "$1/discovery" "$2/.adam/discovery"
+fi"#
     } else {
         r#"if [ ! -f "$1/ready" ]; then
     rm -rf "$1"
     mkdir -m 700 "$1"
-    cp -a "$2/.adam/compile" "$1/compile"
-    cp -a "$2/.adam/discovery" "$1/discovery"
+    if [ -d "$2/.adam/compile" ]; then
+        cp -a "$2/.adam/compile" "$1/compile"
+        cp -a "$2/.adam/discovery" "$1/discovery"
+    fi
     touch "$1/ready"
 fi"#
     };
@@ -53,7 +67,88 @@ fi"#
     ]
 }
 
+pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
+    let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
+    let mut operation = [0u8; 16];
+    operation.copy_from_slice(&digest[..16]);
+    uuid::Uuid::from_bytes(operation).to_string()
+}
+
+fn access_origin(endpoint: &str) -> Result<String> {
+    let url = url::Url::parse(endpoint)?;
+    ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "promotion access endpoint must be a credential-free origin"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+
 impl Owner {
+    pub(super) fn promotion_create(
+        &self,
+        source: &Record,
+        work: &serde_json::Value,
+        workspace: bool,
+        target_name: &str,
+        image_update: bool,
+    ) -> Result<PromotionCreate> {
+        let source_id = source
+            .sandbox_id
+            .as_deref()
+            .context("source identity missing")?;
+        let mut authority = source
+            .authority
+            .clone()
+            .context("source authority missing")?;
+        if !image_update {
+            authority.runtime = Runtime::Docker;
+        }
+        let role = if workspace {
+            super::delivery::Role::Workspace
+        } else {
+            super::delivery::Role::Thread
+        };
+        Ok(PromotionCreate {
+            request_id: creation_operation(source_id, target_name),
+            target_name: target_name.to_owned(),
+            template: if workspace {
+                WORKSPACE_TEMPLATE
+            } else {
+                THREAD_TEMPLATE
+            }
+            .to_owned(),
+            policy: self
+                .config
+                .placement_policy(authority.runtime, workspace)?
+                .encode_to_vec(),
+            providers: self.environment_providers(work, workspace, &authority.actor),
+            command: command(target_name, &super::delivery::command(role))?,
+            authority,
+            access_origin: access_origin(&self.config.sandbox_access)?,
+            workspace: self.config.sandbox_workspace.clone(),
+        })
+    }
+
+    pub(super) async fn preflight_workspace(&self, record: &Record) -> Result<()> {
+        self.placement
+            .preflight_workspace(
+                record
+                    .authority
+                    .as_ref()
+                    .context("placement authority missing")?,
+                &record.name,
+                record
+                    .sandbox_id
+                    .as_deref()
+                    .context("placement identity missing")?,
+            )
+            .await
+    }
+
     /// A capability signal is a request, never permission to change policy or identity.
     /// True when this pass is done: a promotion was requested or the environment lost.
     pub(super) async fn poll_docker(
@@ -99,6 +194,22 @@ impl Owner {
             } else {
                 format!("tm-{}-{generation}", compact(key))
             };
+            if !matches!(self.presence(&record).await, Presence::Ready) {
+                return Ok(false);
+            }
+            if let Err(error) = self.preflight_workspace(&record).await {
+                self.store
+                    .record(json!({"event":"workspace_transfer_preflight_failed",
+                    "subject":key,"error":format!("{error:#}")}));
+                return Ok(false);
+            }
+            let create = self.promotion_create(
+                &record,
+                work,
+                key.starts_with("workspace:"),
+                &target_name,
+                false,
+            )?;
             self.store.update(key, |r| Record {
                 promotion: Some(Promotion {
                     target_name,
@@ -106,9 +217,23 @@ impl Owner {
                     generation,
                     requests,
                     workspace_image_revision: None,
+                    create: Some(create),
                 }),
                 ..r
             })?;
+        }
+        // A failed save can leave the intent only in memory. Checkpoint before fencing.
+        self.store.update(key, |record| record)?;
+        if record.promotion.is_some() {
+            if !matches!(self.presence(self.store.get(key)?).await, Presence::Ready) {
+                return Ok(false);
+            }
+            if let Err(error) = self.preflight_workspace(self.store.get(key)?).await {
+                self.store
+                    .record(json!({"event":"workspace_transfer_preflight_failed",
+                    "subject":key,"error":format!("{error:#}")}));
+                return Ok(false);
+            }
         }
         self.unforward(key).await;
         // Studio fences the old binding before authorizing the next generation.
@@ -133,6 +258,11 @@ impl Owner {
         } else {
             text(work, "threadId")?.to_owned()
         };
+        if self.settle_promotion(work, &key).await? {
+            return Ok(());
+        }
+        // Save-error retries must not treat an in-memory request or ID as durable.
+        self.store.update(&key, |record| record)?;
         let source = self.store.get(&key)?.clone();
         let mut intent = source
             .promotion
@@ -149,45 +279,13 @@ impl Owner {
         );
         if image_update {
             ensure!(workspace, "only workspace images are refreshed");
-            if intent.workspace_image_revision != self.config.workspace_image_revision {
-                // A newer image replaced the one this transfer targets (for example a fixed
-                // release after a broken one). The source still holds the workspace, so drop
-                // the stale target and transfer to the current image instead of refusing
-                // forever.
-                let target_authority = Authority {
-                    runtime: source_authority.runtime,
-                    ..source_authority.clone()
-                };
-                if let Some(target) = self
-                    .placement
-                    .sandbox(&target_authority, &intent.target_name)
-                    .await?
-                {
-                    ensure!(
-                        intent.target_id.as_ref().is_none_or(|id| id == &target.id),
-                        "promotion target identity changed"
-                    );
-                    self.delete_before_reallocation(
-                        &key,
-                        &target_authority,
-                        &intent.target_name,
-                        &target.id,
-                    )
-                    .await?;
-                }
-                intent.target_name =
-                    super::cleanup::next_name(&intent.target_name, intent.generation)?;
-                intent.target_id = None;
-                intent.workspace_image_revision = self.config.workspace_image_revision.clone();
-                self.store.update(&key, |r| Record {
-                    promotion: Some(intent),
-                    ..r
-                })?;
-                anyhow::bail!(
-                    "workspace image changed during transfer; retargeting the current image"
-                );
-            }
+            ensure!(
+                self.config.workspace_image_revision.is_some(),
+                "workspace image revision missing"
+            );
         }
+        let stale_image =
+            image_update && intent.workspace_image_revision != self.config.workspace_image_revision;
         let source_id = source
             .sandbox_id
             .as_deref()
@@ -200,211 +298,249 @@ impl Owner {
             },
             ..source_authority.clone()
         };
-        let providers = self.environment_providers(work, workspace, &source_authority.actor);
-        let template = if workspace {
-            WORKSPACE_TEMPLATE.to_owned()
-        } else {
-            THREAD_TEMPLATE.to_owned()
-        };
-        let digest = Sha256::digest(format!("{source_id}/{}", intent.target_name).as_bytes());
-        let mut operation = [0u8; 16];
-        operation.copy_from_slice(&digest[..16]);
-        let operation = uuid::Uuid::from_bytes(operation).to_string();
+        ensure!(
+            intent.target_name != source.name,
+            "promotion target name matches the authoritative source"
+        );
+        ensure!(
+            intent.target_id.as_deref() != Some(source_id),
+            "promotion target identity matches the authoritative source"
+        );
+        let retained = self
+            .placement
+            .sandbox(&source_authority, &source.name)
+            .await?
+            .context("promotion source is absent; preserve its destination")?;
+        ensure!(
+            retained.id == source_id && retained.phase != super::placement::Phase::Deleting,
+            "promotion source changed or is deleting; preserve its destination"
+        );
+        if let Some(pending) = &source.pending_deletion {
+            ensure!(
+                pending.name == intent.target_name
+                    && intent.target_id.as_deref() == Some(pending.sandbox_id.as_str()),
+                "promotion cleanup journal does not match the recorded target"
+            );
+        }
+        let operation = creation_operation(source_id, &intent.target_name);
+        if let Some(create) = &intent.create {
+            ensure!(
+                create.target_name == intent.target_name
+                    && create.request_id == operation
+                    && create.authority == target_authority
+                    && create.access_origin == access_origin(&self.config.sandbox_access)?
+                    && create.workspace == self.config.sandbox_workspace,
+                "promotion create identity or authority changed"
+            );
+        }
         let observed = self
             .placement
             .sandbox(&target_authority, &intent.target_name)
             .await?;
+        let discard_target = observed.is_some()
+            || intent.target_id.is_some()
+            || source.pending_deletion.is_some()
+            || stale_image;
         if let Some(target) = &observed {
+            ensure!(
+                target.id != source_id,
+                "promotion target identity matches the authoritative source"
+            );
             ensure!(
                 intent.target_id.as_ref().is_none_or(|id| id == &target.id),
                 "promotion target identity changed"
             );
-            if intent.target_id.is_none() {
-                intent.target_id = Some(target.id.clone());
-                self.store.update(&key, |r| Record {
-                    promotion: Some(intent.clone()),
-                    ..r
-                })?;
-            }
-            if target.phase == super::placement::Phase::Deleting
-                || source.pending_deletion.is_some()
-            {
-                self.delete_before_reallocation(
-                    &key,
-                    &target_authority,
-                    &intent.target_name,
-                    &target.id,
-                )
-                .await?;
-                intent.target_name =
-                    super::cleanup::next_name(&intent.target_name, intent.generation)?;
-                intent.target_id = None;
-                self.store.update(&key, |r| Record {
-                    promotion: Some(intent),
-                    ..r
-                })?;
-                anyhow::bail!(
-                    "promotion target deletion confirmed; retrying a fresh physical allocation"
-                );
-            }
-        } else if intent.target_id.is_some() {
-            // The exact lookup confirmed absence; never replay a completed create
-            // under a name whose immutable admission belongs to an older target.
-            self.store.update(&key, |r| Record {
-                pending_deletion: None,
-                ..r
-            })?;
-            intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
-            intent.target_id = None;
-            self.store.update(&key, |r| Record {
-                promotion: Some(intent),
-                ..r
-            })?;
-            anyhow::bail!("promotion target is absent; retrying a fresh physical allocation");
         }
         if intent.target_id.is_none() {
-            let argv = if workspace {
-                vec![ENTRY, "/usr/local/bin/system-agent"]
-            } else {
-                vec![ENTRY]
-            };
-            let command = command(&intent.target_name, target_authority.runtime, &argv)?;
-            let command = command.iter().map(String::as_str).collect::<Vec<_>>();
-            let (target, report) = self
+            let create = intent.create.as_ref().context(
+                "promotion create request is unavailable; preserve the uncertain target",
+            )?;
+            let policy =
+                system_sandbox_placement_policy::SandboxPolicy::decode(create.policy.as_slice())?;
+            ensure!(
+                policy.encode_to_vec() == create.policy,
+                "promotion policy bytes changed during decoding"
+            );
+            let command = create
+                .command
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let admitted = self
                 .placement
-                .create_with_start_image(
-                    &target_authority,
+                .admit_create(
+                    &create.authority,
                     &Create {
-                        request_id: Some(&operation),
-                        name: &intent.target_name,
-                        template: &template,
-                        policy: self
-                            .config
-                            .placement_policy(target_authority.runtime, workspace)?,
-                        providers: &providers,
+                        request_id: Some(&create.request_id),
+                        name: &create.target_name,
+                        template: &create.template,
+                        policy: &policy,
+                        providers: &create.providers,
                         command: &command,
                     },
                 )
                 .await?;
-            intent.target_id = Some(target.id.clone());
-            self.store.update(&key, |r| Record {
-                promotion: Some(intent.clone()),
-                start_image: report.map(|report| super::state::StartImage {
-                    sandbox_id: target.id,
-                    report,
-                    promoted: !image_update,
-                }),
-                ..r
+            // A name lookup is not ownership. An unrecorded allocation must be
+            // resolved by the original admitted create, including after an image change.
+            ensure!(
+                admitted.sandbox_id != source_id,
+                "promotion target identity matches the authoritative source"
+            );
+            ensure!(
+                observed
+                    .as_ref()
+                    .is_none_or(|found| found.id == admitted.sandbox_id),
+                "promotion create resolved a different target identity"
+            );
+            intent.target_id = Some(admitted.sandbox_id.clone());
+            self.store.update(&key, |r| {
+                let start_image = if discard_target {
+                    r.start_image.clone()
+                } else {
+                    admitted.start_image.map(|report| super::state::StartImage {
+                        sandbox_id: admitted.sandbox_id,
+                        report,
+                        promoted: !image_update,
+                    })
+                };
+                Record {
+                    promotion: Some(intent.clone()),
+                    start_image,
+                    ..r
+                }
             })?;
         }
+        if discard_target {
+            self.delete_before_reallocation(
+                &key,
+                &target_authority,
+                &intent.target_name,
+                intent
+                    .target_id
+                    .as_deref()
+                    .context("target identity missing")?,
+            )
+            .await?;
+            intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+            intent.target_id = None;
+            if stale_image {
+                intent.workspace_image_revision = self.config.workspace_image_revision.clone();
+            }
+            intent.create = Some(self.promotion_create(
+                &source,
+                work,
+                workspace,
+                &intent.target_name,
+                image_update,
+            )?);
+            self.store.update(&key, |r| Record {
+                promotion: Some(intent),
+                start_image: None,
+                ..r
+            })?;
+            return Ok(());
+        }
+        // Admission and identity are durable before any long-running provider work.
+        let source = self.store.get(&key)?.clone();
+        let transfer = Transfer {
+            placement: self.placement.clone(),
+            source: source.clone(),
+            intent,
+            target_authority,
+        };
+        self.promotions.insert(
+            key,
+            Pending {
+                work: work.clone(),
+                source,
+                task: tokio::spawn(transfer.run()),
+            },
+        );
+        Ok(())
+    }
+
+    /// A stopped or retired thread keeps its authoritative source until the
+    /// exact admitted destination has been removed through the normal journal.
+    pub(super) async fn discard_thread_promotion(
+        &mut self,
+        key: &str,
+        source: &Record,
+    ) -> Result<()> {
+        let Some(intent) = &source.promotion else {
+            return Ok(());
+        };
+        let id = intent.target_id.as_deref().context(
+            "uncommitted promotion identity is unresolved; preserve the source and admission journal",
+        )?;
+        ensure!(
+            intent.target_name != source.name && source.sandbox_id.as_deref() != Some(id),
+            "promotion destination aliases its authoritative source"
+        );
+        let mut authority = source
+            .authority
+            .clone()
+            .context("source authority missing")?;
+        if intent.workspace_image_revision.is_none() {
+            authority.runtime = Runtime::Docker;
+        }
+        self.delete_before_reallocation(key, &authority, &intent.target_name, id)
+            .await
+    }
+
+    pub(super) async fn settle_promotion(&mut self, work: &Value, key: &str) -> Result<bool> {
+        let Some(pending) = self.promotions.get(key) else {
+            return Ok(false);
+        };
+        if !pending.task.is_finished() {
+            return Ok(true);
+        }
+        let pending = self
+            .promotions
+            .remove(key)
+            .context("promotion task missing")?;
+        let current = pending.current(work, self.store.records.get(key));
+        let result = pending.task.await.context("promotion task failed");
+        // Keep an interrupted copy journaled for the next reconciliation. Changed
+        // desired state can never activate the generation captured by this task.
+        if current {
+            result??;
+            self.commit_promotion(work, key, pending.source).await?;
+        }
+        Ok(true)
+    }
+
+    async fn commit_promotion(&mut self, work: &Value, key: &str, source: Record) -> Result<()> {
+        let workspace = work["kind"] == "workspace";
+        let intent = source
+            .promotion
+            .as_ref()
+            .context("promotion intent missing")?;
+        let image_update = intent.workspace_image_revision.is_some();
+        let source_authority = source
+            .authority
+            .as_ref()
+            .context("source authority missing")?;
+        let source_id = source
+            .sandbox_id
+            .as_deref()
+            .context("source identity missing")?;
         let target_id = intent
             .target_id
             .as_deref()
             .context("target identity missing")?;
-        super::placement::start(
-            self.placement.as_ref(),
-            &target_authority,
-            &intent.target_name,
-            target_id,
-        )
-        .await?;
-        // A retry may find the source main completed after quiescence. Start
-        // that same generation; the retained freeze marker prevents replay.
-        super::placement::start(
-            self.placement.as_ref(),
-            &source_authority,
-            &source.name,
-            source_id,
-        )
-        .await?;
+        let target_authority = Authority {
+            runtime: if image_update {
+                source_authority.runtime
+            } else {
+                Runtime::Docker
+            },
+            ..source_authority.clone()
+        };
+        let operation = creation_operation(source_id, &intent.target_name);
         let definitions = format!("/tmp/system-image-{operation}");
-        let transfer = async {
-            if image_update {
-                self.placement
-                    .exec(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        definition_command(&definitions, false),
-                        vec![],
-                    )
-                    .await?;
-            }
-            self.placement
-                .transfer_workspace(
-                    &source_authority,
-                    &source.name,
-                    source_id,
-                    &target_authority,
-                    &intent.target_name,
-                    target_id,
-                )
-                .await?;
-            ensure!(
-                self.placement
-                    .capture(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        vec![HELPER.into(), "protocol".into()]
-                    )
-                    .await?
-                    == b"openshell-kata-workspace/1\n",
-                "target helper protocol mismatch"
-            );
-            if target_authority.runtime == Runtime::Docker {
-                self.placement
-                    .exec(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        vec!["docker".into(), "info".into()],
-                        vec![],
-                    )
-                    .await?;
-            }
-            if image_update {
-                self.placement
-                    .exec(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        definition_command(&definitions, true),
-                        vec![],
-                    )
-                    .await?;
-            }
-            Ok::<(), anyhow::Error>(())
-        }
-        .await;
-        if let Err(error) = transfer {
-            // Source files and identity remain authoritative. A retry uses the same target.
-            let recovery = async {
-                super::placement::start(
-                    self.placement.as_ref(),
-                    &source_authority,
-                    &source.name,
-                    source_id,
-                )
-                .await?;
-                self.placement
-                    .exec(
-                        &source_authority,
-                        &source.name,
-                        source_id,
-                        vec![HELPER.into(), "thaw".into()],
-                        vec![],
-                    )
-                    .await
-            }
-            .await;
-            if let Err(recovery) = recovery {
-                return Err(error.context(format!("source recovery pending: {recovery}")));
-            }
-            return Err(error);
-        }
         let mut retained = source.clone();
         retained.promotion = None;
+        retained.pending_deletion = None;
         retained.replaced.clear();
         let mut replaced = source.replaced.clone();
         replaced.push(serde_json::to_value(retained)?);
@@ -414,6 +550,7 @@ impl Owner {
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority.clone()),
             promotion: None,
+            pending_deletion: self.store.get(&key)?.pending_deletion.clone(),
             workspace_image_revision: intent
                 .workspace_image_revision
                 .clone()
@@ -435,11 +572,7 @@ impl Owner {
         };
         self.store.record(json!({"event":event,"subject":key,"sandboxId":target_id,"interruptedCommands":intent.requests,"automaticReplay":false}));
         // The source is no longer writable; cleanup retries use the retained record.
-        if let Err(error) = self
-            .placement
-            .stop(&source_authority, &source.name, source_id)
-            .await
-        {
+        if let Err(error) = self.stop_replaced_workspace_compute(key).await {
             self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
         }
         if image_update
@@ -471,19 +604,13 @@ impl Owner {
 mod tests {
     use super::*;
     #[test]
-    fn standard_workloads_are_cancellable_without_ending_the_transport() {
-        let command = command("tm-test", Runtime::Standard, &[ENTRY]).unwrap();
+    fn workloads_are_cancellable_without_ending_the_transport() {
+        let argv = super::super::delivery::command(super::super::delivery::Role::Thread);
+        let command = command("tm-test", &argv).unwrap();
         assert_eq!(&command[..2], ["/bin/sh", "-c"]);
         assert!(command[2].contains("kata-workspace run"));
         assert!(command[2].contains("exec /usr/local/bin/kata-workspace hold"));
-        assert_eq!(
-            command,
-            super::command("tm-test", Runtime::Standard, &[ENTRY]).unwrap()
-        );
-        assert_eq!(
-            super::command("tm-test", Runtime::Docker, &[ENTRY]).unwrap(),
-            [ENTRY]
-        );
+        assert_eq!(command, super::command("tm-test", &argv).unwrap());
     }
 
     #[test]

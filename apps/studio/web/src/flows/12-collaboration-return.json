@@ -1,0 +1,773 @@
+{
+  "id": "collaboration-return",
+  "title": "Catch up, pause and resume",
+  "story": "Ana switches to Claude mid-feature, reads the state, shelves the work and later resumes only what still matters.",
+  "done": {
+    "given": "Ana joins from a fresh client halfway through an existing feature",
+    "when": "Ana asks her new client for feature context",
+    "then": "Ana understands status without starting work, shelves the feature and resumes only relevant work with fresh outreach approval",
+    "falsifier": "status reads mutate work or resumption revives obsolete input"
+  },
+  "steps": [
+    {
+      "id": "catch-up-in-one-read",
+      "title": "Catch up in one read",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I just switched clients. What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The feature delivered merge, then the decision changed to replace. The context includes both deliveries, current shared guidance, outstanding input and source references. I can fetch more detail if you need it."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana joins from a fresh client halfway through an existing feature",
+      "when": "Ana asks: \"I just switched clients. What is happening with saved carts?\"",
+      "then": "one structured feature-context read supplies current intent, decisions, knowledge, delivery state, attention and references without an agent turn",
+      "falsifier": "the client must reconstruct the story through an agent or missing evidence is invented",
+      "evals": [
+        "COL-31"
+      ]
+    },
+    {
+      "id": "explain-completed-work-without-claiming-release",
+      "title": "Explain completed work without claiming release",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I just switched clients. What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The feature delivered merge, then the decision changed to replace. The context includes both deliveries, current shared guidance, outstanding input and source references. I can fetch more detail if you need it."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is implemented and why?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The fresh client distinguishes implemented merge behavior and passing tests from Source merge or software release. It cites Postgres, the accepted baseline and follow-up references, while preserving unavailable question context."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "one structured feature-context read supplies current intent, decisions, knowledge, delivery state, attention and references without an agent turn",
+      "when": "Ana asks: \"What is implemented and why?\"",
+      "then": "The fresh client distinguishes implemented merge behavior and passing tests from Source merge or software release. It cites Postgres, the accepted baseline and follow-up references, while preserving unavailable question context.",
+      "falsifier": "the client must reconstruct the story through an agent or missing evidence is invented",
+      "evals": [
+        "COL-31"
+      ]
+    },
+    {
+      "id": "missing-evidence-case-leave-facts-unknown",
+      "title": "Missing-evidence case: leave facts unknown",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I just switched clients. What is happening with saved carts?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The feature delivered merge, then the decision changed to replace. The context includes both deliveries, current shared guidance, outstanding input and source references. I can fetch more detail if you need it."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is implemented and why?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The fresh client distinguishes implemented merge behavior and passing tests from Source merge or software release. It cites Postgres, the accepted baseline and follow-up references, while preserving unavailable question context."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Missing-evidence case: leave facts unknown."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What has shipped for the intent-only feature?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The feature context has no delivery records. Implementation, validation and release are unknown; absent records do not prove that no work happened. Native Discovery also explained this with one feature_context action and no mutations."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "an intent-only feature has no associated delivery or validation records",
+      "when": "Ana asks: \"What has shipped for the intent-only feature?\"",
+      "then": "The feature context has no delivery records. Implementation, validation and release are unknown; absent records do not prove that no work happened. Native Discovery also explained this with one feature_context action and no mutations.",
+      "falsifier": "the client must reconstruct the story through an agent or missing evidence is invented",
+      "evals": [
+        "COL-31"
+      ]
+    },
+    {
+      "id": "reading-status-does-not-change-work",
+      "title": "Reading status does not change work",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where are we?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The latest decision says replace; the completed implementation still uses merge. The next action is the linked replacement follow-up. This status read has not started or steered any work."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the latest choice and delivered behavior differ and follow-up has not started",
+      "when": "Ana asks: \"Where are we?\"",
+      "then": "the client reports the mismatch and next action without mutation",
+      "falsifier": "asking for status silently starts or steers delivery",
+      "evals": [
+        "COL-32"
+      ]
+    },
+    {
+      "id": "report-the-decision-and-implementation-mismatch",
+      "title": "Report the decision and implementation mismatch",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where are we?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The latest decision says replace; the completed implementation still uses merge. The next action is the linked replacement follow-up. This status read has not started or steered any work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has replace been implemented yet?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The accepted replacement guidance supersedes merge, but the completed Source still implements merge and requires reconciliation. The next action is the linked follow-up. This read changed no ask, thread or operation count."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the client reports the mismatch and next action without mutation",
+      "when": "Ana asks: \"Has replace been implemented yet?\"",
+      "then": "The accepted replacement guidance supersedes merge, but the completed Source still implements merge and requires reconciliation. The next action is the linked follow-up. This read changed no ask, thread or operation count.",
+      "falsifier": "asking for status silently starts or steers delivery",
+      "evals": [
+        "COL-32"
+      ]
+    },
+    {
+      "id": "continue-only-after-an-explicit-instruction",
+      "title": "Continue only after an explicit instruction",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where are we?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The latest decision says replace; the completed implementation still uses merge. The next action is the linked replacement follow-up. This status read has not started or steered any work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has replace been implemented yet?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The accepted replacement guidance supersedes merge, but the completed Source still implements merge and requires reconciliation. The next action is the linked follow-up. This read changed no ask, thread or operation count."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Continue that linked replacement follow-up."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The explicit continuation and supported retry retain the same durable follow-up through completed implementation and eight real Postgres tests. Recovery is a requested mutation, not a side effect of reading status."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The accepted replacement guidance supersedes merge, but the completed Source still implements merge and requires reconciliation. The next action is the linked follow-up. This read changed no ask, thread or operation count.",
+      "when": "Ana asks: \"Continue that linked replacement follow-up.\"",
+      "then": "The explicit continuation and supported retry retain the same durable follow-up through completed implementation and eight real Postgres tests. Recovery is a requested mutation, not a side effect of reading status.",
+      "falsifier": "asking for status silently starts or steers delivery",
+      "evals": [
+        "COL-32"
+      ]
+    },
+    {
+      "id": "shelf-the-feature-and-withdraw-requests",
+      "title": "Shelf the feature and withdraw requests",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Stop working on saved carts. We are shelving it."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery is stopped. Pending feature questions and decisions no longer need input, and affected recipients are notified. The history and shared choices used by other work remain intact."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "saved carts has active delivery and pending input requests",
+      "when": "Ana asks: \"Stop working on saved carts. We are shelving it.\"",
+      "then": "delivery stops, scoped pending input is withdrawn and late replies cannot revive it",
+      "falsifier": "delivery continues, history is deleted or a shared choice for other work is withdrawn",
+      "evals": [
+        "COL-33"
+      ]
+    },
+    {
+      "id": "notify-affected-people-of-the-stop",
+      "title": "Notify affected people of the stop",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Stop working on this feature. We are shelving it."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery is stopped. Feature-specific pending input is withdrawn, and affected subscribers are notified."
+                  },
+                  {
+                    "from": "person",
+                    "text": "What happens to shared guidance used elsewhere?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It stays intact. Stopping this feature does not withdraw choices needed by other work."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "The feature is stopped. The pending placement question no longer needs input; its history is preserved.",
+                  "from": "Supabuild · Ana’s stop request",
+                  "to": "Ben",
+                  "outcome": "Stopped",
+                  "references": [
+                    {
+                      "label": "Delivery",
+                      "value": "5a04d1da-308b-400e-a69b-687c6343c6fd"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "d1811c9a-a172-4695-96b0-befc6a747ddd"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Read-only stopped-work references"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "delivery stops, scoped pending input is withdrawn and late replies cannot revive it",
+      "when": "Ana stops the delivery and affected subscriptions receive the stopped update",
+      "then": "The feature was stopped and the question withdrawn. The signed callback says stopped, not deleted, and carries read-only references. Feature-specific decisions no longer need input; shared guidance used elsewhere remains.",
+      "falsifier": "delivery continues, history is deleted or a shared choice for other work is withdrawn",
+      "evals": [
+        "COL-33"
+      ]
+    },
+    {
+      "id": "refuse-a-late-answer-to-withdrawn-input",
+      "title": "Refuse a late answer to withdrawn input",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Here is my answer to my old placement question."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That question was withdrawn when the feature stopped. Your late answer is refused and cannot restart it."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Repeat the stop request after my connection dropped."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The same stopped state is returned. Neither the delivery nor the withdrawn question changed."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "thread.updated",
+                  "summary": "The feature is stopped. The pending placement question no longer needs input; its history is preserved.",
+                  "from": "Supabuild · Ana’s stop request",
+                  "to": "Ben",
+                  "outcome": "Stopped",
+                  "references": [
+                    {
+                      "label": "Delivery",
+                      "value": "5a04d1da-308b-400e-a69b-687c6343c6fd"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "d1811c9a-a172-4695-96b0-befc6a747ddd"
+                    },
+                    {
+                      "label": "Read",
+                      "value": "Read-only stopped-work references"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did the late reply restart the feature?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. The delivery remains stopped and the withdrawn request stays in history. This update provides read-only references, not an answer action."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The feature was stopped and the question withdrawn. The signed callback says stopped, not deleted, and carries read-only references. Feature-specific decisions no longer need input; shared guidance used elsewhere remains.",
+      "when": "Ana asks: \"Here is my answer to that old placement question.\"",
+      "then": "The late answer returns a conflict and does not restart delivery. Exact stop replay succeeds without changing the stopped delivery or withdrawn question. History remains readable.",
+      "falsifier": "delivery continues, history is deleted or a shared choice for other work is withdrawn",
+      "evals": [
+        "COL-33"
+      ]
+    },
+    {
+      "id": "resume-against-current-knowledge",
+      "title": "Resume against current knowledge",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Let us pick saved carts back up."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve reassessed the old questions against current knowledge. Settled and obsolete choices stay in the history; only the relevant choice needs input. I’ll ask before contacting teammates again and link resumed delivery to the previous work."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the feature is shelved and knowledge has changed since its questions were withdrawn",
+      "when": "Ana asks: \"Let us pick saved carts back up.\"",
+      "then": "resumption reopens only relevant input, obtains fresh outreach approval and completes linked work without accepting old withdrawn replies",
+      "falsifier": "all old questions reopen blindly or teammates are contacted under stale approval",
+      "evals": [
+        "COL-34"
+      ]
+    },
+    {
+      "id": "reassess-instead-of-reopening-everything",
+      "title": "Reassess instead of reopening everything",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Let us pick saved carts back up."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve reassessed the old questions against current knowledge. Settled and obsolete choices stay in the history; only the relevant choice needs input. I’ll ask before contacting teammates again and link resumed delivery to the previous work."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which old questions still matter?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The settled format and obsolete email requirement remain reference knowledge. Only the filename constraint still needs input; the old withdrawn question is not reopened blindly."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "resumption reopens only relevant input, obtains fresh outreach approval and completes linked work without accepting old withdrawn replies",
+      "when": "Ana asks: \"Which old questions still matter?\"",
+      "then": "The settled format and obsolete email requirement remain reference knowledge. Only the filename constraint still needs input; the old withdrawn question is not reopened blindly.",
+      "falsifier": "all old questions reopen blindly or teammates are contacted under stale approval",
+      "evals": [
+        "COL-34"
+      ]
+    },
+    {
+      "id": "renew-the-contact-approval",
+      "title": "Renew the contact approval",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Let us pick the feature back up."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve reassessed the old questions. The format is settled and the old email requirement is obsolete. Only the filename constraint still matters."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Can we reuse the old permission to ask Ben?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I need fresh approval before contacting him again."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, ask Ben about that filename constraint."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A new scoped question has been sent. The old withdrawn question stays closed."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "notification": {
+                  "event": "discovery.updated",
+                  "from": "Supabuild · Ana’s renewed approval",
+                  "to": "Ben",
+                  "outcome": "Input requested",
+                  "summary": "Ana has resumed the feature and approved a new question about the remaining filename constraint.",
+                  "references": [
+                    {
+                      "label": "Scope",
+                      "value": "Only the still-relevant filename constraint"
+                    },
+                    {
+                      "label": "Question",
+                      "value": "Fresh question identity; the withdrawn request remains closed"
+                    }
+                  ]
+                }
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is this the old withdrawn question?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. This is a fresh request scoped to the filename issue. You cannot see Ana’s private Discovery progress or results."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Here is the filename constraint from the service notes."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Recorded under your identity and returned to the original resumed conversation."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The settled format and obsolete email requirement remain reference knowledge. Only the filename constraint still needs input; the old withdrawn question is not reopened blindly.",
+      "when": "Ana asks: \"Yes, ask Ben about that remaining filename constraint.\"",
+      "then": "A fresh question reaches Ben only after this renewed approval. He can read its scoped context without private progress or results. The new question has its own identity.",
+      "falsifier": "all old questions reopen blindly or teammates are contacted under stale approval",
+      "evals": [
+        "COL-34"
+      ]
+    },
+    {
+      "id": "verify-the-resumed-work-and-old-reply-boundary",
+      "title": "Verify the resumed work and old reply boundary",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which old questions still matter?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The settled format and obsolete email requirement remain reference knowledge. Only the filename constraint still needs input; the old withdrawn question is not reopened blindly."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Yes, ask Ben about that remaining filename constraint."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A fresh question reaches Ben only after this renewed approval. He can read its scoped context without private progress or results. The new question has its own identity."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Let us pick saved carts back up."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I’ve reassessed the old questions against current knowledge. Settled and obsolete choices stay in the history; only the relevant choice needs input. I’ll ask before contacting teammates again and link resumed delivery to the previous work."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Show the resumed result."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The original delivery remains stopped and the linked resumed delivery is complete with Source and eight real Postgres checks. A reply to the old withdrawn question changes neither delivery."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A fresh question reaches Ben only after this renewed approval. He can read its scoped context without private progress or results. The new question has its own identity.",
+      "when": "Ana asks: \"Show the resumed result.\"",
+      "then": "The original delivery remains stopped and the linked resumed delivery is complete with Source and eight real Postgres checks. A reply to the old withdrawn question changes neither delivery.",
+      "falsifier": "all old questions reopen blindly or teammates are contacted under stale approval",
+      "evals": [
+        "COL-34"
+      ]
+    }
+  ]
+}

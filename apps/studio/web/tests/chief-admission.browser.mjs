@@ -12,6 +12,7 @@ const page = await browser.newPage();
 page.setDefaultTimeout(8000);
 let admitted, complete = false, rejection = "", snapshots = 0, observers = 0, streams = 0;
 let loseAcceptance = false, historyReady = false, retries = 0;
+let startFailure = "";
 const waiting = [];
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
@@ -22,7 +23,7 @@ const transcript = () => [
   { type: 'turn.completed', meta: { id: 'finished' }, data: { turnId: 'turn' } },
 ];
 const conversation = () => ({ id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Chief', events: historyReady ? transcript() : [],
-  pendingMessages: admitted && !historyReady ? [admitted] : [], ...(complete ? { agentSessionId: 'ready' } : {}) });
+  pendingMessages: admitted && !historyReady ? [admitted] : [], ...(complete || startFailure ? { agentSessionId: 'ready' } : {}) });
 try {
   await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
   await page.route('**/api/v1/**', async route => {
@@ -51,8 +52,8 @@ try {
     }
     if (path.startsWith('/api/v1/conversations/old/messages/')) {
       observers++;
-      const status = () => rejection ? { state: 'rejected', result: { error: rejection } } : { state: 'complete', deliveryId: `runtime:${admitted.operationId}`, result: { agentSessionId: 'ready' } };
-      if (complete || rejection) return json(route, status());
+      const status = () => startFailure ? { state: 'pending', result: { code: 'workspace_start_failed', error: startFailure } } : rejection ? { state: 'rejected', result: { error: rejection } } : { state: 'complete', deliveryId: `runtime:${admitted.operationId}`, result: { agentSessionId: 'ready' } };
+      if (complete || rejection || startFailure) return json(route, status());
       waiting.push(() => json(route, status()).catch(() => {}));
       return;
     }
@@ -103,6 +104,49 @@ try {
   assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
   admitted = undefined; complete = false; rejection = "";
+  waiting.length = 0;
+  for (const reloadFailure of [false, true]) {
+    await page.reload();
+    await composer.fill('Keep this message when the workspace cannot start');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).waitFor();
+    while (!waiting.length) await new Promise(resolve => setTimeout(resolve, 20));
+    startFailure = 'Workspace capacity is unavailable. Ask an organization admin to check the workspace.';
+    admitted = { ...admitted, result: { code: 'workspace_start_failed', error: startFailure } };
+    await Promise.all(waiting.map(deliver => deliver()));
+    const savedFailure = `Your message is saved but was not delivered. ${startFailure}`;
+    await page.getByRole('alert').filter({ hasText: savedFailure }).waitFor();
+    assert.equal(await composer.inputValue(), '');
+    assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
+    const failedObservers = observers;
+    const failedStreams = streams;
+    await page.waitForTimeout(1200);
+    assert.equal(observers, failedObservers, 'A failed start does not immediately repeat operation polling.');
+    if (reloadFailure) {
+      await page.reload();
+      await page.getByRole('alert').filter({ hasText: savedFailure }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
+      assert.equal(observers, failedObservers, 'Reload paces observation of the saved failure.');
+      assert.equal(streams, failedStreams, 'A failed replacement workspace does not reopen the stale runtime session.');
+      assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
+    }
+    const recoverySnapshots = snapshots;
+    await page.waitForTimeout(1200);
+    assert.equal(observers, failedObservers, 'Saved failure recovery stays paced without a focus event.');
+    assert.equal(streams, failedStreams, 'Recovery observation never reconnects the stale session.');
+    assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
+    startFailure = ""; complete = true;
+    admitted = { ...admitted, state: 'complete', result: { agentSessionId: 'ready' }, deliveryId: `runtime:${admitted.operationId}` };
+    await page.getByText('Reply after restart', { exact: true }).waitFor();
+    assert.equal(observers, failedObservers + 1, 'Saved delivery resumes without focus, reload, or resubmission.');
+    assert.ok(snapshots <= recoverySnapshots + 1, 'Recovery does not poll history before resuming its runtime stream.');
+    assert.equal(await page.getByRole('alert').filter({ hasText: savedFailure }).count(), 0);
+    assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
+    assert.equal(await composer.inputValue(), '');
+    assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
+    admitted = undefined; complete = false; startFailure = ""; waiting.length = 0;
+  }
   loseAcceptance = true;
   await page.reload();
   await composer.fill('The acceptance response was lost');

@@ -1,6 +1,7 @@
 //! PostgreSQL contract probe for thread-minion placement. It drives the owning
 //! lifecycle and callback verification code, not a model, client or sandbox.
 use super::*;
+use axum::response::IntoResponse;
 use sqlx::PgPool;
 
 #[path = "minion_tests/archived.rs"]
@@ -46,9 +47,15 @@ fn wants(want: &str, phase: &str) -> Option<(String, String)> {
 async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() -> anyhow::Result<()>
 {
     let url = std::env::var("TEST_DATABASE_URL")?;
+    let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    let (runtime, server) = crate::integrations::conversations::fake_harness::Harness::default()
+        .serve()
+        .await?;
     // SAFETY: this ignored contract test runs alone in its own process invocation.
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
         std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
         // The installation offers previews, so a minion may declare one (`team.preview`).
         std::env::set_var(
@@ -58,7 +65,8 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
     }
     let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
     let pool = scratch.pool();
-    let result = exercise(&pool, url).await;
+    let result = exercise(&pool, url, &runtime).await;
+    server.abort();
     scratch.drop().await?;
     result
 }
@@ -100,7 +108,7 @@ fn headers(token: &str, binding: Option<Uuid>, principal: &str) -> axum::http::H
     headers
 }
 
-async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<()> {
     studio_db::migrate(pool).await?;
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
@@ -139,7 +147,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         std::env::set_var(
             "STUDIO_ORGANIZATION_EXECUTION_JSON",
             json!({org.to_string(): {"tenantId":"contract","projectId":"contract",
-                "runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent",
+                "runtimeUrl":runtime,"applicationId":"system-agent",
                 "revision":"contract-revision"}})
             .to_string(),
         );
@@ -931,6 +939,53 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     let (code, saved) = checkpoint(commit.clone()).await;
     assert_eq!(code, axum::http::StatusCode::OK, "{saved}");
+    // Cross-thread reads require source visibility and matching project scope.
+    // This transport fixture uses an app-only manifest; archive restoration is
+    // exercised by the agent's real Git-bundle tests.
+    let mut app_commit = commit.clone();
+    app_commit["repositories"] = json!([{"dir":"app"}]);
+    assert_eq!(checkpoint(app_commit).await.0, axum::http::StatusCode::OK);
+    let mut restore_context =
+        crate::intelligence::browser_context(&state, actor, org, Some(unplaced)).await?;
+    restore_context.conversation_id = Some(unplaced_conversation);
+    restore_context.project_id = Some(project);
+    let request = json!({"checkpointId":saved["checkpointId"]});
+    let metadata =
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await?;
+    assert_eq!(metadata["sourceThreadId"], json!(thread));
+    let bytes = super::code_checkpoint::read_for_restore(
+        &state,
+        &restore_context,
+        unplaced,
+        &json!({"checkpointId":saved["checkpointId"],"part":0}),
+    )
+    .await?;
+    assert_eq!(bytes["sha256"], part(0, chunks[0])["sha256"]);
+    restore_context.project_id = Some(Uuid::new_v4());
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err()
+    );
+    restore_context.project_id = Some(project);
+    restore_context.audience.push(Uuid::new_v4());
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err()
+    );
+    restore_context.audience.pop();
+    assert_eq!(
+        checkpoint(commit.clone()).await.0,
+        axum::http::StatusCode::OK
+    );
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err(),
+        "unmapped repository directories cannot be downloaded"
+    );
     // A re-commit of a committed digest only records the capture time: it does not
     // list or read the parts again (a corrupted part receipt would refuse a first commit).
     sqlx::query("UPDATE team_code_checkpoints SET created_at=now()-interval '1 hour' WHERE thread_id=$1 AND digest=$2")
@@ -1357,12 +1412,87 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
                 .is_err(),
         "no host fallback while starting"
     );
+    let failure = json!({"action":"workspace_start_status","projectId":project,"generation":0,
+        "phase":"requested","status":"failed","failureClass":"capacity","nextAttemptAt":"2099-01-01T00:00:00Z"});
+    lifecycle_action(&state, &failure).await?;
+    let refused = crate::team_work::workspace::route(&state, chief)
+        .await
+        .err()
+        .unwrap();
+    assert!(refused.to_string().contains("could not start"), "{refused}");
+    assert!(refused.to_string().contains("2099-01-01"), "{refused}");
+    assert_eq!(
+        refused.into_response().status(),
+        axum::http::StatusCode::FAILED_DEPENDENCY
+    );
+    assert_eq!(
+        desired_of(&state, project).await?,
+        wants("run", "requested")
+    );
+    for stale in [
+        json!({"generation":1,"phase":"requested"}),
+        json!({"generation":0,"phase":"lost"}),
+    ] {
+        let mut report = failure.clone();
+        report["generation"] = stale["generation"].clone();
+        report["phase"] = stale["phase"].clone();
+        assert!(matches!(
+            lifecycle_action(&state, &report).await,
+            Err(AppError::Conflict(_))
+        ));
+    }
+    let mut unsafe_report = failure.clone();
+    unsafe_report["failureClass"] = json!("raw provider diagnostic");
+    assert!(matches!(
+        lifecycle_action(&state, &unsafe_report).await,
+        Err(AppError::Invalid(_))
+    ));
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_start_status","projectId":project,
+        "generation":0,"phase":"requested","status":"starting"}),
+    )
+    .await?;
+    let cleared = crate::team_work::workspace::route(&state, chief)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        cleared.into_response().status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let mut parked = failure.clone();
+    parked["nextAttemptAt"] = Value::Null;
+    lifecycle_action(&state, &parked).await?;
+    let parked_error = crate::team_work::workspace::route(&state, chief)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        parked_error.to_string().contains("operator"),
+        "{parked_error}"
+    );
     let ws = lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,"sandboxId":"ws-a","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18820/sandboxes/tw-a/"})).await?;
     lifecycle_action(
         &state,
         &json!({"action":"workspace_ready","projectId":project,"generation":1}),
     )
     .await?;
+    let start_failure: (Option<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT start_failure_class,start_retry_at FROM team_workspaces WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        start_failure,
+        (None, None),
+        "activation and readiness clear the failure"
+    );
+    assert!(matches!(
+        lifecycle_action(&state, &parked).await,
+        Err(AppError::Conflict(_))
+    ));
     let wb: Uuid = serde_json::from_value(ws["bindingId"].clone())?;
     crate::identity_fixture::bind_token(pool, &chief_bearer, wb).await?;
     let wk = ws["key"].as_str().unwrap().to_owned();
@@ -1426,6 +1556,55 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         &json!({"action":"workspace_lost","projectId":project,"generation":1,"reason":"test"}),
     )
     .await?;
+    let lost = crate::team_work::workspace::route(&state, chief)
+        .await
+        .err()
+        .unwrap();
+    assert!(lost.to_string().contains("could not start"), "{lost}");
+    assert!(!lost.to_string().contains("is starting"), "{lost}");
+    assert!(!lost.to_string().contains("operator"), "{lost}");
+    assert!(lost.to_string().contains("Automatic recovery"), "{lost}");
+    assert_eq!(
+        lost.into_response().status(),
+        axum::http::StatusCode::FAILED_DEPENDENCY
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_start_status","projectId":project,
+        "generation":1,"phase":"lost","status":"starting"}),
+    )
+    .await?;
+    let recovering = crate::team_work::workspace::route(&state, chief)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        recovering.to_string().contains("attempt is in progress"),
+        "{recovering}"
+    );
+    assert!(!recovering.to_string().contains("operator"), "{recovering}");
+    assert_eq!(
+        recovering.into_response().status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"workspace_start_status","projectId":project,
+        "generation":1,"phase":"lost","status":"failed","failureClass":"access_denied"}),
+    )
+    .await?;
+    let parked_lost = crate::team_work::workspace::route(&state, chief)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        parked_lost.to_string().contains("operator"),
+        "{parked_lost}"
+    );
+    assert_eq!(
+        parked_lost.into_response().status(),
+        axum::http::StatusCode::FAILED_DEPENDENCY
+    );
     assert!(
         crate::team_work::workspace::route(&state, chief)
             .await
@@ -2141,6 +2320,9 @@ async fn stopped_thread(
         project_id: project,
         client_id: "other".into(),
     };
+    let question = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'stop-question','Which format?',$3)")
+        .bind(question).bind(thread).bind(actor).execute(pool).await?;
     let stop = json!({"threadId":thread,"operationId":"stop-1"});
     // A dispatch holds the queued message while the member stops: the stop skips it,
     // and the dispatch withdraws it before it commits, however its attempt ended.
@@ -2159,6 +2341,17 @@ async fn stopped_thread(
     dispatch.commit().await?;
     assert_eq!(stopped["state"], "stopped");
     assert_eq!(stopped["attention"]["stage"], "Execution stopped");
+    assert_eq!(stopped["questions"][0]["state"], "withdrawn");
+    assert!(stopped["questions"][0]["answer"].is_null());
+    assert_eq!(
+        super::super::read_pending_questions(state, thread).await?["questions"],
+        json!([])
+    );
+    assert_eq!(
+        crate::system_mcp::events::observe::thread_payload("stopped", &stopped)["questions"],
+        json!([])
+    );
+
     // The progress names the member, never their id.
     assert!(
         stopped["progress"]
@@ -2979,6 +3172,25 @@ async fn nul_history(
     assert_eq!(
         stdout,
         "==> src/app/favicon.ico <==\n\u{FFFD}\u{FFFD}\u{1}\u{FFFD}"
+    );
+    // Native delivery links the conversation through team_work even when the
+    // conversation-level thread ID is absent. Do not probe the lost session as
+    // a retained workspace: the harness conceals missing sessions with a 403.
+    let conversation: Uuid =
+        sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    let mut current = conversations::authorized(state, actor, conversation, "read").await?;
+    current.thread = None;
+    let mut replacement = route(state, conversation).await?.unwrap();
+    replacement.binding = Uuid::new_v4();
+    current.minion = Some(replacement);
+    conversations::transcripts::recover_workspace_session(state, &mut current, actor).await?;
+    assert_eq!(
+        conversations::transcripts::sync(state, &current, actor).await?,
+        conversations::transcripts::Sync::Lost,
+        "delivery replacement ends the old session without contacting the missing harness"
     );
     Ok(())
 }

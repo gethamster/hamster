@@ -33,7 +33,8 @@ async fn operation(
         return Err(AppError::Invalid("Unsupported agent operation.".into()));
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    // This adapter names no project: it acts in the connection's home project.
+    let grant = agent_access::home_grant(&state, input.grant_id).await?;
     perform(&state, guard, &grant, &input.operation, &input.arguments)
         .await
         .map(Json)
@@ -117,7 +118,7 @@ where
     let invocation = json!({ "invocationId": first["invocationId"] });
     let reread = || async {
         let guard = agent_access::operation_guard(state, grant.id).await?;
-        let grant = agent_access::active_grant(state, grant.id).await?;
+        let grant = agent_access::active_grant(state, grant.id, grant.project_id).await?;
         perform(state, guard, &grant, "chief.get", &invocation).await
     };
     let next = || async {
@@ -215,7 +216,28 @@ pub(crate) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    let started = std::time::Instant::now();
+    let result = execute_observed(state, grant, operation, args).await;
+    let component = if operation.starts_with("team.") {
+        "delivery"
+    } else if operation.starts_with("chief.") {
+        "discovery"
+    } else {
+        "studio"
+    };
+    crate::platform_telemetry::result(component, operation, started.elapsed(), &result);
+    result
+}
+
+async fn execute_observed(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
     match operation {
+        "collaboration.decisions" => decisions::read(state, grant, args).await,
+        "collaboration.feature" => features::read(state, grant, args).await,
         "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" | "team.stop" => {
             crate::team_work::external(state, grant, operation, args).await
         }
@@ -231,6 +253,8 @@ pub(crate) async fn execute(
         | "vocabulary.glossary"
         | "vocabulary.terms"
         | "vocabulary.term" => crate::knowledge_files::execute(state, grant, operation, args).await,
+        "teammates.list" | "messages.send" | "messages.list" | "messages.get"
+        | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
@@ -379,6 +403,8 @@ pub(crate) async fn execute(
 }
 
 mod chief;
+pub(crate) mod decisions;
+pub(crate) mod features;
 pub(crate) use chief::{
     ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, invocation as discovery_invocation,
 };

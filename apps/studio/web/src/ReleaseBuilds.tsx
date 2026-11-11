@@ -13,8 +13,9 @@ import { ListToolbar } from './components/ListToolbar';
 import { SearchInput } from './components/SearchInput';
 import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
+import { userMessage } from "./api-errors.mjs";
 
-const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
+const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 function buildTitle(build: ReleaseBuild) {
   return build.change?.title?.trim() || `Build ${build.id.slice(0, 12)}`;
 }
@@ -108,7 +109,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setData(null); setDetails({}); setForm(null); setChecks(''); }
-        setError((failure as Error).message);
+        setError(userMessage(failure));
       }
     } finally {
       if (current === generation.current) pending.current = false;
@@ -141,7 +142,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, repository);
       if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   }
   useEffect(() => { remember(projectId, { statuses }); }, [projectId, statuses]);
@@ -178,14 +179,17 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? buildTitle(detail.build) : 'Build details'}</h2><div className="release-metadata">{detail && <Badge variant={detail.build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[detail.build.state]}</Badge>}<code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
       {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !error && <LoadingPulse label="Loading build…" />}
     </> : <>
-      {(data?.repositories?.length ?? 0) > 1 && <PillPicker ariaLabel="Repository" value={repository ?? ''} onChange={id => {
-        setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
-        remember(projectId, { repository: id || null });
-        navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
-      }} options={[{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))]} />}
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
         { ariaLabel: 'Filter build status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses, options: Object.entries(stateLabel).map(([value, label]) => ({ value, label })) },
-      ]} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
+      ]} pickers={(data?.repositories?.length ?? 0) > 1 ? [{
+        ariaLabel: 'Repository', value: repository ?? '',
+        onChange: id => {
+          setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
+          remember(projectId, { repository: id || null });
+          navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
+        },
+        options: [{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))],
+      }] : undefined} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
       {!data && !error && <LoadingPulse label="Loading builds…" />}
       {data && !data.available && (repository || (data.repositories?.length ?? 0) <= 1) && <EmptyList message="Releases aren’t configured for this project." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}

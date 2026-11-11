@@ -186,25 +186,13 @@ pub async fn execute(
                 }
                 "document_revisions" => {
                     let document = id(&args, "id")?;
-                    audience_read(state, context, document).await?;
-                    crate::knowledge_files::artifacts::list_revisions(
-                        state,
-                        context.actor_id,
-                        document,
-                    )
-                    .await
+                    crate::knowledge_files::native_history(state, context, document, None).await
                 }
                 "document_revision" => {
                     let document = id(&args, "id")?;
-                    audience_read(state, context, document).await?;
                     let revision = id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
-                    crate::knowledge_files::artifacts::get_revision(
-                        state,
-                        context.actor_id,
-                        document,
-                        revision,
-                    )
-                    .await
+                    crate::knowledge_files::native_history(state, context, document, Some(revision))
+                        .await
                 }
                 _ => Err(AppError::Invalid("Unknown context type.".into())),
             }
@@ -304,15 +292,109 @@ pub async fn execute(
     }
 }
 
+/// Longest delivery progress excerpt in a thread listing.
+const SUMMARY_PROGRESS_CHARS: usize = 280;
+
+/// One row of the `threads` listing: what identifies a thread and where it stands. The full
+/// projection carries delivery results, validation runs and accepted knowledge (about 20 kB a
+/// thread), and a listing stays in the agent's context on every later model call, so that
+/// detail is read for one thread with kind `thread`.
+fn thread_summary(thread: &Value) -> Value {
+    let mut summary = serde_json::Map::new();
+    for key in [
+        "id",
+        "title",
+        "threadKind",
+        "phase",
+        "state",
+        "stage",
+        "projectId",
+        "project",
+        "version",
+    ] {
+        if let Some(value) = thread.get(key).filter(|value| !value.is_null()) {
+            summary.insert(key.into(), value.clone());
+        }
+    }
+    let work = &thread["teamWork"];
+    if work.is_object() {
+        let mut delivery = json!({"state": work["state"]});
+        if let Some(progress) = work["progress"].as_str() {
+            let excerpt: String = progress.chars().take(SUMMARY_PROGRESS_CHARS).collect();
+            delivery["progressTruncated"] = json!(excerpt.len() < progress.len());
+            delivery["progress"] = json!(excerpt);
+        }
+        summary.insert("teamWork".into(), delivery);
+    }
+    Value::Object(summary)
+}
+
 async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE r.org_id=$1 AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 100").bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
     let mut visible = Vec::new();
     for thread in ids {
         match projected_thread(state, context, thread).await {
-            Ok(value) => visible.push(value),
+            Ok(value) => visible.push(thread_summary(&value)),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
     Ok(json!(visible))
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    /// Foundry, 2026-11-10: five full thread projections were a 103 kB tool result that
+    /// tripled a Chief ask's context and was resent on each of its later model calls.
+    #[test]
+    fn a_thread_listing_row_omits_delivery_detail() {
+        let thread = json!({
+            "id": "b5dd5985-6709-4b2d-8404-8c2228f6af56",
+            "title": "Bind checkout",
+            "threadKind": "work",
+            "phase": "discovery",
+            "state": "Done",
+            "stage": "Execution complete",
+            "projectId": "6347876f-a50f-4660-8610-786d3694b582",
+            "project": "System",
+            "version": 1,
+            "runId": null,
+            "acceptedKnowledge": [{"body": "k".repeat(5_000)}],
+            "messages": [{"text": "m".repeat(5_000)}],
+            "teamWork": {
+                "state": "completed",
+                "progress": "é".repeat(1_000),
+                "results": [{"validationRuns": [{"outputTail": "v".repeat(10_000)}]}],
+            },
+        });
+        let summary = thread_summary(&thread);
+        assert!(summary.to_string().len() < 1_200, "{summary}");
+        assert_eq!(summary["id"], thread["id"]);
+        assert_eq!(summary["stage"], "Execution complete");
+        assert_eq!(summary["teamWork"]["state"], "completed");
+        assert_eq!(summary["teamWork"]["progressTruncated"], true);
+        assert_eq!(
+            summary["teamWork"]["progress"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            SUMMARY_PROGRESS_CHARS
+        );
+        for omitted in ["acceptedKnowledge", "messages", "runId"] {
+            assert!(summary.get(omitted).is_none(), "{omitted}");
+        }
+        assert!(summary["teamWork"].get("results").is_none());
+        // A thread with no delivery has no delivery row, and short progress is kept whole.
+        assert!(
+            thread_summary(&json!({"id": "t"}))
+                .get("teamWork")
+                .is_none()
+        );
+        let short = thread_summary(&json!({"teamWork": {"state": "running", "progress": "ok"}}));
+        assert_eq!(short["teamWork"]["progress"], "ok");
+        assert_eq!(short["teamWork"]["progressTruncated"], false);
+    }
 }

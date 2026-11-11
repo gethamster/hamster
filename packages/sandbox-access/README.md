@@ -13,6 +13,16 @@ unprivileged user. Its per-sandbox in-memory read/write fences protect name
 replacement during active calls; multiple replicas require a distributed fence
 and shared transactional store before they can be enabled.
 
+Give the process more than 45 seconds to stop (`terminationGracePeriodSeconds: 60` on
+Kubernetes, `TimeoutStopSec=120` on a Standalone unit) and stop it with SIGTERM. On
+SIGTERM the service keeps serving every caller until the hosted model calls in progress
+have their responses, for at most 45 seconds, then exits. The lifecycle owner tells it
+about each call: `POST /v1/owner/model-calls` (an enrolled caller's token) answers 200
+with a body that stays open, and the call is in progress until the caller closes that
+request. After SIGTERM the route answers 503 `stopping`, so the owner sends no new call
+through a service that is about to exit. A hosted model call cannot be sent again; every
+other stream ends when the process exits and its caller reconnects.
+
 Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 
 ```json
@@ -125,13 +135,32 @@ runtime and optional owner User memberships. During migration, enrollment adds
 the registered memberships before removing the two deterministic subjects from
 the retired local signer; unrelated members remain a conflict.
 
-With `standard_runtime` configured, enrollment prepares the same workspace and
-registered memberships in two separate gateways. Existing `gateway_endpoint`,
-`sandbox_image`, and owner placements describe the Docker-capable gateway;
-`standard_runtime` supplies the normal gateway, image, capacity, owner placements,
-and optional project placements. Each normal owner placement has its own
-process-enforced policy. Hosted normal templates pin `pool=standard-workers`;
-Kata namespace admission is unchanged.
+Enrollment then imports the fixed provider profiles `github-user` and
+`github-installation` into the workspace, and linking a member's GitHub account
+imports any a workspace enrolled earlier still lacks. Studio writes providers of these types
+when a member links GitHub and when a project connects repositories, but it may
+neither read nor import their profiles. The profiles are the files in
+`apps/studio/server/examples/thread-minion/`, compiled into this service, so
+each Access build imports the profiles of its own System commit. Enrollment
+looks each one up with the operator identity and imports only an id the
+workspace lacks. It never updates or replaces a stored profile, including one an
+operator customised. If the gateway answers an import with "already exists",
+for example because a concurrent enrollment imported it first, enrollment checks
+that the profile is now stored and continues. A failed lookup or any other
+refused import fails the enrollment with 502 (`provider_profile_lookup_failed`,
+`invalid_provider_profile_response`, `provider_profile_import_failed` or
+`provider_profile_import_refused`; 500 `fixed_profiles_invalid` if the compiled-in
+files do not parse) before the binding is published, and a retry resumes safely.
+When a release changes one of these files, an operator still updates the stored
+copy on each gateway.
+
+With `standard_runtime` configured, enrollment prepares the same workspace,
+registered memberships and fixed provider profiles in two separate gateways.
+Existing `gateway_endpoint`, `sandbox_image`, and owner placements describe the
+Docker-capable gateway; `standard_runtime` supplies the normal gateway, image,
+capacity, owner placements, and optional project placements. Each normal owner
+placement has its own process-enforced policy. Hosted normal templates pin
+`pool=standard-workers`; Kata namespace admission is unchanged.
 
 New sandbox creation defaults to `standard`. Authenticated clients may request
 `x-openshell-runtime: standard` or `docker`; this chooses only an operator-owned
@@ -269,6 +298,16 @@ post-creation operations it checks the immutable sandbox ID. A shared fence
 allows concurrent exec while excluding create/delete for that name until active
 streams finish. Privileged direct gateway administration remains trusted.
 
+Policy refusals at method selection and protobuf target validation return
+trailers-only gRPC `PermissionDenied` (status 7, HTTP 200), not an HTTP 403 JSON
+body. The gRPC message retains `method_denied` or `target_denied` and a bounded,
+literal policy diagnostic. Access logs that same code and diagnostic without
+request values, tokens, or private configuration; dynamic parser/configuration
+errors use a fixed protocol diagnostic instead. These responses do not relax
+method, target, template, or policy checks. Other HTTP errors retain their existing
+behavior. REST errors remain `{"error":{"code":"…","message":"…"}}` with their
+original HTTP status.
+
 System's `/internal/sandbox/authorize` endpoint requires the registered runtime
 service principal and configured deployment tenant ID. It resolves the project
 from the stored conversation, checks current Casbin permission under the
@@ -283,10 +322,25 @@ The proxy uses only the enrolled tenant certificate to verify its private
 Studio connection. An independent per-call watchdog checks enrollment and
 Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
-cancels both request and response directions on failure. A bounded response
+cancels both request and response directions on failure. The watchdog presents
+the call's current token, and a caller's token lives 300 seconds at most. A call
+ends at the first check after its token expires, unless its caller replaced the
+token in time (see [Stream token renewal](#stream-token-renewal)). A check that
+ends a stream logs the tenant, the method, the sandbox, the seconds the stream was
+open, the number of newer tokens it took (`renewals`) and the reason:
+`open stream ended: its token is no longer accepted` at debug level for Studio's
+401, and `open stream ended: its authorization recheck failed` at warn level for
+any other reason (a refusal, no answer in five seconds). A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
 600/minute per tenant and caller role (runtime and owner) for ForwardTcp
 streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
+The 120 are one window for the tenant's Studio, lifecycle owner and runtime together, and a
+call Access goes on to refuse (a denied authorization, a method policy rejects) still spends it.
+The first call a window refuses logs `admission window exhausted` at warn level with the
+window, the refused caller and the calls it admitted by role and method, for example
+`spent=owner:GetSandbox=82 studio:CreateProvider=38`. With
+`RUST_LOG=system_sandbox_access::limits=debug`, every window logs the same tally when it
+closes (`admission window closed`), which shows a tenant's spending before it reaches the limit.
 
 Gateway response headers have a 720-second deadline for Create/Start/Stop/Delete
 Sandbox so real VM provisioning can complete. Other methods retain a 30-second
@@ -294,6 +348,52 @@ header deadline. The independent authorization watchdog remains active throughou
 the wait and cancels it on revocation; a longer lifecycle deadline does not
 extend credentials or suppress authority checks. Clients should allow a small
 margin beyond the proxy deadline to receive its bounded failure response.
+
+### Stream token renewal
+
+A `ForwardTcp` stream can stay open after the token that opened it expires. Its
+caller sends a newer token inside the stream before the old one expires.
+
+- Sandbox access answers every `ForwardTcp` call with the response header
+  `x-system-stream-renewal: 1`. A sandbox access older than this rule sends no such
+  header.
+- A caller that read the header sends a renewal frame when its token is due: a
+  `TcpForwardFrame` whose only field is number 50001, a string that holds the newer
+  token. OpenShell's own frame uses fields 1 and 2.
+- Sandbox access consumes the frame. The gateway never receives it.
+- Sandbox access takes the newer token only when it is a valid token of the same
+  registered principal that opened the stream, and Studio authorizes the stream's
+  operation with it. It asks Studio at once. From then on the watchdog presents the
+  newer token.
+- A token that sandbox access does not take is dropped, with the warning
+  `open stream kept its token: the newer one was not accepted` and the reason. The
+  stream keeps the token it has and ends when that token expires. A stream takes
+  at most one newer token a second.
+- The frame travels in order with the stream's data. If the sandbox reads none of
+  that data for longer than the token has left, sandbox access does not reach the
+  frame and the stream ends.
+
+Renewal changes only which token the watchdog presents. Studio still decides at
+every check, so a stream whose authorization is revoked ends within one check, 25
+seconds at most. A caller whose identity is withdrawn at the issuer gets no newer
+token, so its streams end within 300 seconds.
+
+The two sides can be at different versions:
+
+| Caller | Sandbox access | Result |
+|---|---|---|
+| Sends renewals | Older | No header, so the caller sends no renewal frame. The older sandbox access would end the stream on that frame. The stream ends when its opening token expires: 240 to 300 seconds for a caller that opens with `ServiceClient::stream_token`. |
+| Older | Takes renewals | The caller sends no frame. The stream ends when its opening token expires. |
+| Sends renewals | Takes renewals | The stream stays open until one side closes it, Studio revokes it, or sandbox access restarts. |
+
+`system-agent` sends renewals on every `ForwardTcp` stream it opens: the lifecycle
+owner's tunnels to a sandbox (model relay, callback polls) and the runtime's
+tunnels to a thread agent. It renews after one third of the lifetime its token has
+left (80 to 100 seconds with a 300-second token), so sandbox access can lose one
+renewal and still get the next in time. The preview runtime
+(`packages/sandbox-preview`) sends none yet: one of its streams, such as a
+WebSocket, ends when its opening token expires. `ExecSandbox` and
+`ExecSandboxInteractive` streams take no renewal and keep the 300-second bound.
 
 ## Owner placements and member credentials
 
@@ -352,6 +452,144 @@ workers can import this archive without registry access.
 Tenant removal also retires owned project templates left by earlier installations.
 Existing running sandboxes retain their resources until their normal lifecycle
 ends. New placements accept only the configured thread and team templates.
+
+## Platform GitHub App
+
+With `github_app` in the configuration, this service alone holds the platform
+GitHub App's private key and client secret for every tenant's Studio. A Studio
+with no GitHub setting of its own learns the App from `GET /v1/github/app`:
+
+```json
+"github_app": {
+  "app_id": 123456,
+  "client_id": "Iv23liExample",
+  "slug": "hamster-system",
+  "callback_url": "https://tryhamster.dev/api/v1/github/callback",
+  "private_key_file": "/run/github-app/private-key.pem",
+  "client_secret_file": "/run/github-app/client-secret"
+}
+```
+
+`slug` is the App's URL name, which Studio links to for installing it.
+`callback_url` is optional: the one `https://<host>/api/v1/github/callback`
+every Studio's GitHub authorization returns through, for an App shared by Studios
+at `<label>.<host>`; without it each Studio uses its own callback. Both files must
+be absolute, owner-only regular files; the App loads once at startup, so a
+rotation replaces the files and restarts this service. `api_url` and `web_url`
+default to GitHub's, and must equal each tenant Studio's `STUDIO_GITHUB_API_URL`
+and `STUDIO_GITHUB_WEB_URL` (GitHub's when unset): Studio does not learn them. The client secret also goes, as secret refresh material, into each
+linked member's `github-user-<member>` provider in the Docker gateway, which
+refreshes their user token there; rotating the client secret needs each member
+to reconnect once.
+
+A tenant may hold its own GitHub App in place of the platform App. Its Studio
+gives it with `PUT /v1/github/app` (an installation administrator creates it
+from System's manifest in Studio Settings, or gives an App it already has), and
+returns to the platform App with `DELETE /v1/github/app`. This service keeps
+that App, its private key and client secret included, in
+`github-app-<sha256>.json` in the state directory (owner-only), deletes it with
+the tenant, and uses it for every one of that tenant's `/v1/github/*` calls, on
+the platform App's GitHub hosts (GitHub's without one). It has no shared
+callback, so GitHub returns to the tenant's own Studio. Nothing here is set by
+an operator, and no other tenant is affected.
+
+Only a tenant's registered Studio subject reaches `/v1/github/*`, and only for
+its own tenant. Per tenant, this service records only what it saw first-hand, in
+`github-<sha256>.json` in the state directory, deleted with the tenant under the
+same lock: each linked member's GitHub account, and what GitHub listed that
+member reaching with their own token at linking (per installation of this App,
+the repositories they can push to). Access keeps its own record of each member's
+link and reach because one App serves every tenant and a tenant's Studio must not
+be able to name another tenant's member or installation; Studio's copy only
+drives its own listing. An installation is connected for a tenant
+only while one of its linked members reaches it, and a member lists only what
+they reach, so an unlink leaves nothing that member brought. Which repositories a
+project uses stays Studio's record; every request names the binders it stands on
+and changes nothing here. The routes, bodies and every refusal's status and code
+live once in `system_github_authority::wire`, which this router, Studio's client
+and its test stand-in all use. This service cannot tell which member chose a
+repository: a Studio can stand only on members linked in its own tenant, on
+installations one of them reaches, and on repositories those members can push to
+at that moment, checked against GitHub's own name for the repository id being
+minted. Every `/v1/github/*` call but the App lookup counts in the tenant's own
+window of 120 calls a minute, apart from its lifecycle calls. The window counts
+calls, not the GitHub requests each makes, all against the rate limit of the App
+the tenant uses (its own, else the platform App), which GitHub's 429 or
+rate-limit 403 reports here as unavailable. A token request
+reads the installation, then makes up to three permission or user lookups per
+named binder, plus the mint, a coverage listing of up to 20 pages when GitHub
+omits it, and a revoke and a narrowed re-mint when a binder lost write. After a
+422 it adds a metadata mint, a listing of up to 20 pages, a revoke and the mint
+of what remains. A repository listing reads the installation, mints, reads up to
+20 pages and revokes.
+
+Only this service checks requested permissions against what the installation
+granted; a key-mode Studio asks only for its own fixed sets. Policy still lets a
+tenant Studio write `github-user-<member>` through the proxy, because key mode and
+the normal-gateway mirror both write it; this service never takes that provider
+as proof of a link.
+
+- `GET /v1/github/app` names the App held here for the tenant: its ID, client ID,
+  slug, shared callback, and `own`, whether it is the tenant's own App. It makes
+  no GitHub request and is not counted in the tenant's window. A Studio
+  with no GitHub setting of its own asks the first time it needs GitHub, keeps
+  the App it learns, and asks again whenever it shows the App or hands its slug,
+  client ID or callback to a person. After this answers `github_not_configured`,
+  Studio's token work waits 30 seconds before it asks again; a page that shows
+  the App asks at once. While this can't answer, a Studio that already knows its
+  App keeps using that App, and asks again 30 seconds later. A sandbox access
+  without `own` cannot hold a tenant's own App, and Studio refuses to give it one.
+- `PUT /v1/github/app` takes `{"manifest": {"code"}}`, the code GitHub returns
+  for an App created from System's manifest, which this service exchanges, or
+  `{"credentials": {"appId", "clientId", "slug", "privateKey", "clientSecret"}}`.
+  GitHub must answer `GET /app` signed with that key with that ID, client ID and
+  slug, and must know the client secret as that App's (a token request with no
+  code, which grants nothing); otherwise it answers 400 `github_app_refused` and
+  nothing changes. The App changes only while the tenant's record holds no
+  member's link: another App than the one held, or `DELETE` from the tenant's
+  own App, answers 409 `github_app_connected` while one is linked, decided and
+  written under the store's lock. A manifest code is not spent while a link
+  is already recorded. A link that is recorded while GitHub converts the code
+  still refuses the change, and that code is spent: GitHub then has an App
+  that this service does not hold. The same App with a new key or client
+  secret is always taken and keeps the record. `DELETE` returns the tenant
+  to the platform App.
+- `POST /v1/github/link` exchanges a member's authorization code, reads what they
+  reach, and imports the `github-user` and `github-installation` profiles into every
+  gateway whose workspace lacks them (as enrollment does). Then, under the
+  store's lock, it records the member and their reach (a relink replaces it)
+  and writes their `github-user-<member>` provider with refresh into the Docker
+  gateway. If the tenant's App changed since the link started, it writes
+  nothing and answers 409 `github_code_refused`: the member authorizes again.
+  A credential that fails to save leaves the link recorded, so it can be
+  unlinked.
+  The answer names the installations they can push in, for an organization flow
+  to connect. An installation GitHub cannot answer for fails the link, so a
+  relink never shrinks the stored reach on a passing error. Studio mirrors the
+  provider to the normal gateway.
+  `DELETE /v1/github/links/{member}` removes the member's provider from the
+  tenant's gateways, then forgets the member and all they reached, under the
+  same lock. A provider that is not there is removed. While a running sandbox
+  still uses it the answer is 409 `github_credential_attached`, and any other
+  failure is 502 `credential_store_failed`; the member stays linked.
+- `POST /v1/github/tokens` returns a one-hour token standing on the named binders,
+  within the installation's own permissions, with one outcome per binder. A binder
+  this tenant never linked is `notLinked` and never asked about. A linked binder
+  is checked on the repository GitHub lists for the minted token under that id,
+  and is `denied` when their account (asked under its current login) answers
+  `read` or `none`, or is gone. A binder whose repository is no longer in the
+  installation is `notCovered`: its scope changed, not the binder's access. The
+  token covers exactly the repositories with a `write` binder. A 403, 429, 5xx or
+  network failure mints nothing. `POST /v1/github/checks` decides the same
+  outcomes and returns no token. A refused authorization code answers 409.
+- `POST /v1/github/tokens` and `checks` name repository ids; one that has left the
+  installation makes GitHub refuse the whole mint (422), so it is `notCovered` and
+  the rest are minted.
+- `GET /v1/github/links` lists the linked members and the installations they
+  reach. `GET /v1/github/installations/{id}` answers only for an installation
+  connected for the tenant; `DELETE` on it drops it from every member's reach.
+  `GET /v1/github/links/{member}/installations/{id}/repositories` lists what that
+  member reaches there, current names from GitHub.
 
 ## Verification and limits
 

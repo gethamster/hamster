@@ -15,8 +15,7 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 });
 
 /// What a person signing in is told when Zitadel could not complete it for now.
-const SIGN_IN_TRY_AGAIN: &str =
-    "The identity service could not complete sign-in. Please try again.";
+const SIGN_IN_TRY_AGAIN: &str = "Sign-in did not finish. Try again in a few minutes.";
 
 #[derive(Clone)]
 pub struct IdentityConfig {
@@ -67,6 +66,20 @@ impl IdentityConfig {
         }))
     }
 }
+/// A hosted instance has one owner, its bootstrap subject, and only that owner
+/// holds installation authority. An owner transfer restarts Studio with the new
+/// owner, so startup removes the authority a former owner held.
+pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
+    if !config.hosted {
+        return Ok(0);
+    }
+    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2")
+        .bind(&config.issuer)
+        .bind(config.bootstrap_subject.as_deref())
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
 /// An installation administrator holds the configured issuer's administrator binding
 /// and signed in to this session through that identity.
 pub async fn installation_admin(
@@ -76,6 +89,18 @@ pub async fn installation_admin(
 ) -> AppResult<bool> {
     let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
     Ok(allowed)
+}
+/// Refuse a session that did not sign in within the last five minutes, as
+/// changing identity security or the installation's GitHub App requires.
+pub async fn require_recent_authentication(
+    pool: &sqlx::PgPool,
+    user: &CurrentUser,
+) -> AppResult<()> {
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(user.session_id).bind(user.user_id).fetch_one(pool).await?;
+    if !recent {
+        return Err(AppError::ReauthenticationRequired);
+    }
+    Ok(())
 }
 pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
     let u =
@@ -159,7 +184,11 @@ impl ZitadelClient {
             config,
             client: HTTP
                 .as_ref()
-                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?
+                .map_err(|_| {
+                    AppError::Unavailable(
+                        "Sign-in is unavailable. Try again in a few minutes.".into(),
+                    )
+                })?
                 .clone(),
         })
     }
@@ -174,9 +203,10 @@ impl ZitadelClient {
                 OnceLock::new();
             let key = tokio::fs::read_to_string(path)
                 .await
-                .map_err(|_| AppError::Unavailable("Identity signing key unavailable.".into()))?;
-            let key: Value = serde_json::from_str(&key)
-                .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
+                .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
+            let key: Value = serde_json::from_str(&key).map_err(|_| {
+                AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into())
+            })?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
             let cache_key = format!(
@@ -199,9 +229,13 @@ impl ZitadelClient {
                 &header,
                 &json!({"iss":user,"sub":user,"aud":self.config.issuer,"iat":now,"exp":now+60}),
                 &jsonwebtoken::EncodingKey::from_rsa_pem(value_string(&key, "/key")?.as_bytes())
-                    .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?,
+                    .map_err(|_| {
+                        AppError::Unavailable(
+                            "Sign-in is unavailable. Try again in a few minutes.".into(),
+                        )
+                    })?,
             )
-            .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
             let scope = match audience {
@@ -278,10 +312,12 @@ impl ZitadelClient {
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
-            .map_err(|_| AppError::Unavailable("Identity credential unavailable.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
         let t = t.trim();
         if t.len() < 20 || t.bytes().any(|b| b.is_ascii_whitespace()) {
-            return Err(AppError::Unavailable("Identity credential invalid.".into()));
+            return Err(AppError::Unavailable(
+                "Sign-in is unavailable. Try again in a few minutes.".into(),
+            ));
         }
         Ok(t.into())
     }
@@ -376,7 +412,7 @@ impl ZitadelClient {
         self.send_typed(
             HttpMethod::POST,
             "/v2/sessions",
-            Some(json!({"checks":{"user":{"loginName":login},"password":{"password":password}},"lifetime":"3600s"})),
+            Some(json!({"checks":{"user":{"loginName":login},"password":{"password":password}},"lifetime":super::identity_sessions::LIFETIME})),
             true,
             IdentityRequestKind::PasswordLogin,
         ).await
@@ -469,7 +505,9 @@ impl ZitadelClient {
         kind: IdentityRequestKind,
     ) -> AppResult<Value> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
-            return Err(AppError::Invalid("Invalid identity resource.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot read this sign-in request. Start sign-in again.".into(),
+            ));
         }
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
         let mut req = self
@@ -487,20 +525,17 @@ impl ZitadelClient {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let mut r = req
-            .send()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity service is unavailable.".into()))?;
+        let mut r = req.send().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })?;
         let status = r.status();
         let mut bytes = Vec::new();
-        while let Some(chunk) = r
-            .chunk()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity response unavailable.".into()))?
-        {
+        while let Some(chunk) = r.chunk().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })? {
             if bytes.len() + chunk.len() > 524288 {
                 return Err(AppError::Unavailable(
-                    "Identity response exceeds limit.".into(),
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -550,14 +585,17 @@ impl ZitadelClient {
                         "Identity request was rejected. Check the supplied information.".into()
                     }
                 }),
-                _ => AppError::Unavailable("Identity service is unavailable.".into()),
+                _ => AppError::Unavailable(
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
+                ),
             });
         }
         if bytes.is_empty() {
             Ok(json!({}))
         } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| AppError::Unavailable("Invalid identity response.".into()))
+            serde_json::from_slice(&bytes).map_err(|_| {
+                AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+            })
         }
     }
     pub async fn verify_jwt(&self, token: &str, audience: &str) -> AppResult<Value> {
@@ -806,6 +844,7 @@ impl ZitadelClient {
             None,
         )
         .await
+        .map_err(super::identity_sessions::provider_error)
     }
 }
 /// Whom a Zitadel token request serves, which decides how a failed TLS handshake reads.
@@ -872,7 +911,9 @@ pub fn segment(s: &str) -> AppResult<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        Err(AppError::Invalid("Invalid identity identifier.".into()))
+        Err(AppError::Invalid(
+            "Studio cannot read this sign-in request. Start sign-in again.".into(),
+        ))
     } else {
         Ok(s.into())
     }
@@ -972,7 +1013,9 @@ async fn password_login(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     if i.login_name.len() > 320 || i.password.len() > 1024 {
-        return Err(AppError::Invalid("Credentials exceed limits.".into()));
+        return Err(AppError::Invalid(
+            "The email or password is too long. Enter a shorter one.".into(),
+        ));
     }
     let z = ZitadelClient::for_state(&s)?;
     let v = z
@@ -1081,7 +1124,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     complete(
         s,
         z,
@@ -1148,7 +1191,7 @@ async fn passkey_finish(
     let z = ZitadelClient::for_state(&s)?;
     let flow=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING *").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id: String = flow.get("provider_session_id");
-    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":"3600s"}))).await?;
+    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     complete(
         &s,
         &z,
@@ -1213,7 +1256,7 @@ pub(super) async fn complete(
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
         .ok_or(AppError::Unauthorized)?
         .timestamp()
-        .min(chrono::Utc::now().timestamp() + 3600);
+        .min(chrono::Utc::now().timestamp() + super::identity_sessions::LIFETIME_SECONDS);
     let sub = value_string(session, "/factors/user/id")?;
     let password = session.pointer("/factors/password").is_some();
     let passkey = session.pointer("/factors/webAuthN").is_some();
@@ -1442,7 +1485,9 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
     if row.get::<String, _>("issuer") != z.config.issuer {
         return Ok(false);
     }
-    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject")).await?;
+    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject"))
+        .await
+        .map_err(super::identity_sessions::provider_error)?;
     if tenant_role != super::tenant_roles::CurrentRole::Unmanaged {
         let mut tx = s.pool.begin().await?;
         super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
@@ -1465,7 +1510,8 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
             &format!("/v2/users/{}", segment(&row.get::<String, _>("subject"))?),
             None,
         )
-        .await?;
+        .await
+        .map_err(super::identity_sessions::provider_error)?;
     if u["user"]["state"].as_str() != Some("USER_STATE_ACTIVE") {
         return Ok(false);
     }
@@ -1482,7 +1528,7 @@ pub(super) async fn provider_session_valid(
 ) -> AppResult<bool> {
     let result = match z.get_session(id).await {
         Ok(result) => result,
-        Err(AppError::NotFound | AppError::Unauthorized | AppError::Forbidden) => return Ok(false),
+        Err(AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
     Ok(result
@@ -1805,7 +1851,7 @@ async fn external_session(
     token: &str,
     newly_created: bool,
 ) -> AppResult<Value> {
-    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":"3600s"});
+    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":super::identity_sessions::LIFETIME});
     // CreateUser may precede the provider's user read projection. Retry only its
     // explicit not-found response; creation, other subjects and other errors stay final.
     let mut remaining = if newly_created { 4 } else { 0 };
@@ -2046,7 +2092,7 @@ async fn recovery_finish(
     let id = segment(&i.subject)?;
     z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
     verify_recovered_email(&z, &id, i.email_code).await?;
-    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     let result = complete(
         &s,
         &z,

@@ -18,7 +18,7 @@ const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'Awaiting approval', states: ['pending'] },
   { title: 'Needs attention', states: ['held'] },
   { title: 'Approved', states: ['approved', 'merging'] },
-  { title: 'Completed', states: ['merged', 'closed'] },
+  { title: 'Completed', states: ['merged', 'closed', 'rejected'] },
 ];
 const sourceLabels = { our_git: 'Our Git', github: 'GitHub' };
 

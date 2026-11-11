@@ -1,4 +1,5 @@
 //! Browser Chief admission is durable before a workspace or session is ready.
+//! Failed starts retain saved input without erasing an earlier uncertain delivery.
 use super::*;
 use axum::http::HeaderMap;
 
@@ -139,6 +140,9 @@ pub(super) async fn observe(
         if !query.wait
             || matches!(status.as_str(), "complete" | "rejected")
             || tokio::time::Instant::now() >= deadline
+            || result
+                .as_ref()
+                .is_some_and(|value| value["code"] == "workspace_start_failed")
         {
             return Ok(Json(
                 json!({"conversationId":id,"operationId":operation,"deliveryId":delivery,"state":status,"result":result}),
@@ -202,6 +206,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     let text = payload["text"]
         .as_str()
         .ok_or_else(|| AppError::Invalid("Invalid stored message.".into()))?;
+    let mut delivery_started = false;
     let result = async {
         personal(state, actor, id, "comment").await?;
         let conversation = load(state, actor, id, "comment").await?;
@@ -214,6 +219,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             &format!("{actor}:{operation}"),
         );
         operations::record_event_delivery(state, org, actor, &operation, &lease, &delivery).await?;
+        delivery_started = true;
         send_upstream(
             state,
             actor,
@@ -257,7 +263,12 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 | AppError::Unauthorized
                 | AppError::NotFound
                 | AppError::Invalid(_) => "rejected",
-                AppError::AgentSessionStarting => "pending",
+                AppError::Unavailable(_) if !delivery_started && lease.was_pending() => "pending",
+                AppError::AgentSessionStarting | AppError::WorkspaceStartFailed(_)
+                    if lease.was_pending() =>
+                {
+                    "pending"
+                }
                 _ => "unknown",
             };
             let message = match error {
@@ -266,16 +277,18 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 }
                 _ => error.to_string(),
             };
-            operations::finish_as(
-                state,
-                org,
-                actor,
-                &operation,
-                &lease,
-                status,
-                Some(&json!({"error":message})),
-            )
-            .await?;
+            let mut result = json!({"error":message});
+            if matches!(error, AppError::WorkspaceStartFailed(_)) {
+                result["code"] = json!("workspace_start_failed");
+            }
+            operations::finish_as(state, org, actor, &operation, &lease, status, Some(&result))
+                .await?;
+            if matches!(error, AppError::WorkspaceStartFailed(_)) {
+                // The same unavailable workspace blocks later, not-yet-sent input.
+                // Keep uncertain earlier sends distinct from confirmed non-delivery.
+                sqlx::query("UPDATE backend_operations SET result=$4 WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND action='agent_message' AND request->>'browserAdmission'='true' AND state='pending'")
+                    .bind(org).bind(id).bind(actor).bind(&result).execute(&state.pool).await?;
+            }
         }
     }
     Ok(result.is_ok())

@@ -32,9 +32,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AccessView } from "./admin/AccessPage";
+import type { Access, AdminData } from "./admin/admin-types";
+import { AgentConsentForm, type ConsentView } from "./AgentConsent";
+import { AgentWebhook } from "./AgentWebhook";
+import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
+import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
-import type { DocumentView } from "./knowledge-types";
+import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 
 const nothing = () => {};
@@ -42,11 +48,19 @@ const nothing = () => {};
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
+  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
-  /** The same document opened on its Activity, where the decision's receipt shows. */
-  "knowledge-document-activity": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
-    rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} initialSection="activity" />,
+  /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
+  "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
+  /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */
+  "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
+  /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
+  "project-access": data => {
+    const { admin, access } = data as { admin: AdminData; access: Access };
+    return <AccessView data={admin} base="" busy={false} mutate={async () => false} projectId={access.resource.id} access={access}
+      loading={false} error="" retryable={false} reload={async () => {}} />;
+  },
 };
 
 const TABS = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }];
@@ -150,7 +164,7 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <DetailRow icon={<FileText size={16} />} title="Walkthrough" meta="3 screenshots" />
   </DividedList>],
   ["ConfirmInline", <DividedList card><DetailRow icon={<KeyRound size={16} />} title="DEPLOY_KEY" meta="Secret"
-    panel={<ConfirmInline label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
+    panel={<ConfirmInline autoFocus={false} label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
   ["FileList", <div className="mcp-web-stack">
     <FileList view="list" files={FILES} onOpen={nothing} /><FileList view="grid" files={FILES} onOpen={nothing} /><FileList view="table" selectedId="plan" files={FILES} onOpen={nothing} />
   </div>],
@@ -180,7 +194,23 @@ const PIECES: [name: string, piece: ReactNode][] = [
   ["PersonAvatar", <div className="mcp-web-row"><PersonAvatar name="Lena Okafor" /><PersonAvatar name="Priya Sharma" /><PersonAvatar name="Marcus Rodriguez" /></div>],
 ];
 
-/** Components → Web: Studio's ready web components on one canvas, each with its name. */
+const GROUPS = [
+  { title: "Actions", names: ["Button", "PanelActions", "PanelAddAction", "BackButton", "ActionMenuContent"] },
+  { title: "Inputs and forms", names: ["Input", "SearchInput", "PillPicker", "SubmitField", "Settings"] },
+  { title: "Navigation", names: ["PageHeader", "PageTabs", "PanelContentHeader", "ListToolbar"] },
+  { title: "Lists and content", names: ["ListRow", "DividedList and DetailRow", "FileList", "Table", "MarkdownView", "EvidenceDisclosure"] },
+  { title: "Conversation", names: ["MessageBubble", "ChatComposer", "PersonAvatar"] },
+  { title: "Status and feedback", names: ["StatusPill", "ConfirmInline", "EmptyList", "LoadingPulse", "useActionFeedback"] },
+];
+const WIDE_PIECES = new Set(["ListToolbar", "FileList", "MarkdownView", "MessageBubble"]);
+
+/** Components grouped by purpose, with a consistent stage for each live example. */
 export function WebCanvas() {
-  return <div className="mcp-web-canvas">{PIECES.map(([name, piece]) => <figure key={name}><figcaption>{name}</figcaption>{piece}</figure>)}</div>;
+  return <div className="mcp-web-canvas">{GROUPS.map(group => <section className="component-section" key={group.title} aria-label={group.title}>
+    <h2>{group.title}</h2>
+    <div className="component-grid">{group.names.map(name => <figure className="component-specimen" data-wide={WIDE_PIECES.has(name) || undefined} key={name}>
+      <figcaption>{name}</figcaption>
+      <div className="component-stage">{PIECES.find(([pieceName]) => pieceName === name)?.[1]}</div>
+    </figure>)}</div>
+  </section>)}</div>;
 }

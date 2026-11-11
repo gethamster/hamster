@@ -50,7 +50,7 @@ async fn check_grant(
     project: Uuid,
     actor: Uuid,
 ) -> AppResult<()> {
-    let live:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_connections WHERE id=$1 AND org_id=$2 AND project_id=$3 AND actor_id=$4 AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE").bind(grant).bind(org).bind(project).bind(actor).fetch_optional(&mut **tx).await?;
+    let live:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_connections WHERE id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND actor_id=$4 AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE").bind(grant).bind(org).bind(project).bind(actor).fetch_optional(&mut **tx).await?;
     if live.is_none() {
         return Err(AppError::Forbidden);
     }

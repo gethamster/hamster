@@ -1,0 +1,42 @@
+import { Circle, CircleCheck, CircleDashed, CircleX, Clock } from "lucide-react";
+import type { ReactNode } from "react";
+import contracts from "../../docs/collaboration-eval-contracts.md?raw";
+import results from "../../evals/collaboration/results.md?raw";
+import { parseEvalCatalog, type EvalScenario, type EvalStatus as Status } from "./eval-catalog.mjs";
+import { JourneyArtboard } from "./JourneyArtboard";
+import evidenceSections from "./collaboration-evidence.json";
+import inviteContracts from "../../docs/invite-eval-contracts.md?raw";
+import inviteResults from "../../evals/invite/results.md?raw";
+import learningContracts from "../../docs/learning-eval-contracts.md?raw";
+import learningResults from "../../evals/learning/results.md?raw";
+
+export const EVALS = [
+  ...parseEvalCatalog(contracts, results, evidenceSections),
+  ...parseEvalCatalog(inviteContracts, inviteResults),
+  ...parseEvalCatalog(learningContracts, learningResults),
+];
+const STATUS = {
+  PASS: { label: "Passed", Icon: CircleCheck },
+  PARTIAL: { label: "Partial", Icon: CircleDashed },
+  "NOT RUN": { label: "Not run", Icon: Clock },
+  FAIL: { label: "Failed", Icon: CircleX },
+  BLOCKED: { label: "Blocked", Icon: Circle },
+};
+
+export function EvalStatus({ status, compact = false }: { status: Status; compact?: boolean }) {
+  const { label, Icon } = STATUS[status];
+  return <span className="artboard-status" data-status={status} title={label} role={compact ? "img" : undefined} aria-label={compact ? label : undefined}><Icon size={14} aria-hidden />{!compact && <span>{label}</span>}</span>;
+}
+
+export function EvalArtboard({ scenario, demonstrations = [], children }: { scenario: EvalScenario; demonstrations?: { title: string; href: string }[]; children?: ReactNode }) {
+  const unrun = scenario.status === "NOT RUN";
+  return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${unrun ? "Illustrated interaction, written and not yet run" : "Illustrated interaction with recorded live evaluation evidence"}`} overall={unrun ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
+    {children}
+    <section className="journey-overall" aria-label="Demonstrations and evidence">
+      <h3>Explore the interaction</h3>
+      <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
+      <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>
+      {unrun ? <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>}
+    </section>
+  </JourneyArtboard>;
+}

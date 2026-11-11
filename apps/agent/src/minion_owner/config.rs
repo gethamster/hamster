@@ -18,6 +18,8 @@ pub struct Config {
     /// Installation model credential attached to placements without a model broker.
     pub model_provider: Option<String>,
     pub workspace_image_revision: Option<String>,
+    /// The installed release's agent, delivered into each sandbox at start.
+    pub sandbox_agent: Option<super::delivery::SandboxAgent>,
     pub retain_replaced_workspaces: bool,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
@@ -35,7 +37,7 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--sandbox-agent DIR] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
@@ -99,6 +101,12 @@ impl Config {
                 .transpose()?,
             model_provider: values.remove("model-provider"),
             workspace_image_revision: values.remove("workspace-image-revision"),
+            sandbox_agent: super::delivery::SandboxAgent::locate(
+                values
+                    .remove("sandbox-agent")
+                    .map(|p| absolute(p, "--sandbox-agent"))
+                    .transpose()?,
+            )?,
             retain_replaced_workspaces: values
                 .remove("retain-replaced-workspaces")
                 .map(|value| value.parse())

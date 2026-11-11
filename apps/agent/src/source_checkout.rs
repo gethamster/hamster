@@ -139,6 +139,36 @@ fn local_git(directory: &Path) -> Command {
     command
 }
 
+/// Confirm that Source has the current branch's commit before reporting delivery.
+pub(crate) async fn ensure_published(workspace: &Path) -> Result<()> {
+    for directory in crate::validation::revisions(workspace).keys() {
+        let directory = Path::new(directory);
+        // The prepared local application deliberately has no Source remote.
+        if directory.starts_with(ROOT) {
+            ensure_repository_published(directory).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_repository_published(directory: &Path) -> Result<()> {
+    let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
+        .await
+        .context("Completion requires a pushed branch, not a detached checkout")?;
+    let commit = git(local_git(directory).args(["rev-parse", "HEAD"])).await?;
+    let remote = git(local_git(directory).args(["ls-remote", "--refs", "origin", &branch]))
+        .await
+        .context("Cannot verify the delivered branch on Source; preserve the work and report the blocked push")?;
+    ensure!(
+        remote
+            .lines()
+            .any(|line| line.split_once('\t') == Some((commit.as_str(), branch.as_str()))),
+        "The current commit in {} is not published on origin's {branch}; push it before completing delivery",
+        directory.display()
+    );
+    Ok(())
+}
+
 async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) -> Result<PathBuf> {
     let (remote, key) = input.repository.transport()?;
     ensure!(
@@ -257,13 +287,36 @@ async fn configure_checkout(directory: &Path, remote: &str, key: &str, base: &st
     Ok(())
 }
 
+/// One checkout at a time per sandbox. Each Our Git checkout prepares a provider
+/// profile and polls until the owner attaches it, all through the sandbox's few
+/// relay workers; parallel checkouts saturate them and later calls time out.
+static CHECKOUTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A relay or proxy that gave up before Studio answered (502-504). Checkout is
+/// idempotent, so the same request is retried instead of failing the tool call.
+fn transient(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|error| matches!(error.status.as_u16(), 502..=504))
+}
+
 pub(crate) async fn run(client: StudioClient, input: Input) -> Result<Value> {
     let binding = minion::binding()?.context("This tool requires a Thread sandbox")?;
     let thread = binding.thread_id.context("Missing Thread ID")?;
     let args = serde_json::to_value(input)?;
+    let _serial = CHECKOUTS.lock().await;
+    let mut transient_retries = 0;
     // The existing owner reconciles provider attachment and publishes its receipt.
     for _ in 0..30 {
-        let result = client.execute("team.source.checkout", args.clone()).await?;
+        let result = match client.execute("team.source.checkout", args.clone()).await {
+            Ok(result) => result,
+            Err(error) if transient(&error) && transient_retries < 5 => {
+                transient_retries += 1;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if result["pending"] == true {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
@@ -438,6 +491,25 @@ pub fn restore(args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_relay_timeouts_are_retried() {
+        let error = |status: u16| -> anyhow::Error {
+            crate::client::CapabilityError {
+                capability: "team.source.checkout".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: String::new(),
+            }
+            .into()
+        };
+        for status in [502, 503, 504] {
+            assert!(super::transient(&error(status)), "{status}");
+        }
+        for status in [400, 403, 404, 409, 500] {
+            assert!(!super::transient(&error(status)), "{status}");
+        }
+        assert!(!super::transient(&anyhow::anyhow!("network")));
+    }
+
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -559,6 +631,45 @@ mod tests {
             .arg(&repository))
         .await?;
         git(local_git(&repository).arg("update-server-info")).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn completion_requires_the_current_commit_on_the_remote_branch() -> Result<()> {
+        let host = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        bare(host.path(), "published").await?;
+        let remote = host.path().join("git/team/published.git");
+        git(Command::new("git")
+            .arg("clone")
+            .arg(&remote)
+            .arg(work.path()))
+        .await?;
+        ensure_repository_published(work.path()).await?;
+        git(local_git(work.path()).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Unpublished change",
+        ]))
+        .await?;
+        assert!(
+            ensure_repository_published(work.path())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not published")
+        );
+        git(local_git(work.path()).args(["push", "origin", "HEAD"])).await?;
+        ensure_repository_published(work.path()).await?;
+        git(local_git(work.path()).args(["switch", "-c", "unpublished-branch"])).await?;
+        assert!(ensure_repository_published(work.path()).await.is_err());
+        git(local_git(work.path()).args(["checkout", "--detach"])).await?;
+        assert!(ensure_repository_published(work.path()).await.is_err());
         Ok(())
     }
 

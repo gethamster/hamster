@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
@@ -214,7 +214,7 @@ test("refusals become the error card, with the decision and unavailable copy", (
   assert.equal(cardModel("decisions", refusal("unavailable", "Knowledge is starting.")).hint, "Try again in a moment.");
   assert.equal(cardModel("guidance", refusal("forbidden", "No access.")).message, "No access.");
   assert.equal(cardModel("thread", refusal("not_found", "The requested item was not found.")).message, "This thread isn't in this project, or you can't see it.");
-  assert.equal(cardModel("decisions", refusal("invalid_input", "Invalid arguments for find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
+  assert.equal(cardModel("decisions", refusal("invalid_input", "These arguments don't fit find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
   assert.equal(cardModel("thread", { isError: true }).message, "Studio could not complete this request.");
   assert.deepEqual(cardModel("decision", hostRefused()), { kind: "error", code: "host_refused", message: "This host couldn't run that.", hint: "Try again in a moment." });
 });
@@ -642,6 +642,26 @@ test("a poll or answer result keeps the card's kind and Studio link, without too
   const declared = { ...ok({ invocationId: "conv-1", status: "working" }), _meta: { "supabuild/card": { kind: "thread", title: "x" } } };
   assert.equal(cardKind(followUpResult(first, declared), ""), "thread");
   assert.equal(cardKind(followUpResult(null, ok({})), ""), "");
+});
+
+test("a card from a named project sends that project back on every follow-up call", () => {
+  const project = { id: PROJECT, slug: "api", name: "API", home: false, path: "projects/api/" };
+  const card = { ...ok({ threadId: "t-1", project }), _meta: { "supabuild/card": { kind: "thread", title: "Delivery thread", project } } };
+  assert.equal(cardProject(card), "api");
+  // A host that drops `_meta` still leaves the project in the structured content.
+  assert.equal(cardProject(ok({ threadId: "t-1", project })), "api");
+  assert.equal(cardProject(ok({ threadId: "t-1" })), "");
+  assert.deepEqual(inProject("show_thread", { thread_id: "t-1" }, "api"), { thread_id: "t-1", project: "api" });
+  assert.deepEqual(inProject("approve_change", { change_id: "c", project: "web" }, "api"), { change_id: "c", project: "web" });
+  assert.deepEqual(inProject("read", { path: "discovery/conv-1" }, "api"), { path: "projects/api/discovery/conv-1" });
+  assert.deepEqual(inProject("message", { path: "/threads/t-1?key=k", body: "Hi" }, "my project"), { path: "projects/my%20project/threads/t-1?key=k", body: "Hi" });
+  assert.deepEqual(inProject("read", { path: "projects/web/threads" }, "api"), { path: "projects/web/threads" });
+  // The home project needs nothing.
+  assert.deepEqual(inProject("show_thread", {}, ""), {});
+  assert.deepEqual(inProject("read", { path: "threads" }, ""), { path: "threads" });
+  // A poll keeps the card's project with its kind.
+  const polled = followUpResult(card, ok({ threadId: "t-1", state: "completed" }));
+  assert.equal(cardProject(polled), "api");
 });
 
 test("a capture the card stops reading tells the model why", () => {

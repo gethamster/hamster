@@ -5,6 +5,7 @@ import { DetailRow } from "../components/DetailRow";
 import { ConfirmInline } from "../components/ConfirmInline";
 import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
+import { userMessage } from "../api-errors.mjs";
 
 type Connection = { id: string; label: string; credentialOwnerId: string; state: string; verified: boolean; challengeUrl: string };
 function owningChallenge(value: Connection): string | undefined {
@@ -28,7 +29,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
         const value = await request<{ requests: Connection[] }>(path, { signal: abort.signal });
         if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setError(""); }
       } catch (cause) {
-        if (!abort.signal.aborted && !isTransientError(cause)) setError((cause as Error).message);
+        if (!abort.signal.aborted && !isTransientError(cause)) setError(userMessage(cause));
       }
     }
     void load();
@@ -45,7 +46,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
       setConnections(values => values.filter(value => value.id !== connection.id)); setRevoking(null);
       sessionStorage.removeItem(key);
       onRevoked();
-    } catch (cause) { setError((cause as Error).message); }
+    } catch (cause) { setError(userMessage(cause)); }
     finally { setBusy(undefined); }
   };
   if (!connections.length && !error) return null;

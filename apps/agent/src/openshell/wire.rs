@@ -251,7 +251,7 @@ pub struct ForwardInit {
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct ForwardFrame {
-    #[prost(oneof = "forward::Payload", tags = "1,2")]
+    #[prost(oneof = "forward::Payload", tags = "1,2,50001")]
     pub payload: Option<forward::Payload>,
 }
 pub mod forward {
@@ -261,5 +261,10 @@ pub mod forward {
         Init(super::ForwardInit),
         #[prost(bytes, tag = "2")]
         Data(Vec<u8>),
+        /// A newer token for the open stream (`system_identity::STREAM_RENEWAL_FIELD`).
+        /// Not an OpenShell field: sandbox access consumes the frame, and only a sandbox
+        /// access that offered renewal in its response headers is sent one.
+        #[prost(string, tag = "50001")]
+        Renew(String),
     }
 }

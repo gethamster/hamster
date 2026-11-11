@@ -14,12 +14,16 @@ export function knowledgeRoute(hash) {
   return { project: id("project"), doc: id("doc"), revision: id("revision") };
 }
 
-export function knowledgeHash({ project, doc, revision } = {}) {
+export function knowledgeHash({ project, doc, revision, filters } = {}) {
   const params = new URLSearchParams();
   params.set("knowledge", "");
   if (project) params.set("project", project);
   if (doc) params.set("doc", doc);
   if (revision) params.set("revision", revision);
+  if (filters?.query) params.set("q", filters.query);
+  if (filters?.standings?.length) params.set("standing", [...new Set(filters.standings)].sort().join(","));
+  if (filters?.types?.length) params.set("type", [...new Set(filters.types)].sort().join(","));
+  if (filters?.includeSystem) params.set("system", "true");
   return params.toString().replace("knowledge=", "knowledge");
 }
 
@@ -40,17 +44,31 @@ export function standingLabel(standing) {
   return LABELS[standing] || "Reference";
 }
 
-export function knowledgeListPaths(project, query, standings) {
-  const base = `/api/v1/projects/${encodeURIComponent(project)}/knowledge`;
-  return (standings.length ? [...new Set(standings)] : [""]).map(standing => {
-    const params = new URLSearchParams();
-    if (query.trim()) params.set("q", query);
-    if (standing) params.set("standing", standing);
-    return `${base}/${query.trim() ? "search" : "documents"}${params.size ? `?${params}` : ""}`;
-  });
+/** Browsing preferences are independent of the document/revision route. */
+export function knowledgeFilters(hash) {
+  const params = new URLSearchParams(String(hash || "").replace(/^#/, ""));
+  return {
+    query: params.get("q") || "",
+    standings: (params.get("standing") || "").split(",").filter(value => STANDING_GROUPS.some(([standing]) => standing === value)),
+    types: (params.get("type") || "").split(",").filter(Boolean),
+    includeSystem: params.get("system") === "true",
+  };
 }
 
-export function mergeKnowledgeResults(responses, search) {
-  const items = [...new Map(responses.flatMap(value => value.results ?? value.documents ?? []).map(item => [item.id, item])).values()];
-  return search ? items.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : items;
+export function knowledgeListPath(project, filters, page = { offset: 0 }) {
+  const params = new URLSearchParams();
+  const query = filters.query.trim();
+  if (query) params.set("q", query);
+  if (filters.standings.length) params.set("standing", [...new Set(filters.standings)].sort().join(","));
+  if (filters.types.length) params.set("type", [...new Set(filters.types)].sort().join(","));
+  if (filters.includeSystem) params.set("includeSystem", "true");
+  if (page.offset) params.set("offset", String(page.offset));
+  if (page.revision) params.set("revision", page.revision);
+  return `/api/v1/projects/${encodeURIComponent(project)}/knowledge/${query ? "search" : "documents"}${params.size ? `?${params}` : ""}`;
+}
+
+export function knowledgeTypeLabel(type) {
+  if (!type) return "Document";
+  if (type.toLowerCase() === "term") return "Vocabulary";
+  return type.charAt(0).toUpperCase() + type.slice(1);
 }

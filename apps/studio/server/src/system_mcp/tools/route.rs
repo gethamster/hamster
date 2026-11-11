@@ -2,11 +2,19 @@
 //! Studio operation with its arguments.
 
 use super::*;
+use crate::system_mcp::signals;
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
 /// The route a person's decision takes; `SystemMcp::path` runs it itself.
 pub const DECIDE_OPERATION: &str = "knowledge.decide";
+/// The project's Source changes, read and moved along by the member's agent under the
+/// member's own Git permissions; `SystemMcp::path` runs them itself.
+pub const CHANGES_LIST: &str = "changes.list";
+pub const CHANGES_GET: &str = "changes.get";
+pub const CHANGES_SUBMIT: &str = "changes.submit";
+pub const CHANGES_APPROVE: &str = "changes.approve";
+pub const CHANGES_REJECT: &str = "changes.reject";
 
 pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
     (
@@ -147,6 +155,30 @@ const FACT: Seg = Seg::Id {
     name: "factId",
     arg: "factId",
 };
+const MEMBER: Seg = Seg::Id {
+    name: "memberId",
+    arg: "memberId",
+};
+const MESSAGE: Seg = Seg::Id {
+    name: "messageId",
+    arg: "messageId",
+};
+const CHANGE: Seg = Seg::Name {
+    name: "changeId",
+    arg: "changeId",
+};
+const INCIDENT: Seg = Seg::Id {
+    name: "incidentId",
+    arg: "incidentId",
+};
+const START_AT: Query = Query::Text("start", "start");
+const END_AT: Query = Query::Text("end", "end");
+const SCOPE: Query = Query::Text("scope", "scope");
+const ENVIRONMENT: Query = Query::Text("environment", "environment");
+const Q: Query = Query::Text("q", "q");
+const CURSOR: Query = Query::Text("cursor", "cursor");
+const SERVICE: Query = Query::Text("service", "service");
+const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
@@ -166,7 +198,9 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 44] = [
+pub(super) static ROUTES: [Route; 75] = [
+    base(&[Seg::Lit("invitations")], "invitations.help"),
+    base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -225,7 +259,7 @@ pub(super) static ROUTES: [Route; 44] = [
             "team.retry",
         )
     },
-    // Ending a thread's work: its sandbox is deleted and it takes no more messages.
+    // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
         verb: Verb::Delete,
         key: Some("operationId"),
@@ -274,6 +308,18 @@ pub(super) static ROUTES: [Route; 44] = [
             "chief.get",
         )
     },
+    base(
+        &[
+            Seg::Lit("discovery"),
+            INVOCATION,
+            Seg::Lit("requests"),
+            Seg::Name {
+                name: "requestId",
+                arg: "requestId",
+            },
+        ],
+        "chief.get",
+    ),
     Route {
         verb: Verb::Update,
         body: Body::Optional("text"),
@@ -366,6 +412,7 @@ pub(super) static ROUTES: [Route; 44] = [
         verb: Verb::Update,
         key: Some("operationId"),
         body: Body::Required("action"),
+        query: &[REVISION],
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("decision")],
             DECIDE_OPERATION,
@@ -386,6 +433,54 @@ pub(super) static ROUTES: [Route; 44] = [
                 },
             ],
             "knowledge.create",
+        )
+    },
+    Route {
+        query: &[
+            Query::Text("group", "group"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+            Query::Text("snapshot", "snapshot"),
+        ],
+        ..base(&[Seg::Lit("decisions")], "collaboration.decisions")
+    },
+    // The project's Source changes. Any connection holding the member's grant reads them and,
+    // at the exact head it read, submits, approves or rejects one under the member's own Git
+    // permissions: no card and no further consent, including for a change this agent wrote.
+    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("submission")],
+            CHANGES_SUBMIT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[
+            HEAD,
+            Query::Text("base", "baseSha"),
+            Query::Text("method", "mergeMethod"),
+        ],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("approval")],
+            CHANGES_APPROVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("rejection")],
+            CHANGES_REJECT,
         )
     },
     // Whether the project can start delivery, and what a person still has to connect.
@@ -523,6 +618,182 @@ pub(super) static ROUTES: [Route; 44] = [
         requires: Some("version"),
         ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
     },
+    // Direct messages between members, word for word: no agent turn and no thread.
+    base(&[Seg::Lit("teammates")], "teammates.list"),
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(&[Seg::Lit("teammates"), MEMBER], "messages.send")
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::List("to", "recipientIds")],
+        requires: Some("to"),
+        ..base(&[Seg::Lit("teammates")], "messages.send")
+    },
+    Route {
+        query: &[
+            Query::Text("box", "box"),
+            Query::Text("state", "state"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        ..base(&[Seg::Lit("messages")], "messages.list")
+    },
+    base(&[Seg::Lit("messages"), MESSAGE], "messages.get"),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("body"),
+        ..base(&[Seg::Lit("messages"), MESSAGE], "messages.respond")
+    },
+    // What the Signals page shows, under the member's own project permissions
+    // (`signals.rs`). Every telemetry read takes the page's time window.
+    base(&[Seg::Lit("signals")], signals::SOURCES),
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            Q,
+            CURSOR,
+            SERVICE,
+            Query::Text("status", "status"),
+            Query::Text("min_duration_ms", "min_duration_ms"),
+        ],
+        ..base(&[Seg::Lit("signals"), Seg::Lit("traces")], signals::TRACES)
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT, CURSOR],
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("traces"),
+                Seg::Name {
+                    name: "traceId",
+                    arg: "traceId",
+                },
+            ],
+            signals::TRACE,
+        )
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT, Q, CURSOR, SERVICE],
+        ..base(
+            &[Seg::Lit("signals"), Seg::Lit("metrics")],
+            signals::METRICS,
+        )
+    },
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            Query::Text("name", "name"),
+            Query::Text("type", "type"),
+            Query::Text("unit", "unit"),
+            SERVICE,
+            Query::Text("aggregation", "aggregation"),
+            Query::Text("attribute", "attribute"),
+            Query::Text("attribute_value", "attribute_value"),
+            Query::Text("group_by", "group_by"),
+        ],
+        ..base(
+            &[Seg::Lit("signals"), Seg::Lit("metrics"), Seg::Lit("series")],
+            signals::SERIES,
+        )
+    },
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            CURSOR,
+            SERVICE,
+            Query::Text("operation", "operation"),
+            Query::Text("fingerprint", "fingerprint"),
+            Query::Text("cohort", "cohort"),
+            Query::Text("track", "track"),
+            Query::Text("code", "code"),
+        ],
+        ..base(&[Seg::Lit("signals"), Seg::Lit("errors")], signals::ERRORS)
+    },
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("inference")],
+        signals::INFERENCE,
+    ),
+    base(&[Seg::Lit("signals"), Seg::Lit("issues")], signals::ISSUES),
+    base(
+        &[
+            Seg::Lit("signals"),
+            Seg::Lit("issues"),
+            Seg::Id {
+                name: "issueId",
+                arg: "issueId",
+            },
+        ],
+        signals::ISSUE,
+    ),
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("credentials")],
+        signals::CREDENTIALS,
+    ),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("credentials"),
+                Seg::Id {
+                    name: "credentialId",
+                    arg: "credentialId",
+                },
+                Seg::Lit("revocation"),
+            ],
+            signals::REVOKE,
+        )
+    },
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("suggestions")],
+        signals::SUGGESTIONS,
+    ),
+    // Starting a started suggestion returns it unchanged, so it needs no key.
+    Route {
+        verb: Verb::Create,
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("suggestions"),
+                Seg::Id {
+                    name: "suggestionId",
+                    arg: "suggestionId",
+                },
+                Seg::Lit("thread"),
+            ],
+            signals::START,
+        )
+    },
+    Route {
+        query: &[Query::Text("status", "status")],
+        ..base(&[Seg::Lit("incidents")], signals::INCIDENTS)
+    },
+    base(&[Seg::Lit("incidents"), INCIDENT], signals::INCIDENT),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("incidents"), INCIDENT, Seg::Lit("closure")],
+            signals::CLOSE,
+        )
+    },
 ];
 
 impl Route {
@@ -641,7 +912,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
     if !issues.is_empty() {
         return Err(invalid(
             &format!(
-                "Invalid arguments for {}: {}",
+                "These arguments don't fit {}: {}",
                 verb.name(),
                 issues.join("; ")
             ),
@@ -749,9 +1020,9 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, knowledge or memory."
+                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations, projects, teammates or messages."
             ),
-            r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            r#"For inviting a teammate or questions about people, members or access, read invitations. It gives instructions, not a people directory. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));
@@ -779,6 +1050,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             .collect();
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
+            ("invitations", _) => "System MCP cannot send an invitation. No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
             ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
@@ -943,6 +1215,84 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         ));
     }
     Ok(Resolved::Call(Call { route, arguments }))
+}
+
+/// Where a path call acts.
+pub enum Scope {
+    /// No `projects` prefix: the connection's home project, with the arguments as given.
+    Home,
+    /// `read projects`: the projects this connection covers.
+    Projects,
+    /// `projects/<project>/<path>`: the project named by slug or ID, and the same arguments
+    /// with the path that project's own routes take (`/` when nothing follows the project).
+    Project { reference: String, arguments: Value },
+}
+
+/// The project a call's path names with a `projects/<project>/` prefix, checked before
+/// routing: the rest of the path is routed exactly as the same call in the home project is.
+/// A tool error when `projects` is called with a verb or query it does not take.
+pub fn project_scope(verb: Verb, arguments: &Value) -> Result<Scope, Value> {
+    let Some(raw) = arguments["path"].as_str() else {
+        return Ok(Scope::Home);
+    };
+    let (path, query) = match raw.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (raw, None),
+    };
+    let mut segments = path.trim_matches('/').splitn(3, '/');
+    if segments.next() != Some("projects") {
+        return Ok(Scope::Home);
+    }
+    let Some(reference) = segments.next().filter(|reference| !reference.is_empty()) else {
+        return if verb != Verb::Read {
+            Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(
+                    "{} projects is not allowed; projects takes read.",
+                    verb.name()
+                ),
+                "Call read with path projects to list the projects this connection covers. To act in one, put projects/<project>/ before any other path.",
+                &[Verb::Read],
+                section("projects"),
+            ))
+        } else if query.is_some_and(|query| !query.is_empty()) || arguments.get("body").is_some() {
+            Err(invalid(
+                "read projects takes no query and no body.",
+                "Call read with path projects and nothing else.",
+                section("projects"),
+            ))
+        } else {
+            Ok(Scope::Projects)
+        };
+    };
+    let Some(reference) = percent_decode(reference) else {
+        return Err(invalid(
+            &format!("{path} has a malformed percent escape."),
+            "Write each escape as % and two hex digits of UTF-8 and call again.",
+            section("How to call"),
+        ));
+    };
+    let rest = segments.next().unwrap_or_default();
+    if rest.trim_matches('/').split('/').next() == Some("projects") {
+        return Err(invalid(
+            &format!("{path} names a project inside a project."),
+            "Use one projects/<project>/ prefix, then the path inside that project.",
+            section("projects"),
+        ));
+    }
+    let inner = match (rest.is_empty(), query) {
+        (true, None) => "/".to_owned(),
+        (true, Some(query)) => format!("/?{query}"),
+        (false, None) => rest.to_owned(),
+        (false, Some(query)) => format!("{rest}?{query}"),
+    };
+    let mut arguments = arguments.clone();
+    arguments["path"] = json!(inner);
+    Ok(Scope::Project {
+        reference,
+        arguments,
+    })
 }
 
 /// Text escaped for a path or query, the inverse of `percent_decode`: every byte but ASCII

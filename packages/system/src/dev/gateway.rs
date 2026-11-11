@@ -112,6 +112,8 @@ pub fn write_config(layout: &Layout) -> Result<()> {
     let tls = layout.path("tls");
     let tls = tls.display();
     let gateway = slot().gateway();
+    let supervisor_image = std::env::var("SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE")
+        .unwrap_or_else(|_| SUPERVISOR_IMAGE.to_owned());
     let mut config = format!(
         r#"[openshell]
 version = 2
@@ -149,13 +151,14 @@ supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:{port}"
 default_image = "{DEFAULT_IMAGE}"
 sandbox_runtime_image = "{RUNTIME_IMAGE}"
-supervisor_image = "{SUPERVISOR_IMAGE}"
+supervisor_image = {supervisor_image}
 enable_bind_mounts = false
 "#,
         port = ports().gateway,
         access_port = ports().sandbox_access,
         issuer = serde_json::to_string(identity.principal().issuer())?,
         audience = serde_json::to_string(identity.audience())?,
+        supervisor_image = serde_json::to_string(&supervisor_image)?,
     );
     if let Some(endpoint) = crate::telemetry::environment(&layout.state, "openshell")?
         .get("OTEL_EXPORTER_OTLP_ENDPOINT")

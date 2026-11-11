@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/api';
+import { userMessage } from "../api-errors.mjs";
 
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 export type IdentityData = {
@@ -22,7 +23,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<voi
   useEffect(() => {
     alive.current = true;
     setData(null); setError(''); setNotice('');
-    void refresh().catch(e => { if (alive.current) setError(e instanceof Error ? e.message : 'Identity settings could not be loaded.'); });
+    void refresh().catch(e => { if (alive.current) setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); });
     return () => { alive.current = false; };
   }, [refresh]);
   async function act(work: () => Promise<void>) {
@@ -31,7 +32,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<voi
     try { await work(); await refresh(); await onChanged?.(); }
     catch (e) {
       if (alive.current) {
-        setError(e instanceof Error ? e.message : 'The change could not be completed.');
+        setError(userMessage(e, 'The change could not be completed. Refresh the page.'));
         if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true);
       }
     } finally { operating.current = false; if (alive.current) setBusy(false); }

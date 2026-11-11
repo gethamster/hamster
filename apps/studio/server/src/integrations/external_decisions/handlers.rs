@@ -49,7 +49,7 @@ pub(crate) async fn request(
         .validate()
         .map_err(|e| AppError::Invalid(e.into()))?;
     super::super::operations::validate_operation(&request.operation_id)?;
-    let current = agent_access::active_grant(state, grant.id).await?;
+    let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
     if (current.org_id, current.project_id, current.actor_id)
         != (grant.org_id, grant.project_id, grant.actor_id)
     {
@@ -165,7 +165,7 @@ pub(crate) async fn get_external(
     id: Uuid,
     owner: &dyn DecisionOwner,
 ) -> AppResult<Value> {
-    let current = agent_access::active_grant(state, grant.id).await?;
+    let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
     let mut tx = state.pool.begin().await?;
     let row = store::peek(&mut tx, id).await?;
     if (current.org_id, current.project_id, current.actor_id)

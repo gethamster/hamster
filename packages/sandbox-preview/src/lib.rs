@@ -70,6 +70,20 @@ impl Error {
 }
 impl IntoResponse for Error {
     fn into_response(self) -> axum::response::Response {
+        platform_telemetry::failure(
+            if self.0.is_server_error() {
+                "platform_error"
+            } else {
+                "rejected"
+            },
+            self.2.unwrap_or(if self.0.is_server_error() {
+                "unavailable"
+            } else {
+                "request_rejected"
+            }),
+            "sandbox-preview",
+            self.1,
+        );
         let mut body = serde_json::json!({"error":self.1});
         if let Some(code) = self.2 {
             body["code"] = code.into();

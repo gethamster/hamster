@@ -419,3 +419,489 @@ fn generation_high_water_survives_manual_rollback() {
             .is_err()
     );
 }
+
+pub(super) fn obsolete_cache(engine: &Engine<'_>, bytes: u64) -> Result<std::path::PathBuf> {
+    let cache = engine.state.path("cache")?;
+    fs::create_dir_all(&cache)?;
+    let path = cache.join("f".repeat(64));
+    // Sparse bytes exercise logical admission without requiring a large physical disk.
+    fs::File::create(&path)?.set_len(bytes)?;
+    Ok(path)
+}
+
+pub(super) fn retained_roots(engine: &Engine<'_>) -> Result<BTreeMap<std::path::PathBuf, Vec<u8>>> {
+    let selection = engine.state.selection()?;
+    let mut paths = Vec::new();
+    for applied in selection.current.iter().chain(selection.previous.iter()) {
+        paths.extend(
+            applied
+                .artifacts
+                .values()
+                .map(|pin| engine.state.path("cache").unwrap().join(&pin.sha256)),
+        );
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&applied.catalog)?)
+        );
+        paths.push(
+            engine
+                .state
+                .path("staged")?
+                .join(digest)
+                .join("catalog.json"),
+        );
+        let record = engine
+            .state
+            .path(&format!("release-{}.json", applied.release_id))?;
+        let signed =
+            super::super::super::verify::verify_envelope(&fs::read(&record)?, &engine.pem)?;
+        paths.push(record);
+        let baked = fs::read(&engine.config.catalog_path)?;
+        if baked.len() as u64 == signed.catalog.bytes
+            && format!("{:x}", Sha256::digest(&baked)) == signed.catalog.sha256
+        {
+            paths.push(engine.config.catalog_path.clone());
+        } else {
+            paths.push(engine.state.path("cache")?.join(&signed.catalog.sha256));
+        }
+    }
+    assert!(!paths.is_empty(), "retained selection must have roots");
+    Ok(paths
+        .into_iter()
+        .map(|path| {
+            let bytes = fs::read(&path)
+                .unwrap_or_else(|error| panic!("required root {}: {error}", path.display()));
+            (path, bytes)
+        })
+        .collect())
+}
+
+pub(super) fn assert_preserved(roots: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    assert!(!roots.is_empty(), "preservation must not be vacuous");
+    for (path, bytes) in roots {
+        assert_eq!(
+            &fs::read(path)
+                .unwrap_or_else(|error| { panic!("retained root {}: {error}", path.display()) }),
+            bytes,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn direct_apply_collects_before_acquisition_and_on_healthy_no_change() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let initial_roots = retained_roots(&engine)?;
+    let obsolete = obsolete_cache(&engine, stage::CACHE_BUDGET)?;
+    assert!(
+        !engine
+            .state
+            .path("cache")?
+            .join(format!("{:x}", Sha256::digest(b"studio-two")))
+            .exists()
+    );
+    assert_eq!(
+        engine.apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new()
+        )?["changed"],
+        true
+    );
+    assert!(!obsolete.exists());
+    assert_preserved(&initial_roots);
+    let roots = retained_roots(&engine)?;
+    let obsolete = obsolete_cache(&engine, stage::CACHE_BUDGET)?;
+    fixture.host.calls.borrow_mut().clear();
+    assert_eq!(
+        engine.apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new()
+        )?["changed"],
+        false
+    );
+    assert!(!obsolete.exists());
+    assert_preserved(&roots);
+    assert!(fixture.host.calls.borrow().is_empty());
+    assert!(!engine.state.path("journal.json")?.exists());
+    Ok(())
+}
+
+#[test]
+fn healthy_no_change_reports_cleanup_hold_without_deleting_unknown_entries() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &BTreeMap::new(),
+    )?;
+    let roots = retained_roots(&engine)?;
+    let unknown = engine.state.path("cache")?.join("unknown-owner");
+    fs::write(&unknown, b"unowned")?;
+    fixture.host.calls.borrow_mut().clear();
+    let result = engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(result["status"], "ready");
+    assert_eq!(result["changed"], false);
+    assert!(result["cleanup_held"].is_string());
+    assert_eq!(fs::read(unknown)?, b"unowned");
+    assert_preserved(&roots);
+    assert!(fixture.host.calls.borrow().is_empty());
+    assert_eq!(engine.host.health()?["healthy"], true);
+    Ok(())
+}
+
+#[test]
+fn required_live_artifacts_over_budget_refuse_before_journal_or_host_mutation() -> Result<()> {
+    let fixture = Fixture::new();
+    rewrite(&fixture, |manifest, catalog, _| {
+        let studio = 2_u64 * 1024 * 1024 * 1024;
+        let database = 1024_u64 * 1024 * 1024 + 1;
+        assert!(studio + database > stage::CACHE_BUDGET);
+        for (id, archive, bytes) in [
+            ("studio", "studio.tgz", studio),
+            ("postgresql", "pg.tgz", database),
+        ] {
+            manifest["artifacts"][id]["bytes"] = bytes.into();
+            catalog["profile"]["artifacts"][id]["bytes"] = bytes.into();
+            catalog["applications"]["manifest"]["assets"][archive]["bytes"] = bytes.into();
+        }
+    });
+    let engine = fixture.engine();
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let roots = retained_roots(&engine)?;
+    assert!(
+        engine
+            .apply(
+                &fixture.config.update_manifest_uri,
+                &Request::default(),
+                &BTreeMap::new()
+            )
+            .is_err()
+    );
+    assert_eq!(
+        engine
+            .state
+            .selection()?
+            .current
+            .context("current")?
+            .release_id,
+        "r1"
+    );
+    assert!(!engine.state.path("journal.json")?.exists());
+    assert!(fixture.host.calls.borrow().is_empty());
+    assert_preserved(&roots);
+    Ok(())
+}
+
+#[test]
+fn verified_baked_catalog_reads_without_cache_copy_admission_or_collection() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    let raw = engine.state.path("cache")?.join(&initial.catalog_sha256);
+    assert!(!raw.exists());
+    let obsolete = obsolete_cache(&engine, stage::CACHE_BUDGET)?;
+    fixture.source.objects.borrow_mut().clear();
+    let resolved = engine.resolve_release("r1")?;
+    assert_eq!(resolved.catalog, initial.catalog);
+    assert!(
+        !raw.exists(),
+        "valid baked catalog must not be copied into cache"
+    );
+    assert_eq!(fs::metadata(obsolete)?.len(), stage::CACHE_BUDGET);
+    assert!(fixture.host.calls.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn candidate_collection_preserves_composed_catalogs_and_pinned_signed_roots() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let (_, _, objects) = release(&key, "r3", 3, b"requested-pin-candidate");
+    fixture.source.objects.borrow_mut().extend(objects);
+    let pins = BTreeMap::from([("studio".into(), "r3".into())]);
+    let candidate = engine.resolve_release("r3")?;
+    let native = engine.resolve_release("r2")?;
+    let native_pin = &native.release.artifacts["studio"];
+    let native_path = stage::acquire(
+        &fixture.source,
+        &engine.state,
+        &native_pin.uri,
+        &native_pin.sha256,
+        native_pin.bytes,
+        None,
+    )?;
+    let composed = engine.selected_release(
+        &fixture.config.update_manifest_uri,
+        &pins,
+        &engine.state.selection()?,
+    )?;
+    let composed_path = stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &composed.catalog,
+        &composed.release.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let mut shared = composed.catalog.clone();
+    shared["stagedVariant"] = true.into();
+    let shared_path = stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &shared,
+        &composed.release.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let mut roots = retained_roots(&engine)?;
+    for path in [
+        composed_path,
+        shared_path,
+        native_path,
+        engine
+            .state
+            .path("cache")?
+            .join(&native.release.catalog.sha256),
+        engine.state.path("release-r2.json")?,
+        engine
+            .state
+            .path("cache")?
+            .join(&candidate.release.artifacts["studio"].sha256),
+        engine
+            .state
+            .path("cache")?
+            .join(&candidate.release.catalog.sha256),
+        engine.state.path("release-r3.json")?,
+    ] {
+        roots.insert(path.clone(), fs::read(&path)?);
+    }
+    let obsolete = obsolete_cache(&engine, stage::CACHE_BUDGET)?;
+    engine.cleanup_candidates(&[&native.release, &candidate.release])?;
+    assert!(!obsolete.exists());
+    assert_preserved(&roots);
+    let mut selection = engine.state.selection()?;
+    selection.pins = pins;
+    engine.state.write("selection.json", &selection)?;
+    let pinned_paths = [
+        engine
+            .state
+            .path("cache")?
+            .join(&candidate.release.artifacts["studio"].sha256),
+        engine
+            .state
+            .path("cache")?
+            .join(&candidate.release.catalog.sha256),
+        engine.state.path("release-r3.json")?,
+    ];
+    let pinned = pinned_paths
+        .into_iter()
+        .map(|path| {
+            let bytes = fs::read(&path).expect("required pinned root");
+            (path, bytes)
+        })
+        .collect();
+    engine.cleanup()?;
+    assert_preserved(&pinned);
+    selection.pins.clear();
+    engine.state.write("selection.json", &selection)?;
+    engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &BTreeMap::new(),
+    )?;
+    assert!(
+        !engine
+            .state
+            .path("cache")?
+            .join(&candidate.release.artifacts["studio"].sha256)
+            .exists()
+    );
+    Ok(())
+}
+
+#[test]
+fn direct_apply_preserves_requested_pin_before_its_selection_is_committed() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    engine.initialise()?;
+    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let (_, _, objects) = release(&key, "r3", 3, b"requested-pin-candidate");
+    fixture.source.objects.borrow_mut().extend(objects);
+    let pins = BTreeMap::from([("studio".into(), "r3".into())]);
+    let candidate = engine.resolve_release("r3")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &candidate.catalog,
+        &candidate.release.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    fixture
+        .source
+        .objects
+        .borrow_mut()
+        .retain(|key, _| !key.starts_with("releases/r3/"));
+    assert!(engine.state.selection()?.pins.is_empty());
+    let obsolete = obsolete_cache(&engine, stage::CACHE_BUDGET)?;
+    let outcome = engine.apply(
+        &fixture.config.update_manifest_uri,
+        &Request::default(),
+        &pins,
+    )?;
+    assert_eq!(outcome["status"], "ready");
+    assert!(!obsolete.exists());
+    let current = engine.state.selection()?.current.context("current")?;
+    assert_eq!(
+        current.artifacts["studio"],
+        candidate.release.artifacts["studio"]
+    );
+    assert_eq!(
+        fs::read(
+            engine
+                .state
+                .path("cache")?
+                .join(&candidate.release.artifacts["studio"].sha256)
+        )?,
+        b"requested-pin-candidate"
+    );
+    assert!(engine.state.path("release-r3.json")?.is_file());
+    engine.initialise()?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_download_collection_preserves_retained_and_candidate_bytes() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let _lease = MaintenanceLease::acquire(&fixture.config.state_dir)?;
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let roots = retained_roots(&engine)?;
+    let candidate = stage::load(
+        &fixture.source,
+        &fixture.config.update_manifest_uri,
+        &engine.pem,
+    )?;
+    let cache = engine.state.path("cache")?;
+    let candidate_path = cache.join(&candidate.release.artifacts["studio"].sha256);
+    fs::write(&candidate_path, b"studio-two")?;
+    let interrupted = cache.join(".download-interrupted");
+    fs::write(&interrupted, b"partial")?;
+    let obsolete = obsolete_cache(&engine, 1)?;
+
+    engine.cleanup_candidates(&[&candidate.release])?;
+
+    assert!(!interrupted.exists());
+    assert!(!obsolete.exists());
+    assert_eq!(fs::read(candidate_path)?, b"studio-two");
+    assert_preserved(&roots);
+    Ok(())
+}
+
+#[test]
+fn interrupted_download_collection_refuses_unsafe_entries() -> Result<()> {
+    for kind in ["directory", "symlink", "unknown"] {
+        let fixture = Fixture::new();
+        let engine = fixture.engine();
+        let _lease = MaintenanceLease::acquire(&fixture.config.state_dir)?;
+        let initial = engine.initialise()?.current.context("initial selection")?;
+        stage::catalog(
+            &fixture.source,
+            &engine.state,
+            &initial.catalog,
+            &initial.artifacts,
+            &fixture.config.release_dir,
+        )?;
+        let roots = retained_roots(&engine)?;
+        let cache = engine.state.path("cache")?;
+        let entry = cache.join(if kind == "unknown" {
+            "unknown-owner"
+        } else {
+            ".download-interrupted"
+        });
+        let outside = fixture._dir.path().join("outside");
+        fs::write(&outside, b"outside-owner")?;
+        match kind {
+            "directory" => fs::create_dir(&entry)?,
+            "symlink" => std::os::unix::fs::symlink(&outside, &entry)?,
+            _ => fs::write(&entry, b"unknown-owner")?,
+        }
+
+        engine
+            .cleanup_candidates(&[])
+            .expect_err("unsafe cache entry");
+
+        assert!(fs::symlink_metadata(&entry).is_ok(), "{kind}");
+        assert_eq!(fs::read(outside)?, b"outside-owner");
+        if kind == "unknown" {
+            assert_eq!(fs::read(entry)?, b"unknown-owner");
+        }
+        assert_preserved(&roots);
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_download_collection_refuses_symlink_cache_root() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let _lease = MaintenanceLease::acquire(&fixture.config.state_dir)?;
+    engine.initialise()?;
+    let outside = fixture._dir.path().join("outside-cache");
+    fs::create_dir(&outside)?;
+    let interrupted = outside.join(".download-interrupted");
+    fs::write(&interrupted, b"outside-owner")?;
+    std::os::unix::fs::symlink(&outside, engine.state.root.join("cache"))?;
+
+    engine
+        .cleanup_candidates(&[])
+        .expect_err("symlink cache root");
+
+    assert_eq!(fs::read(interrupted)?, b"outside-owner");
+    Ok(())
+}

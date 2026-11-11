@@ -4,6 +4,7 @@ pub(crate) mod acceptance;
 pub mod artifacts;
 pub(crate) mod context;
 mod create;
+pub(crate) mod decision_items;
 mod drafts;
 pub(crate) mod graph;
 #[cfg(test)]
@@ -409,7 +410,7 @@ impl<'a> From<&'a Grant> for Authority<'a> {
 }
 async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) -> AppResult<()> {
     if let Some(grant) = authority.grant {
-        let current = agent_access::active_grant(state, grant.id).await?;
+        let current = agent_access::active_grant(state, grant.id, authority.project_id).await?;
         if current.actor_id != authority.actor_id
             || current.project_id != authority.project_id
             || current.org_id != authority.org_id
@@ -419,7 +420,7 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
     }
     if let Some(context) = authority.native {
         if let Some(id) = context.external_grant_id {
-            let grant = agent_access::active_grant(state, id).await?;
+            let grant = agent_access::active_grant(state, id, authority.project_id).await?;
             if grant.actor_id != authority.actor_id
                 || grant.project_id != authority.project_id
                 || grant.org_id != authority.org_id
@@ -590,6 +591,9 @@ pub async fn execute_native(
         native: Some(context),
     };
     let storage = Storage::configured()?;
+    if operation == "knowledge.decide" {
+        return acceptance::decide_native(state, context, &authority, args).await;
+    }
     if operation == "knowledge.draft" {
         return drafts::execute(state, context, args, &storage).await;
     }
@@ -610,6 +614,39 @@ pub async fn execute_native(
         }
         result => result,
     }
+}
+
+/// Native history reads use the same project, file and audience authority as
+/// knowledge reads; a published file need not also be linked to a thread.
+pub(crate) async fn native_history(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    file: Uuid,
+    revision: Option<Uuid>,
+) -> AppResult<Value> {
+    let args = json!({"id":file,"revision":revision});
+    let found = execute_native(state, context, "knowledge.get", &args).await?;
+    if let Some(revision) = revision {
+        let content = found["document"]["content"]
+            .as_str()
+            .ok_or(AppError::NotFound)?;
+        let body = okf::split(content)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| content.to_owned());
+        return Ok(
+            json!({"id":revision,"revision":revision,"documentId":file,"body":body,"content":content}),
+        );
+    }
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let mut history = studio::history(state, project, file, &Storage::configured()?).await?;
+    // Preserve the context endpoint's revision shape while reusing the owning
+    // history implementation, including its bounded publication window.
+    for entry in history.as_array_mut().ok_or(AppError::NotFound)? {
+        entry["id"] = entry["revision"].clone();
+        entry["createdAt"] = entry["at"].clone();
+    }
+    execute_native(state, context, "knowledge.get", &args).await?;
+    Ok(history)
 }
 
 /// Explicit storage injection lets live tests use the same publication boundary.
@@ -725,7 +762,7 @@ async fn publish(
     if let Some(prior) = prior {
         if prior.get::<String, _>("request_sha256") != fingerprint {
             return Err(AppError::Conflict(
-                "Operation ID was used with different content.".into(),
+                "Studio already used this request with different content. Reload the page and try again.".into(),
             ));
         }
         let revision: Uuid = prior.get("revision");
@@ -991,7 +1028,7 @@ pub(crate) async fn apply_system_tx(
         .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
         if prior.get::<String, _>("request_sha256") != fingerprint {
-            return Err(AppError::Conflict("Operation ID was used with different content.".into()));
+            return Err(AppError::Conflict("Studio already used this request with different content. Reload the page and try again.".into()));
         }
         return Ok((prior.get("revision"), true));
     }

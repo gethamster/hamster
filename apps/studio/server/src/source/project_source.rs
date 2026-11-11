@@ -3,7 +3,11 @@ use super::{
     Provider, RepositoryBinding,
     bundle::{self, Bundle, Want},
 };
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    github::authority::{BinderRow, binder_columns, binder_join},
+};
+use sqlx::FromRow;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -13,8 +17,8 @@ pub(crate) struct ProjectSource {
     pub access_project_id: Uuid,
     /// The OpenShell provider attached for an Our Git checkout.
     pub provider_name: Option<String>,
-    /// The GitHub App installation of a GitHub repository.
-    installation: Option<u64>,
+    /// A GitHub repository's row with the binder who added it.
+    github: Option<BinderRow>,
 }
 
 /// Current sources of an active project, with Our Git taking precedence.
@@ -35,6 +39,7 @@ pub(crate) async fn project_sources(
     Ok(sources)
 }
 
+/// A source row; a GitHub one is also read as its [`BinderRow`].
 #[derive(sqlx::FromRow)]
 struct SourceRow {
     id: String,
@@ -54,42 +59,42 @@ pub(crate) async fn project_sources_in(
     org: Uuid,
 ) -> AppResult<Vec<ProjectSource>> {
     let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").unwrap_or_default();
-    let rows: Vec<SourceRow> = sqlx::query_as(
+    let rows = sqlx::query(concat!(
         "WITH active_project AS (
            SELECT id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL
          ), selected AS (
            SELECT r.* FROM our_git_repositories r JOIN active_project a ON a.id=r.project_id
            WHERE r.selected
          )
-         SELECT r.id::text AS id,r.full_name,r.base_branch,p.public_config->>'remote' AS remote,
-                p.provider_name,NULL::bigint AS installation_id,access.id AS access_project_id,
-                r.created_at AS linked_at
+         SELECT NULL::bigint AS installation_id,NULL::bigint AS repository_id,r.full_name,
+                NULL::uuid AS added_by,NULL::bigint AS github_user_id,NULL::text AS login,
+                r.id::text AS id,r.base_branch,p.public_config->>'remote' AS remote,
+                p.provider_name,access.id AS access_project_id,r.created_at AS linked_at
          FROM selected r JOIN provider_connections p ON p.id=r.id
          JOIN projects access ON access.id=COALESCE(r.access_project_id,r.project_id) AND access.org_id=$2
          WHERE p.state='active' AND p.org_id=$2 AND p.library_id='our-git' AND p.tenant_id=$3
          UNION ALL
-         SELECT r.repository_id::text,r.full_name,COALESCE(r.base_branch,r.default_branch),
-                NULL::text,NULL::text,r.installation_id,a.id,r.added_at
-         FROM project_repositories r JOIN active_project a ON a.id=r.project_id
-         WHERE r.org_id=$2 AND NOT EXISTS(SELECT 1 FROM selected)
-         ORDER BY linked_at,full_name,id",
-    )
+         SELECT ",
+        binder_columns!(),
+        ",p.repository_id::text,COALESCE(p.base_branch,p.default_branch),NULL::text,NULL::text,
+                a.id,p.added_at
+         FROM project_repositories p JOIN active_project a ON a.id=p.project_id ",
+        binder_join!(),
+        " WHERE p.org_id=$2 AND NOT EXISTS(SELECT 1 FROM selected)
+         ORDER BY linked_at,full_name,id"
+    ))
     .bind(project)
     .bind(org)
     .bind(tenant)
     .fetch_all(&mut *tx)
     .await?;
-    rows.into_iter()
-        .map(|row| {
-            let (provider, installation) = match row.installation_id {
-                Some(id) => (
-                    Provider::Github,
-                    Some(u64::try_from(id).map_err(|_| {
-                        AppError::Unavailable("Invalid GitHub installation.".into())
-                    })?),
-                ),
+    rows.iter()
+        .map(|columns| {
+            let row = SourceRow::from_row(columns)?;
+            let (provider, github) = match row.installation_id {
+                Some(_) => (Provider::Github, Some(BinderRow::from_row(columns)?)),
                 None if row.remote.is_some() => (Provider::OurGit, None),
-                None => return Err(AppError::Unavailable("Our Git has no remote.".into())),
+                None => return Err(AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into())),
             };
             Ok(ProjectSource {
                 binding: RepositoryBinding {
@@ -99,7 +104,7 @@ pub(crate) async fn project_sources_in(
                     base_branch: row.base_branch,
                     remote: row.remote,
                 },
-                installation,
+                github,
                 access_project_id: row.access_project_id,
                 provider_name: row.provider_name,
             })
@@ -108,39 +113,51 @@ pub(crate) async fn project_sources_in(
 }
 
 impl ProjectSource {
-    fn github(&self) -> AppResult<(&'static crate::github::app::GitHubApp, u64, u64)> {
-        let app = crate::github::app::GitHubApp::configured()?;
-        let installation = self
-            .installation
-            .ok_or_else(|| AppError::Unavailable("No GitHub installation.".into()))?;
-        let repository = self
-            .binding
-            .repository_id
-            .parse()
-            .map_err(|_| AppError::Unavailable("Invalid GitHub repository.".into()))?;
-        Ok((app, installation, repository))
+    async fn github(
+        &self,
+    ) -> AppResult<(
+        std::sync::Arc<crate::github::app::GitHubApp>,
+        crate::github::authority::Grant,
+    )> {
+        let row = self.github.as_ref().ok_or_else(|| {
+            AppError::Unavailable(
+                "GitHub is not connected to this project. Connect GitHub in Settings.".into(),
+            )
+        })?;
+        // Why a repository waits is known before any App is needed.
+        let grant = row.grant()?;
+        Ok((crate::github::app::GitHubApp::configured().await?, grant))
     }
 
-    /// The commit at the tip of the default branch.
-    pub(crate) async fn tip(&self) -> AppResult<String> {
+    /// The commit at the tip of the base branch, or none while a GitHub
+    /// repository waits for its binder, in Studio or where the key is held:
+    /// nothing may read it until then, and GitHub settings already say so.
+    pub(crate) async fn tip(&self) -> AppResult<Option<String>> {
         match self.binding.provider {
             Provider::Github => {
-                let (app, installation, repository) = self.github()?;
-                app.branch_head(
-                    installation,
-                    repository,
-                    &self.binding.full_name,
-                    &self.binding.base_branch,
-                )
-                .await
+                let (app, grant) = match self.github().await {
+                    Ok(github) => github,
+                    Err(AppError::BinderWaiting(_)) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                match app
+                    .branch_head(&grant, &self.binding.full_name, &self.binding.base_branch)
+                    .await
+                {
+                    Ok(head) => Ok(Some(head)),
+                    Err(AppError::BinderWaiting(_)) => Ok(None),
+                    Err(error) => Err(error),
+                }
             }
             Provider::OurGit => {
                 let remote = self
                     .binding
                     .remote
                     .as_deref()
-                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?;
-                super::our_git::merge_tip(remote, &self.binding.base_branch).await
+                    .ok_or_else(|| AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into()))?;
+                super::our_git::merge_tip(remote, &self.binding.base_branch)
+                    .await
+                    .map(Some)
             }
         }
     }
@@ -155,7 +172,7 @@ impl ProjectSource {
                 self.binding
                     .remote
                     .clone()
-                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?,
+                    .ok_or_else(|| AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into()))?,
                 format!("Bearer {}", super::git::our_git_token()?),
             ),
         };
@@ -171,8 +188,8 @@ impl ProjectSource {
     pub(crate) async fn read_only_origin(&self) -> AppResult<(String, String)> {
         match self.binding.provider {
             Provider::Github => {
-                let (app, installation, repository) = self.github()?;
-                let token = app.contents_token(installation, &[repository]).await?;
+                let (app, grant) = self.github().await?;
+                let token = app.contents_token(&grant).await?;
                 Ok((
                     format!("https://github.com/{}.git", self.binding.full_name),
                     basic(&token.token),
@@ -183,7 +200,7 @@ impl ProjectSource {
                     .binding
                     .remote
                     .clone()
-                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?;
+                    .ok_or_else(|| AppError::Unavailable("This Our Git repository has no remote address. Reconnect the source in Settings.".into()))?;
                 let token = studio_core::env::var("STUDIO_OUR_GIT_READ_TOKEN").map_err(|_| {
                     AppError::Unavailable("Our Git read access is not configured.".into())
                 })?;

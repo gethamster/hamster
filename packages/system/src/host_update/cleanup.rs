@@ -1,4 +1,4 @@
-//! Garbage collect only updater-owned, unreferenced content after durable selection.
+//! Collect unreferenced updater-owned content before acquisition and after durable selection.
 use super::{
     engine::Engine,
     model::hex,
@@ -41,6 +41,12 @@ fn remove_children(root: &Path, keep: &BTreeSet<String>, directories: bool) -> R
 }
 impl Engine<'_> {
     pub(super) fn cleanup(&self) -> Result<()> {
+        self.cleanup_candidates(&[])
+    }
+    pub(super) fn cleanup_candidates(
+        &self,
+        candidates: &[&super::model::ReleaseManifest],
+    ) -> Result<()> {
         let selection = self.state.selection()?;
         let journal = self.state.read::<Journal>("journal.json")?;
         let mut installed: Vec<&Applied> =
@@ -62,6 +68,14 @@ impl Engine<'_> {
         let mut artifacts = BTreeSet::new();
         let mut catalogs = BTreeSet::new();
         let mut records = BTreeSet::new();
+        let mut candidate_artifacts = BTreeSet::new();
+        for release in candidates {
+            records.insert(release.release_id.clone());
+            artifacts.insert(release.catalog.sha256.clone());
+            catalogs.insert(release.catalog.sha256.clone());
+            candidate_artifacts.extend(release.artifacts.values().map(|pin| pin.sha256.clone()));
+        }
+        artifacts.extend(candidate_artifacts.iter().cloned());
         for applied in &installed {
             artifacts.extend(applied.artifacts.values().map(|p| p.sha256.clone()));
             catalogs.insert(format!(
@@ -119,10 +133,55 @@ impl Engine<'_> {
                 }
             }
         }
+        // Composed catalogs have a derived digest, not a signed catalog digest.
+        // Preserve already staged candidates by their signed artifact roots too.
+        let staged = self.state.path("staged")?;
+        if !candidate_artifacts.is_empty() && staged.exists() {
+            for entry in fs::read_dir(&staged)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_str().context("invalid staged catalog entry")?;
+                ensure!(
+                    hex(name, 64) && entry.file_type()?.is_dir(),
+                    "unexpected staged catalog entry"
+                );
+                let path = entry.path().join("catalog.json");
+                if !path.exists() {
+                    continue;
+                }
+                let catalog: Value = serde_json::from_slice(&fs::read(path)?)?;
+                let pins = catalog["profile"]["artifacts"]
+                    .as_object()
+                    .context("staged artifact map missing")?;
+                if !pins.is_empty()
+                    && pins.values().all(|pin| {
+                        pin["sha256"]
+                            .as_str()
+                            .is_some_and(|sha| artifacts.contains(sha))
+                    })
+                    && pins.values().any(|pin| {
+                        pin["sha256"]
+                            .as_str()
+                            .is_some_and(|sha| candidate_artifacts.contains(sha))
+                    })
+                {
+                    catalogs.insert(name.to_owned());
+                }
+            }
+        }
         self.host.cleanup(&artifacts)?;
-        remove_children(&self.state.path("cache")?, &artifacts, false)?;
+        let cache = self.state.path("cache")?;
+        if cache.exists() {
+            ensure!(
+                fs::symlink_metadata(&cache)?.is_dir(),
+                "updater cache root must be a real directory"
+            );
+            super::stage::recover_downloads(&cache)?;
+        }
+        remove_children(&cache, &artifacts, false)?;
         remove_children(&self.state.path("staged")?, &catalogs, true)?;
-        // Prepared binaries stay on the persistent disk only while current, rollback, pin, or journal references them.
+        // Keep prepared artifacts for current and previous selections, pins, readers,
+        // journals, and active acquisition candidates.
         remove_children(&self.state.path("prepared/artifacts")?, &artifacts, true)?;
         for (name, release) in manifests {
             if !records.contains(&release.release_id) {

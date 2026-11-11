@@ -61,29 +61,208 @@ setting for a new chosen organization; it is not synthetic user creation.
 values or model credentials.
 
 Optional GitHub App settings let organizations connect GitHub repositories to
-projects and members link their GitHub accounts. Create the App with
+projects and members link their GitHub accounts. There are two setups, and
+which one applies depends on who owns the App.
+
+Key mode is for a local stack or
+a Standalone installation that owns its own App: that Studio holds the App's
+private key and client secret itself. Create the App with
 `cargo dev github-app --origin https://<studio host> --org <github org>` (add
-`--public` when Studios for other GitHub accounts install it) and copy
-its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
+`--public` when GitHub accounts other than the App's owner install it) and copy
+its `studio.env` into that Studio's Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
-as a mounted `*_FILE`). All five are set together or not at all. When one App
-serves many Studios under a shared domain, set `STUDIO_GITHUB_CALLBACK_URL` to the
-App's one exact callback: Studio then sends it as `redirect_uri` and prefixes each
-flow's `state` with its host label, and that callback redirects the browser to
-`https://<label>.<domain>/api/v1/github/callback`. Never enable wildcard callback
-matching on a domain that also serves previews or other application code. The tenant
-workspace also needs the `github-user` and `github-installation` provider
-profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
-other profiles. With normal sandboxes (`SYSTEM_SANDBOX_RUNTIME_MODE=dual`), import
-these and `claude-subscription` into both gateways: Studio may write providers of
-these types but not read or import their profiles, so it cannot copy them between
-gateways. Without them, saving such a provider writes the primary gateway and
-then fails on the normal one; import the profiles, then save again: the retry
-replaces the primary provider in place and completes (`dual_tests.rs`).
+as a mounted `*_FILE`). All five are set together or not at all: with only some
+of them, Studio refuses to start.
 
-The gateway imports a profile only when its id is missing, so updating the example
-does not change an installed one. Installations that followed the release steps of
+Hosted instances that share one platform App use access mode, never key mode:
+only sandbox access holds the App, in its `github_app` setting with the App's
+ID, client ID, slug, shared callback, private key and client secret
+(`packages/sandbox-access/README.md`). A Studio with none of the five settings
+learns the App from sandbox access (`GET /v1/github/app`) the first time it needs
+GitHub, keeps it, and learns it again whenever it shows the App or starts a
+GitHub connection. While sandbox access holds no App, GitHub
+settings say GitHub isn't set up; while sandbox access can't answer, a Studio
+that already knows its App keeps using it, and one that knows none says
+GitHub is unavailable. After sandbox access could not answer, Studio asks again
+30 seconds later. After it answered that it holds no App, a page that shows the
+App asks again at once, and token work asks again 30 seconds later, at least
+once a minute. Nothing about GitHub goes into a hosted Studio's
+Secret: a complete set of the five would put that Studio into key mode with the
+platform's key, and some of them would stop it from starting. Key mode stays because an existing
+self-hosted Studio cannot be moved to access mode without an outage: sandbox
+access has never seen its members, so every repository waits until its binder
+reconnects GitHub.
+
+A hosted tenant can use its own GitHub App instead of the platform App. The
+Integrations page, which an organization manager sees, has a GitHub App section
+for an installation administrator. There they select Create your own
+App (Studio sends System's manifest to GitHub, and GitHub returns the App to
+this Studio) or Use an existing App (its ID, client ID, slug, private key and
+client secret, with the callback `https://<label>.<domain>/api/v1/github/callback`).
+The App Studio creates is public, as the platform App is, so that every member
+can connect through it; the team can make it private on GitHub when every
+member is in the organization that owns it.
+Studio passes the key and client secret to sandbox access, which alone keeps
+them and accepts them only when GitHub knows both as that App's; neither is
+stored in Studio or in the tenant's Secret. Return to the
+Hamster App goes back to the platform App. Links, installations and tokens
+belong to one App, so the App changes only while nothing is connected.
+Sandbox access enforces that where it makes the change: it refuses another
+App while it holds a member's link, and Studio says so first. The
+administrator first selects Disconnect GitHub for everyone, which disconnects
+every installation and unlinks every member, and says what remains when a
+running thread still holds a member's credential; it is then selected again.
+It counts and clears every member sandbox access holds a link of, also one
+who is in no organization and one whose link Studio does not show.
+After the change, members connect GitHub again. The same App can be saved
+again, with a new key or client secret, while GitHub is connected. If someone
+connects GitHub while the administrator creates an App on GitHub, the App in
+use does not change: the administrator disconnects GitHub for everyone and
+creates the App again. GitHub makes an App only when its code is exchanged,
+and a change refused before that exchanges nothing. In the rare case that a
+member connected during the exchange, GitHub made an App: it is unused and
+can be deleted on GitHub. Studio refuses all of
+this while its sandbox access is older and cannot hold a tenant's own App.
+
+Create the shared App once with
+`cargo dev github-app --origin https://<domain> --public --org <github org>`: the
+command registers `<origin>/api/v1/github/callback` for each `--origin`, so the
+App's one callback is `https://<domain>/api/v1/github/callback`, not any Studio's
+host, and its key and client secret go to sandbox access, not to any Studio.
+Set that exact callback as `callback_url` in sandbox access's `github_app` (a
+key-mode Studio that shares a callback sets `STUDIO_GITHUB_CALLBACK_URL`
+instead). Studio then sends it as `redirect_uri` (GitHub answers `redirect_uri_mismatch`
+for an App created with the Studio hosts instead) and prefixes each flow's `state`
+with its host label. The platform dashboard (`oss-dashboard`,
+`cmd/dashboard/src/github_callback.rs`) answers that callback: it forwards only a
+`state` of `<tenant label>.<64 lowercase hex>` to
+`https://<label>.<domain>/api/v1/github/callback` with the query unchanged, and
+answers anything else with 404 after the member has already consented on GitHub.
+A Studio whose address is not exactly `https://<label>.<domain>` (no port) cannot
+be reached that way: it still starts, logs the mismatch as an error, and its
+settings and readiness say GitHub cannot be connected. Never enable wildcard callback
+matching on a domain that also serves previews or other application code.
+A project's repository is bound by the member who chose it, and only when that
+member's linked GitHub account can push to it (`write` or `admin`). Every token
+stands on those binders and re-checks them first, in both modes, on the repository
+GitHub names for the id being minted: a binder GitHub says cannot push unbinds the
+repository with that reason in the audit record (`binder_cannot_push`), and a
+repository no longer in the App's installation is unbound as
+`repository_left_installation`; an unanswered check keeps every binding and stores
+no new token. A binder who unlinks GitHub unbinds what they added, also recorded.
+A repository whose binder never linked GitHub, or whose Studio user is gone, is
+not removed: it gets no token, and GitHub settings say its binder must connect
+GitHub. A manager who can push to it may instead remove it, save, and choose it
+again, which binds it to them. Saving a project's repositories changes only what
+the manager changed: every other repository keeps its binder. An installation
+uninstalled on GitHub unbinds nothing either: its repositories get no token, and
+GitHub settings say so until a manager installs the App again or disconnects it.
+A binding is removed only on GitHub's own answer about that binder and that
+repository (cannot push, or no longer in the installation) or on the binder's own
+unlink, so a removed repository never comes back without someone choosing it
+again. A missing or unlinked binder or an uninstalled installation says nothing
+about anyone's write access, so those wait and resume once fixed. Either way no
+token is minted until the check passes.
+Connecting installations takes only those where the member can push to at least
+one repository. A member lists and chooses only the repositories GitHub listed
+them able to push to, with their own token, when they last linked GitHub; nothing
+they reached is listed once they unlink. Reconnecting GitHub refreshes that list.
+Only access mode derives which installations are connected from what linked
+members reach, because there the key holder sits outside the tenant; a key-mode
+Studio trusts its own connected installations, which an unlink leaves in place.
+Key mode follows the same rule because without it a Studio manager could have
+agents push to any repository the installation covers, whether or not anyone who
+chose it can push; a self-hosted Studio's first upgrade therefore runs the audit
+below.
+
+Upgrading a Studio that holds its own App (key mode): its
+`STUDIO_GITHUB_CALLBACK_URL`, when set, must now be exactly
+`https://<host>/api/v1/github/callback` (`http` only on `localhost` or
+`127.0.0.1`); with another path Studio stops at start-up with
+"STUDIO_GITHUB_CALLBACK_URL must be https://<host>/api/v1/github/callback (http
+only on localhost or 127.0.0.1)".
+
+Upgrading a Studio that already has GitHub repositories (key mode): earlier
+builds let an organization manager choose repositories without a linked GitHub
+account and without checking write, and recorded nothing of what a member can
+reach. As soon as the new Studio starts, its first rotation applies the rule above
+to those choices, so check and fix the rows below before upgrading. A repository
+whose chooser never linked GitHub, or
+is gone, waits: Releases, vocabulary scans,
+dependency preparation and pull request screenshots skip it, and threads keep it
+only while their member's own GitHub token covers it. The project's installation
+token stops covering it within the hour, or at once when the project also has a
+repository that still mints or one that rotation removed. A repository whose
+chooser can only read it is removed from its project, recorded as
+`binder_cannot_push`, and one no longer in the App's installation as
+`repository_left_installation`. Every member linked before the upgrade connects GitHub once
+more before they can list or choose repositories; what they already chose keeps
+minting. Before upgrading, list every chosen repository and its chooser
+(read-only):
+
+```sql
+BEGIN READ ONLY;
+SELECT o.slug AS organization, pj.name AS project, p.full_name,
+       COALESCE(p.base_branch, p.default_branch) AS base_branch,
+       u.name AS chooser, u.email, g.login AS chooser_github,
+       CASE WHEN p.added_by IS NULL THEN 'waits: chooser gone'
+            WHEN g.user_id IS NULL THEN 'waits: chooser must connect GitHub'
+            ELSE 'check write' END AS after_upgrade
+FROM project_repositories p
+JOIN organizations o ON o.id = p.org_id
+JOIN projects pj ON pj.id = p.project_id
+LEFT JOIN users u ON u.id = p.added_by
+LEFT JOIN member_github_accounts g ON g.user_id = p.added_by
+ORDER BY o.slug, pj.name, p.full_name;
+ROLLBACK;
+```
+
+For each `check write` row, `gh api repos/<full_name>/collaborators/<chooser_github>/permission --jq .permission`
+must answer `write` or `admin`. Fix every other row before upgrading: the
+chooser connects GitHub (Settings, GitHub account, Connect), or a manager who is
+linked and can push to all of that project's repositories chooses them again.
+On the build being upgraded, saving a project's repositories binds every one of
+them to whoever saves, so that manager must be able to push to all of them, not
+only the row being fixed. Removing a repository, saving and choosing it again
+binds only that one, and only on the new build, after the upgrade.
+
+Hosted instances get GitHub from platform steps alone: the App's private key and
+client secret reach sandbox access, and sandbox access, on an image that knows
+`slug` and `callback_url`, is configured with the App's ID, client ID, slug and
+callback. Nothing is done per track or per instance: each Studio learns the App
+on its next use of GitHub. This assumes no instance's environment holds any
+`STUDIO_GITHUB_*` setting when this Studio arrives. Sandbox access exchanges authorization codes and mints
+every token (`packages/sandbox-access/README.md`). Rotating the private key
+happens in sandbox access alone; rotating the client secret also means every
+member who linked GitHub reconnects once, because each member's gateway provider
+keeps the old secret as refresh material. A Studio learns the App again
+whenever it shows the App or starts a GitHub connection, so a changed or
+removed App reaches it there without a restart; tokens always come from the App
+sandbox access holds. To switch an existing Studio from key mode to access mode, nothing is
+re-selected and nothing is removed, but sandbox access has never seen its members
+or installations: each member who added a repository reconnects their GitHub
+account once (Settings, GitHub account, Reconnect). In access mode an installation
+counts as connected while a linked member reaches it, so that reconnect also
+connects their installations again. Until then, a project's repositories get no
+token, and GitHub settings say which member must reconnect. The tenant
+workspace also needs the `github-user` and `github-installation` provider
+profiles from `apps/studio/server/examples/thread-minion/`. Sandbox access imports
+them when it enrolls the workspace, into every gateway it enrolls (both with normal
+sandboxes, `SYSTEM_SANDBOX_RUNTIME_MODE=dual`), and only when the workspace lacks
+them; Studio may write providers of these types but not read or import their
+profiles. A workspace enrolled by an earlier Access build gets them when a member
+next links GitHub: sandbox access imports any it lacks into every gateway before
+it saves the member's credential.
+`claude-subscription` and the other profiles remain an operator import; with
+normal sandboxes, import `claude-subscription` into both gateways. Without a
+profile, saving such a provider writes the primary gateway and then fails on the
+normal one; once the profile is present, save again: the retry replaces the
+primary provider in place and completes (`dual_tests.rs`).
+
+The gateway imports a profile only when its id is missing, and enrollment never
+updates a stored one, so updating the example does not change an installed one.
+Installations that followed the release steps of
 #804 (Before/After screenshots) re-imported `github-user` with an
 `uploads.github.com:443` read-write endpoint and added `uploads.github.com:443` to
 the hosted thread network ceiling (`hosted_network.operator_ceiling.tcp_allow`) for

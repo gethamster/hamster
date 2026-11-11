@@ -82,6 +82,12 @@ binary on `PATH` is not selected.
 For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
 binary independently while keeping the pinned CLI. The launcher reports its
 actual development version; this does not change the release pin.
+`SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE` selects a local supervisor image for testing
+matching gateway/supervisor changes. Use a task-specific tag or image digest;
+without this override, the launcher uses the pinned release image.
+The launcher also builds the Linux sandbox agent and compiled definitions from
+the checkout, packages them with the release bundle format, and supplies the
+bundle to the lifecycle owner. Unchanged bundles are verified and reused.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
@@ -105,6 +111,12 @@ A stack created before sandbox access placed its sandboxes in the old
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
 Connect Claude, Codex, Cursor, or API credentials in **Settings → Providers**.
+For an explicitly authorized local Codex import, start the stack with
+`SYSTEM_TEAM_IMPORT_CODEX=/absolute/path/to/auth.json cargo dev up --no-open`.
+The loopback team fixture imports that file for its founder through the provider
+registry; it never discovers credentials automatically. The private fixture
+receipt makes restarts idempotent, and the credential stays out of the checkout.
+Normal installations retain their browser sign-in flow.
 Choose **Just me** for private threads or **Entire instance** for shared access
 (an installation administrator is required). OpenShell stores the credentials
 and owns subscription refresh. `cargo dev help`
@@ -118,15 +130,19 @@ Threads work on code in their own sandbox. Without any setup, each thread gets
 the example application as a local git repository at `/sandbox/app` and delivers
 on a branch there. To work on real repositories, give the stack a GitHub App:
 `cargo dev github-app` creates one with a single click on GitHub (add
-`--org <org>` to own it there, `--origin https://<studio host>` for each
-hosted Studio that shares it, and `--public` when those Studios serve other
-GitHub accounts) and writes its settings to `.env`. A team can
+`--org <org>` to own it there, and `--public` when GitHub accounts other than
+its owner install it) and writes its settings to `.env`. A platform App shared by
+hosted Studios is instead created once with `--origin https://<shared domain>`,
+the one shared callback's origin, and its key goes only to sandbox access
+(`distribution/cloud/README.md`). A team can
 instead share one App's settings through its secret store. Then, in Studio
 Settings, an organization manager installs the App and chooses each project's
 repositories under GitHub, and each member connects their own GitHub account so
 the branches and pull requests their threads open are authored by them. Threads
 clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
-credential placeholders.
+credential placeholders. Add `SUPABUILD_DEV_GITHUB_IN_ACCESS=1` to run the App as
+hosted tenants do: the stack's sandbox access then holds it, and Studio receives
+none of its settings and learns the App from sandbox access.
 
 Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack:
 the `system-local-walgit` image (WALGIT on a
@@ -139,7 +155,10 @@ repository or pick one, and its threads clone and push to it. Studio and the
 sandboxes both reach it on this machine's private LAN address at port 28691
 (plus the slot offset), because an Our Git credential may not go to a loopback
 address. The container is recreated when that address changes and is skipped when the
-machine has none. Its tokens are generated into `our-git/tokens.json` in the
+machine has none. The local fixture records the bundled service origin and updates
+active connections to that same service after an address change, preserving their
+repository IDs and history. External provider connections are not rewritten.
+Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
 Docker must reach the published address; check firewall rules if threads cannot clone.
@@ -201,11 +220,25 @@ use the tunnel origin. `--http-host-header` keeps the web dev server's host
 check satisfied. Only a bare `https://` origin is accepted; anything else falls
 back to `http://localhost`.
 
+Behind a public origin, Studio signs in to Claude only through the client version
+pinned in `apps/studio/provider-clients.json`. The first such start downloads
+this machine's pinned build (about 280 MB) to `~/.local/share/supabuild/clients`,
+which every slot shares and `cargo dev reset` keeps, and checks it against the pin
+on every start. If the download fails, the stack still starts without hosted
+Claude sign-in. Set `SYSTEM_CLAUDE_BINARY` to a pinned client to skip the download.
+
 A slot keeps the origin it was first started with: the identity service refuses
 to start with a different one ("studio_origin differs from the persisted
 installation"). A quick tunnel's name changes every time it starts, so keep the
 tunnel running for the whole test, or start a fresh slot with the new origin.
 A named Cloudflare tunnel gives a stable hostname that survives restarts.
+
+`cargo dev` enables local webhook receivers at `http://localhost`, `http://127.0.0.1`
+and IPv6 loopback addresses, so MCP Events can be evaluated without a public tunnel.
+It sets `STUDIO_DEV_WEBHOOKS=loopback` only for its Studio process. Studio honors
+that setting only with a loopback bind and local public origin. Normal installations
+retain HTTPS/public-address checks; challenge verification, signatures, DNS address
+checks, redirect refusal and retry behavior still apply locally.
 
 ## Installation commands
 

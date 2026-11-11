@@ -47,8 +47,10 @@ impl LanguageModel for TimingModel {
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");
+            let observation =
+                crate::telemetry::inference::Observation::current(self.provider(), self.model_id());
             call.open(self.inner.stream(request).await)
-                .map(|stream| super::signals_stream(stream, confined))
+                .map(|stream| super::signals_stream(observation.stream(stream), confined))
         })
     }
     fn stream_with_output_token_ceiling(
@@ -61,12 +63,14 @@ impl LanguageModel for TimingModel {
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");
+            let observation =
+                crate::telemetry::inference::Observation::current(self.provider(), self.model_id());
             call.open(
                 self.inner
                     .stream_with_output_token_ceiling(request, ceiling)
                     .await,
             )
-            .map(|stream| super::signals_stream(stream, confined))
+            .map(|stream| super::signals_stream(observation.stream(stream), confined))
         })
     }
 }

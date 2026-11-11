@@ -30,7 +30,7 @@ mod validation;
 // SKIP LOCKED can select another thread, never a later message of the same thread.
 /// Why `team.retry` ended a thread's failed session.
 const SESSION_FAILED: &str = "session_failed";
-const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
+const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 /// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
 /// budget, or their authority or session needed the reconciliation a retry performs.
@@ -59,7 +59,7 @@ fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
         .ok_or_else(|| AppError::Invalid(format!("Provide bounded {key}.")))
 }
 async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) -> AppResult<()> {
-    let live = agent_access::active_grant(state, grant.id).await?;
+    let live = agent_access::active_grant(state, grant.id, grant.project_id).await?;
     if live.actor_id != grant.actor_id
         || live.project_id != grant.project_id
         || live.org_id != grant.org_id
@@ -72,6 +72,17 @@ async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) 
         .check(grant.actor_id, grant.org_id, thread, action)
         .await
 }
+/// A thread's grant acting in the thread's own project: the connection that started it may
+/// have another home project.
+pub(crate) async fn thread_grant(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Grant> {
+    let project: Uuid =
+        sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    agent_access::active_grant(state, grant, project).await
+}
 /// A thread outside the grant's project is not found.
 pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<()> {
     let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
@@ -81,6 +92,41 @@ pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) ->
     }
     Ok(())
 }
+/// Pending delivery questions, using the thread's read authority without refreshing
+/// source state or execution. Used by the direct collaboration overview.
+pub(crate) async fn pending_questions(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+) -> AppResult<Value> {
+    authorize(state, grant, thread, "read").await?;
+    read_pending_questions(state, thread).await
+}
+
+pub(crate) async fn pending_questions_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread: Uuid,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "read", true).await?;
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(context.organization_id).bind(context.project_id).fetch_one(&mut *tx).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    read_pending_questions(state, thread).await
+}
+
+async fn read_pending_questions(state: &AppState, thread: Uuid) -> AppResult<Value> {
+    let rows = sqlx::query("SELECT q.id,q.question,q.respondent_id,q.wait_for_answer FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id WHERE q.thread_id=$1 AND q.answer IS NULL AND w.state<>'stopped' ORDER BY q.id")
+        .bind(thread).fetch_all(&state.pool).await?;
+    Ok(
+        json!({"questions": rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer")})).collect::<Vec<_>>()}),
+    )
+}
+
 /// What a thread's detail already decided about its viewer and the thread's execution, so its
 /// status reuses that instead of reading the same evidence and questions again.
 pub(crate) struct ExecutionView<'a> {
@@ -122,7 +168,7 @@ pub(crate) async fn status_with(
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
-    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at FROM team_questions WHERE thread_id=$1 ORDER BY id")
+    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
         .bind(thread).fetch_all(&state.pool).await?.iter().map(|r| json!({
@@ -208,8 +254,11 @@ pub(crate) async fn status_with(
         }
     }
     let pull_request = (pull_requests.len() == 1).then(|| &pull_requests[0]);
+    let stopped = work
+        .as_ref()
+        .is_some_and(|r| r.get::<String, _>("state") == "stopped");
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
@@ -269,12 +318,69 @@ pub(crate) async fn add_source_changes(
             Vec::new()
         }
     };
+    let mut changes = changes;
+    match submitters(state, thread).await {
+        Ok(submissions) => attribute(&mut changes, &submissions),
+        Err(error) => {
+            tracing::warn!(%thread, %error, "Thread Source change attribution could not be read");
+        }
+    }
     status["sourceChange"] = if changes.len() == 1 {
         changes[0].clone()
     } else {
         Value::Null
     };
     status["sourceChanges"] = json!(changes);
+}
+
+/// One review request on a thread's branch: its head commit, who asked for the review and
+/// who approved it.
+struct Submitter {
+    head: String,
+    requested_by: Option<String>,
+    approved_by: Option<String>,
+    approved_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The thread's Our Git review requests, oldest first.
+async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+        .bind(thread)
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Submitter {
+            head: row.get("head_sha"),
+            requested_by: row.get("requested_by"),
+            approved_by: row.get("approved_by"),
+            approved_at: row.get("approved_at"),
+        })
+        .collect())
+}
+
+/// Name who asked for each change to be reviewed and who approved it. A thread's status is
+/// the delivery agent's own account of its work, and its branch can also carry commits a
+/// member pushed and a review that member approved: without the names a reader sees
+/// "no edits" beside a merged change and cannot tell where the merge came from.
+fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
+    for change in changes {
+        let Some(submission) = change["headSha"]
+            .as_str()
+            .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
+        else {
+            continue;
+        };
+        if let Some(name) = &submission.requested_by {
+            change["requestedBy"] = json!(name);
+        }
+        if let Some(name) = &submission.approved_by {
+            change["approvedBy"] = json!(name);
+        }
+        if let Some(at) = submission.approved_at {
+            change["approvedAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+    }
 }
 
 pub(crate) async fn external(
@@ -406,7 +512,7 @@ pub(crate) async fn external(
             if prior.get::<Uuid, _>("delivery_id") != delivery
                 || prior.get::<Uuid, _>("grant_id") != grant.id
             {
-                return Err(AppError::Conflict("Retry identity changed.".into()));
+                return Err(AppError::Conflict("This retry no longer matches the original request. Reload the page and try again.".into()));
             }
         } else {
             let owner_id: Uuid =
@@ -417,7 +523,7 @@ pub(crate) async fn external(
             // Reconciling an authority block is exactly these checks: the retrying member
             // may execute the thread, and the owner's grant is active and still authorized.
             // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            let owner = agent_access::active_grant(state, owner_id).await?;
+            let owner = thread_grant(state, owner_id, thread).await?;
             authorize(state, &owner, thread, "execute").await?;
             let work = sqlx::query(
                 "SELECT state,conversation_id FROM team_work WHERE thread_id=$1 FOR UPDATE",
@@ -480,7 +586,7 @@ pub(crate) async fn external(
             };
             if !changed {
                 return Err(AppError::Conflict(
-                    "Only an exhausted or authority-blocked delivery, or the latest delivery of failed work, can be retried.".into(),
+                    "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
@@ -496,10 +602,15 @@ pub(crate) async fn external(
                 .bind(thread)
                 .fetch_one(&mut *tx)
                 .await?;
-        let owner = agent_access::active_grant(state, owner_grant).await?;
+        let owner = thread_grant(state, owner_grant, thread).await?;
         authorize(state, &owner, thread, "execute").await?;
         let question = id(args, "questionId")?;
         let answer = text(args, "answer", 10000)?;
+        let lifecycle: String =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+                .bind(thread)
+                .fetch_one(&mut *tx)
+                .await?;
         let row =
             sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
                 .bind(question)
@@ -520,7 +631,23 @@ pub(crate) async fn external(
                 ));
             }
         } else {
+            let record_only = lifecycle == "completed" && !row.get::<bool, _>("wait_for_answer");
+            if ended(&lifecycle) && !record_only {
+                return Err(AppError::Conflict(
+                    "Finished work cannot take an answer.".into(),
+                ));
+            }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
+            if record_only {
+                // Keep the completed artifact truthful. The client can request linked
+                // follow-up work after assessing this late answer against delivered behavior.
+                sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+                    .bind(thread)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return status(state, grant.actor_id, grant.org_id, thread).await;
+            }
             // The question text travels with the answer: a replacement generation
             // may not hold the turn that asked it. Members read this text in the
             // conversation, so it quotes the question, as its card shows it; the id
@@ -559,7 +686,9 @@ pub(crate) async fn external(
             .await?;
         stop_in_tx(&mut tx, grant.actor_id, thread).await?;
     } else {
-        return Err(AppError::Invalid("Unknown team operation.".into()));
+        return Err(AppError::Invalid(
+            "Studio does not support this action. Reload the page and try again.".into(),
+        ));
     }
     tx.commit().await?;
     status(state, grant.actor_id, grant.org_id, thread).await
@@ -692,7 +821,15 @@ pub(crate) async fn takes_composer_message(
     // A replay stays where its first send went.
     let (replay, to_chief): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3),EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$4 AND actor_id=$2 AND operation_id=$3 AND action='agent_message')")
         .bind(thread).bind(actor).bind(op).bind(org).fetch_one(&mut *tx).await?;
-    if !replay && (to_chief || wake_for_follow_up(&mut tx, thread).await?.is_some()) {
+    // Composer text may be an answer, so Chief still interprets it while input
+    // is pending. Explicit MCP/native steering is already disambiguated.
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
+    )
+    .bind(thread)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !replay && (to_chief || pending || wake_for_follow_up(&mut tx, thread).await?.is_some()) {
         // Undo the wake now: Chief's path takes the organization's lock next.
         tx.rollback().await?;
         return Ok(false);
@@ -722,8 +859,8 @@ pub(crate) async fn takes_composer_message(
 }
 
 /// Wakes thread work for a follow-up message, or returns why it takes none: it is
-/// missing, blocked or ended, or its question is open. The wake holds only when the
-/// caller's transaction commits.
+/// missing, blocked or ended. Pending questions remain independent of steering.
+/// The wake holds only when the caller's transaction commits.
 async fn wake_for_follow_up(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -734,18 +871,10 @@ async fn wake_for_follow_up(
         .bind(thread).execute(&mut **tx).await?;
     if queued.rows_affected() != 1 {
         return Ok(Some(AppError::Conflict(
-            "Reconcile the existing session before sending follow-up work.".into(),
+            "The agent has not finished the last message. Wait a moment, then send again.".into(),
         )));
     }
-    let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
-    )
-    .bind(thread)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(pending.then(|| {
-        AppError::Conflict("Answer the recorded question before steering this work.".into())
-    }))
+    Ok(None)
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
@@ -769,11 +898,11 @@ async fn queue_follow_up(
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
-    let owner = agent_access::active_grant(state, owner_id).await?;
+    let owner = thread_grant(state, owner_id, thread).await?;
     authorize(state, &owner, thread, "execute").await?;
     if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
         .bind(thread).bind(actor).bind(op).fetch_optional(&mut **tx).await? {
-        if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
+        if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("This message no longer matches the original request. Reload the page and try again.".into())); }
         return Ok(());
     }
     if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
@@ -803,6 +932,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.coding"
                     | "team.validation"
                     | "team.code_checkpoint"
+                    | "team.code_checkpoint.read"
                     | "team.source.list"
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
@@ -815,7 +945,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
         });
         return Ok(());
     };
-    let grant = agent_access::active_grant(state, row.get("grant_id")).await?;
+    let grant =
+        agent_access::active_grant(state, row.get("grant_id"), row.get("project_id")).await?;
     if grant.actor_id != context.actor_id
         || context.external_grant_id != Some(grant.id)
         || grant.project_id != row.get::<Uuid, _>("project_id")
@@ -846,6 +977,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.code_checkpoint"
+                | "team.code_checkpoint.read"
                 | "team.source.list"
                 | "team.source.checkout"
                 | "team.source.authorize_remote"
@@ -910,6 +1042,10 @@ pub(crate) async fn native(
     if operation == "team.code_checkpoint" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return code_checkpoint::save(state, binding, &args).await;
+    }
+    if operation == "team.code_checkpoint.read" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return code_checkpoint::read_for_restore(state, &current, thread, &args).await;
     }
     let mut tx = state.pool.begin().await?;
     state
@@ -1082,6 +1218,11 @@ pub(crate) async fn native(
         crate::integrations::operations::validate_operation(op)?;
         let respondent = id(&args, "respondentId")?;
         let question = text(&args, "question", 10000)?;
+        let wait_for_answer = match args.get("waitForAnswer") {
+            None => true,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(AppError::Invalid("waitForAnswer must be a boolean.".into())),
+        };
         if !current.audience.contains(&respondent) {
             return Err(AppError::Forbidden);
         }
@@ -1095,23 +1236,17 @@ pub(crate) async fn native(
                 "comment",
             )
             .await?;
-        let pending: Option<Uuid> = sqlx::query_scalar("SELECT id FROM team_questions WHERE thread_id=$1 AND answer IS NULL AND operation_id<>$2").bind(thread).bind(op).fetch_optional(&mut *tx).await?;
-        if pending.is_some() {
-            return Err(AppError::Conflict(
-                "Resolve the pending question first.".into(),
-            ));
-        }
-        if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
-            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
+        if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
+            if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
         } else {
             if ended(&lifecycle) {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
-            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).execute(&mut *tx).await?;
         }
-        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)")).bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
@@ -1159,35 +1294,123 @@ async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Va
     }
     Ok(json!({ "threads": statuses, "truncated": truncated }))
 }
-/// `team.delegate`: Chief starts thread work for its member, bound at one exact
-/// revision to an accepted scope, every applicable accepted decision and the
-/// accepted method (ADR 0007). Without scopeId the request becomes the scope.
-/// Replays return the same thread.
-pub(crate) async fn delegate(
+/// Stop Chief's delegated work through the member's existing lifecycle command.
+pub(crate) async fn stop_native(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
-    delegate_in(state, context, args, Visibility::Audience).await
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let thread = id(args, "threadId")?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = context.external_grant_id {
+        let project = context.project_id.ok_or(AppError::Forbidden)?;
+        let grant = agent_access::active_grant(state, grant_id, project).await?;
+        if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
+            return Err(AppError::Forbidden);
+        }
+        authorize(state, &grant, thread, "execute").await?;
+    }
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "execute", true).await?;
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(context.organization_id).bind(context.project_id)
+        .fetch_one(&mut *tx).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    // Reuse the owning command's authorization, operation receipt and lifecycle.
+    crate::workspace::commands::execute_agent(
+        state,
+        context.actor_id,
+        thread,
+        crate::workspace::commands::Command {
+            operation_id: format!("chief:{conversation}:{op}"),
+            expected_version: None,
+            action: "stop".into(),
+            payload: json!({}),
+        },
+    )
+    .await?;
+    status(state, context.actor_id, context.organization_id, thread).await
 }
 
-/// Who can read a delegated thread.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Visibility {
-    /// Chief's rule: shared when the conversation has teammates, otherwise private.
-    Audience,
-    /// Every member who can read the project (work about the project itself, such
-    /// as its sandbox recipe).
-    Project,
-}
-
-/// [`delegate`] with an explicit thread visibility; the same grant, scope
-/// acceptance and binding rules apply.
-pub(crate) async fn delegate_in(
+/// Queue Chief's scoped adjustment through the same admission as a client message.
+pub(crate) async fn message_native(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
-    visibility: Visibility,
+) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let thread = id(args, "threadId")?;
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let message = text(args, "message", 16000)?;
+    let managed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1)")
+            .bind(conversation)
+            .fetch_one(&state.pool)
+            .await?;
+    if managed {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = context.external_grant_id {
+        let project = context.project_id.ok_or(AppError::Forbidden)?;
+        let grant = agent_access::active_grant(state, grant_id, project).await?;
+        if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
+            return Err(AppError::Forbidden);
+        }
+        authorize(state, &grant, thread, "execute").await?;
+    }
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "comment", true).await?;
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(context.organization_id).bind(context.project_id)
+        .fetch_one(&mut *tx).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    // Scope model-selected operation IDs to their conversation, while preserving
+    // the existing queue's actor/grant provenance and identical-retry checks.
+    let operation = format!("chief:{conversation}:{op}");
+    queue_follow_up(
+        state,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        context.external_grant_id,
+        thread,
+        &operation,
+        message,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"threadId":thread,"operationId":op,"queued":true}))
+}
+
+/// `team.delegate`: Chief starts thread work for its member, bound at one exact
+/// revision to an accepted scope, every applicable accepted decision and the
+/// accepted method (ADR 0007). Without scopeId the request becomes the scope.
+/// Replays return the same thread.
+/// Delivery inherits its project team; the originating Chief conversation stays private.
+pub(crate) async fn delegate(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
 ) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let op = text(args, "operationId", 128)?;
@@ -1211,7 +1434,7 @@ pub(crate) async fn delegate_in(
         Some(id) => id,
         None => {
             let project = context.project_id.ok_or(AppError::Forbidden)?;
-            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND project_id=$3 AND revoked_at IS NULL AND expires_at>now()")
+            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now()")
                 .bind(context.actor_id).bind(context.organization_id).bind(project).fetch_all(&state.pool).await?;
             match grants.as_slice() {
                 [only] => *only,
@@ -1230,7 +1453,9 @@ pub(crate) async fn delegate_in(
             }
         }
     };
-    let grant = agent_access::active_grant(state, grant_id).await?;
+    // The thread starts in the conversation's project, which the connection must cover.
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let grant = agent_access::active_grant(state, grant_id, project).await?;
     if grant.actor_id != context.actor_id || grant.org_id != context.organization_id {
         return Err(AppError::Forbidden);
     }
@@ -1305,27 +1530,6 @@ pub(crate) async fn delegate_in(
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
         json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
-    // A shared Discovery conversation must be able to read the delivery result
-    // with the same audience. Use the owning creation path's validated parent
-    // instead of creating a private thread that its teammates cannot read.
-    let parent = if visibility == Visibility::Project {
-        Some(grant.project_id)
-    } else if context
-        .audience
-        .iter()
-        .any(|actor| *actor != context.actor_id)
-    {
-        Some(
-            crate::intelligence::workspace::shared_creation_parent(
-                state,
-                context,
-                Some(grant.project_id),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -1338,11 +1542,12 @@ pub(crate) async fn delegate_in(
             operation_id: format!("delegate-thread:{op}"),
             attachment_ids: vec![],
         },
-        parent,
+        Some(grant.project_id),
     )
     .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone())
-        .map_err(|_| AppError::Unavailable("Thread creation returned no ID.".into()))?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
+        AppError::Unavailable("Studio could not create the thread. Try again.".into())
+    })?;
     let pins = |key: &str| {
         binding[key]
             .as_array()
@@ -1441,7 +1646,20 @@ async fn minion_binding(
 /// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
+    let started = std::time::Instant::now();
+    let result = dispatch_one_observed(state).await;
+    if !matches!(&result, Ok(false)) {
+        crate::platform_telemetry::result("delivery", "dispatch_one", started.elapsed(), &result);
+    }
+    result
+}
+
+async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
+    // Recover continuations withdrawn before their transport receipt settled.
+    // Keep the original message and operation ID: the normal send path reconciles
+    // its receipt, and later deliveries remain behind it in admission order.
+    restore_uncertain_continuations(&mut tx).await?;
     let row = sqlx::query(NEXT_DELIVERY).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -1488,10 +1706,20 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             Err(error) => return Err(error),
         }
     }
+    let queued_at: chrono::DateTime<chrono::Utc> = row.get("next_attempt_at");
+    crate::platform_telemetry::record_operation(
+        "delivery",
+        "queue.delay",
+        "success",
+        "",
+        (chrono::Utc::now() - queued_at)
+            .to_std()
+            .unwrap_or_default(),
+    );
     let result = async {
         let grant_id = row.get("grant_id");
         let guard = agent_access::operation_guard(state, grant_id).await?;
-        let grant = agent_access::active_grant(state, grant_id).await?;
+        let grant = agent_access::active_grant(state, grant_id, row.get("project_id")).await?;
         let scoped = AppState {
             authz: Arc::new(
                 state
@@ -1511,7 +1739,8 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         // the private session owner. Revocation must not race queued delivery.
         let origin_guard = if let Some(origin) = row.get::<Option<Uuid>, _>("origin_grant_id") {
             let origin_guard = agent_access::operation_guard(state, origin).await?;
-            let submitter = agent_access::active_grant(state, origin).await?;
+            let submitter =
+                agent_access::active_grant(state, origin, row.get("project_id")).await?;
             if Some(submitter.actor_id) != row.get::<Option<Uuid>, _>("origin_actor_id") {
                 return Err(AppError::Forbidden);
             }
@@ -1567,6 +1796,15 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     result.map(|_| true)
 }
 
+async fn restore_uncertain_continuations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_deliveries SET state='queued',failure_code=NULL,retry_after_attempt=attempts,next_attempt_at=now() WHERE id IN (SELECT d.id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN backend_operations o ON o.org_id=w.org_id AND o.resource_id=w.conversation_id AND o.actor_id=w.actor_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' WHERE d.state='withdrawn' AND d.failure_code='superseded' AND d.recovery_generation IS NOT NULL AND w.state NOT IN ('failed','completed','stopped') AND o.state IN ('unknown','dispatching','complete') FOR UPDATE OF d SKIP LOCKED)")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Withdraws a delivery this dispatch holds, unless it was delivered, when its work
 /// is stopped: the stop skips a delivery a dispatch has locked. Locking the work row
 /// (after the delivery, as dispatch always does) means a stop either committed first
@@ -1607,9 +1845,56 @@ async fn record_transient_failure(
     Ok(())
 }
 
-/// Background reconciliation projects lifecycle only; private event bodies stay private.
+/// Bring native delivery resources onto their project audience. Chief conversations
+/// are separate resources and are never changed by this reconciliation.
+async fn share_existing_delivery(state: &AppState) -> AppResult<bool> {
+    let candidate = sqlx::query("SELECT w.thread_id,w.org_id,w.project_id,w.actor_id FROM team_work w JOIN resources r ON r.id=w.thread_id AND r.org_id=w.org_id WHERE r.kind='thread' AND (r.private OR r.parent_id IS DISTINCT FROM w.project_id) ORDER BY w.thread_id LIMIT 1")
+        .fetch_optional(&state.pool).await?;
+    let Some(row) = candidate else {
+        return Ok(false);
+    };
+    let thread: Uuid = row.get("thread_id");
+    let org: Uuid = row.get("org_id");
+    let project: Uuid = row.get("project_id");
+    let mut tx = state.pool.begin().await?;
+    // Match authorization mutation lock order before changing the resource.
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await?;
+    let changed = sqlx::query("UPDATE resources SET private=false,parent_id=$3,version=version+1,updated_at=now() WHERE id=$1 AND org_id=$2 AND kind='thread' AND (private OR parent_id IS DISTINCT FROM $3)")
+        .bind(thread).bind(org).bind(project).execute(&mut *tx).await?;
+    if changed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        row.get("actor_id"),
+        thread,
+        "delivery.team_bound",
+        json!({"projectId":project}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Background reconciliation projects delivery state; private Chief bodies stay private.
 /// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
+    let started = std::time::Instant::now();
+    let result = reconcile_one_observed(state).await;
+    if !matches!(&result, Ok(false)) {
+        crate::platform_telemetry::result("delivery", "reconcile_one", started.elapsed(), &result);
+    }
+    result
+}
+
+async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
+    if share_existing_delivery(state).await? {
+        return Ok(true);
+    }
     workspace::idle_one(state).await?;
     // Studio promotes asked suspensions and suspends a thread its runtime left running.
     if let Err(error) = minion::idle_one(state).await {
@@ -1627,7 +1912,7 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
-    let grant = agent_access::active_grant(state, row.get("grant_id")).await;
+    let grant = thread_grant(state, row.get("grant_id"), thread).await;
     let (lifecycle, progress) = match grant {
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
         Err(error) => return Err(error),
@@ -1641,9 +1926,22 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
                 ..state.clone()
             };
             authorize(&scoped, &grant, thread, "execute").await?;
-            let history =
-                conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id"))
-                    .await?;
+            let history = match conversations::history_as(
+                &scoped,
+                row.get("actor_id"),
+                row.get("conversation_id"),
+            )
+            .await
+            {
+                Ok(history) => history,
+                Err(error @ (AppError::Unavailable(_) | AppError::AgentSessionStarting)) => {
+                    // Behind the others, so one thread whose history cannot be read stalls none.
+                    sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$2")
+                        .bind(thread).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).execute(&state.pool).await?;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             match parked_on_session_limit(&history) {
                 // Every message re-parks on the pending request, so it is answered here
                 // rather than reported as waiting for a message.
@@ -1682,13 +1980,14 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
                     .bind(thread)
                     .fetch_one(&state.pool)
                     .await?;
-                    (
-                        observed_lifecycle(
-                            &history,
-                            usize::try_from(delivered).unwrap_or(usize::MAX),
-                        ),
-                        None,
-                    )
+                    let lifecycle = observed_lifecycle(
+                        &history,
+                        usize::try_from(delivered).unwrap_or(usize::MAX),
+                    );
+                    let failure = (lifecycle == "failed")
+                        .then(|| observed_failure(&history))
+                        .flatten();
+                    (lifecycle, failure)
                 }
             }
         }
@@ -1795,9 +2094,65 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
     }
 }
 
+/// Keep the latest execution failure distinct from older agent progress or
+/// environment recovery notices. A later turn boundary makes an old error stale.
+fn observed_failure(history: &Value) -> Option<String> {
+    for event in history["events"].as_array()?.iter().rev() {
+        match event["type"].as_str() {
+            Some("session.failed" | "turn.failed") => {
+                let message = event["data"]["message"].as_str()?.trim();
+                if message.is_empty() {
+                    return None;
+                }
+                return Some(format!(
+                    "Delivery execution failed: {}",
+                    message.chars().take(2000).collect::<String>()
+                ));
+            }
+            Some("turn.started" | "turn.completed" | "session.completed") => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 11 November 2026: a member pushed commits to a thread's branch and approved
+    /// their own review. The thread said "no edits" and its status showed a merged change
+    /// with no name on it.
+    #[test]
+    fn a_change_names_who_requested_and_approved_its_review() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-11T00:54:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let submissions = [
+            Submitter {
+                head: "542a63f8".into(),
+                requested_by: Some("Andrew Somervell".into()),
+                approved_by: None,
+                approved_at: None,
+            },
+            Submitter {
+                head: "6f795290".into(),
+                requested_by: Some("Andrew Somervell".into()),
+                approved_by: Some("Andrew Somervell".into()),
+                approved_at: Some(at),
+            },
+        ];
+        let mut changes = vec![
+            json!({"id":"submission:1","headSha":"6f795290","state":"merged"}),
+            json!({"id":"thread:2","headSha":"0000000","state":"open"}),
+        ];
+        attribute(&mut changes, &submissions);
+        assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
+        // A branch nobody asked to have reviewed carries no names.
+        assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
+    }
     #[test]
     fn ended_names_the_states_the_sql_ended_list_holds() {
         // Every state migration 0116's check allows.
@@ -1882,6 +2237,19 @@ mod tests {
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {
         let parked = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.failed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&parked, 1), "failed");
+        let failure = json!({"events":[
+            {"type":"turn.failed","data":{"message":"The hosted model budget is exhausted."}},
+            {"type":"session.waiting"}
+        ]});
+        assert_eq!(
+            observed_failure(&failure).as_deref(),
+            Some("Delivery execution failed: The hosted model budget is exhausted.")
+        );
+        let resumed = json!({"events":[
+            {"type":"turn.failed","data":{"message":"Old failure"}},
+            {"type":"turn.started"}
+        ]});
+        assert_eq!(observed_failure(&resumed), None);
         let finished = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.completed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&finished, 1), "ready");
         // A later turn that finished supersedes an earlier failed one.

@@ -486,7 +486,11 @@ pub async fn json_response(
 pub fn endpoint(base: &url::Url, segments: &[&str]) -> AppResult<url::Url> {
     let mut url = base.clone();
     url.path_segments_mut()
-        .map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?
+        .map_err(|_| {
+            AppError::Unavailable(
+                "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+            )
+        })?
         .pop_if_empty()
         .extend(segments);
     Ok(url)
@@ -499,20 +503,33 @@ fn optional_base(key: &str) -> AppResult<Option<url::Url>> {
 }
 /// A thread or team environment's route, validated when the owner activated it.
 fn environment_route(value: &str) -> AppResult<url::Url> {
-    let url =
-        url::Url::parse(value).map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+    let url = url::Url::parse(value).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+        )
+    })?;
     let name = url
         .path()
         .strip_prefix("/sandboxes/")
         .and_then(|rest| rest.strip_suffix('/'))
-        .ok_or_else(|| AppError::Unavailable("Invalid backend URL.".into()))?;
-    crate::team_work::minion::owner_route(value, name)
-        .map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+        .ok_or_else(|| {
+            AppError::Unavailable(
+                "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+            )
+        })?;
+    crate::team_work::minion::owner_route(value, name).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+        )
+    })?;
     Ok(url)
 }
 fn base(value: &str) -> AppResult<url::Url> {
-    let url =
-        url::Url::parse(value).map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+    let url = url::Url::parse(value).map_err(|_| {
+        AppError::Unavailable(
+            "Studio cannot use the backend address. Ask an administrator to check it.".into(),
+        )
+    })?;
     let private = url.scheme() == "http"
         && url.host_str().is_some_and(|h| {
             matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]")

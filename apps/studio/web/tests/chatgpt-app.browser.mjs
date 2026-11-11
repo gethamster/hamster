@@ -384,7 +384,7 @@ async function checkSurface(token) {
   const tools = appOnly(listed, 'ChatGPT');
   const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
   assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
-  assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
+  assert.equal(cards.length, 7, 'A ChatGPT connection adds seven card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
     assert.ok(tool._meta['openai/toolInvocation/invoking'] && tool._meta['openai/toolInvocation/invoked'], `${tool.name} invocation text`);
@@ -441,12 +441,12 @@ async function recordCapture(token) {
   return { args, haveWorking: existsSync(workingFile) };
 }
 
-/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only card actions, and the
+/** A Claude connection is pinned by its callback: it gets the seven card tools and the app-only card actions, and the
  * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
 async function checkClaudeSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
   const cards = appOnly(tools, 'Claude').filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.equal(cards.length, 6, 'A Claude connection adds six card tools.');
+  assert.equal(cards.length, 7, 'A Claude connection adds seven card tools.');
   const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
   // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
   if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');

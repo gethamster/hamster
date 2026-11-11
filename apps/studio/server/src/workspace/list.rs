@@ -352,7 +352,7 @@ pub(super) async fn list_thread_page_in_tx(
 }
 
 fn decode_cursor(cursor: &str) -> AppResult<(DateTime<Utc>, Uuid)> {
-    let invalid = || AppError::Invalid("Invalid thread list cursor.".into());
+    let invalid = || AppError::Invalid("This thread list is out of date. Reload the page.".into());
     let (at, id) = cursor.rsplit_once('_').ok_or_else(invalid)?;
     Ok((
         DateTime::parse_from_rfc3339(at)

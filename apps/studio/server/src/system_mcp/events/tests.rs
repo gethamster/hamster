@@ -169,7 +169,12 @@ fn subscription_ids_are_deterministic_per_grant_url_event_and_arguments() {
         &json!({"arguments":{"threadId":"6c1b1f2e-0000-4000-8000-000000000001"}}),
     )
     .unwrap();
-    assert_eq!(upper, lower);
+    assert_eq!(upper.canonical(offer, None), lower.canonical(offer, None));
+    // A named project is stored by ID after the resource, however it was named.
+    assert_eq!(
+        upper.canonical(offer, Some(Uuid::nil())),
+        json!({"threadId": "6c1b1f2e-0000-4000-8000-000000000001", "project": Uuid::nil()})
+    );
     assert_ne!(
         event_id("sub_a", Uuid::nil(), 1, "started"),
         event_id("sub_a", Uuid::nil(), 2, "started")
@@ -191,6 +196,7 @@ fn every_event_is_listed_for_webhook_delivery() {
             DISCOVERY_UPDATED,
             THREAD_UPDATED,
             DECISION_REQUESTED,
+            MESSAGE_UPDATED,
             SETUP_UPDATED
         ]
     );
@@ -720,7 +726,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(asked["threadId"], thread.to_string());
     assert_eq!(
         asked["questions"],
-        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id}])
+        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id, "waitForAnswer": true}])
     );
     assert_eq!(
         seen[1].0[SUBSCRIPTION_HEADER],
@@ -804,6 +810,23 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // Every place that sends the person to Settings > Agents gives the absolute link.
+    let agents = "http://localhost/#settings/agents";
+    assert!(
+        help["suggestion"]["ifYouCannotCreateIt"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(agents),
+        "{help}"
+    );
+    assert!(
+        help["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|step| step.as_str().unwrap_or_default().contains(agents)),
+        "{help}"
+    );
     // The routine names which decision is waiting, who proposed it and what it asks, and
     // offers the decision in the chat.
     let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
@@ -963,7 +986,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(saved["webhook"]["host"], "127.0.0.1");
     assert_eq!(saved["webhook"]["authorization"], true);
     let events = saved["webhook"]["events"].as_array().unwrap().len();
-    assert_eq!(events, 3, "every kind by default: {saved}");
+    assert_eq!(events, 4, "every kind by default: {saved}");
     let seen = received(&other, 1).await;
     assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
     let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
@@ -973,7 +996,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     refuser.statuses.lock().unwrap().push(401);
     let refused = mcp(&state, &owner, "webhook.save", json!({"url": refusing})).await;
     assert!(refused.is_err());
-    assert_eq!(store::held(&pool, owner.id).await?.len(), 3);
+    assert_eq!(store::held(&pool, owner.id).await?.len(), 4);
     mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())
@@ -1275,7 +1298,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(data["excerpt"], "Later proposal.");
     assert_eq!(
         data["decideWith"],
-        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
+        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>&revision={}", data["revision"].as_str().unwrap())}})
     );
     let link = data["studioUrl"].as_str().unwrap();
     let actor = data["proposedBy"]["actor"].as_str().unwrap();
@@ -1320,13 +1343,16 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         fields,
         [
+            "awaited",
             "canDecide",
             "change",
             "decideWith",
             "documentId",
             "excerpt",
+            "project",
             "proposedBy",
             "readWith",
+            "revision",
             "standing",
             "studioUrl",
             "summary",
@@ -1443,6 +1469,8 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         delivered[4].1["data"],
         json!({
+            // The project it was in, which the member still reads; nothing of the document.
+            "project": delivered[0].1["data"]["project"],
             "documentId": earlier.to_string(),
             "change": "withdrawn",
             "standing": "gone",
@@ -1547,15 +1575,10 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         .find(|s| s.id == subscribed["id"].as_str().unwrap())
         .expect("the decider's subscription");
     let mut outgoing = Vec::new();
-    sweep::observe::<observe::DecisionKey>(
-        &scoped(&state, &decider),
-        &decider,
-        mine,
-        &mut sweep::Approval::Failed,
-        now,
-        &mut outgoing,
-    )
-    .await?;
+    let covered = agent_access::covering(&state.pool, decider.id).await?;
+    let mut scopes = sweep::Scopes::new(&state, &decider, covered);
+    scopes.fail_approval(decider.project_id).await?;
+    sweep::observe::<observe::DecisionKey>(&mut scopes, mine, now, &mut outgoing).await?;
     assert!(outgoing.is_empty(), "fails closed");
     assert!(
         store::previous(&state.pool, &mine.id, held)
@@ -1632,6 +1655,342 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         decisions_seen(&late, 1).await,
         [(json!("requested"), id(owed))],
         "only the proposal that names them, once"
+    );
+    Ok(())
+}
+
+/// Another project of the member's organization, which the member can read.
+pub(in crate::system_mcp) async fn project(
+    pool: &PgPool,
+    owner: &Grant,
+    name: &str,
+    slug: &str,
+) -> anyhow::Result<Uuid> {
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+        .bind(project)
+        .bind(owner.org_id)
+        .bind(name)
+        .bind(slug)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(owner.org_id).bind(owner.actor_id).execute(pool).await?;
+    Ok(project)
+}
+
+/// Adds a project to the projects the member's connection covers.
+pub(in crate::system_mcp) async fn cover(
+    pool: &PgPool,
+    owner: &Grant,
+    project: Uuid,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(owner.id)
+    .bind(owner.org_id)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A delivery thread the member started in `project`.
+pub(in crate::system_mcp) async fn thread_in(
+    pool: &PgPool,
+    owner: &Grant,
+    project: Uuid,
+    title: &str,
+) -> anyhow::Result<Uuid> {
+    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(owner.org_id).bind(project).bind(owner.actor_id).bind(conversation).execute(pool).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work',$2,'Brief')",
+    )
+    .bind(thread)
+    .bind(title)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(owner.org_id).bind(thread).bind(project).bind(owner.actor_id).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+        .bind(thread).bind(owner.org_id).bind(project).bind(conversation).bind(owner.actor_id).bind(owner.id).execute(pool).await?;
+    Ok(thread)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_events_come_from_every_project_a_connection_covers() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_events_projects", across_projects).await
+}
+
+/// One connection, its home project and two more of its organization: `api`, which it
+/// covers, and `web`, which it does not. A subscription that names no project hears both
+/// covered projects and names the project in each payload; one that names a project hears
+/// only that one; and the one cursor never passes a project that could not be observed.
+async fn across_projects(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let owner = member(&state, "Owner").await?;
+    let api = project(&pool, &owner, "API", "api").await?;
+    let web = project(&pool, &owner, "Web", "web").await?;
+    cover(&pool, &owner, api).await?;
+    let (home_thread, _) = work(&pool, &owner).await?;
+    let api_thread = thread_in(&pool, &owner, api, "API work").await?;
+    let web_thread = thread_in(&pool, &owner, web, "Web work").await?;
+    let touch = |thread: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
+            )
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+            anyhow::Ok(())
+        }
+    };
+    let threads = |events: &[(HeaderMap, Value, Vec<u8>)]| -> Vec<(String, String, String)> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        events
+            .iter()
+            .map(|(_, body, _)| {
+                let data = &body["data"];
+                (
+                    text(&data["threadId"]),
+                    text(&data["project"]["slug"]),
+                    text(&data["project"]["path"]),
+                )
+            })
+            .collect()
+    };
+
+    // Every covered project: the subscription names none.
+    let (all_url, all) = listen(true).await;
+    let mut forever = params(THREAD_UPDATED, json!({}), &all_url, &secret());
+    forever["ttlMs"] = Value::Null;
+    subscribe(&state, &owner, &forever, &sender).await?;
+    // One project, named by slug and stored by ID; the same project by ID is the same
+    // subscription.
+    let (api_url, only_api) = listen(true).await;
+    let by_slug = subscribe(
+        &state,
+        &owner,
+        &params(
+            THREAD_UPDATED,
+            json!({"project": "api"}),
+            &api_url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
+    let by_id = subscribe(
+        &state,
+        &owner,
+        &params(THREAD_UPDATED, json!({"project": api}), &api_url, &secret()),
+        &sender,
+    )
+    .await?;
+    assert_eq!(by_slug["id"], by_id["id"]);
+    let stored: Value =
+        sqlx::query_scalar("SELECT arguments FROM mcp_event_subscriptions WHERE id=$1")
+            .bind(by_slug["id"].as_str().unwrap())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, json!({"project": api}));
+    // A thread in another project is named with its project; a project the connection does
+    // not cover names nothing.
+    subscribe(
+        &state,
+        &owner,
+        &params(
+            THREAD_UPDATED,
+            json!({"threadId": api_thread, "project": "api"}),
+            &api_url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
+    for (arguments, expected) in [
+        (json!({"threadId": api_thread}), "name that project"),
+        (json!({"project": "web"}), "covers no project web"),
+        (
+            json!({"threadId": web_thread, "project": "web"}),
+            "covers no project web",
+        ),
+    ] {
+        let error = subscribe(
+            &state,
+            &owner,
+            &params(THREAD_UPDATED, arguments, &api_url, &secret()),
+            &sender,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains(expected), "{}", error.message);
+    }
+
+    for thread in [home_thread, api_thread, web_thread] {
+        touch(thread).await?;
+    }
+    sweep_and_settle(&state).await?;
+    let heard = threads(&received(&all, 2).await);
+    assert!(
+        heard.contains(&(
+            home_thread.to_string(),
+            "events".into(),
+            "projects/events/".into()
+        )),
+        "{heard:?}"
+    );
+    assert!(
+        heard.contains(&(api_thread.to_string(), "api".into(), "projects/api/".into())),
+        "{heard:?}"
+    );
+    assert!(
+        heard
+            .iter()
+            .all(|(thread, _, _)| *thread != web_thread.to_string()),
+        "an uncovered project is never observed: {heard:?}"
+    );
+    // The named project's subscriptions hear only that project: one for the project, one
+    // for its thread.
+    let heard = threads(&received(&only_api, 2).await);
+    assert!(
+        heard.len() >= 2
+            && heard
+                .iter()
+                .all(|(thread, slug, _)| *thread == api_thread.to_string() && slug == "api"),
+        "{heard:?}"
+    );
+    let payload = &received(&all, 2)
+        .await
+        .into_iter()
+        .find(|(_, body, _)| body["data"]["project"]["slug"] == "api")
+        .expect("the covered project's event")
+        .1["data"];
+    assert_eq!(payload["project"]["id"], json!(api));
+    assert_eq!(payload["project"]["home"], false);
+    assert_eq!(
+        payload["readWith"]["arguments"]["path"],
+        format!("threads/{api_thread}"),
+        "paths stay relative to the named project: {payload}"
+    );
+
+    // One cursor for all projects: it is at this sweep's start after a complete sweep.
+    let cursors = || async {
+        let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+            "SELECT url,observed_through FROM mcp_event_subscriptions WHERE arguments='{}'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        anyhow::Ok(rows)
+    };
+    let before = cursors().await?;
+    assert_eq!(before.len(), 1);
+
+    // Once the member covers `web`, its next change is heard; coverage removed, a change in
+    // `api` is not, and the subscription that names `api` stays quiet without failing.
+    cover(&pool, &owner, web).await?;
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1 AND project_id=$2")
+        .bind(owner.id)
+        .bind(api)
+        .execute(&pool)
+        .await?;
+    let (all_before, api_before) = (
+        all.seen.lock().unwrap().len(),
+        only_api.seen.lock().unwrap().len(),
+    );
+    sqlx::query("UPDATE team_work SET state='failed',updated_at=now() WHERE thread_id=ANY($1)")
+        .bind(vec![api_thread, web_thread])
+        .execute(&pool)
+        .await?;
+    sweep_and_settle(&state).await?;
+    let heard = threads(&received(&all, all_before + 1).await[all_before..]);
+    assert_eq!(
+        heard,
+        vec![(
+            web_thread.to_string(),
+            "web".to_owned(),
+            "projects/web/".to_owned()
+        )]
+    );
+    assert_eq!(only_api.seen.lock().unwrap().len(), api_before);
+    let after = cursors().await?;
+    assert!(after[0].1 > before[0].1, "the cursor moved on");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_a_project_covered_later_starts_without_a_burst() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_events_seed", covered_later).await
+}
+
+/// A `decision.requested` subscription meets a project its connection did not cover when it
+/// was made: the proposal already waiting there is recorded without an event, and the next
+/// proposal is one event that names the project.
+async fn covered_later(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let owner = member(&state, "Owner").await?;
+    let web = project(&pool, &owner, "Web", "web").await?;
+    let in_web = Grant {
+        project_id: web,
+        ..owner.clone()
+    };
+    // Published while the connection covers the project, which it then stops covering.
+    cover(&pool, &owner, web).await?;
+    let waiting = propose(&state, &in_web, "waiting", "Already waiting").await?;
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+        .bind(owner.id)
+        .execute(&pool)
+        .await?;
+
+    let (url, callback) = listen(true).await;
+    let mut forever = params(DECISION_REQUESTED, json!({}), &url, &secret());
+    forever["ttlMs"] = Value::Null;
+    let subscribed = subscribe(&state, &owner, &forever, &sender).await?;
+    let id = subscribed["id"].as_str().unwrap();
+
+    cover(&pool, &owner, web).await?;
+    sweep_and_settle(&state).await?;
+    assert!(
+        callback.seen.lock().unwrap().is_empty(),
+        "what already waited is not news"
+    );
+    assert_eq!(
+        store::previous(&pool, id, web)
+            .await?
+            .map(|(key, _)| key)
+            .as_deref(),
+        Some(store::SEEDED),
+        "the project is started from once"
+    );
+    assert!(store::previous(&pool, id, waiting).await?.is_some());
+
+    let next = propose(&state, &in_web, "next", "Next proposal").await?;
+    sweep_and_settle(&state).await?;
+    let events = received(&callback, 1).await;
+    assert_eq!(
+        events.len(),
+        1,
+        "{:?}",
+        events.iter().map(|e| &e.1).collect::<Vec<_>>()
+    );
+    let data = &events[0].1["data"];
+    assert_eq!(
+        (
+            &data["documentId"],
+            &data["change"],
+            &data["project"]["slug"]
+        ),
+        (&json!(next), &json!("requested"), &json!("web")),
+        "{data}"
     );
     Ok(())
 }

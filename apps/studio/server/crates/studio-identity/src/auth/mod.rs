@@ -8,10 +8,11 @@ mod google;
 pub mod identity;
 pub mod identity_admin;
 mod identity_connections;
+mod identity_sessions;
 pub(crate) mod limits;
 pub mod local;
 mod local_link;
-mod tenant_roles;
+pub(crate) mod tenant_roles;
 
 use crate::{
     AppState,
@@ -48,8 +49,9 @@ fn hash(value: &str) -> String {
 }
 fn random() -> AppResult<String> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Authentication is unavailable.".into()))?;
+    getrandom::fill(&mut bytes).map_err(|_| {
+        AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+    })?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 fn cookie_name(state: &AppState, kind: &str) -> String {
@@ -207,7 +209,7 @@ pub fn router() -> Router<AppState> {
         .merge(identity_connections::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
-        .route("/auth/session", get(session))
+        .route("/auth/session", get(identity_sessions::session))
         .route("/auth/logout", post(logout))
         .route("/auth/smoke", post(smoke))
         .route("/auth/local", get(local_link::redeem))
@@ -260,7 +262,7 @@ async fn login(
         let next = match query.next.as_deref() {
             Some(path) => Some(
                 sign_in_return(path)
-                    .ok_or_else(|| AppError::Invalid("Invalid sign-in return path.".into()))?,
+                    .ok_or_else(|| AppError::Invalid("Studio cannot return you to that page after sign-in. Start sign-in again from Studio.".into()))?,
             ),
             None => None,
         };

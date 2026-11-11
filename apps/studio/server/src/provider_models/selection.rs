@@ -32,6 +32,14 @@ async fn personal_chief(state: &AppState, context: &ExecutionContext) -> AppResu
         .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&state.pool).await?)
 }
 
+/// Whether model calls go through the hosted transport (the broker) instead of credentials
+/// placed in the sandbox.
+fn hosted_transport() -> AppResult<bool> {
+    let vertex = crate::model_access::vertex::from_env()?;
+    Ok(vertex.as_ref().is_some_and(|cfg| cfg.brokered)
+        || (vertex.is_none() && crate::model_access::config::from_env()?.is_some()))
+}
+
 /// The public installation fallback, from the same validated native configuration.
 pub(super) fn installation_default() -> AppResult<Option<Value>> {
     Ok(crate::model_access::vertex::from_env()?.map(|config| {
@@ -45,7 +53,11 @@ pub(crate) async fn selected(
     specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
     let delivery = private_thread(state, context).await?;
-    let private = delivery || personal_chief(state, context).await?;
+    // A personal provider reaches the owner's Chief only through the hosted transport,
+    // which resolves its credential per call. Without it, Chief runs in the project's
+    // shared workspace, which never carries personal credentials, so the choice could
+    // never run there: use the instance default instead.
+    let private = delivery || (hosted_transport()? && personal_chief(state, context).await?);
     let role = if let Some(specialist) = specialist {
         match specialist {
             "researcher" | "product-author" | "architect" | "planner" | "knowledge-curator" => {
@@ -74,7 +86,7 @@ pub(super) async fn for_scope(
                 .await?;
         return if configured {
             Err(AppError::Unavailable(
-                "Model settings are unavailable.".into(),
+                "Model settings are unavailable. Try again in a few minutes.".into(),
             ))
         } else {
             Ok(None)
@@ -102,9 +114,7 @@ pub(super) async fn for_scope(
             "The selected model provider is unavailable. Update Models in Settings.".into(),
         ));
     }
-    if (crate::model_access::vertex::from_env()?.is_some_and(|cfg| cfg.brokered)
-        || (crate::model_access::vertex::from_env()?.is_none()
-            && crate::model_access::config::from_env()?.is_some()))
+    if hosted_transport()?
         && (!matches!(
             library.as_str(),
             "openrouter" | "tuara" | "openai" | "anthropic"

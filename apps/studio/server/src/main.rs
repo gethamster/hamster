@@ -2,16 +2,24 @@ use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, prelude::*};
 
 const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("studio=info,studio_db=info,tower_http=info")),
+    studio::platform_telemetry::resolve_source_revision();
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer().with_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                    EnvFilter::new("studio=info,studio_db=info,tower_http=info")
+                }),
+            ),
+        )
+        .with(
+            studio::platform_telemetry::ErrorLayer
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -130,10 +138,30 @@ async fn backfill() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Keeps a pooled connection only when it is outside a server transaction.
+///
+/// sqlx 0.8 leaves `BEGIN` open on the server when a `begin()` future is
+/// dropped before it completes, and its rollback guard does nothing at that
+/// depth. Reusing the connection would run later queries inside that stray
+/// transaction, and the next `SET TRANSACTION ISOLATION LEVEL` would fail.
+/// A bare string runs over the simple protocol, where `now()` equals
+/// `statement_timestamp()` unless an earlier statement opened the transaction.
+async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    use sqlx::{Executor, Row};
+    let idle: bool = conn
+        .fetch_one("SELECT now() = statement_timestamp()")
+        .await?
+        .try_get(0)?;
+    if !idle {
+        tracing::warn!("Discarded a pooled connection left inside a transaction");
+    }
+    Ok(idle)
+}
+
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     studio_identity::sandbox_access::require()?;
-    studio::github::require()?;
+    studio::github::start(config.origin())?;
     studio::team_work::capacity::require()?;
     let mode = match std::env::var("STUDIO_MIGRATE") {
         Ok(value) => value.parse()?,
@@ -141,14 +169,26 @@ async fn serve() -> anyhow::Result<()> {
     };
     let pool = PgPoolOptions::new()
         .max_connections(12)
+        // The check below replaces the idle ping, so an acquire stays one round trip.
+        .test_before_acquire(false)
+        .before_acquire(|conn, _| Box::pin(outside_transaction(conn)))
         .connect(&config.database_url)
         .await?;
     studio_db::prepare(&pool, mode).await?;
+    if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
+        let retired =
+            studio_identity::auth::identity::retire_former_owners(&pool, &identity).await?;
+        if retired > 0 {
+            tracing::info!(retired, "Removed installation authority from former owners");
+        }
+    }
     let state = AppState {
         pool: pool.clone(),
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
+    let platform_telemetry = studio::platform_telemetry::start(pool.clone());
+    let telemetry_project = studio::telemetry::start_installation_project(state.clone());
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
@@ -175,10 +215,12 @@ async fn serve() -> anyhow::Result<()> {
     let transcript_state = state.clone();
     let transcript_sync = tokio::spawn(async move {
         loop {
-            if let Err(error) =
-                studio::integrations::sync_conversation_transcripts(&transcript_state).await
-            {
-                tracing::warn!(%error, "Conversation transcript sync pending");
+            match studio::integrations::sync_conversation_transcripts(&transcript_state).await {
+                Err(error) if studio::team_work::workspace::is_starting(&error) => {
+                    tracing::debug!(%error, "Conversation transcript sync pending");
+                }
+                Err(error) => tracing::warn!(%error, "Conversation transcript sync pending"),
+                Ok(_) => {}
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -233,7 +275,6 @@ async fn serve() -> anyhow::Result<()> {
         state.clone(),
     ));
     let update_poller = studio::system_updates::start_poller();
-    let platform_telemetry = studio::platform_telemetry::start(pool);
     let shutdown = shutdown()?;
     let listener = bind_listener(config.bind)?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
@@ -244,9 +285,15 @@ async fn serve() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown)
     .await?;
     if let Some(exporter) = platform_telemetry {
+        if let Err(error) = studio::platform_telemetry::flush(&pool).await {
+            tracing::warn!(%error, "Final telemetry flush unavailable");
+        }
         exporter.abort();
     }
     team_dispatch.abort();
+    if let Some(task) = telemetry_project {
+        task.abort();
+    }
     chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();

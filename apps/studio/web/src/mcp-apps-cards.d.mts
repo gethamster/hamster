@@ -39,6 +39,11 @@ export type CaptureCard = {
   pollAfterMs: number;
   studioUrl: string;
 };
+export type MessageState = "pending" | "replied" | "acknowledged";
+export type MessagePerson = { memberId: string; name: string };
+export type MessageBody = { messageId: string; from: MessagePerson; recipients: (MessagePerson & { state: MessageState; respondedAt: string })[]; body: string; replyTo: string; sentAt: string };
+/** `yourState` is empty when the viewer is the sender. */
+export type MessageCard = MessageBody & { kind: "message"; yourState: MessageState | ""; replies: MessageBody[] };
 export type ThreadQuestion = { id: string; question: string; answer: string };
 export type ThreadDelivery = { id: string; sequence: number | null; state: string; problem: string };
 export type ThreadCard = {
@@ -109,14 +114,19 @@ export type GuidanceCard = {
   studioUrl: string;
 };
 export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string };
-export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | ThreadCard | ThreadsCard | GuidanceCard;
+export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard;
 
 export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
+export function cardProject(result: ToolResultLike | null | undefined): string;
+export function inProject(name: string, args: Record<string, unknown>, project: string): Record<string, unknown>;
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
 export function documentUrl(studioUrl: string | undefined, id: string | null, revision?: string): string;
 export function decisionsCard(data: unknown): DecisionsCard;
 export function typeLabel(type: unknown): string;
 export function decisionCard(data: unknown): DecisionCard;
+export function messageCard(data: unknown): MessageCard;
+export function ackPath(card: MessageCard): string;
+export function ackOutcome(result: ToolResultLike): ActionOutcome;
 export function captureActivity(progress: unknown): string;
 export function captureCard(data: unknown, input?: unknown): CaptureCard;
 export function distinctStage(state: string, stage: string): string;
@@ -164,6 +174,9 @@ export function shortDate(at: string, locale?: string, now?: Date): string;
 export type PersonChip = { verb: string; actor: string; date: string; channel: string };
 type ByAction<T> = Record<"accept" | "reject", T>;
 export const CARD_WORDS: {
+  messageFrom: (name: string) => string; messageReplyFrom: (name: string) => string; messageSent: string;
+  messageStates: Record<"pending" | "replied" | "acknowledged", string>; recipientStates: Record<"pending" | "replied" | "acknowledged", string>;
+  gotIt: string; gettingIt: string; replyInChat: string; replies: string; recipients: string; notRecorded: string;
   standsBehind: Record<"proposed" | "accept" | "reject" | "retire", string>;
   personName: (verb: string, actor: string, date: string) => string;
   note: string;

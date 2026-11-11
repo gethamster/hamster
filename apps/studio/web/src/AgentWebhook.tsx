@@ -7,11 +7,13 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { deliveryStatus, testAccepted } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
+import { userMessage } from "./api-errors.mjs";
 
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
   { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
+  { value: 'message.updated', label: 'Messages: a teammate’s message to you, and acknowledgements of yours' },
 ];
 
 /**
@@ -30,7 +32,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
 
   async function act(operation: () => Promise<void>) {
     setBusy(true); setError(''); setSaved('');
-    try { await operation(); } catch (failure) { setError((failure as Error).message); } finally { setBusy(false); }
+    try { await operation(); } catch (failure) { setError(userMessage(failure)); } finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
   const delivery = !saved && current ? deliveryStatus(current) : null;

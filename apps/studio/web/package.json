@@ -14,6 +14,7 @@
     "test:organization-admin": "node tests/organization-admin.browser.mjs",
     "test:people-panel": "node tests/people-panel.browser.mjs",
     "test:start-image": "node tests/start-image.browser.mjs",
+    "test:knowledge": "node tests/knowledge.browser.mjs",
     "test:project-variables": "node tests/project-variables.browser.mjs",
     "test:model-settings": "node tests/model-settings.browser.mjs",
     "test:settings-scopes": "node tests/settings-scopes.browser.mjs",
@@ -29,12 +30,15 @@
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
     "test:thread-list": "node tests/thread-list.browser.mjs",
+    "test:project-switcher": "node tests/project-switcher.browser.mjs",
     "test:team-work-summary": "node tests/team-work-summary.browser.mjs",
-    "test:dev-components": "node tests/dev-components.browser.mjs"
+    "test:dev-components": "node tests/dev-components.browser.mjs",
+    "test:github-app": "node tests/github-app.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
     "@modelcontextprotocol/ext-apps": "^2.0.3",
+    "@tanstack/react-query": "^5.107.1",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.4.0",
     "lucide-react": "^1.49.0",

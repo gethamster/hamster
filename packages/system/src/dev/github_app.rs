@@ -4,11 +4,14 @@
 //! serves the form that posts the manifest and receives GitHub's one-time code,
 //! which is converted into the App's credentials. The private key and client
 //! secret are written as 0600 files outside the checkout. For the local stack
-//! the settings are added to `.env`; for another Studio origin (a hosted
-//! installation) they are written next to the key for the operator to install.
+//! the settings are added to `.env`; for another origin they are written next to
+//! the key. A key-mode Studio (a local stack or a Standalone installation that
+//! owns its App) takes all of them. A platform App shared by hosted Studios is
+//! created with the shared domain's origin, and its key and client secret go
+//! only to sandbox access (`distribution/cloud/README.md`).
 use super::layout::{Layout, ports};
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -18,8 +21,8 @@ use std::{
 };
 
 pub struct Options {
-    /// Studio public origins the App serves; the first is its homepage. One App
-    /// may serve a hosted Studio and local stacks alike.
+    /// Origins whose `/api/v1/github/callback` the App registers; the first is
+    /// its homepage. For a shared platform App this is the one shared domain.
     pub origins: Vec<String>,
     /// Create the App under this GitHub organization instead of the signed-in user.
     pub organization: Option<String>,
@@ -86,29 +89,15 @@ impl Options {
     }
 }
 
-/// The App System needs: read and write code and pull requests, no webhooks.
+/// The App System needs ([`system_github_authority::manifest`]), returning its
+/// code to this command's loopback listener.
 pub fn manifest(options: &Options) -> Value {
-    let callbacks: Vec<String> = options
-        .origins
-        .iter()
-        .map(|origin| format!("{origin}/api/v1/github/callback"))
-        .collect();
-    json!({
-        "name": options.name,
-        "url": options.origins[0],
-        "redirect_url": format!("http://127.0.0.1:{}/created", ports().github_callback),
-        "callback_urls": callbacks,
-        // One App may serve several Studios, so installing never redirects to
-        // one of them; each Studio connects installations through OAuth.
-        "request_oauth_on_install": false,
-        "public": options.public,
-        // No webhook: System polls nothing and receives no events. GitHub rejects a
-        // manifest whose hook URL is not on the public Internet, even an inactive one,
-        // so a local-only App (`--local`, origin localhost) failed to create.
-        // Approving a pull request in Studio needs its checks and commit statuses read.
-        "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"},
-        "default_events": [],
-    })
+    system_github_authority::manifest(
+        &options.name,
+        &options.origins,
+        &format!("http://127.0.0.1:{}/created", ports().github_callback),
+        options.public,
+    )
 }
 
 fn html_escape(value: &str) -> String {
@@ -133,12 +122,11 @@ fn receive_code(options: &Options, state: &str) -> Result<String> {
     let port = ports().github_callback;
     let listener =
         TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("port {port} is busy"))?;
-    let target = match &options.organization {
-        Some(org) => {
-            format!("https://github.com/organizations/{org}/settings/apps/new?state={state}")
-        }
-        None => format!("https://github.com/settings/apps/new?state={state}"),
-    };
+    let target = system_github_authority::new_app_url(
+        system_github_authority::DEFAULT_WEB,
+        options.organization.as_deref(),
+        state,
+    );
     let start = format!("http://127.0.0.1:{port}/");
     println!("Opening GitHub to create the App. If no browser opens, visit {start}");
     let _ = Command::new("open").arg(&start).status();
@@ -243,7 +231,7 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
     let hosted = options.hosted(&local_origin);
     if !hosted.is_empty() {
         println!(
-            "GitHub App {slug} also serves {}.\nPut these Studio settings in that installation's private configuration (for a hosted one, the studio-environment secret, with the two files' contents in the secret store and the *_FILE settings pointing at the mounted paths):\n  {}\nShare the App with other developers through your secret store, never the repository.",
+            "GitHub App {slug} also serves {}.\nFor a key-mode Studio that owns this App (Standalone), put these settings in its private configuration:\n  {}\nFor a platform App shared by hosted Studios, sandbox access's `github_app` setting holds the private key and client secret with the App's ID, client ID, slug and shared callback, and each Studio gets no GitHub setting: it learns the App from sandbox access (distribution/cloud/README.md).\nShare the App with other developers through your secret store, never the repository.",
             hosted.join(", "),
             dir.join("studio.env").display()
         );
@@ -255,6 +243,7 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn manifest_requests_least_privilege_and_user_authorization() {

@@ -1,6 +1,7 @@
 //! A delivery thread's change reviewed from its card, over Postgres and a real Our Git remote:
 //! the thread's `sourceChange` on the member's own Git access, and `submit_change`,
-//! `approve_change` and `ask_for_changes` as the member, each refused without its permission.
+//! `approve_change` and `ask_for_changes` as the member, each refused without its permission;
+//! then the same submit, approve and reject by path (`changes/<changeId>/...`), with no card.
 use super::tests::{as_chatgpt, conforms};
 use super::*;
 use crate::system_mcp::{events, tests::call_as};
@@ -252,7 +253,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         next_step(&delivered),
         format!(
-            "Delivered. The change is ready to submit for review — open it in Studio to submit it: {}",
+            "Delivered. The change is ready to submit for review — submit it with update changes/{live}/submission?key=<key>&head={head}, or in Studio: {}",
             link(&live)
         )
     );
@@ -410,8 +411,12 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(next_step(&pending).starts_with("The change is awaiting your approval"));
     // The events sweep notices the submission, though the thread's own state didn't move.
-    let changed = events::store::changed_threads(&pool, &full, None, since).await?;
-    assert!(changed.iter().any(|(id, _)| *id == thread), "{changed:?}");
+    let changed =
+        events::store::changed_threads(&pool, &full, &[full.project_id], None, since).await?;
+    assert!(
+        changed.iter().any(|(_, id, _)| *id == thread),
+        "{changed:?}"
+    );
 
     // (c) Approving needs git_merge and the exact submitted commit.
     let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
@@ -639,6 +644,230 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(audited_asks, 5, "each ask is audited, refused or not");
+
+    // (g) The same steps by path, which the model calls itself: no card and no approval, on
+    // the member's own Git permissions. The thread's branch gets a new commit on the merged
+    // base.
+    let checkout = root.path().join("work");
+    let advance = |contents: &'static str| {
+        git(&checkout, &["fetch", "--quiet", bare_path, "main"])?;
+        git(
+            &checkout,
+            &["checkout", "--quiet", "-B", &branch, "FETCH_HEAD"],
+        )?;
+        let head = commit(&checkout, contents)?;
+        git(
+            &checkout,
+            &["push", "--quiet", "--force", bare_path, &branch],
+        )?;
+        anyhow::Ok(head)
+    };
+    let head = advance("second change")?;
+    let path = |grant: &Grant, verb: &'static str, path: String| {
+        let result = call(grant, verb, json!({"path": path}));
+        async move { anyhow::Ok(result.await?["structuredContent"].clone()) }
+    };
+    let code = |refused: &Value| refused["error"]["code"].clone();
+    // The list carries the recorded submissions without their patches. (Live thread branches
+    // come from the Git host's metadata API, which this fixture's `git://` remote lacks.)
+    let listed = path(&full, "read", "changes".into()).await?;
+    let merged = listed["changes"]
+        .as_array()
+        .and_then(|changes| changes.iter().find(|change| change["id"] == submission))
+        .unwrap_or_else(|| panic!("the merged submission is listed: {listed}"));
+    assert_eq!(
+        (&merged["state"], &merged["threadId"], &merged["studioUrl"]),
+        (&json!("merged"), &json!(thread), &json!(link(&submission))),
+        "{merged}"
+    );
+    assert!(merged.get("diff").is_none(), "a list carries no patch");
+    assert_eq!(listed["untrusted"], json!(["changes", "errors"]));
+    let blind_list = path(&blind, "read", "changes".into()).await?;
+    assert_eq!(code(&blind_list), "forbidden", "{blind_list}");
+    let one = path(&full, "read", format!("changes/{live}")).await?;
+    assert_eq!(
+        (
+            &one["state"],
+            &one["headSha"],
+            &one["canReview"],
+            &one["canApprove"],
+            &one["studioUrl"]
+        ),
+        (
+            &json!("available"),
+            &json!(head),
+            &json!(true),
+            &json!(false),
+            &json!(link(&live))
+        ),
+        "{one}"
+    );
+    assert!(
+        one["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("second change"),
+        "{one}"
+    );
+    let unseen = path(&blind, "read", format!("changes/{live}")).await?;
+    assert!(
+        matches!(code(&unseen).as_str(), Some("forbidden" | "not_found")),
+        "{unseen}"
+    );
+    let step = |change: &str, step: &str, key: &str, head: &str| {
+        format!("changes/{change}/{step}?key={key}&head={head}")
+    };
+    // Submitting needs Write Git, and freezes the exact head once per key.
+    let refused = path(
+        &reader,
+        "update",
+        step(&live, "submission", "path-1", &head),
+    )
+    .await?;
+    assert_eq!(code(&refused), "forbidden", "{refused}");
+    assert_eq!(submissions().await?, 1);
+    let submitted = path(&full, "update", step(&live, "submission", "path-1", &head)).await?;
+    let submission = submitted["changeId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(submission.starts_with("submission:"), "{submitted}");
+    assert_eq!(
+        submitted,
+        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": link(&submission)})
+    );
+    assert_eq!(
+        path(&full, "update", step(&live, "submission", "path-1", &head)).await?,
+        submitted,
+        "a retry with the same key is the same submission"
+    );
+    assert_eq!(submissions().await?, 2);
+    // Approving needs Merge Git and the exact submitted head; no card approval is involved.
+    let refused = path(
+        &reader,
+        "update",
+        step(&submission, "approval", "path-2", &head),
+    )
+    .await?;
+    assert_eq!(code(&refused), "forbidden", "{refused}");
+    let moved = path(
+        &full,
+        "update",
+        step(&submission, "approval", "path-2", &"b".repeat(40)),
+    )
+    .await?;
+    assert_eq!(code(&moved), "conflict", "{moved}");
+    let approved = path(
+        &full,
+        "update",
+        step(&submission, "approval", "path-3", &head),
+    )
+    .await?;
+    assert_eq!(
+        (&approved["changeId"], &approved["state"]),
+        (&json!(submission), &json!("approved")),
+        "{approved}"
+    );
+    let id: Uuid = submission["submission:".len()..].parse()?;
+    let (requested_by, approved_by): (Uuid, Uuid) =
+        sqlx::query_as("SELECT requested_by,approved_by FROM source_submissions WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        (requested_by, approved_by),
+        (full.actor_id, full.actor_id),
+        "submitted and approved as the member"
+    );
+    assert_eq!(audited("changes.submit").await?, 2);
+    assert_eq!(audited("changes.approve").await?, 1);
+    // The audit row ties the connection to the change it moved: the grant and its client,
+    // the change and head the call named, and the Source operation its key derives.
+    let trail = |label: &'static str, succeeded: bool| {
+        let (pool, grant) = (pool.clone(), full.id.to_string());
+        async move {
+            AppResult::Ok(sqlx::query_scalar::<_, Value>("SELECT data FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'grantId'=$2 AND (data->>'succeeded')::boolean=$3 ORDER BY created_at DESC, id DESC LIMIT 1")
+                .bind(label).bind(grant).bind(succeeded).fetch_one(&pool).await?)
+        }
+    };
+    let submit_trail = trail("changes.submit", true).await?;
+    assert_eq!(
+        submit_trail,
+        json!({
+            "grantId": full.id, "clientId": full.client_id, "operation": "changes.submit",
+            "operationId": "path-1", "succeeded": true, "changeId": live, "headSha": head,
+            "sourceOperationId": id, "resultChangeId": submission,
+        }),
+        "a submission's audit row names the thread's change and the submission it made"
+    );
+    assert_eq!(
+        trail("changes.approve", true).await?,
+        json!({
+            "grantId": full.id, "clientId": full.client_id, "operation": "changes.approve",
+            "operationId": "path-3", "succeeded": true, "changeId": submission, "headSha": head,
+            "sourceOperationId": tools::change_operation("changes.approve", &full, "path-3"),
+            "resultChangeId": submission,
+        }),
+        "an approval's audit row names the submission and the head it merged"
+    );
+    let refused_trail = trail("changes.approve", false).await?;
+    assert_eq!(
+        (&refused_trail["changeId"], &refused_trail["headSha"]),
+        (&json!(submission), &json!("b".repeat(40))),
+        "a refused approval is on record against its change too: {refused_trail}"
+    );
+    let worker = tokio::spawn(crate::source::run(state.clone()));
+    let merged = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let change = path(&full, "read", format!("changes/{submission}")).await?;
+            if change["state"] != "approved" {
+                return anyhow::Ok(change);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let merged = merged??;
+    assert_eq!(
+        (&merged["state"], &merged["mergeSha"]),
+        (
+            &json!("merged"),
+            &json!(git(&bare, &["rev-parse", "main"])?)
+        ),
+        "{merged}"
+    );
+    // Rejecting needs Write Git, and deletes the thread's branch at that head.
+    let head = advance("third change")?;
+    let refused = path(&reader, "update", step(&live, "rejection", "path-4", &head)).await?;
+    assert_eq!(code(&refused), "forbidden", "{refused}");
+    let rejected = path(&full, "update", step(&live, "rejection", "path-4", &head)).await?;
+    assert_eq!(
+        (&rejected["state"], &rejected["headSha"]),
+        (&json!("rejected"), &json!(head)),
+        "{rejected}"
+    );
+    assert!(
+        git(&bare, &["rev-parse", "--verify", "--quiet", &branch]).is_err(),
+        "the rejected branch is gone"
+    );
+    assert_eq!(audited("changes.reject").await?, 1);
+    let reject_trail = trail("changes.reject", true).await?;
+    assert_eq!(
+        (
+            &reject_trail["changeId"],
+            &reject_trail["headSha"],
+            &reject_trail["clientId"],
+            &reject_trail["sourceOperationId"]
+        ),
+        (
+            &json!(live),
+            &json!(head),
+            &json!(full.client_id),
+            &json!(tools::change_operation("changes.reject", &full, "path-4"))
+        ),
+        "{reject_trail}"
+    );
     daemon.kill().await?;
     Ok(())
 }

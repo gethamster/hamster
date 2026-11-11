@@ -8,6 +8,7 @@ import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useLocalDraft } from "./components/useLocalDraft";
 import { post } from "./api";
 import { durableAction,pendingOperation,type NativeInput } from "./agent-intelligence";
+import { userMessage } from "./api-errors.mjs";
 
 type InboxItems={inputs?:NativeInput[]};
 /** The items still waiting on a reply: the ones the inbox shows. */
@@ -31,7 +32,7 @@ function Input({conversationId,input:i,onReplied}:{conversationId:string;input:N
   async function reply(value:{optionId?:string;text?:string}){
     if(!i.canReply||busy)return;setBusy(true);setError("");
     try {await durableAction(identity,{inputRequestId:i.inputRequestId,value},pending=>post(`/api/v1/conversations/${encodeURIComponent(conversationId)}/inputs`,{...pending.value,operationId:pending.operationId}));clearAnswer();onReplied();}
-    catch(cause){setError((cause as Error).message);}finally{setBusy(false);}
+    catch(cause){setError(userMessage(cause));}finally{setBusy(false);}
   }
   const options=i.options||[];
   return <DetailRow icon={i.kind==="tool-approval"?<CheckCheck size={17}/>:<MessageCircle size={17}/>} title={i.prompt||i.title} meta={i.targetVersion?`v${i.targetVersion}`:undefined}>

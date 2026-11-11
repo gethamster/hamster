@@ -52,6 +52,9 @@ impl Drop for Attempt {
 }
 enum Phase {
     Pending,
+    /// Sign-in finished; the credentials are being saved to the sandbox gateway.
+    /// The phase lock is released meanwhile so status polls can report it.
+    Saving,
     Connected,
     Error(String),
     Cancelled,
@@ -131,7 +134,9 @@ async fn authorize(state: &AppState, user: &CurrentUser, request: &Start) -> App
                 "revoked" | "revoking"
             )
         {
-            return Err(AppError::Conflict("Reload the changed provider.".into()));
+            return Err(AppError::Conflict(
+                "This provider changed. Reload the page and try again.".into(),
+            ));
         }
         if row.get::<Option<String>, _>("legacy_kind").is_none()
             && row.get::<String, _>("scope") != request.scope
@@ -170,7 +175,7 @@ pub(crate) async fn start_for_member(
         "claude" | "claude-code" => ("claude-code", "Claude"),
         "codex" => ("codex", "Codex"),
         "cursor" => ("cursor", "Cursor"),
-        _ => return Err(AppError::Invalid("Say claude, codex or cursor.".into())),
+        _ => return Err(AppError::Invalid("Choose Claude, Codex, or Cursor.".into())),
     };
     open(
         state.clone(),
@@ -191,7 +196,7 @@ pub(crate) async fn start_for_member(
     .await
 }
 
-/// The sign-in attempt's `pending`, `connected`, `error` or `cancelled` state.
+/// The sign-in attempt's `pending`, `saving`, `connected`, `error` or `cancelled` state.
 pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<Value> {
     let user = CurrentUser {
         user_id: actor,
@@ -201,6 +206,7 @@ pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<V
     let phase = attempt.phase.lock().await;
     Ok(match &*phase {
         Phase::Pending => json!({"status":"pending"}),
+        Phase::Saving => json!({"status":"saving"}),
         Phase::Connected => json!({"status":"connected"}),
         Phase::Error(message) => json!({"status":"error","message":message}),
         Phase::Cancelled => json!({"status":"cancelled"}),
@@ -234,6 +240,15 @@ pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) ->
             "message":message,
         }),
     })
+}
+
+/// `STUDIO_PROVIDER_SIGNIN=hosted` makes a loopback installation use the hosted
+/// sign-in (Claude shows a code the member pastes back) instead of a loopback
+/// listener, so a local stack can exercise the path hosted members take.
+const SIGNIN_SETTING: &str = "STUDIO_PROVIDER_SIGNIN";
+
+fn forced_hosted() -> bool {
+    std::env::var(SIGNIN_SETTING).is_ok_and(|value| value == "hosted")
 }
 
 async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<Value> {
@@ -293,7 +308,7 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
             .filter(|item| {
                 item.user.user_id == user.user_id
                     && match item.phase.try_lock() {
-                        Ok(phase) => matches!(*phase, Phase::Pending),
+                        Ok(phase) => matches!(*phase, Phase::Pending | Phase::Saving),
                         Err(_) => true,
                     }
             })
@@ -311,7 +326,8 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
     } else {
         let login = match attempt.request.library_id.as_str() {
             "codex" | "claude-code" => {
-                super::oauth_native::start(&attempt.request.library_id, !local).await
+                super::oauth_native::start(&attempt.request.library_id, !local || forced_hosted())
+                    .await
             }
             "cursor" => super::oauth_cursor::start().await,
             _ => Err(AppError::NotFound),
@@ -354,6 +370,7 @@ async fn status(
     let phase = attempt.phase.lock().await;
     Ok(routes::response(match &*phase {
         Phase::Pending => json!({"status":"pending"}),
+        Phase::Saving => json!({"status":"saving"}),
         Phase::Connected => json!({"status":"connected"}),
         Phase::Error(message) => json!({"status":"error","message":message}),
         Phase::Cancelled => json!({"status":"cancelled"}),
@@ -374,7 +391,7 @@ async fn cancel(user: CurrentUser, Path(id): Path<Uuid>) -> AppResult<Response> 
         }
     }
     Ok(routes::response(
-        json!({"status":if matches!(*phase,Phase::Connected) {"connected"} else {"cancelled"}}),
+        json!({"status":match *phase { Phase::Connected => "connected", Phase::Saving => "saving", _ => "cancelled" }}),
     ))
 }
 #[derive(Deserialize)]
@@ -443,7 +460,11 @@ async fn callback(
     let result = if query.error.is_some() {
         Err(invalid("Sign-in was cancelled. You can close this tab."))
     } else {
-        exchange_and_save(&state, &attempt, query.code.as_deref()).await
+        *phase = Phase::Saving;
+        drop(phase);
+        let result = exchange_and_save(&state, &attempt, query.code.as_deref()).await;
+        phase = attempt.phase.lock().await;
+        result
     };
     let success = result.is_ok();
     *phase = match result {
@@ -601,7 +622,13 @@ async fn finish_native(
         return;
     }
     let result = match result {
-        Ok(values) => save(&state, &attempt, values).await,
+        Ok(values) => {
+            *phase = Phase::Saving;
+            drop(phase);
+            let saved = save(&state, &attempt, values).await;
+            phase = attempt.phase.lock().await;
+            saved
+        }
         Err(error) => Err(error),
     };
     let (ok, detail, next) = match result {
@@ -632,5 +659,70 @@ async fn finish_native(
             crate::team_work::resume::after_subscription(&state, attempt.user.user_id, provider)
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod saving_tests {
+    use super::*;
+
+    fn attempt(user: Uuid, phase: Phase) -> Arc<Attempt> {
+        Arc::new(Attempt {
+            user: CurrentUser {
+                user_id: user,
+                session_id: Uuid::nil(),
+            },
+            request: Start {
+                library_id: "codex".into(),
+                method: "subscription".into(),
+                scope: "personal".into(),
+                name: "Codex".into(),
+                operation_id: Uuid::new_v4(),
+                connection_id: None,
+                revision: None,
+            },
+            state_hash: [0; 32],
+            verifier: String::new(),
+            expires: Instant::now() + LIFETIME,
+            phase: Mutex::new(phase),
+            task: std::sync::Mutex::new(None),
+            code_entry: OnceLock::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_save_in_progress_reports_saving_and_cannot_be_cancelled() {
+        let user = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let saving = attempt(user, Phase::Saving);
+        attempts().lock().await.insert(id, saving.clone());
+
+        let status = status_for_member(user, id).await.expect("status");
+        assert_eq!(status["status"], "saving");
+
+        let reply = cancel(
+            CurrentUser {
+                user_id: user,
+                session_id: Uuid::nil(),
+            },
+            Path(id),
+        )
+        .await
+        .expect("cancel");
+        let body = axum::body::to_bytes(reply.into_body(), 1024)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(
+            body["status"], "saving",
+            "cancel must not claim a save stopped"
+        );
+        assert!(matches!(*saving.phase.lock().await, Phase::Saving));
+
+        // The finished save still decides the outcome.
+        *saving.phase.lock().await = Phase::Connected;
+        let status = status_for_member(user, id).await.expect("status");
+        assert_eq!(status["status"], "connected");
+        attempts().lock().await.remove(&id);
     }
 }

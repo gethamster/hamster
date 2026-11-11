@@ -13,5 +13,13 @@
       "REGISTRY_TOKEN": "registry-token"
     },
     "secret_versions_argument": "secret-versions"
-  }
+  },
+  "source_paths": [
+    ".cargo",
+    ".dagger",
+    "LICENSE",
+    "apps/agent/extensions/model-federation",
+    "dagger.json",
+    "packages/model-broker"
+  ]
 }

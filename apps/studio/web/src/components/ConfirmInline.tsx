@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button";
  * Cancel takes focus, so a stray Enter never confirms; Escape cancels. In a DetailRow `panel`,
  * the destructive tone outlines the card (detail-row.css).
  */
-export function ConfirmInline({ label, message, confirmLabel, busy = false, onConfirm, onCancel }: {
+export function ConfirmInline({ label, message, confirmLabel, busy = false, autoFocus = true, onConfirm, onCancel }: {
   /** Names the region, such as "Delete DEPLOY_KEY". */
   label: string;
   /** Names the object and the consequence: "Delete DEPLOY_KEY? You cannot undo this." */
   message: ReactNode;
   confirmLabel: string;
   busy?: boolean;
+  autoFocus?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -26,7 +27,7 @@ export function ConfirmInline({ label, message, confirmLabel, busy = false, onCo
     <p>{message}</p>
     <div className="flex flex-wrap gap-2">
       <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={onConfirm}>{confirmLabel}</Button>
-      <Button type="button" size="sm" variant="ghost" autoFocus disabled={busy} onClick={onCancel}>Cancel</Button>
+      <Button type="button" size="sm" variant="ghost" autoFocus={autoFocus} disabled={busy} onClick={onCancel}>Cancel</Button>
     </div>
   </section>;
 }

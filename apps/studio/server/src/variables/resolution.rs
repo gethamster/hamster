@@ -57,7 +57,9 @@ pub(crate) async fn delivery_snapshot(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        return Err(AppError::Invalid("Invalid delivery environment.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot use this delivery environment. Reload the page and try again.".into(),
+        ));
     }
     // Choose the environment override before applying consumer permissions. An
     // unbound override must not expose the corresponding project default.
@@ -80,12 +82,14 @@ pub(crate) async fn delivery_snapshot(
         }
         if row.get::<String, _>("kind") != "variable" {
             return Err(AppError::Unavailable(
-                "Delivery secrets require an authorized credential broker.".into(),
+                "Studio cannot give secrets to this delivery. Ask an administrator to set up the credential broker.".into(),
             ));
         }
-        let value: String = row
-            .get::<Option<String>, _>("value")
-            .ok_or_else(|| AppError::Invalid("Project variable has no value.".into()))?;
+        let value: String = row.get::<Option<String>, _>("value").ok_or_else(|| {
+            AppError::Invalid(
+                "A project variable has no value. Set a value or remove the variable.".into(),
+            )
+        })?;
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
         if bytes > 1024 * 1024 {
             return Err(AppError::Invalid(

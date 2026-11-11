@@ -61,14 +61,23 @@ pub(super) async fn lease(
         .repository_id
         .parse::<i64>()
         .map_err(|_| AppError::Forbidden)?;
-    let row:Option<(i64,String,String)>=sqlx::query_as("SELECT installation_id,full_name,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 AND org_id=$2 AND repository_id=$3 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)")
-        .bind(project).bind(org).bind(repository_id).fetch_optional(&state.pool).await?;
-    let (installation, name, branch) = row.ok_or(AppError::Forbidden)?;
-    if input.remote != format!("https://github.com/{name}.git") || input.branch != branch {
+    let selected = crate::github::authority::SelectedRepository::load(
+        &state.pool,
+        org,
+        project,
+        Some(repository_id),
+    )
+    .await?
+    .pop()
+    .ok_or(AppError::Forbidden)?;
+    let name = &selected.binder.full_name;
+    if input.remote != format!("https://github.com/{name}.git") || input.branch != selected.branch {
         return Err(AppError::Forbidden);
     }
-    let token = crate::github::GitHubApp::configured()?
-        .source_token(installation as u64, repository_id as u64)
+    let grant = selected.binder.grant()?;
+    let token = crate::github::GitHubApp::configured()
+        .await?
+        .source_token(&grant)
         .await?;
     let mut headers = HeaderMap::new();
     headers.insert(
