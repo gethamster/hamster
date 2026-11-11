@@ -4,8 +4,10 @@ WORKDIR /src/web
 COPY apps/studio/web/package.json apps/studio/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY apps/studio/web ./
-COPY apps/studio/docs/collaboration-eval-contracts.md /src/docs/
-COPY apps/studio/evals/collaboration/results.md /src/evals/collaboration/
+# The web app imports the eval contracts and each eval's results from outside its own
+# directory. Copy every one, so a new eval family does not break this build.
+COPY apps/studio/docs/*-eval-contracts.md /src/docs/
+COPY apps/studio/evals /src/evals
 RUN npm run build
 
 # Studio's subscription sign-in clients (Settings → Providers), pinned in
