@@ -239,6 +239,15 @@ async fn readiness_as(state: &AppState, grant: &Grant, admin: bool) -> AppResult
         &mut result,
     )
     .await?;
+    if admin {
+        crate::source::readiness::with_connect_link(
+            &state.pool,
+            grant.org_id,
+            grant.actor_id,
+            &mut result,
+        )
+        .await?;
+    }
     crate::source::readiness::for_member(&mut result, admin);
     Ok(result)
 }

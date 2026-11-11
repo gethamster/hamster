@@ -107,6 +107,47 @@ pub(crate) async fn with_subscription(
     Ok(())
 }
 
+/// While GitHub is not connected, adds `githubConnectLink`: the state of this member's
+/// newest connect link (`redirectUrl`) for the organization. A used link is deleted, so
+/// `none` means no link was requested, or the last one was opened and failed.
+/// `unopened` and `expired` mean the person did not open the link: installing the App
+/// on GitHub alone does not connect it.
+pub(crate) async fn with_connect_link(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+    readiness: &mut Value,
+) -> AppResult<()> {
+    if readiness["githubConnected"] != false {
+        return Ok(());
+    }
+    // ponytail: expired rows are purged when anyone starts a flow, so `expired` can read as `none`.
+    let open: Option<bool> = sqlx::query_scalar(
+        "SELECT expires_at>now() FROM github_flows WHERE user_id=$1 AND org_id=$2 AND purpose='install' ORDER BY expires_at DESC LIMIT 1",
+    )
+    .bind(actor)
+    .bind(org)
+    .fetch_optional(pool)
+    .await?;
+    readiness["githubConnectLink"] = json!(match open {
+        Some(true) => "unopened",
+        Some(false) => "expired",
+        None => "none",
+    });
+    Ok(())
+}
+
+/// What an admin hears about the connect link while GitHub is not connected.
+fn connect_link_step(readiness: &Value) -> Option<&'static str> {
+    match readiness["githubConnectLink"].as_str()? {
+        "unopened" => Some(CONNECT_LINK_UNOPENED),
+        "expired" => Some(CONNECT_LINK_EXPIRED),
+        _ => None,
+    }
+}
+const CONNECT_LINK_UNOPENED: &str = "githubConnectLink is unopened: the person has not opened redirectUrl yet. Tell them the App install on GitHub is not enough, and send only redirectUrl again";
+const CONNECT_LINK_EXPIRED: &str = "githubConnectLink is expired: the person did not open redirectUrl within 10 minutes. Tell them the App install on GitHub is not enough, call update github/installations again, and send only the new redirectUrl";
+
 /// Without a known origin the step names the page and gives no link: a relative link
 /// opens nothing from the person's chat.
 fn subscription_step(origin: &str) -> String {
@@ -213,14 +254,14 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue with the coding subscription."
         )
     } else if readiness["appConfigured"] == false {
-        format!(
-            "{APP_MISSING} Tell the person once, and continue with the coding subscription."
-        )
+        format!("{APP_MISSING} Tell the person once, and continue with the coding subscription.")
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Studio at {url}.")
     } else if admin {
         let mut how = Vec::new();
-        if readiness["githubConnected"] == false {
+        if let Some(step) = connect_link_step(readiness) {
+            how.push(step.to_owned());
+        } else if readiness["githubConnected"] == false {
             how.push(
                 "call update github/installations. Send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there. If they say the App is already installed, send only redirectUrl: installing on GitHub alone does not connect it. The page opens Studio; they return to the chat and say what it showed. A reply of done is not proof: read source".to_owned(),
             );
@@ -282,6 +323,20 @@ mod tests {
             "{next}"
         );
         assert!(!next.contains(OWN_SUBSCRIPTION_ONLY), "{next}");
+        // An unopened or expired connect link gets its own step, not the install-first one.
+        for (link, step) in [
+            ("unopened", CONNECT_LINK_UNOPENED),
+            ("expired", CONNECT_LINK_EXPIRED),
+        ] {
+            let mut stale = without_source.clone();
+            stale["githubConnectLink"] = json!(link);
+            for_member(&mut stale, true);
+            let next = stale["nextStep"].as_str().unwrap();
+            assert!(
+                next.contains(step) && !next.contains("Send installUrl first"),
+                "{next}"
+            );
+        }
         let mut member = without_source;
         for_member(&mut member, false);
         assert_eq!(member["canConfigure"], false);
