@@ -24,7 +24,10 @@ use std::{io, time::Duration};
 
 /// Pooled TLS HTTP/2 transport to the fixed private OpenShell gateway.
 #[derive(Clone)]
-pub struct Upstream(pub Client<HttpsConnector<HttpConnector>, Body>);
+pub struct Upstream {
+    pooled: Client<HttpsConnector<HttpConnector>, Body>,
+    connector: HttpsConnector<HttpConnector>,
+}
 impl Upstream {
     /// Trust the pinned private gateway CA; do not disable certificate verification.
     pub fn new(ca: &[u8]) -> anyhow::Result<Self> {
@@ -44,11 +47,29 @@ impl Upstream {
             .https_only()
             .enable_http2()
             .build();
-        Ok(Self(
+        Ok(Self {
+            pooled: Client::builder(TokioExecutor::new())
+                .http2_only(true)
+                .build(connector.clone()),
+            connector,
+        })
+    }
+
+    /// Forward an RPC with an independent connection for interactive exec.
+    pub async fn request(
+        &self,
+        request: Request<Body>,
+    ) -> Result<Response<hyper::body::Incoming>, hyper_util::client::legacy::Error> {
+        // A paused export can consume a connection's receive window. Its
+        // destination's acknowledgements must travel on another connection.
+        let client = if request.uri().path() == "/openshell.v1.OpenShell/ExecSandboxInteractive" {
             Client::builder(TokioExecutor::new())
                 .http2_only(true)
-                .build(connector),
-        ))
+                .build(self.connector.clone())
+        } else {
+            self.pooled.clone()
+        };
+        client.request(request).await
     }
 }
 
@@ -374,7 +395,7 @@ pub async fn forward(
         .body(request_body)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
     let response =
-        receive_upstream_headers(&method, &cancellation, app.upstream.0.request(upstream)).await?;
+        receive_upstream_headers(&method, &cancellation, app.upstream.request(upstream)).await?;
     let (mut parts, mut body) = response.into_parts();
     if let Some(value) = start_image.and_then(|start| start.header_value()) {
         parts.headers.insert(crate::start_image::HEADER, value);

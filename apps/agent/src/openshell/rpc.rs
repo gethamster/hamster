@@ -164,6 +164,7 @@ pub struct Rpc {
     pub context: Context,
     pub sandbox_id: Option<String>,
     pub runtime: Option<super::runtime::Runtime>,
+    endpoint: Endpoint,
     channel: AccessChannel,
     /// The same connection without `surface_http_errors`, for Access's plain HTTP routes.
     plain: Channel,
@@ -193,6 +194,7 @@ impl Rpc {
             config,
             context,
             sandbox_id: None,
+            endpoint,
             channel,
             plain,
         })
@@ -375,7 +377,17 @@ impl Rpc {
         use futures::StreamExt;
         let stream = initial.chain(stdin).chain(interactive);
         let request = self.request(stream, &operation).await?;
-        let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
+        // Bulk exports can pause while their destination acknowledges a block.
+        // Give each exec its own receive window so those acknowledgements and
+        // unrelated transfers remain readable while a source is backpressured.
+        let channel = self
+            .endpoint
+            .connect()
+            .await
+            .map_err(|_| unreachable_access())?;
+        let channel: AccessChannel =
+            tower::ServiceExt::and_then(channel, surface_http_errors as fn(_) -> _);
+        let mut client = Grpc::new(channel).max_decoding_message_size(4 * 1024 * 1024);
         client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
             Duration::from_secs(30),
