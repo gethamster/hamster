@@ -412,7 +412,7 @@ impl ZitadelClient {
         self.send_typed(
             HttpMethod::POST,
             "/v2/sessions",
-            Some(json!({"checks":{"user":{"loginName":login},"password":{"password":password}},"lifetime":"3600s"})),
+            Some(json!({"checks":{"user":{"loginName":login},"password":{"password":password}},"lifetime":super::identity_sessions::LIFETIME})),
             true,
             IdentityRequestKind::PasswordLogin,
         ).await
@@ -844,6 +844,7 @@ impl ZitadelClient {
             None,
         )
         .await
+        .map_err(super::identity_sessions::provider_error)
     }
 }
 /// Whom a Zitadel token request serves, which decides how a failed TLS handshake reads.
@@ -1123,7 +1124,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":subject},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     complete(
         s,
         z,
@@ -1190,7 +1191,7 @@ async fn passkey_finish(
     let z = ZitadelClient::for_state(&s)?;
     let flow=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING *").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id: String = flow.get("provider_session_id");
-    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":"3600s"}))).await?;
+    let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     complete(
         &s,
         &z,
@@ -1255,7 +1256,7 @@ pub(super) async fn complete(
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
         .ok_or(AppError::Unauthorized)?
         .timestamp()
-        .min(chrono::Utc::now().timestamp() + 3600);
+        .min(chrono::Utc::now().timestamp() + super::identity_sessions::LIFETIME_SECONDS);
     let sub = value_string(session, "/factors/user/id")?;
     let password = session.pointer("/factors/password").is_some();
     let passkey = session.pointer("/factors/webAuthN").is_some();
@@ -1484,7 +1485,9 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
     if row.get::<String, _>("issuer") != z.config.issuer {
         return Ok(false);
     }
-    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject")).await?;
+    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject"))
+        .await
+        .map_err(super::identity_sessions::provider_error)?;
     if tenant_role != super::tenant_roles::CurrentRole::Unmanaged {
         let mut tx = s.pool.begin().await?;
         super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
@@ -1507,7 +1510,8 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
             &format!("/v2/users/{}", segment(&row.get::<String, _>("subject"))?),
             None,
         )
-        .await?;
+        .await
+        .map_err(super::identity_sessions::provider_error)?;
     if u["user"]["state"].as_str() != Some("USER_STATE_ACTIVE") {
         return Ok(false);
     }
@@ -1524,7 +1528,7 @@ pub(super) async fn provider_session_valid(
 ) -> AppResult<bool> {
     let result = match z.get_session(id).await {
         Ok(result) => result,
-        Err(AppError::NotFound | AppError::Unauthorized | AppError::Forbidden) => return Ok(false),
+        Err(AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
     Ok(result
@@ -1847,7 +1851,7 @@ async fn external_session(
     token: &str,
     newly_created: bool,
 ) -> AppResult<Value> {
-    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":"3600s"});
+    let checks = json!({"checks":{"user":{"userId":subject},"idpIntent":{"idpIntentId":intent,"idpIntentToken":token}},"lifetime":super::identity_sessions::LIFETIME});
     // CreateUser may precede the provider's user read projection. Retry only its
     // explicit not-found response; creation, other subjects and other errors stay final.
     let mut remaining = if newly_created { 4 } else { 0 };
@@ -2088,7 +2092,7 @@ async fn recovery_finish(
     let id = segment(&i.subject)?;
     z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
     verify_recovered_email(&z, &id, i.email_code).await?;
-    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
+    let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     let result = complete(
         &s,
         &z,

@@ -1,10 +1,16 @@
+import { CircleAlert } from 'lucide-react'
 import { SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
-import { setApiSession, type Session } from '../api'
+import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
+import { AuthMessage } from './AuthField'
 import { LoadingPulse } from '../components/LoadingPulse'
-import { userMessage } from "../api-errors.mjs";
+import { Button } from '../components/ui/button'
+import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
 export type { Session } from '../api'
+
+const REFRESH_INTERVAL = 5 * 60_000
+const MAX_RETRY_DELAY = 30_000
 
 type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -17,56 +23,121 @@ export function useAuth(): AuthContextValue {
 export function AuthBoundary({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
+  const [checked, setChecked] = useState(false)
   const [error, setError] = useState('')
   const [expired, setExpired] = useState(false)
   const generation = useRef(0)
-  const refresh = useCallback(async () => {
-    const requestGeneration = ++generation.current
-    try {
-      const response = await fetch('/auth/session', { credentials: 'same-origin', cache: 'no-store' })
-      if (requestGeneration !== generation.current) return
-      if (response.status === 401) { setSession(null); setApiSession(null); setError(''); return }
-      if (!response.ok) throw new Error('Could not load your account. Try again.')
-      const next = await response.json() as Session
-      if (requestGeneration !== generation.current) return
-      setApiSession(next)
-      setSession(next)
-      setExpired(false)
-      setError('')
-    } catch (failure) {
-      if (requestGeneration === generation.current) setError(userMessage(failure, 'Could not load your account. Refresh the page.'))
-    } finally { if (requestGeneration === generation.current) setLoading(false) }
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const retryDelay = useRef(1000)
+  const pending = useRef<{ controller: AbortController; promise: Promise<void> } | null>(null)
+  const signingOut = useRef(false)
+  const refresh = useCallback((): Promise<void> => {
+    if (signingOut.current) return Promise.resolve()
+    if (pending.current) return pending.current.promise
+    clearTimeout(timer.current)
+    const requestGeneration = generation.current
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), 15_000)
+    const schedule = (delay: number) => {
+      timer.current = setTimeout(() => {
+        if (document.visibilityState === 'visible') void refresh()
+        else schedule(REFRESH_INTERVAL)
+      }, delay)
+    }
+    const promise = (async () => {
+      try {
+        let response: Response
+        try {
+          response = await fetch('/auth/session', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+        } catch (cause) { throw new NetworkError({ cause }) }
+        if (requestGeneration !== generation.current) return
+        if (response.status === 401) {
+          setSession(null); setApiSession(null); setError(''); setChecked(true); setLoading(false)
+          return
+        }
+        if (!response.ok) throw new ApiError('Could not load your account. Refresh the page.', response.status)
+        const next = await response.json() as Session
+        if (requestGeneration !== generation.current) return
+        setApiSession(next)
+        setSession(next)
+        setChecked(true)
+        setLoading(false)
+        setExpired(false)
+        setError('')
+        retryDelay.current = 1000
+        schedule(REFRESH_INTERVAL)
+      } catch (failure) {
+        if (requestGeneration !== generation.current) return
+        if (isTransientError(failure)) {
+          setError('Reconnecting to Studio…')
+          schedule(retryDelay.current)
+          retryDelay.current = Math.min(retryDelay.current * 2, MAX_RETRY_DELAY)
+        } else {
+          setError(userMessage(failure, 'Could not load your account. Refresh the page.'))
+          setLoading(false)
+        }
+      } finally {
+        clearTimeout(deadline)
+        if (pending.current?.controller === controller) pending.current = null
+      }
+    })()
+    pending.current = { controller, promise }
+    return promise
   }, [])
   useEffect(() => {
     void refresh()
-    return () => { ++generation.current }
+    return () => {
+      ++generation.current
+      clearTimeout(timer.current)
+      pending.current?.controller.abort()
+      pending.current = null
+    }
   }, [refresh])
   useEffect(() => {
     const check = () => { if (document.visibilityState === 'visible') void refresh() }
-    // An expired session shows sign-in at once, even when the tab is not in front.
     const expired = () => { setExpired(true); void refresh() }
     document.addEventListener('visibilitychange', check)
+    window.addEventListener('online', check)
     window.addEventListener('studio-session-expired', expired)
     return () => {
       document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('online', check)
       window.removeEventListener('studio-session-expired', expired)
     }
   }, [refresh])
   const logout = useCallback(async () => {
-    if (!session) return
+    if (!session || signingOut.current) return
+    signingOut.current = true
     ++generation.current
-    const response = await fetch('/auth/session/end', {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'X-Studio-CSRF': session.csrfToken },
-    })
+    clearTimeout(timer.current)
+    pending.current?.controller.abort()
+    pending.current = null
+    try {
+      const response = await fetch('/auth/session/end', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'X-Studio-CSRF': session.csrfToken },
+      })
+      if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')
+      setApiSession(null)
+      setSession(null)
+      setChecked(true)
+      setLoading(false)
+      setError('')
+      setExpired(false)
+    } catch (failure) {
+      timer.current = setTimeout(() => void refresh(), REFRESH_INTERVAL)
+      throw failure
+    } finally { signingOut.current = false }
+  }, [session, refresh])
+  const authenticated = () => {
     ++generation.current
-    if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')
-    setApiSession(null)
-    setSession(null)
-    setLoading(false)
-  }, [session])
-  if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label="Loading…" /></main>
+    pending.current?.controller.abort()
+    pending.current = null
+    return refresh()
+  }
+  if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
+  if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const loginRequested = ['authRequest', 'mfa'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset)=/.test(window.location.hash)
-  if (!session || loginRequested) return <Login onAuthenticated={refresh} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
+  if (!session || loginRequested) return <Login onAuthenticated={authenticated} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

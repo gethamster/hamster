@@ -8,6 +8,7 @@ mod google;
 pub mod identity;
 pub mod identity_admin;
 mod identity_connections;
+mod identity_sessions;
 pub(crate) mod limits;
 pub mod local;
 mod local_link;
@@ -208,7 +209,7 @@ pub fn router() -> Router<AppState> {
         .merge(identity_connections::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
-        .route("/auth/session", get(session))
+        .route("/auth/session", get(identity_sessions::session))
         .route("/auth/logout", post(logout))
         .route("/auth/smoke", post(smoke))
         .route("/auth/local", get(local_link::redeem))

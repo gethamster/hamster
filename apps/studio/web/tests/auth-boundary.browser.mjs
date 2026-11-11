@@ -1,0 +1,113 @@
+// Isolated auth component checks. Identity-provider renewal is verified by the server tests.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const session = { user: { id: 'member', name: 'Member', email: 'member@example.test' }, csrfToken: 'csrf', organizations: [], projects: [], canManageInstance: false };
+const config = { configured: true, identityMode: 'local', mode: 'off', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [] };
+const failures = [];
+
+async function fixture(reply) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.clock.install();
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', error => { failures.push(error.message); console.error(error.message); });
+  await page.route('**/auth/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith('/auth/')) return route.continue();
+    if (path === '/auth/session') return reply(route);
+    if (path === '/auth/config') return route.fulfill({ json: config });
+    if (path === '/auth/session/end') return route.fulfill({ json: {} });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto(`${server.resolvedUrls.local[0]}tests/auth-boundary.html`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+  await page.locator('#root > *').first().waitFor({ state: 'attached' });
+  await page.clock.runFor(100);
+  return { context, page };
+}
+
+try {
+  for (const status of ['network', 502, 503, 504]) {
+    let recovering = false;
+    const { context, page } = await fixture(route => recovering
+      ? route.fulfill({ json: session })
+      : status === 'network' ? route.abort('connectionrefused') : route.fulfill({ status, json: {} }));
+    try {
+      await page.getByText('Reconnecting to Studio…', { exact: true }).waitFor({ state: 'attached' });
+      assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
+      recovering = true;
+      await page.clock.runFor(1100);
+      await page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    } finally { await context.close(); }
+  }
+  console.log('PASS startup retries network and gateway failures without showing sign-in');
+
+  let mode = 'ok';
+  let calls = 0;
+  let release;
+  let requestHeld;
+  const { context, page } = await fixture(async route => {
+    calls++;
+    if (mode === 'hold') await new Promise(resolve => { release = resolve; requestHeld(); });
+    if (mode === 'unavailable') return route.fulfill({ status: 503, json: {} });
+    if (mode === 'expired') return route.fulfill({ status: 401, json: {} });
+    return route.fulfill({ json: session });
+  });
+  try {
+    await page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    await page.getByRole('textbox', { name: 'Draft' }).fill('Keep my work');
+    const before = calls;
+    await page.clock.runFor(5 * 60_000);
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Workspace for Member');
+    assert.ok(calls > before, 'An open tab refreshes the session automatically.');
+    mode = 'unavailable';
+    await page.getByRole('button', { name: 'Check session' }).click();
+    await page.clock.runFor(1100);
+    assert.equal(await page.getByRole('textbox', { name: 'Draft' }).inputValue(), 'Keep my work');
+    mode = 'ok';
+    await page.clock.runFor(2100);
+    assert.equal(await page.getByRole('textbox', { name: 'Draft' }).inputValue(), 'Keep my work');
+    console.log('PASS automatic refresh and restart recovery preserve the workspace draft');
+
+    mode = 'hold';
+    const held = new Promise(resolve => { requestHeld = resolve; });
+    await page.getByRole('button', { name: 'Check session' }).click();
+    await held;
+    const heldCalls = calls;
+    await page.evaluate(() => {
+      for (let i = 0; i < 10; i++) document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(calls, heldCalls, 'Concurrent checks share the same request.');
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); throw error; });
+    mode = 'ok';
+    release();
+    await page.clock.runFor(5 * 60_000);
+    assert.equal(await page.getByRole('heading', { name: 'Workspace for Member' }).count(), 0);
+    console.log('PASS sign-out cancels pending refresh and stops renewal');
+  } finally { await context.close(); }
+
+  mode = 'expired';
+  const expired = await fixture(route => route.fulfill({ status: 401, json: {} }));
+  try {
+    await expired.page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    console.log('PASS confirmed expiry still requires sign-in');
+  } finally { await expired.context.close(); }
+  const failed = await fixture(route => route.fulfill({ status: 500, json: {} }));
+  try {
+    await failed.page.getByRole('alert').filter({ hasText: 'Could not load your account.' }).waitFor();
+    assert.equal(await failed.page.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
+    await failed.page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
+    console.log('PASS account-check failures keep authentication unconfirmed');
+  } finally { await failed.context.close(); }
+  assert.deepEqual(failures, []);
+} finally {
+  await browser.close();
+  await server.close();
+}
