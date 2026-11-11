@@ -76,7 +76,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         assert!(!message.contains("Retry your message"), "{message}");
         assert!(error["recovery"].as_str().unwrap().contains("not queued"), "{response}");
 
-        sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class=NULL,start_failed_at=NULL,start_retry_at=NULL WHERE project_id=$1")
+        sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class=NULL,start_retry_at=NULL WHERE project_id=$1")
             .bind(project).execute(&pool).await?;
         let lost = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(!lost.to_string().contains("is starting"), "{lost}");
@@ -86,14 +86,14 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
             .bind(chief).fetch_one(&pool).await?;
         assert_eq!(queued, 0, "a routing refusal creates no accepted request");
 
-        sqlx::query("UPDATE team_workspaces SET phase='stopping',generation=1,start_failure_class='capacity',start_failed_at=now(),start_retry_at='2099-01-01T00:00:00Z',start_attempt_at=now() WHERE project_id=$1")
+        sqlx::query("UPDATE team_workspaces SET phase='stopping',generation=1,start_failure_class='capacity',start_retry_at='2099-01-01T00:00:00Z',start_attempt_at=now() WHERE project_id=$1")
             .bind(project).execute(&pool).await?;
         crate::team_work::workspace::lifecycle(&state, "workspace_stopped",
             &json!({"projectId":project,"generation":1})).await?;
         let waking = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(waking.to_string().contains("waking"), "{waking}");
         assert_eq!(waking.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        let clean_wake: bool = sqlx::query_scalar("SELECT wake_requested_at IS NOT NULL AND start_failure_class IS NULL AND start_failed_at IS NULL AND start_retry_at IS NULL AND start_attempt_at IS NULL FROM team_workspaces WHERE project_id=$1")
+        let clean_wake: bool = sqlx::query_scalar("SELECT wake_requested_at IS NOT NULL AND start_failure_class IS NULL AND start_retry_at IS NULL AND start_attempt_at IS NULL FROM team_workspaces WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert!(clean_wake, "a planned stop clears stale start status and permits the next wake");
         Ok(())

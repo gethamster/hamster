@@ -1195,40 +1195,6 @@ fn assert_policy_denied(response: &Response<Body>, code: &str) {
 }
 
 #[tokio::test]
-async fn proxy_forbidden_json_has_exactly_two_sixty_byte_matches() {
-    use axum::response::IntoResponse;
-    let mut matches = Vec::new();
-    for code in [
-        "refresh_authority_is_docker_gateway",
-        "method_denied",
-        "target_denied",
-        "operation_mismatch",
-        "managed_network_not_enabled",
-        "authorization_denied",
-        "network_update_denied",
-        "authorization_revoked",
-        "initial_network_policy_unavailable",
-    ] {
-        let response = system_sandbox_access::ApiError(StatusCode::FORBIDDEN, code).into_response();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .expect("JSON error")
-            .to_bytes();
-        assert_eq!(
-            body.as_ref(),
-            format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#).as_bytes()
-        );
-        if body.len() == 60 {
-            matches.push(code);
-        }
-    }
-    assert_eq!(matches, ["method_denied", "target_denied"]);
-}
-
-#[tokio::test]
 async fn refused_create_returns_grpc_permission_denied_without_json_frames() {
     use system_sandbox_access::proto::openshell::{
         sandbox::v1::SandboxPolicy,

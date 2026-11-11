@@ -84,6 +84,7 @@ struct Scripted {
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
+    stop_denied_names: Mutex<std::collections::HashSet<String>>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// The gateway refuses to start a sandbox in Error until it is stopped, as
     /// after its container exited outside a failed main process.
@@ -421,6 +422,12 @@ impl Placement for Scripted {
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
+        if self.stop_denied_names.lock().unwrap().contains(name) {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::permission_denied("stop denied"),
+            ));
+        }
         if *self.stop_refused.lock().unwrap() {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell stop returned",
@@ -4263,6 +4270,140 @@ async fn workspace_predecessor_stop_failure_blocks_new_allocation_without_deleti
             "create tw-project1-4"
         ]
     );
+}
+
+#[tokio::test]
+async fn absent_workspace_predecessor_with_successor_name_does_not_block_create() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    // The retired allocation is gone, but its name is the pending successor's
+    // name too. A name-only guard before provider lookup incorrectly blocks it.
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            name: "tw-project1".into(),
+            ..record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().remove("tw-project1");
+    *h.placement.create_refused.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("requested");
+    env["sandboxId"] = Value::Null;
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        ["create tw-project1"],
+        "confirmed absence must allow an independent successor admission"
+    );
+    assert!(
+        h.placement
+            .sandbox_authorities
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "tw-project1"),
+        "the retired name must be looked up before applying current-source protection"
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn retained_workspace_cleanup_never_stops_its_live_authoritative_source() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            name: "tw-project1".into(),
+            sandbox_id: Some(SANDBOX.into()),
+            ..record
+        })
+        .unwrap();
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert!(
+        h.placement.calls().is_empty(),
+        "the live authoritative source must not be stopped or replaced"
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&(SANDBOX.into(), Phase::Ready))
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn reused_workspace_predecessor_name_does_not_block_independent_successor() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1".into(),
+        ("reused-occupant".into(), Phase::Ready),
+    );
+    *h.placement.create_refused.lock().unwrap() = true;
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        ["create tw-project1-4"],
+        "a different-ID occupant proves the retired allocation absent without stopping its replacement"
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&("reused-occupant".into(), Phase::Ready))
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn denied_workspace_predecessor_stop_does_not_skip_later_predecessors() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            let mut second: Record = serde_json::from_value(record.replaced[0].clone()).unwrap();
+            second.name = "tw-project1-2".into();
+            second.sandbox_id = Some("predecessor-2".into());
+            record.replaced.push(serde_json::to_value(second).unwrap());
+            record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-2".into(),
+        ("predecessor-2".into(), Phase::Ready),
+    );
+    h.placement
+        .stop_denied_names
+        .lock()
+        .unwrap()
+        .insert("tw-project1".into());
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+
+    assert!(h.owner.converge(&env).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "stop tw-project1-2"],
+        "a denied first stop must not skip later retained compute or permit Create"
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1"),
+        Some(&(SANDBOX.into(), Phase::Ready))
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-2"),
+        Some(&("predecessor-2".into(), Phase::Stopped))
+    );
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.replaced.len(), 2);
+    assert!(record.sandbox_id.is_none());
 }
 
 #[tokio::test]

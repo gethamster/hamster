@@ -296,9 +296,7 @@ request values, tokens, or private configuration; dynamic parser/configuration
 errors use a fixed protocol diagnostic instead. These responses do not relax
 method, target, template, or policy checks. Other HTTP errors retain their existing
 behavior. REST errors remain `{"error":{"code":"…","message":"…"}}` with their
-original HTTP status. In that JSON format, both `method_denied` and
-`target_denied` serialize to exactly 60 bytes; byte count alone does not identify
-which policy check refused a request.
+original HTTP status.
 
 System's `/internal/sandbox/authorize` endpoint requires the registered runtime
 service principal and configured deployment tenant ID. It resolves the project

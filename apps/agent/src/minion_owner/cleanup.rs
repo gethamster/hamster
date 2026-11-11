@@ -77,34 +77,55 @@ impl Owner {
                 "event":"workspace_replaced_stop_requested", "subject":key,
             }));
             let task = tokio::spawn(async move {
+                let mut first_error = None;
+                // Stops are independent, but admission still requires every retained
+                // allocation to be absent or confirmed stopped.
                 for value in &record.replaced {
-                    let old: Record = serde_json::from_value(value.clone())?;
-                    let Some(id) = old.sandbox_id.as_deref() else {
-                        continue;
-                    };
-                    ensure!(
-                        old.name != record.name && record.sandbox_id.as_deref() != Some(id),
-                        "retained predecessor is still the current workspace"
-                    );
-                    let authority = old
-                        .authority
-                        .as_ref()
-                        .or(record.authority.as_ref())
-                        .context("retained workspace authority missing")?;
-                    let Some(found) = placement.sandbox(authority, &old.name).await? else {
-                        continue;
-                    };
-                    ensure!(found.id == id, "retained workspace identity changed");
-                    if found.phase == super::placement::Phase::Stopped {
-                        continue;
+                    let result: Result<()> = async {
+                        let old: Record = serde_json::from_value(value.clone())?;
+                        let Some(id) = old.sandbox_id.as_deref() else {
+                            return Ok(());
+                        };
+                        let authority = old
+                            .authority
+                            .as_ref()
+                            .or(record.authority.as_ref())
+                            .context("retained workspace authority missing")?;
+                        let Some(found) = placement.sandbox(authority, &old.name).await? else {
+                            return Ok(());
+                        };
+                        if found.id != id {
+                            return Ok(());
+                        }
+                        ensure!(
+                            old.name != record.name && record.sandbox_id.as_deref() != Some(id),
+                            "retained predecessor is still the current workspace"
+                        );
+                        if found.phase == super::placement::Phase::Stopped {
+                            return Ok(());
+                        }
+                        let stopped = placement.stop(authority, &old.name, id).await?;
+                        ensure!(
+                            stopped.id == id && stopped.phase == super::placement::Phase::Stopped,
+                            "retained workspace stop is not confirmed"
+                        );
+                        Ok(())
                     }
-                    let stopped = placement.stop(authority, &old.name, id).await?;
-                    ensure!(
-                        stopped.id == id && stopped.phase == super::placement::Phase::Stopped,
-                        "retained workspace stop is not confirmed"
-                    );
+                    .await;
+                    if let Err(error) = result {
+                        tracing::warn!(
+                            sandbox_name = ?value["name"].as_str(),
+                            sandbox_id = ?value["sandboxId"].as_str(),
+                            failure_class = super::backoff::failure_class(&error),
+                            "retained workspace stop pending"
+                        );
+                        first_error.get_or_insert(error);
+                    }
                 }
-                Ok(())
+                match first_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
             });
             self.replaced_stops
                 .insert(key.to_owned(), RetainedStops { check_key, task });
