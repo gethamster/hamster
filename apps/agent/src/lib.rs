@@ -42,6 +42,7 @@ pub mod code_checkpoint;
 pub mod coding;
 pub mod coding_auth;
 pub mod knowledge_files;
+mod lookups;
 pub mod minion;
 pub mod minion_owner;
 pub mod preview;
