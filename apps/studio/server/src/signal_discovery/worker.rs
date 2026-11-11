@@ -63,7 +63,7 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
                     let state = &state;
                     async move {
                         if let Err(error) = tick(state, project, grant, worker_started_at).await {
-                            tracing::warn!(%project, error_type = error_type(&error),
+                            tracing::warn!(%project, error_type = error_type(&error), %error,
                                 "Signals Discovery awaits reconciliation");
                         }
                     }
@@ -548,9 +548,11 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     if job
         .dispatched_at
         .is_some_and(|started| started + JOB_DEADLINE <= Utc::now())
-        || job.created_at + MAX_JOB_AGE <= Utc::now()
     {
-        return settle(state, job, None).await;
+        return settle(state, job, Err("deadline_expired")).await;
+    }
+    if job.created_at + MAX_JOB_AGE <= Utc::now() {
+        return settle(state, job, Err("job_expired")).await;
     }
     let operation = format!("signals-analysis:{}", job.id);
     if let Some(conversation) = job.conversation_id.filter(|_| job.dispatched_at.is_some()) {
@@ -560,9 +562,11 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         return match status["status"].as_str() {
             Some("completed") => {
                 let analysis = status["result"]["text"].as_str().and_then(parse_analysis);
-                settle(state, job, analysis).await
+                settle(state, job, analysis.ok_or("unparseable_reply")).await
             }
-            Some("failed" | "input_required" | "cancelled") => settle(state, job, None).await,
+            Some("failed" | "input_required" | "cancelled") => {
+                settle(state, job, Err("agent_turn_failed")).await
+            }
             _ => Ok(()),
         };
     }
@@ -916,10 +920,16 @@ fn parse_analysis(text: &str) -> Option<Analysis> {
     Some(result)
 }
 
-async fn settle(state: &AppState, job: &Job, analysis: Option<Analysis>) -> AppResult<()> {
-    let succeeded = analysis.is_some();
+/// A failed analysis records which path failed as its error code, so Signals can tell a
+/// deadline from a failed agent turn or a reply that did not parse.
+async fn settle(
+    state: &AppState,
+    job: &Job,
+    analysis: Result<Analysis, &'static str>,
+) -> AppResult<()> {
+    let failure = analysis.as_ref().err().copied();
     let (summary, next) = match analysis {
-        Some(analysis) => {
+        Ok(analysis) => {
             let text = describe(&analysis, &job.reference);
             (
                 text,
@@ -929,7 +939,7 @@ async fn settle(state: &AppState, job: &Job, analysis: Option<Analysis>) -> AppR
                 },
             )
         }
-        None => (
+        Err(_) => (
             "Discovery could not complete a supported analysis of this evidence.".to_owned(),
             "failed",
         ),
@@ -955,19 +965,19 @@ async fn settle(state: &AppState, job: &Job, analysis: Option<Analysis>) -> AppR
         crate::platform_telemetry::record_operation(
             "discovery",
             "analysis.complete",
-            if succeeded {
+            if failure.is_none() {
                 "success"
             } else {
                 "platform_error"
             },
-            if succeeded { "" } else { "analysis_failed" },
+            failure.unwrap_or_default(),
             duration,
         );
-        if !succeeded {
+        if let Some(failure) = failure {
             crate::platform_telemetry::record_error(
                 "discovery",
                 "analysis.complete",
-                "analysis_failed",
+                failure,
                 "analysis.failed",
                 "Discovery could not complete its evidence analysis",
                 None,
