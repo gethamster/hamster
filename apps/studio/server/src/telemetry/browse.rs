@@ -28,10 +28,11 @@ pub(super) fn router() -> Router<AppState> {
         .route(&format!("{BASE}/investigate"), post(investigate))
 }
 
-const WINDOW: &[&str] = &["start", "end", "scope", "environment"];
-const TRACE_QUERY: &[&str] = &["q", "cursor", "service", "status", "min_duration_ms"];
-const METRIC_QUERY: &[&str] = &["q", "cursor", "service"];
-const ERROR_QUERY: &[&str] = &[
+pub(crate) const WINDOW: &[&str] = &["start", "end", "scope", "environment"];
+pub(crate) const TRACE_QUERY: &[&str] = &["q", "cursor", "service", "status", "min_duration_ms"];
+pub(crate) const TRACE_DETAIL_QUERY: &[&str] = &["cursor"];
+pub(crate) const METRIC_QUERY: &[&str] = &["q", "cursor", "service"];
+pub(crate) const ERROR_QUERY: &[&str] = &[
     "cursor",
     "service",
     "operation",
@@ -40,7 +41,7 @@ const ERROR_QUERY: &[&str] = &[
     "track",
     "code",
 ];
-const SERIES_QUERY: &[&str] = &[
+pub(crate) const SERIES_QUERY: &[&str] = &[
     "name",
     "type",
     "unit",
@@ -51,7 +52,7 @@ const SERIES_QUERY: &[&str] = &[
     "group_by",
 ];
 
-type Search = BTreeMap<String, String>;
+pub(crate) type Search = BTreeMap<String, String>;
 
 fn pairs<'a>(query: &'a Search, extra: &[&str]) -> AppResult<Vec<(&'a str, &'a str)>> {
     query
@@ -94,12 +95,23 @@ async fn read(
         .await
 }
 
-async fn sources(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, project)): Path<(Uuid, Uuid)>,
-) -> AppResult<Response> {
-    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+/// One Signals telemetry read the Signals page makes.
+pub(crate) enum Browse<'a> {
+    Traces,
+    Trace(&'a str),
+    Metrics,
+    MetricSeries,
+    Errors,
+}
+
+/// The project's telemetry sources: each `scope` and `environment` it receives.
+pub(crate) async fn sources_for(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Value> {
+    let (tenant, backend) = scope(state, actor, org, project, false).await?;
     let data = Clients::configured(org)?
         .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "telemetry", "sources"])
@@ -111,7 +123,41 @@ async fn sources(
         .filter(|item| item["tenant_id"] == tenant && item["project_id"] == backend)
         .map(|item| json!({"scope":item["scope"],"environment":item["environment"]}))
         .collect::<Vec<_>>();
-    Ok(private(json!({"items":items})))
+    Ok(json!({"items":items}))
+}
+
+/// Traces, metrics or errors under the member's project read, with only the filters the
+/// Signals page offers.
+pub(crate) async fn browse(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    what: Browse<'_>,
+    query: &Search,
+) -> AppResult<Value> {
+    let (path, extra): (Vec<&str>, &[&str]) = match what {
+        Browse::Traces => (vec!["v1", "telemetry", "traces"], TRACE_QUERY),
+        Browse::Trace(trace) => {
+            check_trace_id(trace)?;
+            (vec!["v1", "telemetry", "traces", trace], TRACE_DETAIL_QUERY)
+        }
+        Browse::Metrics => (vec!["v1", "telemetry", "metrics"], METRIC_QUERY),
+        Browse::MetricSeries => (vec!["v1", "telemetry", "metrics", "series"], SERIES_QUERY),
+        Browse::Errors => (vec!["v1", "telemetry", "errors"], ERROR_QUERY),
+    };
+    let query = pairs(query, extra)?;
+    read(state, actor, org, project, &path, &query).await
+}
+
+async fn sources(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        sources_for(&state, user.user_id, org, project).await?,
+    ))
 }
 
 async fn traces(
@@ -120,18 +166,8 @@ async fn traces(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<Search>,
 ) -> AppResult<Response> {
-    let query = pairs(&query, TRACE_QUERY)?;
-    Ok(private(
-        read(
-            &state,
-            user.user_id,
-            org,
-            project,
-            &["v1", "telemetry", "traces"],
-            &query,
-        )
-        .await?,
-    ))
+    let data = browse(&state, user.user_id, org, project, Browse::Traces, &query).await?;
+    Ok(private(data))
 }
 
 async fn trace(
@@ -140,19 +176,9 @@ async fn trace(
     Path((org, project, trace)): Path<(Uuid, Uuid, String)>,
     Query(query): Query<Search>,
 ) -> AppResult<Response> {
-    check_trace_id(&trace)?;
-    let query = pairs(&query, &["cursor"])?;
-    Ok(private(
-        read(
-            &state,
-            user.user_id,
-            org,
-            project,
-            &["v1", "telemetry", "traces", &trace],
-            &query,
-        )
-        .await?,
-    ))
+    let what = Browse::Trace(&trace);
+    let data = browse(&state, user.user_id, org, project, what, &query).await?;
+    Ok(private(data))
 }
 
 async fn metrics(
@@ -161,18 +187,8 @@ async fn metrics(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<Search>,
 ) -> AppResult<Response> {
-    let query = pairs(&query, METRIC_QUERY)?;
-    Ok(private(
-        read(
-            &state,
-            user.user_id,
-            org,
-            project,
-            &["v1", "telemetry", "metrics"],
-            &query,
-        )
-        .await?,
-    ))
+    let data = browse(&state, user.user_id, org, project, Browse::Metrics, &query).await?;
+    Ok(private(data))
 }
 
 async fn errors(
@@ -181,18 +197,8 @@ async fn errors(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<Search>,
 ) -> AppResult<Response> {
-    let query = pairs(&query, ERROR_QUERY)?;
-    Ok(private(
-        read(
-            &state,
-            user.user_id,
-            org,
-            project,
-            &["v1", "telemetry", "errors"],
-            &query,
-        )
-        .await?,
-    ))
+    let data = browse(&state, user.user_id, org, project, Browse::Errors, &query).await?;
+    Ok(private(data))
 }
 
 async fn metric_series(
@@ -201,21 +207,12 @@ async fn metric_series(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<Search>,
 ) -> AppResult<Response> {
-    let query = pairs(&query, SERIES_QUERY)?;
-    Ok(private(
-        read(
-            &state,
-            user.user_id,
-            org,
-            project,
-            &["v1", "telemetry", "metrics", "series"],
-            &query,
-        )
-        .await?,
-    ))
+    let what = Browse::MetricSeries;
+    let data = browse(&state, user.user_id, org, project, what, &query).await?;
+    Ok(private(data))
 }
 
-async fn read_incident(
+pub(crate) async fn read_incident(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
@@ -246,30 +243,41 @@ async fn incident(
     ))
 }
 
+/// The thread working on an incident and its release evidence, as the Signals page shows it.
+pub(crate) async fn work_for(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    incident: &Value,
+) -> AppResult<Value> {
+    let Some(thread) =
+        crate::signal_discovery::incident_thread(state, actor, org, project, id).await?
+    else {
+        return Ok(json!({"releases":[]}));
+    };
+    let environment = incident["environment"]
+        .as_str()
+        .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
+    match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
+        Ok(releases) => Ok(json!({"thread_id":thread,"releases":releases})),
+        Err(error) => {
+            tracing::warn!(%error, %id, "Incident release evidence unavailable");
+            Ok(json!({"thread_id":thread,"releases":[],"status":"unavailable"}))
+        }
+    }
+}
+
 async fn incident_work(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> AppResult<Response> {
     let incident = read_incident(&state, user.user_id, org, project, id).await?;
-    let Some(thread) =
-        crate::signal_discovery::incident_thread(&state, user.user_id, org, project, id).await?
-    else {
-        return Ok(private(json!({"releases":[]})));
-    };
-    let environment = incident["environment"]
-        .as_str()
-        .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
-    match signal_releases::for_thread(&state, user.user_id, org, project, thread, environment).await
-    {
-        Ok(releases) => Ok(private(json!({"thread_id":thread,"releases":releases}))),
-        Err(error) => {
-            tracing::warn!(%error, %id, "Incident release evidence unavailable");
-            Ok(private(
-                json!({"thread_id":thread,"releases":[],"status":"unavailable"}),
-            ))
-        }
-    }
+    Ok(private(
+        work_for(&state, user.user_id, org, project, id, &incident).await?,
+    ))
 }
 
 #[derive(Deserialize)]

@@ -171,7 +171,22 @@ fn effect(operation: &str) -> Effect {
         | "changes.list"
         | "changes.get"
         | "providers.subscription.status"
-        | "webhook.get" => Effect::Read,
+        | "webhook.get"
+        | "signals.sources"
+        | "signals.traces"
+        | "signals.trace"
+        | "signals.metrics"
+        | "signals.series"
+        | "signals.errors"
+        | "signals.inference"
+        | "signals.issue"
+        | "signals.issues"
+        | "signals.suggestions"
+        | "signals.credentials"
+        | "incidents.list"
+        | "incidents.get" => Effect::Read,
+        // Starts the thread Discovery suggested from the project's Signals.
+        "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
@@ -191,6 +206,8 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
+        | "incidents.close"
+        | "signals.revoke"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -268,7 +285,8 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
             "projects.create",
-            "memory.remember"
+            "memory.remember",
+            "signals.start"
         ]
     );
     assert_eq!(
@@ -285,7 +303,9 @@ fn search_and_read_split_queries_from_lookups() {
             "providers.subscription.start",
             "providers.subscription.code",
             "webhook.save",
-            "memory.remember"
+            "memory.remember",
+            "signals.revoke",
+            "incidents.close"
         ]
     );
     assert_eq!(
@@ -987,6 +1007,88 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "memory.forget",
             json!({"operationId":"forget-1","factId":D,"expectedVersion":3}),
+        ),
+        (Verb::Read, "signals".into(), None, "signals.sources", json!({})),
+        (
+            Verb::Read,
+            "signals/traces?start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z&status=error&min_duration_ms=100".into(),
+            None,
+            "signals.traces",
+            json!({"start":"2026-01-01T00:00:00Z","end":"2026-01-02T00:00:00Z","status":"error","min_duration_ms":"100"}),
+        ),
+        (
+            Verb::Read,
+            "signals/traces/0af7651916cd43dd8448eb211c80319c?start=a&end=b&cursor=c".into(),
+            None,
+            "signals.trace",
+            json!({"traceId":"0af7651916cd43dd8448eb211c80319c","start":"a","end":"b","cursor":"c"}),
+        ),
+        (
+            Verb::Read,
+            "signals/metrics?start=a&end=b&q=latency".into(),
+            None,
+            "signals.metrics",
+            json!({"start":"a","end":"b","q":"latency"}),
+        ),
+        (
+            Verb::Read,
+            "signals/metrics/series?name=http.duration&start=a&end=b&group_by=route".into(),
+            None,
+            "signals.series",
+            json!({"name":"http.duration","start":"a","end":"b","group_by":"route"}),
+        ),
+        (
+            Verb::Read,
+            "signals/errors?start=a&end=b&service=api".into(),
+            None,
+            "signals.errors",
+            json!({"start":"a","end":"b","service":"api"}),
+        ),
+        (Verb::Read, "signals/inference".into(), None, "signals.inference", json!({})),
+        (Verb::Read, "signals/issues".into(), None, "signals.issues", json!({})),
+        (
+            Verb::Read,
+            format!("signals/issues/{D}"),
+            None,
+            "signals.issue",
+            json!({"issueId":D}),
+        ),
+        (Verb::Read, "signals/credentials".into(), None, "signals.credentials", json!({})),
+        (
+            Verb::Update,
+            format!("signals/credentials/{D}/revocation?key=revoke-1"),
+            None,
+            "signals.revoke",
+            json!({"credentialId":D,"operationId":"revoke-1"}),
+        ),
+        (Verb::Read, "signals/suggestions".into(), None, "signals.suggestions", json!({})),
+        (
+            Verb::Create,
+            format!("signals/suggestions/{D}/thread"),
+            None,
+            "signals.start",
+            json!({"suggestionId":D}),
+        ),
+        (
+            Verb::Read,
+            "incidents?status=open".into(),
+            None,
+            "incidents.list",
+            json!({"status":"open"}),
+        ),
+        (
+            Verb::Read,
+            format!("incidents/{D}"),
+            None,
+            "incidents.get",
+            json!({"incidentId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("incidents/{D}/closure?key=close-1"),
+            Some("Fixed by the cache release."),
+            "incidents.close",
+            json!({"incidentId":D,"operationId":"close-1","reason":"Fixed by the cache release."}),
         ),
     ];
     let mut operations: Vec<&str> = Vec::new();
@@ -1946,4 +2048,25 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     assert!(!shown(
         json!({"ready": true, "sourceReady": true, "codingSubscription": true, "nextStep": next})
     ));
+}
+
+/// Each Signals path takes exactly the filters the Signals page's endpoint accepts, so a
+/// filter added to the page fails here until the MCP route and ontology take it too.
+#[test]
+fn signals_routes_take_the_pages_filters() {
+    use crate::{system_mcp::signals, telemetry};
+    for (operation, page) in [
+        (signals::TRACES, telemetry::TRACE_QUERY),
+        (signals::TRACE, telemetry::TRACE_DETAIL_QUERY),
+        (signals::METRICS, telemetry::METRIC_QUERY),
+        (signals::SERIES, telemetry::SERIES_QUERY),
+        (signals::ERRORS, telemetry::ERROR_QUERY),
+    ] {
+        let route = ROUTES.iter().find(|r| r.operation == operation).unwrap();
+        let mut taken: Vec<&str> = route.query.iter().map(Query::name).collect();
+        let mut accepted: Vec<&str> = telemetry::WINDOW.iter().chain(page).copied().collect();
+        taken.sort_unstable();
+        accepted.sort_unstable();
+        assert_eq!(taken, accepted, "{operation}");
+    }
 }

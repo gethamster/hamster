@@ -38,6 +38,7 @@ mod overview;
 mod prompts;
 mod server;
 pub(crate) mod setup;
+mod signals;
 mod source;
 pub(crate) mod telemetry;
 mod tools;

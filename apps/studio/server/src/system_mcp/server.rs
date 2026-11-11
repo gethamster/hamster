@@ -2,7 +2,7 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, prompts, setup, source, tools};
+use super::{Access, feedback, links, mcp_apps, prompts, setup, signals, source, tools};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -519,6 +519,9 @@ impl SystemMcp {
             {
                 tools::outcome(&call, self.changes(&call, access).await?)
             }
+            Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
+                tools::outcome(&call, self.signals(&call, access).await?)
+            }
             Ok(tools::Resolved::Call(call))
                 if [
                     setup::GITHUB_CONNECT,
@@ -1016,6 +1019,35 @@ impl SystemMcp {
     ) -> Result<Result<Value, AppError>, ErrorData> {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let outcome = setup::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
+    }
+
+    /// `signals` and `incidents`: the Signals page under the member's own project
+    /// permissions, for the grant's project only, audited as an agent operation.
+    async fn signals(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = signals::execute(
             &self.state,
             &access.grant,
             call.operation(),

@@ -207,6 +207,7 @@ const REPLACED: [(&str, &str); 14] = [
 ];
 
 mod route;
+use super::signals;
 pub(super) use route::percent_encode;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
@@ -242,6 +243,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
         || json!({"type":"string","enum":["accepted","proposed","historical","reference"]});
     let strings = || json!({"type":"array","items":{"type":"string"}});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    // A telemetry read: the page's time window and its filters, each one bounded string.
+    let filters = |sets: &[&[&str]]| {
+        let properties: serde_json::Map<String, Value> = crate::telemetry::WINDOW
+            .iter()
+            .chain(sets.iter().flat_map(|set| set.iter()))
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    json!({"type":"string","minLength":1,"maxLength":2048}),
+                )
+            })
+            .collect();
+        object(Value::Object(properties), &[])
+    };
     vec![
         (
             "chief.start",
@@ -446,6 +461,59 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::setup::PROJECT_CREATE,
             object(json!({"body": text()}), &["body"]),
+        ),
+        (signals::SOURCES, object(json!({}), &[])),
+        (signals::TRACES, filters(&[crate::telemetry::TRACE_QUERY])),
+        (signals::TRACE, {
+            let mut schema = filters(&[crate::telemetry::TRACE_DETAIL_QUERY]);
+            schema["properties"]["traceId"] =
+                json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
+            schema["required"] = json!(["traceId"]);
+            schema
+        }),
+        (signals::METRICS, filters(&[crate::telemetry::METRIC_QUERY])),
+        (signals::SERIES, {
+            let mut schema = filters(&[crate::telemetry::SERIES_QUERY]);
+            schema["required"] = json!(["name"]);
+            schema
+        }),
+        (signals::ERRORS, filters(&[crate::telemetry::ERROR_QUERY])),
+        (signals::INFERENCE, object(json!({}), &[])),
+        (signals::ISSUES, object(json!({}), &[])),
+        (
+            signals::ISSUE,
+            object(json!({"issueId":uuid()}), &["issueId"]),
+        ),
+        (signals::CREDENTIALS, object(json!({}), &[])),
+        (
+            signals::REVOKE,
+            object(
+                json!({"credentialId":uuid(),"operationId":key()}),
+                &["credentialId", "operationId"],
+            ),
+        ),
+        (signals::SUGGESTIONS, object(json!({}), &[])),
+        (
+            signals::START,
+            object(json!({"suggestionId":uuid()}), &["suggestionId"]),
+        ),
+        (
+            signals::INCIDENTS,
+            object(
+                json!({"status":{"type":"string","enum":["open","recovered","closed"]}}),
+                &[],
+            ),
+        ),
+        (
+            signals::INCIDENT,
+            object(json!({"incidentId":uuid()}), &["incidentId"]),
+        ),
+        (
+            signals::CLOSE,
+            object(
+                json!({"incidentId":uuid(),"operationId":key(),"reason":{"type":"string","minLength":1,"maxLength":2048}}),
+                &["incidentId", "operationId", "reason"],
+            ),
         ),
         ("webhook.get", object(json!({}), &[])),
         (
@@ -967,6 +1035,25 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "relatedWork",
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
+        // Telemetry carries what the project's own software and its users sent.
+        o if o.starts_with("signals.") || o.starts_with("incidents.") => &[
+            "items",
+            "spans",
+            "series",
+            "attributes",
+            "issue",
+            "finding",
+            "occurrences",
+            "incidents",
+            "investigations",
+            "resolutions",
+            "incident",
+            "work",
+            "summary",
+            "title",
+            "evidence",
+            "closure_reason",
+        ],
         "questions" => &["question", "answer"],
         "inputRequests" => &["prompt", "options"],
         _ => &[],

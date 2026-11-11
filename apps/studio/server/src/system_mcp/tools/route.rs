@@ -2,6 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
+use crate::system_mcp::signals;
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -158,6 +159,17 @@ const CHANGE: Seg = Seg::Name {
     name: "changeId",
     arg: "changeId",
 };
+const INCIDENT: Seg = Seg::Id {
+    name: "incidentId",
+    arg: "incidentId",
+};
+const START_AT: Query = Query::Text("start", "start");
+const END_AT: Query = Query::Text("end", "end");
+const SCOPE: Query = Query::Text("scope", "scope");
+const ENVIRONMENT: Query = Query::Text("environment", "environment");
+const Q: Query = Query::Text("q", "q");
+const CURSOR: Query = Query::Text("cursor", "cursor");
+const SERVICE: Query = Query::Text("service", "service");
 const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
@@ -178,7 +190,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 53] = [
+pub(super) static ROUTES: [Route; 69] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
@@ -597,6 +609,150 @@ pub(super) static ROUTES: [Route; 53] = [
         query: &[VERSION],
         requires: Some("version"),
         ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
+    },
+    // What the Signals page shows, under the member's own project permissions
+    // (`signals.rs`). Every telemetry read takes the page's time window.
+    base(&[Seg::Lit("signals")], signals::SOURCES),
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            Q,
+            CURSOR,
+            SERVICE,
+            Query::Text("status", "status"),
+            Query::Text("min_duration_ms", "min_duration_ms"),
+        ],
+        ..base(&[Seg::Lit("signals"), Seg::Lit("traces")], signals::TRACES)
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT, CURSOR],
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("traces"),
+                Seg::Name {
+                    name: "traceId",
+                    arg: "traceId",
+                },
+            ],
+            signals::TRACE,
+        )
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT, Q, CURSOR, SERVICE],
+        ..base(
+            &[Seg::Lit("signals"), Seg::Lit("metrics")],
+            signals::METRICS,
+        )
+    },
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            Query::Text("name", "name"),
+            Query::Text("type", "type"),
+            Query::Text("unit", "unit"),
+            SERVICE,
+            Query::Text("aggregation", "aggregation"),
+            Query::Text("attribute", "attribute"),
+            Query::Text("attribute_value", "attribute_value"),
+            Query::Text("group_by", "group_by"),
+        ],
+        ..base(
+            &[Seg::Lit("signals"), Seg::Lit("metrics"), Seg::Lit("series")],
+            signals::SERIES,
+        )
+    },
+    Route {
+        query: &[
+            START_AT,
+            END_AT,
+            SCOPE,
+            ENVIRONMENT,
+            CURSOR,
+            SERVICE,
+            Query::Text("operation", "operation"),
+            Query::Text("fingerprint", "fingerprint"),
+            Query::Text("cohort", "cohort"),
+            Query::Text("track", "track"),
+            Query::Text("code", "code"),
+        ],
+        ..base(&[Seg::Lit("signals"), Seg::Lit("errors")], signals::ERRORS)
+    },
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("inference")],
+        signals::INFERENCE,
+    ),
+    base(&[Seg::Lit("signals"), Seg::Lit("issues")], signals::ISSUES),
+    base(
+        &[
+            Seg::Lit("signals"),
+            Seg::Lit("issues"),
+            Seg::Id {
+                name: "issueId",
+                arg: "issueId",
+            },
+        ],
+        signals::ISSUE,
+    ),
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("credentials")],
+        signals::CREDENTIALS,
+    ),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("credentials"),
+                Seg::Id {
+                    name: "credentialId",
+                    arg: "credentialId",
+                },
+                Seg::Lit("revocation"),
+            ],
+            signals::REVOKE,
+        )
+    },
+    base(
+        &[Seg::Lit("signals"), Seg::Lit("suggestions")],
+        signals::SUGGESTIONS,
+    ),
+    // Starting a started suggestion returns it unchanged, so it needs no key.
+    Route {
+        verb: Verb::Create,
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("suggestions"),
+                Seg::Id {
+                    name: "suggestionId",
+                    arg: "suggestionId",
+                },
+                Seg::Lit("thread"),
+            ],
+            signals::START,
+        )
+    },
+    Route {
+        query: &[Query::Text("status", "status")],
+        ..base(&[Seg::Lit("incidents")], signals::INCIDENTS)
+    },
+    base(&[Seg::Lit("incidents"), INCIDENT], signals::INCIDENT),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("incidents"), INCIDENT, Seg::Lit("closure")],
+            signals::CLOSE,
+        )
     },
 ];
 
