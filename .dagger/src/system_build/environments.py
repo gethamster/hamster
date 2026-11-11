@@ -50,8 +50,9 @@ async def images(source, source_inputs, source_identity, platform, variables, pl
                .with_file('system.bundle', source_inputs.file('source.bundle'))
                .with_new_file('.managed-environments.Dockerfile', environment))
     # The model variables stay part of this recipe's managed interface; the images no
-    # longer compile definitions, so they take none of them.
-    arguments = {'SOURCE': 'bundles', 'SYSTEM_SOURCE_COMMIT': identity['commit_sha']}
+    # longer compile definitions, so they take none of them. The Kata layer's helper
+    # replaces kata-workspace below, so the Dockerfile skips compiling its own.
+    arguments = {'SOURCE': 'bundles', 'SYSTEM_SOURCE_COMMIT': identity['commit_sha'], 'WORKSPACE_HELPER': 'external'}
     helper, = (step['copy'] for step in plan['steps'] if step.get('target') == WORKSPACE_HELPER)
     helper_mode = int(plan['modes'][helper], 8)
     built = {name: context.docker_build(dockerfile='.managed-environments.Dockerfile',

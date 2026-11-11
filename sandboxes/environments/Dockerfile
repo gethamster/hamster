@@ -15,7 +15,12 @@
 # (SOURCE=bundles, the default; context: system.bundle) or the working tree `cargo dev`
 # builds (SOURCE=checkout). Both produce the same layout. TARGETARCH selects amd64 or
 # arm64.
+#
+# WORKSPACE_HELPER=external skips compiling kata-workspace and leaves an empty
+# placeholder, for a build that installs its own helper over it (the managed build
+# installs the Kata layer's helper; .dagger/src/system_build/environments.py).
 ARG SOURCE=bundles
+ARG WORKSPACE_HELPER=compiled
 
 FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS base
 ENV RUSTUP_TOOLCHAIN=1.99.0
@@ -56,11 +61,24 @@ COPY --from=builder /out/system-agent /system-agent
 COPY --from=builder /out/delivery/.adam /delivery/
 COPY --from=builder /out/discovery/.adam /discovery/
 
+# sccache's pinned upstream release, verified by digest.
+FROM base AS compiler-cache
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) musl=x86_64-unknown-linux-musl digest=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;; \
+      arm64) musl=aarch64-unknown-linux-musl digest=3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d ;; \
+      *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/sccache.tgz "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-$musl.tar.gz"; \
+    echo "$digest  /tmp/sccache.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/sccache.tgz -C /tmp "sccache-v0.19.0-$musl/sccache"; \
+    install -D -m 755 "/tmp/sccache-v0.19.0-$musl/sccache" /sccache/bin/sccache; \
+    rm -rf /tmp/sccache.tgz "/tmp/sccache-v0.19.0-$musl"; \
+    /sccache/bin/sccache --version | grep -qx 'sccache 0.19.0'
+
 # Pinned coding harnesses and a Node runtime for the native architecture.
 # Archive digests pin the registry and official upstream artifacts.
-FROM base AS compiler-cache
-RUN cargo install sccache --version '=0.19.0' --locked --no-default-features --root /sccache
-
 FROM base AS tools
 ARG TARGETARCH
 RUN set -eu; mkdir -p /tools /x; cd /x; \
@@ -218,7 +236,7 @@ RUN set -eu; cd /x; \
 
 # The lifecycle owner uses this helper to transfer retained workspaces when an
 # environment image changes. Build the owning implementation, pinned to source.
-FROM rust:1.98.1-alpine@sha256:7cc1c22d77d9432f7fe012a70e6d3e555af54c2a6832700ed7d553f1769ae89f AS workspace-helper
+FROM rust:1.98.1-alpine@sha256:7cc1c22d77d9432f7fe012a70e6d3e555af54c2a6832700ed7d553f1769ae89f AS workspace-helper-compiled
 RUN apk add --no-cache build-base perl
 ARG CARGO_BUILD_JOBS=2
 ADD https://github.com/gethamster/oss-openshell-kata.git#4399b31a01457811076ae8fa5021945bb3c3be64 /src
@@ -228,6 +246,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --release --locked --bin kata-workspace \
     && install -D target/release/kata-workspace /out/kata-workspace \
     && test "$(/out/kata-workspace protocol)" = "openshell-kata-workspace/1"
+
+FROM base AS workspace-helper-external
+RUN install -D -m 755 /dev/null /out/kata-workspace
+
+FROM workspace-helper-${WORKSPACE_HELPER} AS workspace-helper
 
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os
 

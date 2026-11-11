@@ -20,6 +20,12 @@ pub use errors::ErrorLayer;
 use settings::{Preference, Settings};
 const RETRY_DELAY: Duration = Duration::from_secs(15);
 
+/// Reads Studio's source revision now, so error telemetry names the executable that is
+/// running even if its installation root is replaced later. Call once at startup.
+pub fn resolve_source_revision() {
+    capture::source_revision();
+}
+
 #[derive(Default)]
 struct Capture {
     release: Option<(String, String)>,
