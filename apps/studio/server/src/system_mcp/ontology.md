@@ -559,7 +559,10 @@ Connecting the GitHub App is an organization admin's step. Call `update github/i
 When it returns `userCode`, send in one message `installUrl` (leave it out when the person
 says the App is already installed) and `userCode` with `verificationUri`: they install the
 App on the account that owns the code, then enter the code on GitHub. Their browser needs
-no Studio sign-in. Studio connects GitHub by itself once they approve, and posts
+no Studio sign-in. If you can run commands on the person's own machine, also copy
+`userCode` to their clipboard and open `verificationUri` (on macOS
+`printf %s CODE | pbcopy; open URL`), and tell them to paste the code and click Authorize;
+still show the code in your message. Never click or approve on GitHub for them. Studio connects GitHub by itself once they approve, and posts
 `setup.updated` (`step` `github`) to this connection's webhook. Without a webhook, read
 `source` when they say they are done: `githubDeviceCode` says whether the code still waits,
 expired (get a new one) or failed (`githubDeviceDetail` says the next step).
