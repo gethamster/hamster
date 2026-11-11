@@ -1348,6 +1348,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             "decideWith",
             "documentId",
             "excerpt",
+            "project",
             "proposedBy",
             "readWith",
             "revision",

@@ -21,7 +21,10 @@ Every path acts in one project. Without a prefix that is the connection's home p
 `projects/<project>/` before any path, with a covered project's slug or ID, acts in that
 project, and `read projects` lists the projects the connection covers. The prefix is
 resolved before routing, so the rest of the path, its query and its body mean what they mean
-at home, and the result names its `project`. See
+at home, and the result names its `project`. `read projects` also gives each project's
+`waiting`: the threads with a question asked of the person and the proposals they may
+decide. A card tool names another project with its `project` argument instead of a prefix,
+and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
 A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
@@ -336,11 +339,19 @@ profile (protocol `2026-07-28`): `initialize` and `server/discover` advertise
 `capabilities.events`, and `events/list`, `events/subscribe` and `events/unsubscribe`
 are served at `/mcp` with the same grant as the tools.
 
-| Event | Argument | `change` |
+| Event | Arguments | `change` |
 | --- | --- | --- |
-| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
-| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
+| `discovery.updated` | `invocationId?`, `project?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
+| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
+| `decision.requested` | `documentId?`, `project?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
+
+A subscription hears every project its connection covers. `project`, a covered project's
+slug or ID, limits it to that project; a subscription that names only a thread, ask or
+document hears the home project, so one outside it names its `project` too. Every payload
+carries `project` (`id`, `slug`, `name`, `home` and `path`): the calls the payload gives are
+relative to that project, so a client puts `project.path` before their paths unless
+`project.home` is true. A `decision.requested` payload's `mcpApp` call already names the
+project.
 
 Every payload also carries `summary`, the short message Studio writes for the person. When
 they must decide or are being told an outcome, it names the work and quotes the question,

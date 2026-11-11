@@ -97,7 +97,7 @@ Every path in this file acts in the home project. To act in another covered proj
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `projects` | none | Lists the projects this connection covers that the person can read now, home first: each with `id`, `slug`, `name`, `home` and `path`, the prefix that reaches it. |
+| read | `projects` | none | Lists the projects this connection covers that the person can read now, home first: each with `id`, `slug`, `name`, `home` and `path`, the prefix that reaches it. Each also has `waiting`, what needs the person there: `threads` (`count`, up to three `threadIds`, and `readWith`) are delivery threads with an unanswered question asked of them; `proposals` (`count`, `more` when there are 100 or more, and `readWith`) are proposed documents they may decide. A `null` there was not read this time, and `waitingComplete` is then false: read again, or read that project. Tell the person which projects need them, then act in one project per call. |
 | any | `projects/<project>/<path>` | as `<path>` takes | Runs `<path>` in that project, exactly as the same call on a connection made for it: its own knowledge, threads, changes, source and Chief. The result names its `project`. `read projects/<project>` is `read /` there. |
 
 - Each project is separate. A thread, ask, document or change belongs to one project and is
@@ -112,7 +112,16 @@ Every path in this file acts in the home project. To act in another covered proj
 - A project the connection does not cover is `not_found`, even when the person can open it in
   Studio. Tell the person to add it to this connection at Settings > Agents.
 - Your private memory is yours, not a project's: `memory` paths give the same facts under
-  every project. Events and cards work in the home project only.
+  every project.
+- Events come from every covered project. Each event's `project` names where it happened
+  (`id`, `slug`, `name`, `home`, `path`): put `project.path` before the path of `readWith`,
+  `answerWith`, `messageWith`, `retryWith` and `decideWith` unless `project.home` is true. To
+  hear one project only, subscribe with `arguments.project` set to its slug or ID. A
+  subscription to one thread, ask or document outside the home project also names its
+  `project`.
+- A card tool takes `project`, a covered project's slug or ID, and then shows that project:
+  `show_thread` with `project` lists that project's threads. Omit it for the home project.
+  A card opened with `project` keeps it for its own buttons and updates.
 
 ## discovery
 

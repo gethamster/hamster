@@ -136,6 +136,9 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - Card copy follows Studio's typography rule: `…` and `’` in user-facing strings.
 - Card result shapes are additive within a view version; bump `web/chatgpt-view-version` for any breaking change
   to the shell, CSP, the `_meta` the view reads, or the bridge protocol (`mcp_apps.rs` `VIEW_VERSION`).
+- A card acts in the connection's home project unless its call names another with `project` (`mcp_apps.rs`
+  `PROJECT_ARGUMENT`). The result then carries the project, and `bridge.callTool` sends it back on every follow-up
+  call (`../mcp-apps-cards.mjs` `cardProject`, `inProject`): a card never needs to pass it itself.
 - The six card tools reach nothing the path tools don't: each is one path call under the connection's own grant
   (`mcp_apps.rs` module docs). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.
