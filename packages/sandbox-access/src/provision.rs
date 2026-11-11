@@ -20,6 +20,8 @@ use tonic::{
     transport::{Certificate, Channel, ClientTlsConfig},
 };
 
+#[path = "provision_cleanup.rs"]
+mod cleanup;
 #[path = "provision_membership.rs"]
 mod membership;
 pub(crate) use membership::ensure_members;
@@ -416,7 +418,9 @@ pub async fn remove(
 
 async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(), ApiError> {
     let mut client = admin_client(app).await?;
-    membership::verify_removal(&mut client, binding, app.config.deployment_profile).await?;
+    if !membership::verify_removal(&mut client, binding, app.config.deployment_profile).await? {
+        return Ok(());
+    }
     if cascade {
         membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     }
@@ -460,6 +464,9 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
         }
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
+    }
+    if cascade {
+        cleanup::remove_providers(&mut client, binding).await?;
     }
     crate::templates::remove_named(&mut client, binding, crate::templates::NAME).await?;
     for placement in app.config.placements() {
@@ -626,6 +633,10 @@ pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
 }
 
 #[cfg(test)]
+#[path = "provision_cleanup_tests.rs"]
+mod cleanup_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn idle_requires_an_empty_complete_page() {
@@ -723,6 +734,18 @@ mod tests {
         let mut client = super::admin_client(&fixture.app)
             .await
             .expect("authenticated operator channel");
+        client
+            .create_workspace(super::CreateWorkspaceRequest {
+                name: binding.workspace_id.clone(),
+                labels: [
+                    ("platform.managed-by".into(), "sandbox-access".into()),
+                    ("platform.tenant-id".into(), binding.tenant_id.clone()),
+                ]
+                .into(),
+                request_id: String::new(),
+            })
+            .await
+            .expect("owned workspace exists before its templates");
         let earlier = crate::config::Config {
             sandbox_image: "registry.example/old@sha256:0000".into(),
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
@@ -750,6 +773,18 @@ mod tests {
         let mut client = super::admin_client(&fixture.app)
             .await
             .expect("authenticated operator channel");
+        client
+            .create_workspace(super::CreateWorkspaceRequest {
+                name: binding.workspace_id.clone(),
+                labels: [
+                    ("platform.managed-by".into(), "sandbox-access".into()),
+                    ("platform.tenant-id".into(), binding.tenant_id.clone()),
+                ]
+                .into(),
+                request_id: String::new(),
+            })
+            .await
+            .expect("owned workspace exists before its templates");
         crate::templates::ensure_configured(&mut client, &binding, &fixture.app.config)
             .await
             .expect("current template");

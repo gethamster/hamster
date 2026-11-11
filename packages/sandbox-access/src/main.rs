@@ -50,8 +50,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// What the service log shows. Without `RUST_LOG` it shows warnings and errors: the
-/// record of a stop (`drain`), an open stream ended by its authorization recheck and
-/// an exhausted admission window are warnings, and tracing's own default shows errors
+/// record of a stop (`drain`), an open stream ended by its authorization recheck or kept
+/// without Studio's decision, and an exhausted admission window are warnings, and tracing's own default shows errors
 /// only. A `RUST_LOG` that names no valid directive also leaves warnings on.
 fn log_filter(configured: Option<&str>) -> tracing_subscriber::EnvFilter {
     configured

@@ -235,6 +235,7 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         binding: new_binding,
         url: format!("{runtime}/sandboxes/test/"),
         key: "s".repeat(48),
+        revision: None,
     });
     sqlx::query("UPDATE conversation_sessions SET route_binding=$2 WHERE conversation_id=$1")
         .bind(conversation)
