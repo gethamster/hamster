@@ -234,13 +234,16 @@ pub async fn principal_auth(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
-    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
-        .map_err(|_| AppError::Unauthorized)?;
+    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE").map_err(|_| {
+        configuration_identity_refusal(ConfigurationRefusal::IdentityFileUnavailable)
+    })?;
     let identity = service_identity(&path)?;
     if studio_core::env::var("STUDIO_OIDC_ISSUER")
         .is_ok_and(|issuer| identity.principal().issuer() != issuer)
     {
-        return Err(AppError::Unauthorized);
+        return Err(configuration_identity_refusal(
+            ConfigurationRefusal::IssuerMismatch,
+        ));
     }
     let verified = identity
         .verify_peer(token)
@@ -262,13 +265,37 @@ fn peer_identity_refusal_reason(error: &system_identity::Error) -> &'static str 
 }
 
 fn peer_identity_refusal(error: system_identity::Error) -> AppError {
+    peer_identity_refusal_with_reason(peer_identity_refusal_reason(&error))
+}
+
+fn peer_identity_refusal_with_reason(reason: &'static str) -> AppError {
     tracing::warn!(
         name: "sandbox_identity_refused",
         site = "studio_principal_auth",
-        reason = peer_identity_refusal_reason(&error),
+        reason,
         "sandbox_identity_refused"
     );
     AppError::Unauthorized
+}
+
+enum ConfigurationRefusal {
+    IdentityFileUnavailable,
+    IssuerMismatch,
+    IdentityLoadFailed,
+    IdentityCachePoisoned,
+}
+
+fn configuration_identity_refusal_reason(refusal: &ConfigurationRefusal) -> &'static str {
+    match refusal {
+        ConfigurationRefusal::IdentityFileUnavailable => "service_identity_file_unavailable",
+        ConfigurationRefusal::IssuerMismatch => "issuer_mismatch",
+        ConfigurationRefusal::IdentityLoadFailed => "service_identity_load_failed",
+        ConfigurationRefusal::IdentityCachePoisoned => "service_identity_cache_unavailable",
+    }
+}
+
+fn configuration_identity_refusal(refusal: ConfigurationRefusal) -> AppError {
+    peer_identity_refusal_with_reason(configuration_identity_refusal_reason(&refusal))
 }
 
 fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
@@ -276,14 +303,16 @@ fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
     // rereads its private credential and rechecks live authorization each time.
     static IDENTITY: std::sync::Mutex<Option<(String, system_identity::ServiceClient)>> =
         std::sync::Mutex::new(None);
-    let mut cached = IDENTITY.lock().map_err(|_| AppError::Unauthorized)?;
+    let mut cached = IDENTITY
+        .lock()
+        .map_err(|_| configuration_identity_refusal(ConfigurationRefusal::IdentityCachePoisoned))?;
     if let Some((configured, identity)) = cached.as_ref()
         && configured == path
     {
         return Ok(identity.clone());
     }
     let identity = system_identity::ServiceClient::load(std::path::Path::new(path))
-        .map_err(|_| AppError::Unauthorized)?;
+        .map_err(|_| configuration_identity_refusal(ConfigurationRefusal::IdentityLoadFailed))?;
     *cached = Some((path.to_owned(), identity.clone()));
     Ok(identity)
 }
@@ -556,7 +585,10 @@ pub async fn audit_operation_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{AppError, peer_identity_refusal, peer_identity_refusal_reason};
+    use super::{
+        AppError, ConfigurationRefusal, configuration_identity_refusal,
+        configuration_identity_refusal_reason, peer_identity_refusal, peer_identity_refusal_reason,
+    };
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
     use system_identity::Error;
 
@@ -602,5 +634,53 @@ mod tests {
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             assert_eq!(body, expected_body);
         }
+    }
+
+    async fn assert_configuration_refusal(refusal: ConfigurationRefusal, expected_reason: &str) {
+        assert_eq!(
+            configuration_identity_refusal_reason(&refusal),
+            expected_reason
+        );
+        let baseline = AppError::Unauthorized.into_response();
+        let response = configuration_identity_refusal(refusal).into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), baseline.status());
+        assert_eq!(response.headers(), baseline.headers());
+        let expected_body = to_bytes(baseline.into_body(), usize::MAX).await.unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.as_ref(), br#"{"error":"Sign in to continue."}"#);
+        assert_eq!(body, expected_body);
+    }
+
+    #[tokio::test]
+    async fn unavailable_identity_file_preserves_unauthorized_response() {
+        assert_configuration_refusal(
+            ConfigurationRefusal::IdentityFileUnavailable,
+            "service_identity_file_unavailable",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn issuer_mismatch_preserves_unauthorized_response() {
+        assert_configuration_refusal(ConfigurationRefusal::IssuerMismatch, "issuer_mismatch").await;
+    }
+
+    #[tokio::test]
+    async fn identity_load_failure_preserves_unauthorized_response() {
+        assert_configuration_refusal(
+            ConfigurationRefusal::IdentityLoadFailed,
+            "service_identity_load_failed",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn identity_cache_poisoning_preserves_unauthorized_response() {
+        assert_configuration_refusal(
+            ConfigurationRefusal::IdentityCachePoisoned,
+            "service_identity_cache_unavailable",
+        )
+        .await;
     }
 }

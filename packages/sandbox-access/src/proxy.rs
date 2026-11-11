@@ -237,9 +237,11 @@ pub async fn forward(
     authorize(&app, &binding, &context, &operation, &token)
         .await
         .map_err(|error| {
-            tracing::warn!(
+            let (reason, _) = authorization_diagnostic(&error);
+            tracing::event!(
+                AUTHORIZATION_REFUSAL_LEVEL,
                 site = "authorization_refusal",
-                reason = authorization_reason(&error),
+                reason,
                 tenant = %binding.tenant_id,
                 workspace = %binding.workspace_id,
                 sandbox = %operation.sandbox_ref,
@@ -826,31 +828,9 @@ pub async fn authorize(
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
     if status.is_server_error() {
-        tracing::warn!(
-            site = "studio_authorization",
-            reason = "studio_server_error",
-            tenant = %binding.tenant_id,
-            sandbox = %operation.sandbox_ref,
-            operation_id = %context.operation_id,
-            upstream_status = status.as_u16(),
-            "sandbox_identity_refused"
-        );
-        return Err(anyhow::anyhow!("Studio answered {status}").context(Unavailable));
+        return Err(anyhow::Error::new(Denied(status)).context(Unavailable));
     }
     if !status.is_success() {
-        tracing::warn!(
-            site = "studio_authorization",
-            reason = if status == reqwest::StatusCode::UNAUTHORIZED {
-                "studio_unauthorized"
-            } else {
-                "studio_http_denied"
-            },
-            tenant = %binding.tenant_id,
-            sandbox = %operation.sandbox_ref,
-            operation_id = %context.operation_id,
-            upstream_status = status.as_u16(),
-            "sandbox_identity_refused"
-        );
         return Err(Denied(status).into());
     }
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -901,15 +881,20 @@ fn authorization_refusal(error: &anyhow::Error) -> ApiError {
     }
 }
 
-fn authorization_reason(error: &anyhow::Error) -> &'static str {
-    if error.is::<Unavailable>() {
-        return "studio_unavailable";
-    }
-    match error.downcast_ref::<Denied>() {
-        Some(Denied(reqwest::StatusCode::UNAUTHORIZED)) => "studio_unauthorized",
-        Some(_) => "studio_http_denied",
-        None => "authorization_failed",
-    }
+// Tracing needs a static callsite level, shared with the diagnostic selector.
+const AUTHORIZATION_REFUSAL_LEVEL: tracing::Level = tracing::Level::WARN;
+
+fn authorization_diagnostic(error: &anyhow::Error) -> (&'static str, tracing::Level) {
+    let reason = if error.is::<Unavailable>() {
+        "studio_unavailable"
+    } else {
+        match error.downcast_ref::<Denied>() {
+            Some(Denied(reqwest::StatusCode::UNAUTHORIZED)) => "studio_unauthorized",
+            Some(_) => "studio_http_denied",
+            None => "authorization_failed",
+        }
+    };
+    (reason, AUTHORIZATION_REFUSAL_LEVEL)
 }
 
 /// Send one authorization request and read its bounded response.
@@ -1509,10 +1494,17 @@ mod refusal_reason_tests {
     }
 
     #[tokio::test]
-    async fn studio_authorization_causes_keep_their_original_public_response_bytes() {
+    async fn studio_authorization_refusals_are_warn_and_keep_their_public_response_bytes() {
         for (error, reason, status, public_code) in [
             (
                 anyhow::anyhow!("private transport detail").context(Unavailable),
+                "studio_unavailable",
+                503,
+                "authorization_unavailable",
+            ),
+            (
+                anyhow::Error::new(Denied(reqwest::StatusCode::SERVICE_UNAVAILABLE))
+                    .context(Unavailable),
                 "studio_unavailable",
                 503,
                 "authorization_unavailable",
@@ -1536,7 +1528,10 @@ mod refusal_reason_tests {
                 "authorization_denied",
             ),
         ] {
-            assert_eq!(authorization_reason(&error), reason);
+            assert_eq!(
+                authorization_diagnostic(&error),
+                (reason, tracing::Level::WARN),
+            );
             let response = authorization_refusal(&error).into_response();
             assert_eq!(response.status().as_u16(), status);
             assert_eq!(

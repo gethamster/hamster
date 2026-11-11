@@ -118,7 +118,6 @@ impl Renewal {
     pub(crate) async fn offer(&mut self, offered: String) -> bool {
         let outcome = self.accept(&offered).await;
         let (tenant, sandbox) = (&self.binding.tenant_id, &self.operation.sandbox_ref);
-        let renewals = self.current.renewals();
         match outcome {
             Ok(expires) => {
                 self.current.replace(Held {
@@ -128,33 +127,38 @@ impl Renewal {
                 tracing::debug!(%tenant, %sandbox, renewals = self.current.renewals(), "open stream took a newer token");
                 true
             }
-            Err(Declined::Dropped(reason)) => {
-                tracing::warn!(%tenant, %sandbox, renewals, %reason, "open stream kept its token: the newer one was not accepted");
-                true
-            }
-            Err(Declined::Refused(reason)) => {
-                tracing::warn!(%tenant, %sandbox, renewals, %reason, "open stream ended: Studio refused its newer token");
-                false
-            }
+            Err(Declined::Dropped(_)) => true,
+            Err(Declined::Refused(_)) => false,
         }
     }
 
     /// When the offered token expires, if the stream may take it.
     async fn accept(&mut self, offered: &str) -> Result<Instant, Declined> {
-        let dropped = |reason: &str| Declined::Dropped(reason.to_owned());
+        let dropped = |reason: String| {
+            tracing::warn!(
+                tenant = %self.binding.tenant_id,
+                sandbox = %self.operation.sandbox_ref,
+                renewals = self.current.renewals(),
+                %reason,
+                "open stream kept its token: the newer one was not accepted"
+            );
+            Declined::Dropped(reason)
+        };
         if self
             .attempted
             .replace(Instant::now())
             .is_some_and(|last| last.elapsed() < SPACING)
         {
-            return Err(dropped("it came less than a second after the one before"));
+            return Err(dropped(
+                "it came less than a second after the one before".to_owned(),
+            ));
         }
         let presented = self
             .app
             .identity
             .authenticate_token(&self.app.store, offered)
             .await
-            .map_err(|error| Declined::Dropped(format!("it did not verify ({})", error.1)))?;
+            .map_err(|error| dropped(format!("it did not verify ({})", error.1)))?;
         if presented.principal != self.principal {
             tracing::warn!(
                 site = "stream_renewal",
@@ -164,7 +168,7 @@ impl Renewal {
                 operation_id = %self.context.operation_id,
                 "sandbox_identity_refused"
             );
-            return Err(dropped("it belongs to another caller"));
+            return Err(Declined::Dropped("it belongs to another caller".to_owned()));
         }
         let answer = ask(
             &self.app,
@@ -181,8 +185,11 @@ impl Renewal {
                 tenant = %self.binding.tenant_id,
                 sandbox = %self.operation.sandbox_ref,
                 operation_id = %self.context.operation_id,
-                upstream_status = matches!(&answer, Answer::Refused { expired: true, .. })
-                    .then_some(401u16),
+                upstream_status = match &answer {
+                    Answer::Refused { upstream_status, .. }
+                    | Answer::Undecided { upstream_status, .. } => *upstream_status,
+                    Answer::Authorized => None,
+                },
                 "sandbox_identity_refused"
             );
         }
@@ -192,11 +199,13 @@ impl Renewal {
             Answer::Refused {
                 reason,
                 expired: true,
+                ..
             }
-            | Answer::Undecided { reason } => Err(Declined::Dropped(reason)),
+            | Answer::Undecided { reason, .. } => Err(Declined::Dropped(reason)),
             Answer::Refused {
                 reason,
                 expired: false,
+                ..
             } => Err(Declined::Refused(reason)),
         }
     }
@@ -224,6 +233,7 @@ mod tests {
                 Answer::Refused {
                     reason: "private detail".into(),
                     expired: true,
+                    upstream_status: Some(401),
                 },
                 Some("studio_unauthorized"),
             ),
@@ -231,12 +241,14 @@ mod tests {
                 Answer::Refused {
                     reason: "private detail".into(),
                     expired: false,
+                    upstream_status: Some(403),
                 },
                 Some("studio_refused"),
             ),
             (
                 Answer::Undecided {
                     reason: "private detail".into(),
+                    upstream_status: Some(503),
                 },
                 Some("studio_undecided"),
             ),
