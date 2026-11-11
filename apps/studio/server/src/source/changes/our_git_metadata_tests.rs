@@ -162,6 +162,42 @@ fn installations_served_under_a_path_reach_their_api() {
     assert!(api_base(&named_elsewhere, None, None).is_err());
 }
 
+#[test]
+fn root_form_bindings_of_a_path_installation_use_the_private_transport() {
+    let binding = RepositoryBinding {
+        provider: crate::source::Provider::OurGit,
+        repository_id: Uuid::new_v4().to_string(),
+        full_name: "owner/repo".into(),
+        base_branch: "main".into(),
+        remote: Some("https://source.example/owner/repo.git".into()),
+    };
+    assert_eq!(
+        api_base(
+            &binding,
+            Some("https://source.example/git/"),
+            Some("http://127.0.0.1:17460/")
+        )
+        .unwrap()
+        .as_str(),
+        "http://127.0.0.1:17460/owner/repo/api/"
+    );
+    // Another origin's root form is not the installation's repository.
+    let elsewhere = RepositoryBinding {
+        remote: Some("https://other.example/owner/repo.git".into()),
+        ..binding
+    };
+    assert_eq!(
+        api_base(
+            &elsewhere,
+            Some("https://source.example/git/"),
+            Some("http://127.0.0.1:17460/")
+        )
+        .unwrap()
+        .as_str(),
+        "https://other.example/owner/repo/api/"
+    );
+}
+
 #[derive(Clone, Default)]
 struct Fixture {
     refs: Arc<Mutex<Vec<(String, String)>>>,

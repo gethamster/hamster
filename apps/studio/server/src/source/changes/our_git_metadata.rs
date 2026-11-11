@@ -242,7 +242,11 @@ fn api_base(
             .and_then(crate::source::our_git::parse_installation_base)
             .filter(origin)
             .ok_or_else(|| invalid("api config"))?;
-        if canonical.join(&expected).ok().as_ref() == Some(&remote) {
+        // Bindings recorded before the installation moved Our Git under its path keep the
+        // root form; the installation still serves Git there, but not the API.
+        let root_form =
+            remote.origin() == canonical.origin() && remote.path() == format!("/{expected}");
+        if root_form || canonical.join(&expected).ok().as_ref() == Some(&remote) {
             let internal = url::Url::parse(internal).map_err(|_| invalid("api config"))?;
             let loopback = internal.host_str().is_some_and(|host| {
                 host == "localhost"
