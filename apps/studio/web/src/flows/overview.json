@@ -90,7 +90,11 @@
       "actor": "system",
       "optional": true,
       "built": true,
-      "proof": "local"
+      "proof": "local",
+      "link": {
+        "file": "10-collaboration-adapt.json",
+        "step": "adopt-two-late-answers-in-the-same-thread"
+      }
     },
     {
       "id": "A7",
@@ -118,7 +122,7 @@
       "id": "B",
       "part": "getting-in",
       "title": "Getting in",
-      "subtitle": "One person goes from nothing to an instance their bot can work in.",
+      "subtitle": "One person goes from a first prompt to a bot that can deliver a change.",
       "boxes": [
         {
           "id": "B1",
@@ -151,18 +155,22 @@
         },
         {
           "id": "B5",
-          "label": "Bot requests organization and instance creation",
-          "actor": "bot",
+          "label": "Name your team and instance",
+          "actor": "you",
           "built": true,
           "proof": "unproven"
         },
         {
           "id": "B4",
-          "label": "Fund the instance if needed",
+          "label": "Add credit if needed",
           "actor": "you",
-          "optional": true,
+          "conditional": true,
           "built": true,
-          "proof": "unproven"
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "save-a-card-for-the-15-credit"
+          }
         },
         {
           "id": "B6",
@@ -172,10 +180,40 @@
           "proof": "unproven"
         },
         {
+          "id": "B8",
+          "label": "Install and authorize the GitHub App",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "connect-tesseras-github-repository"
+          }
+        },
+        {
+          "id": "B9",
+          "label": "Save the project’s repositories",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "B10",
+          "label": "Connect your coding subscription",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "connect-lenas-own-claude-subscription"
+          }
+        },
+        {
           "id": "B7",
           "label": "Save and accept a team rule",
           "actor": "you",
           "optional": true,
+          "breakBefore": true,
           "built": true,
           "proof": "local",
           "link": {
@@ -385,7 +423,6 @@
     "Account and instance bot connections are separate.",
     "After verifying email, sign in to continue.",
     "Joining gives access, not permission to approve code.",
-    "Delivery needs a coding subscription.",
     "A merge is not a deployment."
   ]
 }

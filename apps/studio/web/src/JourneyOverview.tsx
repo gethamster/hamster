@@ -15,6 +15,7 @@ type OverviewBox = {
   proof: ProofState | null;
   blockedOnHosted?: boolean;
   optional?: boolean;
+  conditional?: boolean;
   outsidePath?: boolean;
   breakBefore?: boolean;
   link?: { file: string; step: string };
@@ -59,7 +60,7 @@ function OverviewBox({ box, href, number, part }: { box: OverviewBox; href?: str
       {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
     </span>
   </>;
-  return <li data-built={box.built} data-optional={box.optional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined} style={part ? partStyle(part) : undefined}>
+  return <li data-built={box.built} data-optional={box.optional || undefined} data-conditional={box.conditional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined} style={part ? partStyle(part) : undefined}>
     {href ? <a className="overview-box" data-overview-box={box.id} href={href}>{content}</a> : <div className="overview-box" data-overview-box={box.id}>{content}</div>}
   </li>;
 }

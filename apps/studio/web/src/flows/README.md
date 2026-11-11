@@ -10,12 +10,16 @@ Entry follows the homepage’s setup prompt into the person’s bot. Account cre
 
 B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
 
+Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price; credit is conditional on the organization lacking it, not Optional. GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent: top-row A3 stays “Connect the repo” with its existing example, while coding subscription appears separately in the strip. The credit and coding links open concrete eligible-card and Claude examples; their Given scopes those examples.
+
 **Overview proof**
 
 | Cards | Mark | Retained evidence and limit |
 | --- | --- | --- |
-| A3, Connect the repo | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
+| A3 and B8, GitHub connection | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
 | A8 and D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+| B9, Save the project’s repositories | Not proven yet | The retained local Our Git setup does not demonstrate saving a hosted GitHub project selection. |
+| B10, Connect your coding subscription | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 651–655, record an operator-authorized local Codex credential import, not the person completing provider sign-in; later use of that connection does not prove this sign-in step. |
 
 An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
 
@@ -33,7 +37,8 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
 | Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
-| Optional | Use `optional: true` for conditional actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
+| Optional | Use `optional: true` for skippable actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
+| Conditional | Use `conditional: true` when the condition in the label gates the action. Omit adjacent connectors, but keep the actor word rather than printing Optional or adding a badge. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
 | Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
