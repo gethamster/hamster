@@ -10,12 +10,11 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 with no selected flow. **Open the journey** retains the card’s existing linked
 destination. The chart remains usable beside the panel.
 
-`mcp-surface.json` owns “What your bot can call” at
-`#dev/components?view=tools`, not a journey. Like `bots.json`, it is excluded
-from the flow registry. Its pinned server sources, named tool registrations,
-paths, tool calls, MCP metadata, journey-step links and eval links drive
-the tool map. “Not referenced” means no journey-step reference here,
-not evidence that a tool call is unused or untested. Account availability compares
+`mcp-surface.json` owns the tool catalog and its journey-step ties, not a journey.
+Like `bots.json`, it is excluded from the flow registry. Its pinned server sources,
+named registrations, paths and journey-step links supply each step's tool calls.
+“Not referenced” means no journey-step reference here, not evidence that a call
+is unused or untested. Account availability compares
 the pinned source registrations with hosted build `0c2e9240`; all 37 account tools
 are registered there. Registration
 does not prove invocation or caller authorization. Tool ties appear in the chart
@@ -31,9 +30,8 @@ kinds and state names
 come from `MapLanguage.mjs`; availability stores semantic `MAP_STATE_NAMES` keys.
 `partWires` retains calls at steps the chart does not show, in each tool call’s
 primary journey part. These inventory associations remain audited source data;
-the panel does not invent a step or caption from them. The Tools section remains
-the catalog destination for canonical operation links. The source line names builds,
-not a proof date.
+the panel does not invent a step or caption from them. Calls in a step remain
+in that step; neither a call nor a group navigates to a wider inventory.
 
 The step-to-tools index reads authored `screens[].chat[].mcp` in screen and turn
 order, including nested `conversation.screens`. A nonempty authored list takes

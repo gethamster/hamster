@@ -21,7 +21,6 @@ import {
 import { JourneyArtboard, JourneyStep, JourneyFrame, JourneyScenario } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
-import { McpSurfaceArtboard, MCP_SURFACE_TITLE } from "./McpSurfaceArtboard";
 import { ToolCallsBlock } from "./McpToolCalls";
 import { buildToolIndex, type ToolCatalog } from "./mcp-surface-index.mjs";
 import surface from "./flows/mcp-surface.json";
@@ -445,7 +444,10 @@ function ArtboardIndex({ label, items, selected, onSelect, empty }: {
 
 /** Studio's linked journeys, evaluations and component gallery at `#dev/components`. */
 export function McpAppsIndex() {
-  const [view, setView] = useState(() => parseIndexHash(window.location.hash));
+  const [requestedView, setView] = useState(() => parseIndexHash(window.location.hash));
+  const view = requestedView?.tab === "tools"
+    ? { ...requestedView, tab: "flows" as const, sub: "web" as const, flow: "", artboard: "overview", overviewStep: undefined }
+    : requestedView;
   const [search, setSearch] = useState("");
   const [evalSearch, setEvalSearch] = useState("");
   const content = useRef<HTMLElement>(null);
@@ -454,6 +456,10 @@ export function McpAppsIndex() {
   useMountEffect(() => {
     const normalize = () => {
       const current = parseIndexHash(window.location.hash);
+      if (current?.tab === "tools") {
+        history.replaceState(history.state, "", indexHash({ ...current, tab: "flows", sub: "web", flow: "", artboard: "overview", overviewStep: undefined }));
+        return;
+      }
       if (!current?.overviewStep || !CHART_PANELS[current.overviewStep]?.opens) return;
       if (!history.state?.overviewStepEntry) {
         const base = indexHash({ ...current, overviewStep: undefined });
@@ -524,7 +530,7 @@ export function McpAppsIndex() {
     <aside className="journey-sidebar">
       <header className="journey-sidebar-header"><h1>User journeys</h1></header>
       <nav className="journey-sections" aria-label="Sections">
-        {([{ value: "flows", label: "Journeys" }, { value: "evals", label: "Evals" }, { value: "tools", label: "Tools" }, { value: "components", label: "Components" }, { value: "brand", label: "Brand" }] as const).map(item =>
+        {([{ value: "flows", label: "Journeys" }, { value: "evals", label: "Evals" }, { value: "components", label: "Components" }, { value: "brand", label: "Brand" }] as const).map(item =>
           <Button key={item.value} variant="ghost" className="nav-row" aria-current={view.tab === item.value ? "page" : undefined} onClick={() => set({ tab: item.value })}>{item.label}</Button>)}
       </nav>
       {view.tab === "flows" && <>
@@ -538,7 +544,6 @@ export function McpAppsIndex() {
         <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" placeholder="Search artboards" /></div>
         <ArtboardIndex label="Evals" items={matchingEvals.map(item => ({ id: item.id, title: item.title, status: <EvalStatus status={item.status} compact /> }))} selected={scenario.id} onSelect={id => set({ eval: id })} empty="No matching evals" />
       </>}
-      {view.tab === "tools" && <ArtboardIndex label="Tools" items={[{ id: "mcp-surface", title: MCP_SURFACE_TITLE }]} selected="mcp-surface" onSelect={() => set({ tab: "tools", tool: "", group: "", groupScope: undefined })} empty="No tool artboards" />}
       {view.tab === "components" && <nav className="journey-component-sections" aria-label="Component views">
         <Button variant="ghost" className="nav-row" aria-current={view.sub === "web" ? "page" : undefined} onClick={() => set({ sub: "web" })}>Web</Button>
         <Button variant="ghost" className="nav-row" aria-current={view.sub === "mcp" ? "page" : undefined} onClick={() => set({ sub: "mcp" })}>MCP</Button>
@@ -566,7 +571,6 @@ export function McpAppsIndex() {
             }))}
           </ol>
         </EvalArtboard></ArtboardCanvas>
-        : view.tab === "tools" ? <ArtboardCanvas artboardId="mcp-surface" label="Tools canvas"><McpSurfaceArtboard flows={FLOWS} evalIds={EVALS.map(item => item.id)} overviewLinks={OVERVIEW_LINKS} tool={view.tool} group={view.group} groupScope={view.groupScope} onGroupChange={(group, scope) => set({ group, groupScope: scope, tool: "" })} /></ArtboardCanvas>
         : view.tab === "brand" ? <JourneyBrand /> : <div className="mcp-index-components">{view.sub === "web" ? <WebCanvas /> : <McpCanvas />}</div>}
     </main>
   </div>;

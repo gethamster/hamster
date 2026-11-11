@@ -1,5 +1,5 @@
 import { ToolCallItem, MissingToolCallItem } from "./McpToolCallItem";
-import { groupHash, toolKey, type CapabilityGroup, type ToolCalls } from "./mcp-surface-index.mjs";
+import { toolKey, type CapabilityGroup, type ToolCalls } from "./mcp-surface-index.mjs";
 import "./mcp-tool-calls.css";
 
 export function ToolCallsBlock({ calls, showGroups = false, groups = [] }: {
@@ -19,9 +19,9 @@ export function ToolCallsBlock({ calls, showGroups = false, groups = [] }: {
       {calls?.unresolved?.map(raw => <li key={raw}><div className="mcp-tool-call-row" data-unresolved-call>
         <code>{raw}</code>
       </div></li>)}
-      {groupOnly.map(group => <li key={group.id}><a className="mcp-tool-call-row" href={groupHash(group.id)} data-capability-group={group.id}>
+      {groupOnly.map(group => <li key={group.id}><div className="mcp-tool-call-row" data-capability-group={group.id}>
         <span>{group.name}</span><span className="mcp-tool-call-group">{group.operations.length} {group.operations.length === 1 ? "tool" : "tools"}</span>
-      </a></li>)}
+      </div></li>)}
     </ul>
   </section>;
 }

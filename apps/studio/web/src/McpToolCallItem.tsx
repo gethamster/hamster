@@ -11,15 +11,20 @@ export function ToolCallItem({ operation, context = "journey", elementRef, group
   groupName?: string;
 }) {
   const exception = toolException(operation);
-  return <a href={toolHash(operation)} ref={elementRef}
-    className="mcp-tool-call-row"
-    data-operation={operation.name} data-server={operation.server}
-    data-unmapped={context === "index" || undefined}
-    data-context={context} title={operation.description}>
+  const attributes = {
+    className: "mcp-tool-call-row",
+    "data-operation": operation.name, "data-server": operation.server,
+    "data-unmapped": context === "index" || undefined,
+    "data-context": context, title: operation.description,
+  };
+  const content = <>
     <code>{toolLabel(operation)}</code>
     {groupName && <span className="mcp-tool-call-group">{groupName}</span>}
     {exception && <span className="mcp-tool-call-exception">{exception}</span>}
-  </a>;
+  </>;
+  return context === "index"
+    ? <a {...attributes} href={toolHash(operation)} ref={elementRef}>{content}</a>
+    : <div {...attributes}>{content}</div>;
 }
 
 export function MissingToolCallItem({ item }: {
