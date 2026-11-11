@@ -39,12 +39,12 @@ export function EvalStatus({ status, compact = false }: { status: Status; compac
 export function EvalArtboard({ scenario, demonstrations = [], children }: { scenario: EvalScenario; demonstrations?: { title: string; href: string }[]; children?: ReactNode }) {
   const unrun = scenario.status === "NOT RUN";
   return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${unrun ? "Illustrated interaction, written and not yet run" : "Illustrated interaction with recorded live evaluation evidence"}`} overall={unrun ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
-    {scenario.id.startsWith("PERM-") && <details className="journey-overall">
-      <summary>Required shared permission rules</summary>
-      <MarkdownView content={permissionSharedRules} frontmatter={false} compact />
-    </details>}
     {children}
     <section className="journey-overall" aria-label="Demonstrations and evidence">
+      {scenario.id.startsWith("PERM-") && <details>
+        <summary>Required shared permission rules</summary>
+        <MarkdownView content={permissionSharedRules} frontmatter={false} compact />
+      </details>}
       <h3>Explore the interaction</h3>
       <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
       <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>

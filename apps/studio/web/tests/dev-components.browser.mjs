@@ -561,6 +561,8 @@ try {
       await artboard.getByText(scenario.note, { exact: true }).waitFor();
       const sharedRules = artboard.locator('details').filter({ has: page.locator('summary', { hasText: 'Required shared permission rules' }) });
       assert.equal(await sharedRules.count(), 1, `${scenario.id}: owning contract rules are reachable`);
+      assert.equal(await sharedRules.evaluate(details => details.parentElement.matches('section.journey-overall[aria-label="Demonstrations and evidence"]')), true,
+        `${scenario.id}: shared rules stay inside the existing evidence column`);
       assert.equal(await sharedRules.evaluate(details => details.open), false);
       await sharedRules.locator('summary').click();
       await sharedRules.getByRole('heading', { name: 'Setup and grading', exact: true }).waitFor({ state: 'visible' });
