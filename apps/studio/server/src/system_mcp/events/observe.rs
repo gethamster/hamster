@@ -465,6 +465,10 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
 /// The standing of a document the member can no longer read, or that no longer exists.
 pub const GONE: &str = "gone";
 
+/// Set on a status the sweep reads in a covered project other than the home project: the
+/// project's ID, for [`DecisionKey::project`]. Never part of a payload.
+pub const OBSERVED_PROJECT: &str = "observedProject";
+
 /// A knowledge document as `read knowledge/<documentId>` reports it to one member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionKey {
@@ -479,6 +483,10 @@ pub struct DecisionKey {
     /// Explicitly awaited by name; receives outcomes without gaining approval rights.
     #[serde(default)]
     pub awaited: bool,
+    /// The covered project the document is observed in, when it is not the connection's home
+    /// project. A subscription's recorded documents are compared one project at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<uuid::Uuid>,
 }
 
 impl DecisionKey {
@@ -493,6 +501,9 @@ impl DecisionKey {
             decider: status["decider"] == true,
             proposer: status["proposer"] == true,
             awaited: status["awaited"] == true,
+            project: status[OBSERVED_PROJECT]
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok()),
         }
     }
 
@@ -658,8 +669,12 @@ pub fn with_card(event: &str, data: &mut Value) {
             Some("proposed" | "accepted" | "historical" | "reference")
         )
     {
-        data["mcpApp"] =
-            json!({"tool":"show_decision","arguments":{"document_id":data["documentId"]}});
+        let mut arguments = json!({"document_id": data["documentId"]});
+        // A card call acts in the home project unless it names another.
+        if data["project"]["home"] == false {
+            arguments["project"] = data["project"]["slug"].clone();
+        }
+        data["mcpApp"] = json!({"tool": "show_decision", "arguments": arguments});
     }
 }
 

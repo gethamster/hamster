@@ -1,5 +1,5 @@
 import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables, type McpUiDisplayMode, type McpUiHostContext, type McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps";
-import { cardMeta, followUpResult, hostRefused, hostShowsTitle, isEntrypoint, isStudioUrl, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
+import { cardMeta, cardProject, followUpResult, hostRefused, hostShowsTitle, isEntrypoint, inProject, isStudioUrl, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
 
 /**
  * The only module that talks to the host, through the MCP Apps bridge. The view
@@ -164,10 +164,10 @@ export const bridge = {
     }, ENTRYPOINT_WAIT_MS);
   },
 
-  /** Calls a server tool through the host. Error results return as they are. */
+  /** Calls a server tool through the host, in the project the card shown is from. Error results return as they are. */
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResultLike> {
     try {
-      const result = await app.callServerTool({ name, arguments: args });
+      const result = await app.callServerTool({ name, arguments: inProject(name, args, cardProject(state.toolResult)) });
       return withStructuredContent(result);
     } catch (error) {
       console.warn(`The host could not run ${name}.`, error);

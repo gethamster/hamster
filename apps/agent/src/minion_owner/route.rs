@@ -193,21 +193,28 @@ async fn handle(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let authorized = request
+    let assertion = request
         .headers()
         .get("x-studio-assertion")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|token| {
-            system_identity::proof::verify::<serde_json::Value>(
-                token,
-                &route.verify_key,
-                &route.principal,
-                audience,
-                now,
-            )
-            .is_ok()
-        });
-    if !authorized {
+        .and_then(|value| value.to_str().ok());
+    let verified = assertion.map(|token| {
+        system_identity::proof::verify::<serde_json::Value>(
+            token,
+            &route.verify_key,
+            &route.principal,
+            audience,
+            now,
+        )
+    });
+    if !matches!(verified, Some(Ok(_))) {
+        // The key is this generation's. Studio signs for the binding it resolved, so a
+        // request it signed before this sandbox started its current generation in place
+        // lands here too: Studio resolves the route again before treating it as refused.
+        let reason = match verified {
+            None => "no assertion",
+            Some(_) => "the assertion does not verify for the serving generation",
+        };
+        eprintln!("minion owner: ingress refused a request for {name}: {reason}");
         return refuse(StatusCode::UNAUTHORIZED);
     }
     let mut target = format!("http://127.0.0.1:{}/{forwarded}", route.port);

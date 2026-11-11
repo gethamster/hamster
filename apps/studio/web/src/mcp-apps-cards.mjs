@@ -18,6 +18,27 @@ export function cardMeta(result) {
   return { kind: text(meta.kind), title: text(meta.title) };
 }
 
+/** The slug of the project a card's result is from, when its call named one; empty for the home project. The widget
+ * `_meta` says it, and the structured content for a host that drops `_meta`. */
+export function cardProject(result) {
+  const meta = object(object(object(object(result)._meta)["supabuild/card"]).project);
+  const data = object(object(object(result).structuredContent).project);
+  return text(meta.slug) || text(data.slug);
+}
+
+const PATH_TOOLS = new Set(["create", "read", "update", "delete", "search", "message"]);
+
+/** A follow-up call's arguments in the card's project: a card tool or card action takes `project`, a path tool takes
+ * the `projects/<project>/` prefix. A call that already names a project, or a card in the home project, is unchanged. */
+export function inProject(name, args, project) {
+  if (!project) return args;
+  if (!PATH_TOOLS.has(name)) return "project" in args ? args : { ...args, project };
+  if (typeof args.path !== "string") return args;
+  const path = args.path.replace(/^\/+/, "");
+  if (path === "projects" || path.startsWith("projects/") || path.startsWith("projects?")) return args;
+  return { ...args, path: `projects/${encodeURIComponent(project)}/${path}` };
+}
+
 const NOT_FOUND = {
   decision: "This decision isn't in this project, or you can't see it.",
   thread: "This thread isn't in this project, or you can't see it.",

@@ -514,7 +514,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
@@ -707,7 +707,12 @@ export function Detail({
               }
               onOpenRecord={(id) => {
                 setArtifactBrowsing(false);
+                setRecordId(id);
                 onOpenRecord("artifact", id);
+              }}
+              onOpenGuidance={(id) => {
+                setArtifactBrowsing(false);
+                setRecordId(id);
               }}
               command={command} currentUserId={currentUserId}
               onError={setError}

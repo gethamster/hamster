@@ -824,7 +824,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory or invitations."
+                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations or projects."
             ),
             r#"For inviting a teammate or questions about people, members or access, read invitations. It gives instructions, not a people directory. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
@@ -1019,6 +1019,84 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         ));
     }
     Ok(Resolved::Call(Call { route, arguments }))
+}
+
+/// Where a path call acts.
+pub enum Scope {
+    /// No `projects` prefix: the connection's home project, with the arguments as given.
+    Home,
+    /// `read projects`: the projects this connection covers.
+    Projects,
+    /// `projects/<project>/<path>`: the project named by slug or ID, and the same arguments
+    /// with the path that project's own routes take (`/` when nothing follows the project).
+    Project { reference: String, arguments: Value },
+}
+
+/// The project a call's path names with a `projects/<project>/` prefix, checked before
+/// routing: the rest of the path is routed exactly as the same call in the home project is.
+/// A tool error when `projects` is called with a verb or query it does not take.
+pub fn project_scope(verb: Verb, arguments: &Value) -> Result<Scope, Value> {
+    let Some(raw) = arguments["path"].as_str() else {
+        return Ok(Scope::Home);
+    };
+    let (path, query) = match raw.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (raw, None),
+    };
+    let mut segments = path.trim_matches('/').splitn(3, '/');
+    if segments.next() != Some("projects") {
+        return Ok(Scope::Home);
+    }
+    let Some(reference) = segments.next().filter(|reference| !reference.is_empty()) else {
+        return if verb != Verb::Read {
+            Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(
+                    "{} projects is not allowed; projects takes read.",
+                    verb.name()
+                ),
+                "Call read with path projects to list the projects this connection covers. To act in one, put projects/<project>/ before any other path.",
+                &[Verb::Read],
+                section("projects"),
+            ))
+        } else if query.is_some_and(|query| !query.is_empty()) || arguments.get("body").is_some() {
+            Err(invalid(
+                "read projects takes no query and no body.",
+                "Call read with path projects and nothing else.",
+                section("projects"),
+            ))
+        } else {
+            Ok(Scope::Projects)
+        };
+    };
+    let Some(reference) = percent_decode(reference) else {
+        return Err(invalid(
+            &format!("{path} has a malformed percent escape."),
+            "Write each escape as % and two hex digits of UTF-8 and call again.",
+            section("How to call"),
+        ));
+    };
+    let rest = segments.next().unwrap_or_default();
+    if rest.trim_matches('/').split('/').next() == Some("projects") {
+        return Err(invalid(
+            &format!("{path} names a project inside a project."),
+            "Use one projects/<project>/ prefix, then the path inside that project.",
+            section("projects"),
+        ));
+    }
+    let inner = match (rest.is_empty(), query) {
+        (true, None) => "/".to_owned(),
+        (true, Some(query)) => format!("/?{query}"),
+        (false, None) => rest.to_owned(),
+        (false, Some(query)) => format!("{rest}?{query}"),
+    };
+    let mut arguments = arguments.clone();
+    arguments["path"] = json!(inner);
+    Ok(Scope::Project {
+        reference,
+        arguments,
+    })
 }
 
 /// Text escaped for a path or query, the inverse of `percent_decode`: every byte but ASCII

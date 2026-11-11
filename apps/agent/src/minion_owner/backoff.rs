@@ -11,11 +11,18 @@ use std::{
 const FIRST: Duration = Duration::from_secs(5);
 const CAP: Duration = Duration::from_secs(30 * 60);
 
-#[derive(Default)]
 pub(super) struct Backoff {
     subjects: HashMap<String, (u32, Instant)>,
     /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
     parked: HashMap<String, String>,
+    /// The longest delay between two attempts.
+    cap: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::capped(CAP)
+    }
 }
 
 /// Whether the gateway's answer to this error will stay the same on a retry: it
@@ -58,6 +65,15 @@ pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
 }
 
 impl Backoff {
+    /// A backoff whose delay doubles from 5s to `cap`.
+    pub(super) fn capped(cap: Duration) -> Self {
+        Self {
+            subjects: HashMap::new(),
+            parked: HashMap::new(),
+            cap,
+        }
+    }
+
     /// Whether the subject's previous failure has waited out its delay.
     pub(super) fn ready(&self, subject: &str, now: Instant) -> bool {
         self.subjects
@@ -89,7 +105,7 @@ impl Backoff {
     }
 
     /// Records a failure and returns the delay before the next attempt:
-    /// 5s doubling to a 30-minute cap, jittered into its upper half.
+    /// 5s doubling to the cap (30 minutes by default), jittered into its upper half.
     pub(super) fn failed(&mut self, subject: &str, now: Instant) -> Duration {
         self.failed_with(subject, now, jitter())
     }
@@ -98,11 +114,19 @@ impl Backoff {
         let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n) + 1;
         let full = FIRST
             .saturating_mul(1u32 << (failures - 1).min(16))
-            .min(CAP);
+            .min(self.cap);
         let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
         self.subjects
             .insert(subject.to_owned(), (failures, now + delay));
         delay
+    }
+
+    /// Ends the subject's current delay, as if it had passed, keeping its failures.
+    #[cfg(test)]
+    pub(super) fn elapse(&mut self, subject: &str) {
+        if let Some((_, retry_at)) = self.subjects.get_mut(subject) {
+            *retry_at = Instant::now();
+        }
     }
 
     pub(super) fn succeeded(&mut self, subject: &str) {

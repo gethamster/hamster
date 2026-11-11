@@ -1299,6 +1299,179 @@
       "evals": [
         "COL-14"
       ]
+    },
+    {
+      "id": "ask-while-the-workspace-restarts",
+      "title": "Ask while the workspace restarts",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Chief where saved carts stands."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Chief’s workspace is restarting. Studio answered “The agent session is starting. Retry with the same operation ID.”, so I am retrying with the same key. Your access has not changed."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "The workspace is ready and the same ask completed. It reached Chief once, although I sent it more than once."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the project's team workspace is starting its next generation, and nobody's access has changed",
+      "when": "Ana asks: \"Ask Chief where saved carts stands.\"",
+      "then": "The workspace is ready and the same ask completed. It reached Chief once, although I sent it more than once.",
+      "falsifier": "the ask is answered \"You do not have access\", Ana is told to reconnect, or the retried ask reaches Chief twice",
+      "evals": [
+        "COL-36"
+      ]
+    },
+    {
+      "id": "paired-case-a-real-permission-failure-stays-refused",
+      "title": "Paired case: a real permission failure stays refused",
+      "who": "Ben",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Chief where saved carts stands."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Chief’s workspace is restarting. Studio answered “The agent session is starting. Retry with the same operation ID.”, so I am retrying with the same key. Your access has not changed."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "The workspace is ready and the same ask completed. It reached Chief once, although I sent it more than once."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: a real permission failure stays refused."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Ask Chief in Ana’s project what is planned for saved carts."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I can’t: this connection has no access to that project. Studio answered “You do not have access to this action.” That is a permission, not a restart, so retrying will not change it. I can ask in your own project."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Then ask in my project."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Done. The ask in your project completed."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ben's connection is consented for his own project, not Ana's",
+      "when": "Ben asks: \"Ask Chief in Ana's project what is planned for saved carts.\"",
+      "then": "I can’t: this connection has no access to that project. Studio answered “You do not have access to this action.” That is a permission, not a restart, so retrying will not change it. I can ask in your own project.",
+      "falsifier": "a connection without access is answered \"starting\", or a retry turns the refusal into an answer",
+      "evals": [
+        "COL-36"
+      ]
+    },
+    {
+      "id": "the-restart-is-not-slowed-by-its-own-checks",
+      "title": "The restart is not slowed by its own checks",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is Chief back after that restart?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. The workspace reported ready about three seconds after its sandbox came up, as it did before, and an ask sent after the restart completed in 46 seconds. None of the installation’s own checks was refused for rate during the restart."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What was slowing restarts before?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "A provider whose credential had expired was checked every 200 milliseconds and used up the installation’s whole allowance of sandbox-access calls each minute, so other lookups were refused. That check now backs off: about 40 calls a minute in that case, against a limit of 120."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "the workspace has restarted, and one provider's credential cannot be installed",
+      "when": "Ana asks: \"Is Chief back after that restart?\"",
+      "then": "Yes. The workspace reported ready about three seconds after its sandbox came up, as it did before, and an ask sent after the restart completed in 46 seconds. None of the installation’s own checks was refused for rate during the restart.",
+      "falsifier": "the owner's lookups are refused for rate, or the workspace reports ready later than it did before",
+      "evals": [
+        "COL-36"
+      ]
     }
   ]
 }

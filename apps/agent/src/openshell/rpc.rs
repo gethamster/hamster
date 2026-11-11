@@ -55,6 +55,15 @@ pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
     }
 }
 
+/// Whether Access itself refused the call with a 4xx answer: its rate limit (429),
+/// a denied authorization (403), or a request it does not accept. The same call
+/// gets the same answer a moment later, and all but the 429 spend the tenant's
+/// access limit (120 a minute), so such a read is not replayed.
+fn refused_by_request(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::Internal
+        && http_refusal(status).is_some_and(|http| http.is_client_error())
+}
+
 /// A refused call as one error shape: `describe`'s explanation after `context`, marked
 /// [`CallerRefused`] when the refusal is the caller side's, over a source status with the
 /// same code so callers can still read it. The source drops the message, metadata and
@@ -286,7 +295,7 @@ impl Rpc {
                 ) && matches!(
                     status.code(),
                     tonic::Code::Unavailable | tonic::Code::Internal | tonic::Code::Unknown
-                )
+                ) && !refused_by_request(status)
             });
             if retry && attempt < 2 {
                 tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
@@ -538,6 +547,32 @@ mod http_error_tests {
             )
             .await
             .expect_err("refused")
+    }
+
+    #[tokio::test]
+    async fn a_read_access_refused_is_not_replayed_but_a_failing_proxy_is() {
+        for (http, code) in [
+            (http::StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            (http::StatusCode::FORBIDDEN, "authorization_denied"),
+            (http::StatusCode::BAD_REQUEST, "invalid_message"),
+        ] {
+            let body: &'static [u8] = Box::leak(
+                format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#)
+                    .into_bytes()
+                    .into_boxed_slice(),
+            );
+            assert!(refused_by_request(&call(http, body).await), "{http}");
+        }
+        let unavailable = call(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            br#"{"error":{"code":"upstream_unavailable","message":"upstream_unavailable"}}"#,
+        )
+        .await;
+        assert!(!refused_by_request(&unavailable));
+        assert!(!refused_by_request(&tonic::Status::internal(
+            "stream reset"
+        )));
+        assert!(!refused_by_request(&tonic::Status::unavailable("down")));
     }
 
     #[tokio::test]

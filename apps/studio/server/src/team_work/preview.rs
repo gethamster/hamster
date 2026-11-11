@@ -273,7 +273,7 @@ async fn starter_can_run(state: &AppState, thread: Uuid) -> AppResult<bool> {
         .bind(thread)
         .fetch_one(&state.pool)
         .await?;
-    let grant = match agent_access::active_grant(state, grant).await {
+    let grant = match super::thread_grant(state, grant, thread).await {
         Ok(grant) => grant,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),

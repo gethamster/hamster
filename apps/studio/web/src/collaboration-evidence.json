@@ -125,5 +125,9 @@
   ],
   "COL-35": [
     "11 November 2026 — COL-35 handoff without studying the code"
+  ],
+  "COL-36": [
+    "11 November 2026 — COL-36 asks across a workspace restart",
+    "11 November 2026 — COL-36 owner lookups stay inside the access limit"
   ]
 }

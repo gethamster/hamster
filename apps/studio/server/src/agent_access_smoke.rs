@@ -338,7 +338,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let new_raw = rotated["token"].as_str().unwrap();
     let new_id: Uuid = rotated["connection"]["id"].as_str().unwrap().parse()?;
     assert_ne!(id, new_id);
-    assert!(active_grant(&state, id).await.is_err());
+    assert!(home_grant(&state, id).await.is_err());
     assert_eq!(
         auth(&app, &secret, raw).await.status(),
         StatusCode::UNAUTHORIZED
@@ -353,7 +353,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         ..state.clone()
     };
     assert!(
-        active_grant(&production_state, new_id).await.is_err(),
+        home_grant(&production_state, new_id).await.is_err(),
         "smoke grants cannot survive disabling smoke mode"
     );
     sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
@@ -371,7 +371,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let guard = operation_guard(&state, new_id).await?;
-    active_grant(&state, new_id).await?;
+    home_grant(&state, new_id).await?;
     let revoke_request = request(
         "DELETE",
         &format!("/api/v1/agent-connections/{new_id}"),

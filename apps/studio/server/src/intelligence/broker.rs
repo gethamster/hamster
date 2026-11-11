@@ -122,7 +122,7 @@ async fn session_context(state: &AppState, scope: &Value) -> AppResult<Execution
     let mut scoped = state.clone();
     if let Some(id) = scope["externalGrantId"].as_str() {
         let id = id.parse().map_err(|_| AppError::Forbidden)?;
-        let grant = crate::agent_access::active_grant(state, id).await?;
+        let grant = crate::agent_access::conversation_grant(state, id, org, conversation).await?;
         if grant.actor_id != actor || grant.org_id != org {
             return Err(AppError::Forbidden);
         }
@@ -421,7 +421,13 @@ pub async fn execute(state: &AppState, operation: &str, args: Value) -> AppResul
         .map_err(|_| AppError::Forbidden)?;
     if let Some(id) = grant_id {
         let guard = crate::agent_access::operation_guard(state, id).await?;
-        let grant = crate::agent_access::active_grant(state, id).await?;
+        let grant = crate::agent_access::conversation_grant(
+            state,
+            id,
+            c::id(scope, "organizationId")?,
+            c::id(scope, "conversationId")?,
+        )
+        .await?;
         if grant.actor_id != c::id(scope, "actorId")?
             || grant.org_id != c::id(scope, "organizationId")?
         {

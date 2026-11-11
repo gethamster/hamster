@@ -191,7 +191,7 @@
       "when": "she approves {bot} on the instance's consent page",
       "then": "{bot}'s read of \"/\" returns the ontology, the updates offer and the \"Setup still missing\" note, without Lena entering a password on the instance",
       "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
-      "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio; and another project needs another connection, while the consent page offers only existing projects, so one connection should switch projects."
+      "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio. The consent page offers only existing projects; the owner adds another project to the same connection there or at Settings > Agents."
     },
     {
       "id": "turn-on-updates-in-this-chat",

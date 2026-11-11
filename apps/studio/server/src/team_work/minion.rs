@@ -384,7 +384,7 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
 /// The thread's observed lifecycle. An ended grant ends its turns, as in
 /// `team_work::reconcile_one`: it is blocked, and nothing is left to wait for.
 async fn quiescence(state: &AppState, row: &sqlx::postgres::PgRow) -> AppResult<&'static str> {
-    let grant = match agent_access::active_grant(state, row.get("grant_id")).await {
+    let grant = match super::thread_grant(state, row.get("grant_id"), row.get("thread_id")).await {
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             return Ok("blocked");
         }

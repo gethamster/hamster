@@ -28,6 +28,25 @@ pub fn router() -> Router<AppState> {
         .route("/internal/agent/external-native/owner", post(owner))
         .route("/internal/agent/external-native/lifecycle", post(lifecycle))
 }
+/// The grant for a native session call: acting in the team workspace's own project when the
+/// workspace calls (ADR 0006), which the connection must cover, and otherwise in the
+/// connection's home project.
+async fn session_grant(
+    state: &AppState,
+    workspace: &Option<crate::team_work::workspace::Binding>,
+    id: Uuid,
+) -> AppResult<agent_access::Grant> {
+    match workspace {
+        Some(binding) => {
+            let grant = agent_access::active_grant(state, id, binding.project).await?;
+            if grant.org_id != binding.org {
+                return Err(AppError::Forbidden);
+            }
+            Ok(grant)
+        }
+        None => agent_access::home_grant(state, id).await,
+    }
+}
 fn valid_session(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
@@ -46,7 +65,7 @@ async fn admit(
         ));
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = session_grant(&state, &workspace, input.grant_id).await?;
     // A team workspace admits only its own project's members (ADR 0006).
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     // Existing roots keep their qualified runtime when the organization's
@@ -173,7 +192,12 @@ pub async fn validate_binding(
         {
             return Err(AppError::Forbidden);
         }
-        let active = agent_access::active_grant(state, grant.ok_or(AppError::Forbidden)?).await?;
+        let active = agent_access::active_grant(
+            state,
+            grant.ok_or(AppError::Forbidden)?,
+            row.get("project_id"),
+        )
+        .await?;
         if active.actor_id != actor
             || active.org_id != org
             || active.project_id != row.get::<Uuid, _>("project_id")
@@ -213,7 +237,7 @@ async fn owner(
         agent_access::service_auth(&state, &headers).await?;
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = session_grant(&state, &workspace, input.grant_id).await?;
     // A team workspace admits only its own project's members (ADR 0006).
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     validate_binding(
@@ -267,7 +291,7 @@ async fn lifecycle(
     if !valid_session(&input.root_session_id) {
         return Err(AppError::Invalid("Provide the exact native root.".into()));
     }
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    let grant = session_grant(&state, &workspace, input.grant_id).await?;
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     let conversation: Uuid = sqlx::query_scalar("SELECT conversation_id FROM intelligence_external_native_sessions WHERE external_grant_id=$1 AND root_session_id=$2")
         .bind(input.grant_id).bind(&input.root_session_id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;

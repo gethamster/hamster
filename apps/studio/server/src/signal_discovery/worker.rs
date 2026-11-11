@@ -89,7 +89,7 @@ async fn tick(
     grant_id: Uuid,
     worker_started_at: DateTime<Utc>,
 ) -> AppResult<()> {
-    let grant = agent_access::active_grant(state, grant_id).await?;
+    let grant = agent_access::active_grant(state, grant_id, project).await?;
     if grant.project_id != project {
         return Err(AppError::Forbidden);
     }
@@ -506,7 +506,7 @@ async fn run_one(state: &AppState, grant: &agent_access::Grant) -> AppResult<()>
 
 async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> AppResult<()> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
-    let live = agent_access::active_grant(state, grant.id).await?;
+    let live = agent_access::active_grant(state, grant.id, job.project_id).await?;
     if live.project_id != job.project_id
         || live.org_id != job.org_id
         || live.actor_id != grant.actor_id

@@ -363,7 +363,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread)
         .execute(pool)
         .await?;
-    let owner_grant = agent_access::active_grant(&state, grant).await?;
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
     let late = json!({"threadId":thread,"questionId":judgment_id,"operationId":"late-judgment","answer":"Replace"});
     let before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
         .bind(thread)
@@ -418,7 +418,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         pending,
         "Authorized steering neither answers nor withdraws pending questions"
     );
-    let owner_grant = agent_access::active_grant(&state, grant).await?;
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
     let answer =
         json!({"threadId":thread,"questionId":first,"operationId":"answer-product","answer":"CSV"});
     external(&state, &owner_grant, "team.answer", &answer).await?;

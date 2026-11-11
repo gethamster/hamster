@@ -197,22 +197,27 @@ impl SandboxAccess {
         name: &str,
         done: impl Fn(&Sandbox) -> bool + Send,
     ) -> Result<Sandbox> {
-        // Every lookup is rate-limited. A failed lookup says nothing about the
-        // sandbox's phase: return it to the owner's existing retry pacing.
-        for _ in 0..120 {
+        // Lookups share the tenant rate limit, so pending phases use a growing
+        // pause. A failed lookup returns to the owner's existing retry pacing.
+        let deadline = tokio::time::Instant::now() + PHASE_WITHIN;
+        let mut polls = 0;
+        loop {
             if let Some(sandbox) = self.sandbox(authority, name).await?
                 && done(&sandbox)
             {
                 return Ok(sandbox);
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell readiness wait returned",
+                    &tonic::Status::deadline_exceeded(
+                        "sandbox did not reach the expected phase within four minutes",
+                    ),
+                ));
+            }
+            tokio::time::sleep(phase_pause(polls)).await;
+            polls += 1;
         }
-        Err(crate::openshell::rpc::status_error(
-            "OpenShell readiness wait returned",
-            &tonic::Status::deadline_exceeded(
-                "sandbox did not reach the expected phase within four minutes",
-            ),
-        ))
     }
 
     async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
@@ -235,6 +240,65 @@ impl SandboxAccess {
             "OpenShell sandbox failed readiness"
         );
         Ok(())
+    }
+}
+
+/// How long a sandbox may take to reach the phase a lifecycle call asked for.
+const PHASE_WITHIN: Duration = Duration::from_secs(240);
+
+/// The pause before the next phase lookup: 1 s, growing by half to 5 s. A sandbox
+/// that starts at once is seen as soon as before; one that takes minutes costs 12
+/// lookups a minute, not 30.
+fn phase_pause(polls: u32) -> Duration {
+    Duration::from_millis(match polls {
+        0 => 1000,
+        1 => 1500,
+        2 => 2250,
+        3 => 3375,
+        _ => 5000,
+    })
+}
+
+/// The pause before the next provider status lookup: 200 ms, doubling to 2 s. An
+/// installation that settles at once is seen as soon as before; one that never
+/// settles costs 18 lookups in its 30 s, not 150, which alone spent the tenant's
+/// access limit.
+fn status_pause(polls: u32) -> Duration {
+    Duration::from_millis((200u64 << polls.min(4)).min(2000))
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::{PHASE_WITHIN, phase_pause, status_pause};
+    use std::time::Duration;
+
+    /// Lookups made when nothing settles: one, then one after each pause that
+    /// starts before `within` has passed.
+    fn lookups(within: Duration, pause: fn(u32) -> Duration) -> u32 {
+        let (mut elapsed, mut polls) = (Duration::ZERO, 0);
+        while elapsed < within {
+            elapsed += pause(polls);
+            polls += 1;
+        }
+        polls + 1
+    }
+
+    #[test]
+    fn a_slow_phase_change_stays_far_below_the_access_limit() {
+        assert_eq!(phase_pause(0), Duration::from_secs(1));
+        assert_eq!(phase_pause(40), Duration::from_secs(5));
+        // 120 lookups before, a whole minute of the tenant's limit.
+        assert!(lookups(PHASE_WITHIN, phase_pause) <= 52);
+        assert!(lookups(Duration::from_secs(60), phase_pause) <= 16);
+    }
+
+    #[test]
+    fn a_provider_that_never_installs_stays_far_below_the_access_limit() {
+        assert_eq!(status_pause(0), Duration::from_millis(200));
+        assert_eq!(status_pause(4), Duration::from_secs(2));
+        assert_eq!(status_pause(40), Duration::from_secs(2));
+        // 150 lookups before, more than the tenant's limit for the minute.
+        assert!(lookups(Duration::from_secs(30), status_pause) <= 20);
     }
 }
 
@@ -603,6 +667,7 @@ impl Placement for SandboxAccess {
         // must not publish an empty provider snapshot while that install races.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         for (provider, attached) in targets {
+            let mut polls = 0;
             loop {
                 let status: ProviderStatusResponse = self
                     .rpc(authority, Some(id))
@@ -624,7 +689,8 @@ impl Placement for SandboxAccess {
                     tokio::time::Instant::now() < deadline,
                     "provider installation timed out"
                 );
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(status_pause(polls)).await;
+                polls += 1;
             }
         }
         Ok(())

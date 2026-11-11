@@ -14,11 +14,12 @@ import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
 import { FileBrowser } from "./components/FileBrowser";
-import { type ThreadCommand } from "./api";
+import { request, type ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
+import { splitFrontmatter } from "./markdown.mjs";
 import { artifactVersions } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
 import { ArtifactApprovalAction } from "./components/ArtifactApprovalAction";
@@ -29,7 +30,9 @@ import {
   jobsFor,
   artifactReviews,
 } from "./jobs.mjs";
-import type { ThreadDetail } from "./thread-shapes";
+import type { AcceptedKnowledge, ThreadDetail } from "./thread-shapes";
+import type { DocumentView } from "./knowledge-types";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { userMessage } from "./api-errors.mjs";
 type Props = {
   thread: ThreadDetail;
@@ -133,6 +136,41 @@ type DocumentRecord = {
   documentId?: string;
   permissions?: {edit?:boolean;approve?:boolean;review?:boolean;requestReview?:boolean};
 };
+function ArtifactContent({ title, source, children }: { title: string; source: string; children: ReactNode }) {
+  return <PageContent className="artifact-document" spacing="responsive">
+    <div className="artifact-document-scroll">
+      <PanelContentHeader title={title} />
+      {source && <p className="artifact-source">{source}</p>}
+      {children}
+    </div>
+  </PageContent>;
+}
+
+function GuidanceArtifact({ projectId, guidance }: { projectId: string; guidance: AcceptedKnowledge }) {
+  const { fileId, revision } = guidance;
+  const [result, setResult] = useState<{ content: string } | { error: string }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/documents/${encodeURIComponent(fileId)}`;
+    void request<DocumentView>(`${path}?revision=${encodeURIComponent(revision)}`, { signal: controller.signal })
+      .then(({ document }) => {
+        if (!controller.signal.aborted) setResult({ content: splitFrontmatter(document.content).body });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setResult({ error: userMessage(error, "The document is unavailable. Refresh the page.") });
+      });
+    return () => controller.abort();
+  }, [projectId, fileId, revision]);
+
+  const title = displayTitle(guidance, "Document");
+  return <ArtifactContent title={title} source={`${guidance.path} · revision ${revision}`}>
+    {guidance.appliesTo?.length > 0 && <p className="artifact-source">Applies to: {guidance.appliesTo.join(", ")}</p>}
+    {!result ? <LoadingPulse label="Loading document…" /> : "error" in result
+      ? <p role="alert">{result.error}</p>
+      : <MarkdownView content={result.content} frontmatter={false} omitTitle={title} />}
+  </ArtifactContent>;
+}
+
 function ArtifactDocument({
   thread,
   record,
@@ -158,12 +196,10 @@ function ArtifactDocument({
   const revision = String(historical?.revision || record.knowledgeRevision || "").slice(0, 8);
   const source = [record.path, revision && `revision ${revision}`, record.deleted && "removed from published knowledge"].filter(Boolean).join(" · ");
   return (
-    <PageContent className="artifact-document" spacing="responsive">
-      <div className="artifact-document-scroll">
-        <PanelContentHeader title={displayTitle({ title: displayed.title, path: record.path }, "Document")} />
-        {source && <p className="artifact-source">{source}</p>}
+    <>
+      <ArtifactContent title={displayTitle({ title: displayed.title, path: record.path }, "Document")} source={source}>
         <MarkdownView content={displayed.content || displayed.body || ""} omitTitle={displayed.title ?? undefined} />
-      </div>
+      </ArtifactContent>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">
           <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
@@ -194,7 +230,7 @@ function ArtifactDocument({
           }
         </div>, toolbar
       )}
-    </PageContent>
+    </>
   );
 }
 export function ThreadArtifacts({
@@ -204,6 +240,7 @@ export function ThreadArtifacts({
   onError,
   selectedRecordId,
   onOpenRecord,
+  onOpenGuidance,
   browsing = false,
   toolbar,
   onAddReviewer,
@@ -212,18 +249,22 @@ export function ThreadArtifacts({
   onAddReviewer: () => void;
   browsing?: boolean;
   selectedRecordId?: string;
-  onOpenRecord?: (id: string) => void;
+  onOpenRecord: (id: string) => void;
+  onOpenGuidance: (id: string) => void;
 }) {
-  const [selectedId, setSelectedId] = useState("");
+  const jobArtifacts = jobsFor(thread).artifacts;
   const documents: DocumentRecord[] = [
-    ...jobsFor(thread).artifacts,
-    ...thread.records.artifacts.filter((a: {id:string}) => !jobsFor(thread).artifacts.some((b: {id:string}) => a.id === b.id)),
+    ...jobArtifacts,
+    ...thread.records.artifacts.filter((a: {id:string}) => !jobArtifacts.some((b: {id:string}) => a.id === b.id)),
   ];
-  const selected =
-    !browsing &&
-    documents.find(
-      (document) => document.id === (selectedRecordId || selectedId),
-    );
+  const guidance = thread.projectId ? (thread.acceptedKnowledge ?? []).map(record => ({
+    id: `guidance:${record.fileId}`,
+    title: displayTitle(record),
+    producer: "Accepted guidance",
+    record,
+  })) : [];
+  const selected = !browsing && documents.find(document => document.id === selectedRecordId);
+  const selectedGuidance = !browsing && guidance.find(document => document.id === selectedRecordId);
   return (
     <section className="work-panel-ui artifact-workspace">
       {selected ? (
@@ -238,13 +279,13 @@ export function ThreadArtifacts({
           onError={onError}
           onOpenRecord={onOpenRecord}
         />
+      ) : selectedGuidance && thread.projectId ? (
+        <GuidanceArtifact key={`${thread.projectId}:${selectedGuidance.id}:${selectedGuidance.record.revision}`}
+          projectId={thread.projectId} guidance={selectedGuidance.record} />
       ) : (
         <FileBrowser key={thread.id}
-          files={documents}
-          onOpen={(id) => {
-            setSelectedId(id);
-            onOpenRecord?.(id);
-          }}
+          files={[...documents, ...guidance]}
+          onOpen={id => guidance.some(document => document.id === id) ? onOpenGuidance(id) : onOpenRecord(id)}
         />
       )}
     </section>

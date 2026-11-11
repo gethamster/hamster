@@ -18,7 +18,7 @@ current product or any named client passes. The first executable slice and its
 | Decisions and revisions | COL-05–06, COL-20, COL-23, COL-26 | Useful human judgment, direct answers, recoverable writes and informed overrides without stale overwrites. |
 | Delivery and knowledge | COL-15–19, COL-24–25, COL-35 | Follow intent, steer existing work, record adopted choices, implement late answers within scope, and hand accepted work to delivery without studying the code first. |
 | Outreach and answers | COL-07–10, COL-27–30 | Approve outreach scope, preserve private context, let clients own reasoning and resolve shared questions once. |
-| Notifications and client workflows | COL-11–14, COL-21–22 | Authorized contextual updates, MCP UI references, recoverability and client-owned concern handling. |
+| Notifications and client workflows | COL-11–14, COL-21–22, COL-36 | Authorized contextual updates, MCP UI references, recoverability and client-owned concern handling; an ask sent while a workspace restarts is answered or told to retry, never refused. |
 | Shelving and resumption | COL-33–34 | Withdraw obsolete requests, preserve history and reassess before renewed contact. |
 
 Start execution with the existing direct knowledge/decision path (COL-01/03/05),
@@ -1036,6 +1036,38 @@ question is answered from a search and a partial read with a citation. Record th
 serving revision. A handoff that reaches delivery only after the person approves
 another token budget, or after Discovery has read source files it then hands over,
 fails this contract.
+
+### COL-36 — A workspace that restarts keeps answering
+
+**Given** Ana's client is connected to a project whose team workspace is restarting:
+its sandbox is being replaced or is starting its next generation, and nobody's
+access has changed.
+**When** Ana's client sends a Discovery ask during the restart, and retries with
+the same key when it is told to.
+**Then** the ask is either answered or answered "The agent session is starting.
+Retry with the same operation ID." with `retryable: true`. It is never answered
+"You do not have access to this action" and the client is never told to reconnect.
+A retry with the same key is delivered to Chief at most once and completes when the
+workspace is ready. A request Studio signed for the previous generation is signed
+again for the current one and sent once more; it is not reported as a refusal.
+
+A member who really has no access is still refused: a connection consented for
+another project, or a principal that was revoked, answers 403, and that answer is
+never retried into success.
+
+The restart itself is not slowed by the installation's own checks. The lifecycle
+owner's lookups while a sandbox starts, while a generation is not serving, and
+while a provider's credential cannot be installed stay inside the tenant's
+sandbox-access limit, so no lookup is refused for rate and the workspace reports
+ready as soon after its sandbox comes up as it did before.
+
+**Evidence:** the ask keys and each answer's status and `retryable` flag across at
+least one generation change; the owner's journal for the generation change and
+`workspace_ready`; the same key's completion after a retry; a 403 for a connection
+without access in the same run; the lifecycle calls a minute by caller and method
+through a restart and through a provider that never installs, with any refused
+call; and the time from the sandbox coming up to `workspace_ready`. Record the
+serving revision and say which cases needed a fault injection to produce.
 
 ## Existing implementation and proof to reuse
 

@@ -145,7 +145,7 @@ pub(super) async fn connection(
     }
     let provider: String = row.get("provider");
     if personal {
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections WHERE id=$1 AND actor_id=$2 AND org_id=$3 AND project_id=$4 AND client_id=$5 AND revoked_at IS NULL AND expires_at>now() AND last_used_at IS NOT NULL)").bind(linked).bind(owner).bind(ctx.organization_id).bind(project).bind(&provider).fetch_one(&mut *tx).await?;
+        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections WHERE id=$1 AND actor_id=$2 AND org_id=$3 AND agent_connection_covers(id,$4) AND client_id=$5 AND revoked_at IS NULL AND expires_at>now() AND last_used_at IS NOT NULL)").bind(linked).bind(owner).bind(ctx.organization_id).bind(project).bind(&provider).fetch_one(&mut *tx).await?;
         if !valid {
             return Err(AppError::Conflict(
                 "Finish connecting the requested personal account in Settings first.".into(),
