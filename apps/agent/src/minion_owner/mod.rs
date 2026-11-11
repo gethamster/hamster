@@ -361,6 +361,11 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+/// The longest a serving team workspace stays on an agent that is no longer the
+/// installed one when it is never quiet: the limit a workspace behind the installed
+/// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
+/// use lags a release. Ending it then interrupts the turn in progress.
+const AGENT_UPGRADE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -1240,7 +1245,12 @@ impl Owner {
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
                 if self
-                    .check(&key, generation, env["quietSeconds"].as_i64())
+                    .check(
+                        &key,
+                        generation,
+                        env["quietSeconds"].as_i64(),
+                        env["applicationRevision"].as_str(),
+                    )
                     .await
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
@@ -1682,9 +1692,21 @@ impl Owner {
             }
             return Err(error);
         }
-        let port = self.store.get(key)?.port;
+        // The boot read the grant again. If it changed since this generation was
+        // activated, System recorded a revision this generation did not boot with: it
+        // must not be kept for it. A boot placed again reads the grant again too.
+        let record = self.store.get(key)?.clone();
+        if record.execution_revision.is_some()
+            && Some(boot::Grant::read(&self.config.root)?.sha256.as_str())
+                != record.execution_sha256.as_deref()
+        {
+            self.store.update(key, |r| Record {
+                execution_revision: None,
+                ..r
+            })?;
+        }
         self.start_relay(key, &binding.binding_id, ready.generation())?;
-        self.await_ready(key, port, ready);
+        self.await_ready(key, record.port, ready);
         Ok(())
     }
 
@@ -1828,6 +1850,7 @@ impl Owner {
         }
         self.store.update(key, |r| Record {
             agent_digest: delivered,
+            agent_behind_since: None,
             ..r
         })?;
         // binding.json is uploaded first and the ready marker (its generation) last: the
@@ -2118,9 +2141,12 @@ impl Owner {
 
     /// A running team workspace moves to a newly installed agent once Studio has seen
     /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
-    /// upgrade interrupts no Chief turn. Its generation ends uncounted; the in-place
-    /// reboot that follows keeps its files and starts the installed agent. Threads
-    /// keep their agent until their next start: they are short and stop when settled.
+    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
+    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
+    /// follows keeps its files, starts the installed agent and takes the current
+    /// execution grant. Threads keep their agent until their next start: they are
+    /// short and stop when settled. A generation with no recorded agent digest runs an
+    /// image that carries its own agent, which only a new image replaces.
     /// True when the generation was ended.
     async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
         // A workspace behind the installed image gets the installed agent with its
@@ -2139,28 +2165,66 @@ impl Owner {
         if record.kind.as_deref() != Some("workspace")
             || env["phase"] != "active"
             || record.generation != Some(generation)
-            || record.agent_digest.is_none()
+        {
+            return false;
+        }
+        if record.agent_digest.is_none()
             || installed.is_none()
             || record.agent_digest.as_ref() == installed
-            || env["quietSeconds"]
-                .as_i64()
-                .is_none_or(|quiet| quiet < AGENT_UPGRADE_QUIET.as_secs() as i64)
         {
+            // A generation on the installed agent starts no clock.
+            if record.agent_behind_since.is_some() {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: None,
+                    ..record
+                });
+            }
+            return false;
+        }
+        let now = workspace_image::now();
+        let since = match record.agent_behind_since {
+            Some(since) => since,
+            None => {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: Some(now),
+                    ..record
+                });
+                now
+            }
+        };
+        let behind = now.saturating_sub(since);
+        let quiet = env["quietSeconds"]
+            .as_i64()
+            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
+        if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
         }
         self.store
             .record(json!({"event": "agent_upgrade", "subject": key,
             "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"]}));
-        let reason = "installed agent changed while the workspace was quiet";
+            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+        let reason = if quiet {
+            "installed agent changed while the workspace was quiet"
+        } else {
+            "installed agent changed and the workspace was not quiet for 24 hours"
+        };
         self.lose(key, &record, generation, reason, Loss::Uncounted)
             .await;
         true
     }
 
-    fn booted_under_other_grant(&self, record: &Record) -> bool {
-        boot::execution_sha256(&self.config.root)
-            .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
+    /// True when a serving workspace's generation cannot work under the current
+    /// execution grant. `signed` is the application revision System signs for this
+    /// generation (`applicationRevision` in its desired state): while it is the one the
+    /// generation booted with, a changed revision or host Agent address does not end
+    /// the generation.
+    fn booted_under_other_grant(&self, record: &Record, signed: Option<&str>) -> bool {
+        let scope = record
+            .execution_scope_sha256
+            .as_deref()
+            .filter(|_| signed.is_some() && signed == record.execution_revision.as_deref());
+        boot::Grant::read(&self.config.root)
+            .is_ok_and(|current| current.replaces(record.execution_sha256.as_deref(), scope))
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
@@ -2386,10 +2450,16 @@ impl Owner {
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
         self.forward(&key).await?;
+        let grant = boot::Grant::read(&self.config.root);
+        let revision = grant
+            .as_ref()
+            .ok()
+            .and_then(|grant| grant.revision.as_deref());
         let activation = self
             .api(json!({"action": "workspace_activate", "projectId": project,
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name)}))
+                "routeUrl": route::url(&self.config.ingress_url, &record.name),
+                "applicationRevision": revision}))
             .await?;
         self.workspace_start_status.insert(
             project.to_owned(),
@@ -2404,14 +2474,16 @@ impl Owner {
         // System now holds this generation as starting. Record it before booting so a
         // failed boot is reconciled, and reported lost, as this generation rather than
         // the superseded one System would reject as stale.
-        let execution = boot::execution_sha256(&self.config.root)?;
+        let grant = grant?;
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
-            execution_sha256: Some(execution),
+            execution_sha256: Some(grant.sha256.clone()),
+            execution_scope_sha256: Some(grant.scope_sha256),
+            execution_revision: grant.revision,
             ..r
         })?;
         let ready = Ready::Workspace {
@@ -2428,7 +2500,13 @@ impl Owner {
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
     /// it serves, and after `recheck_pause` while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
+    async fn check(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         if self
             .next_check
             .get(key)
@@ -2436,7 +2514,9 @@ impl Owner {
         {
             return false;
         }
-        let serving = self.observe(key, generation, quiet_seconds).await;
+        let serving = self
+            .observe(key, generation, quiet_seconds, signed_revision)
+            .await;
         let wait = if serving {
             self.idle_checks.remove(key);
             CHECK_INTERVAL
@@ -2471,8 +2551,15 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    /// `quiet_seconds` is how long Studio has seen a team workspace quiet.
-    async fn observe(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
+    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `signed_revision` is the application revision Studio signs for its generation.
+    async fn observe(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
             let reason = "the owner holds no record of this environment";
@@ -2553,9 +2640,11 @@ impl Owner {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
                 }
-                // A changed execution grant needs a new workspace generation.
+                // A changed execution grant needs a new workspace generation, unless
+                // only its revision and the host Agent's address changed and System
+                // signs for the booted revision.
                 if record.kind.as_deref() == Some("workspace")
-                    && self.booted_under_other_grant(&record)
+                    && self.booted_under_other_grant(&record, signed_revision)
                 {
                     let reason = "organization execution grant changed";
                     self.lose(key, &record, generation, reason, Loss::Uncounted)
