@@ -25,10 +25,14 @@
     {
       "id": "A1",
       "part": "getting-in",
-      "label": "Sign up",
+      "label": "Paste the setup prompt",
       "actor": "you",
       "built": true,
-      "proof": "hosted"
+      "proof": "unproven",
+      "link": {
+        "file": "2-sign-up.json",
+        "step": "paste-it-into-bot"
+      }
     },
     {
       "id": "A2",
@@ -118,7 +122,7 @@
       "boxes": [
         {
           "id": "B1",
-          "label": "Tell your bot to try it",
+          "label": "Ask your bot to set up Hamster OSS",
           "actor": "you",
           "built": true,
           "proof": "unproven",
@@ -371,7 +375,7 @@
   "catchesTitle": "Where it catches today",
   "catches": [
     "Account and instance bot connections are separate.",
-    "After verifying email, sign in again to continue.",
+    "After verifying email, sign in to continue.",
     "Joining gives access, not permission to approve code.",
     "Delivery needs a coding subscription.",
     "Hosted: Chief's workspace does not start until an operator rolls one service and enlarges the sandbox pool.",
