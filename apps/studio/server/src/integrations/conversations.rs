@@ -116,13 +116,12 @@ pub async fn load(
     action: &str,
 ) -> AppResult<Conversation> {
     let mut conversation = authorized(state, actor, id, action).await?;
-    conversation.minion = route(state, id, true).await?;
+    conversation.minion = route(state, id, action == "comment", true).await?;
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
-/// [`load`] for a read that is not activity in the conversation's workspace: Studio's
-/// own background work, and a viewer's event stream, which a browser reopens every
-/// minute for as long as the conversation is on screen.
+/// [`load`] for Studio's background copies and a viewer's event stream: neither
+/// demands diagnostic compute nor refreshes an active workspace's quiet clock.
 pub(crate) async fn load_without_activity(
     state: &AppState,
     actor: Uuid,
@@ -130,7 +129,7 @@ pub(crate) async fn load_without_activity(
     action: &str,
 ) -> AppResult<Conversation> {
     let mut conversation = authorized(state, actor, id, action).await?;
-    conversation.minion = route(state, id, false).await?;
+    conversation.minion = route(state, id, false, false).await?;
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
@@ -139,14 +138,17 @@ pub(crate) async fn load_without_activity(
 async fn route(
     state: &AppState,
     id: Uuid,
+    demand: bool,
     activity: bool,
 ) -> AppResult<Option<crate::team_work::minion::Route>> {
     Ok(match crate::team_work::minion::route(state, id).await? {
         Some(route) => Some(route),
-        None if activity => crate::team_work::workspace::route(state, id).await?,
+        None if demand => crate::team_work::workspace::route(state, id).await?,
+        None if activity => crate::team_work::workspace::read_route(state, id).await?,
         None => crate::team_work::workspace::route_without_activity(state, id).await?,
     })
 }
+
 /// The access checks of `load` without a route to the agent: for reads Studio serves
 /// from its own records, which a starting, recovering or sleeping workspace must not
 /// hide. Never use the result to contact the agent.
@@ -880,7 +882,7 @@ async fn reroute(
     if signed.is_none() {
         return Err(AppError::Forbidden);
     }
-    let current = match route(state, conversation.id, true).await {
+    let current = match route(state, conversation.id, true, true).await {
         Err(AppError::Unavailable(_)) => return Err(AppError::AgentSessionStarting),
         other => other?,
     };
