@@ -74,6 +74,10 @@ pub struct Record {
     /// image that carries its own agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_digest: Option<String>,
+    /// When the owner first saw this serving workspace on an agent that is not the
+    /// installed one, in Unix seconds (`Owner::upgrade_quiet_workspace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_behind_since: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
     /// Access's start image report for a sandbox, kept until Studio accepts

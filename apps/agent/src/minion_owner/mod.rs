@@ -339,6 +339,11 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+/// The longest a serving team workspace stays on an agent that is no longer the
+/// installed one when it is never quiet: the limit a workspace behind the installed
+/// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
+/// use lags a release. Ending it then interrupts the turn in progress.
+const AGENT_UPGRADE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -1717,6 +1722,7 @@ impl Owner {
         }
         self.store.update(key, |r| Record {
             agent_digest: delivered,
+            agent_behind_since: None,
             ..r
         })?;
         // binding.json is uploaded first and the ready marker (its generation) last: the
@@ -2007,9 +2013,12 @@ impl Owner {
 
     /// A running team workspace moves to a newly installed agent once Studio has seen
     /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
-    /// upgrade interrupts no Chief turn. Its generation ends uncounted; the in-place
-    /// reboot that follows keeps its files and starts the installed agent. Threads
-    /// keep their agent until their next start: they are short and stop when settled.
+    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
+    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
+    /// follows keeps its files, starts the installed agent and takes the current
+    /// execution grant. Threads keep their agent until their next start: they are
+    /// short and stop when settled. A generation with no recorded agent digest runs an
+    /// image that carries its own agent, which only a new image replaces.
     /// True when the generation was ended.
     async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
         // A workspace behind the installed image gets the installed agent with its
@@ -2028,20 +2037,49 @@ impl Owner {
         if record.kind.as_deref() != Some("workspace")
             || env["phase"] != "active"
             || record.generation != Some(generation)
-            || record.agent_digest.is_none()
+        {
+            return false;
+        }
+        if record.agent_digest.is_none()
             || installed.is_none()
             || record.agent_digest.as_ref() == installed
-            || env["quietSeconds"]
-                .as_i64()
-                .is_none_or(|quiet| quiet < AGENT_UPGRADE_QUIET.as_secs() as i64)
         {
+            // A generation on the installed agent starts no clock.
+            if record.agent_behind_since.is_some() {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: None,
+                    ..record
+                });
+            }
+            return false;
+        }
+        let now = workspace_image::now();
+        let since = match record.agent_behind_since {
+            Some(since) => since,
+            None => {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: Some(now),
+                    ..record
+                });
+                now
+            }
+        };
+        let behind = now.saturating_sub(since);
+        let quiet = env["quietSeconds"]
+            .as_i64()
+            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
+        if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
         }
         self.store
             .record(json!({"event": "agent_upgrade", "subject": key,
             "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"]}));
-        let reason = "installed agent changed while the workspace was quiet";
+            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+        let reason = if quiet {
+            "installed agent changed while the workspace was quiet"
+        } else {
+            "installed agent changed and the workspace was not quiet for 24 hours"
+        };
         self.lose(key, &record, generation, reason, Loss::Uncounted)
             .await;
         true

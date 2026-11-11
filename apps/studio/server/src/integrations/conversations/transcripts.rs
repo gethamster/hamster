@@ -719,7 +719,8 @@ async fn owner(pool: &PgPool, conversation: Uuid) -> AppResult<Uuid> {
 
 async fn sync_conversation(state: &AppState, conversation: Uuid) -> AppResult<Sync> {
     let actor = owner(&state.pool, conversation).await?;
-    let loaded = match super::load(state, actor, conversation, "read").await {
+    // A background copy is not activity in the conversation's workspace.
+    let loaded = match super::load_in_background(state, actor, conversation, "read").await {
         Ok(loaded) => loaded,
         // Access was revoked; nothing may be read on the owner's behalf.
         Err(AppError::Forbidden | AppError::NotFound | AppError::Unauthorized) => {

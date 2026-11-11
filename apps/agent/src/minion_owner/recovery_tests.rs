@@ -2090,45 +2090,48 @@ fn active_workspace() -> Value {
 
 #[tokio::test]
 async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
+    const QUIET: &str = "installed agent changed while the workspace was quiet";
+    const LIMIT: &str = "installed agent changed and the workspace was not quiet for 24 hours";
     let installed = "b".repeat(64);
-    for (booted, quiet, upgrades) in [
-        ("a".repeat(64), Some(299), false),
-        ("a".repeat(64), None, false),
-        (installed.clone(), Some(3600), false),
-        ("a".repeat(64), Some(300), true),
+    let day = 24 * 60 * 60;
+    // (booted agent, quiet seconds, seconds already behind, the reason it ends for)
+    for (booted, quiet, behind, ends) in [
+        ("a".repeat(64), Some(299), None, None),
+        ("a".repeat(64), None, None, None),
+        (installed.clone(), Some(3600), None, None),
+        ("a".repeat(64), Some(300), None, Some(QUIET)),
+        // In constant use: it moves anyway once it has been behind for a day.
+        ("a".repeat(64), Some(0), Some(day - 60), None),
+        ("a".repeat(64), Some(0), Some(day), Some(LIMIT)),
+        ("a".repeat(64), Some(300), Some(day), Some(QUIET)),
+        // A mark left from an earlier agent does not end a generation on the installed one.
+        (installed.clone(), Some(0), Some(day), None),
     ] {
         let mut h =
             Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
         h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
-        let key = workspace_key("project-1");
-        let mut record = h.owner.store.get(THREAD).unwrap().clone();
-        record.kind = Some("workspace".into());
-        record.name = "tw-project1".into();
-        record.generation = Some(3);
-        record.agent_digest = Some(booted.clone());
-        let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
-        h.placement
-            .sandboxes
-            .lock()
-            .unwrap()
-            .insert(record.name.clone(), prior);
-        h.owner.store.remove(THREAD).unwrap();
-        h.owner.store.put(&key, record).unwrap();
+        let key = serving_workspace(&mut h);
+        let now = super::workspace_image::now();
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                agent_digest: Some(booted.clone()),
+                agent_behind_since: behind.map(|behind| now - behind),
+                ..record
+            })
+            .unwrap();
         let mut env = active_workspace();
         env["quietSeconds"] = json!(quiet);
         h.owner.converge(&env).await.unwrap();
         let lost = h.sent("workspace_lost").await;
-        assert_eq!(
-            lost.len(),
-            usize::from(upgrades),
-            "{booted:.4} quiet {quiet:?}"
-        );
-        if upgrades {
-            assert_eq!(
-                lost[0]["reason"],
-                "installed agent changed while the workspace was quiet"
-            );
+        let case = format!("{booted:.4} quiet {quiet:?} behind {behind:?}");
+        assert_eq!(lost.len(), usize::from(ends.is_some()), "{case}");
+        if let Some(reason) = ends {
+            assert_eq!(lost[0]["reason"], reason, "{case}");
         }
+        // The clock starts when the owner first sees the generation behind, and only then.
+        let since = h.owner.store.get(&key).unwrap().agent_behind_since;
+        assert_eq!(since.is_some(), booted != installed, "{case}");
     }
 }
 
@@ -2243,6 +2246,39 @@ async fn a_workspace_generation_reports_and_records_the_revision_it_boots_with()
     assert_eq!(record.execution_sha256, Some(booted.sha256));
     assert_eq!(record.execution_scope_sha256, Some(booted.scope_sha256));
     assert_eq!(record.execution_revision, booted.revision);
+}
+
+#[tokio::test]
+async fn a_grant_that_changes_during_the_boot_is_not_the_revision_the_generation_keeps() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let grant = h.owner.config.root.join("execution.json");
+    std::fs::write(&grant, execution_grant("http://127.0.0.1:1/", "source:a")).unwrap();
+    let key = serving_workspace(&mut h);
+    // The installer writes the next grant after the owner reported `source:a` and
+    // before the boot reads the grant for the sandbox.
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(move |_: &wiremock::Request| {
+            std::fs::write(&grant, execution_grant("http://127.0.0.1:1/", "source:b")).unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "bindingId":"00000000-0000-4000-8000-000000000003",
+                "key":"test-generation-key-with-at-least-32-bytes",
+                "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+                "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+            }))
+        })
+        .mount(&h.system)
+        .await;
+    let _ = h.owner.boot_workspace("project-1", SANDBOX, 4).await;
+    assert_eq!(
+        h.sent("workspace_activate").await[0]["applicationRevision"],
+        "source:a"
+    );
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(record.execution_revision, None);
+    // So System signing `source:a` does not keep this generation at the next change.
+    assert!(h.owner.booted_under_other_grant(&record, Some("source:a")));
 }
 
 #[tokio::test]

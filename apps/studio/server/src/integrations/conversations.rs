@@ -116,16 +116,33 @@ pub async fn load(
     action: &str,
 ) -> AppResult<Conversation> {
     let mut conversation = authorized(state, actor, id, action).await?;
-    conversation.minion = route(state, id).await?;
+    conversation.minion = route(state, id, true).await?;
+    transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
+    Ok(conversation)
+}
+/// [`load`] for Studio's own background work. It does not count as workspace activity.
+pub(crate) async fn load_in_background(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    action: &str,
+) -> AppResult<Conversation> {
+    let mut conversation = authorized(state, actor, id, action).await?;
+    conversation.minion = route(state, id, false).await?;
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
 }
 /// The sandbox route of a minion-placed conversation: its thread minion, else its
 /// project's team workspace. The binding and key are those of the current generation.
-async fn route(state: &AppState, id: Uuid) -> AppResult<Option<crate::team_work::minion::Route>> {
+async fn route(
+    state: &AppState,
+    id: Uuid,
+    activity: bool,
+) -> AppResult<Option<crate::team_work::minion::Route>> {
     Ok(match crate::team_work::minion::route(state, id).await? {
         Some(route) => Some(route),
-        None => crate::team_work::workspace::route(state, id).await?,
+        None if activity => crate::team_work::workspace::route(state, id).await?,
+        None => crate::team_work::workspace::route_in_background(state, id).await?,
     })
 }
 /// The access checks of `load` without a route to the agent: for reads Studio serves
@@ -861,7 +878,7 @@ async fn reroute(
     if signed.is_none() {
         return Err(AppError::Forbidden);
     }
-    let current = match route(state, conversation.id).await {
+    let current = match route(state, conversation.id, true).await {
         Err(AppError::Unavailable(_)) => return Err(AppError::AgentSessionStarting),
         other => other?,
     };

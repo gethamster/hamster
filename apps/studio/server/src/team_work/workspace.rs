@@ -96,6 +96,25 @@ pub(crate) async fn route(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
+    routed(state, conversation, true).await
+}
+
+/// [`route`] for Studio's own background reads, such as the transcript copy. They are
+/// not activity: only a message or a workspace callback is. `quietSeconds` in the
+/// desired state is what moves a workspace to a newly installed agent, so a background
+/// read that counted would keep a used workspace on its old agent for an hour.
+pub(crate) async fn route_in_background(
+    state: &AppState,
+    conversation: Uuid,
+) -> AppResult<Option<minion::Route>> {
+    routed(state, conversation, false).await
+}
+
+async fn routed(
+    state: &AppState,
+    conversation: Uuid,
+    activity: bool,
+) -> AppResult<Option<minion::Route>> {
     let Some((project, _)) = chief_project(state, conversation).await? else {
         return Ok(None);
     };
@@ -127,7 +146,7 @@ pub(crate) async fn route(
             sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now(),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
         }
-        "active" => {
+        "active" if activity => {
             sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1")
                 .bind(project)
                 .execute(&mut *tx)
@@ -342,18 +361,13 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             // The application revision of the execution grant this generation boots
             // with. Its agent accepts no other, so Studio signs for it while the binding
             // is active (`Route::revision`) and a later release needs no new generation.
-            // `desired` tells the owner which revision Studio signs for.
-            let revision = match &input["applicationRevision"] {
-                Value::Null => None,
-                _ => Some(
-                    text(input, "applicationRevision", 256)
-                        .ok()
-                        .filter(|revision| !revision.chars().any(char::is_control))
-                        .ok_or_else(|| {
-                            AppError::Invalid("Provide bounded applicationRevision.".into())
-                        })?,
-                ),
-            };
+            // `desired` tells the owner which revision Studio signs for. A revision
+            // Studio cannot sign (too long, or with control characters) is stored as
+            // none: the workspace still starts and the owner ends its generation when
+            // the grant changes, as it did before revisions were reported.
+            let revision = text(input, "applicationRevision", 256)
+                .ok()
+                .filter(|revision| !revision.chars().any(char::is_control));
             let binding = Uuid::new_v4();
             sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE project_id=$1 AND state='active'")
                 .bind(project).execute(&mut *tx).await?;

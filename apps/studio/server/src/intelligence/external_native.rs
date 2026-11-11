@@ -50,6 +50,19 @@ async fn session_grant(
 fn valid_session(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
+/// [`admit`] as a workspace or the host Agent calls it, for contract tests.
+#[cfg(test)]
+pub(crate) async fn admit_for_test(
+    state: &AppState,
+    headers: HeaderMap,
+    input: Value,
+) -> AppResult<Value> {
+    let input = serde_json::from_value(input)
+        .map_err(|_| AppError::Invalid("Provide a native admission.".into()))?;
+    admit(State(state.clone()), headers, Json(input))
+        .await
+        .map(|Json(admitted)| admitted)
+}
 async fn admit(
     State(state): State<AppState>,
     headers: HeaderMap,
