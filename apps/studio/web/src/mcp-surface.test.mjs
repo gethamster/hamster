@@ -38,6 +38,13 @@ test("account installation copy uses the product noun instance", () => {
   }
 });
 
+test("operation details separate behavior from caller requirements", () => {
+  const create = atlas.operations.find(item => item.server === "account" && item.name === "create_instance");
+  assert.match(create.description, /funding/i);
+  assert.doesNotMatch(create.caller, /provisioning|asynchronous|funding/i);
+  for (const operation of atlas.operations) assert.doesNotMatch(operation.caller, /Caller:/i, operation.name);
+});
+
 test("atlas carries dated source metadata and explicit coverage boundaries", () => {
   assert.equal(atlas.date, "2026-11-11");
   assert.deepEqual(atlas.sources.map(source => source.server).sort(), ["account", "instance"]);
