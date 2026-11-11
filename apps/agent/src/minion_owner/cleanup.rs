@@ -1,12 +1,31 @@
 //! Journaled cleanup of a known allocation before its name can advance.
 use super::{Owner, Record, placement::Authority, state::PendingDeletion};
 use anyhow::{Context, Result, bail, ensure};
+use sha2::Digest;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
 pub(super) struct Pending {
     attempt: PendingDeletion,
     pub task: JoinHandle<Result<()>>,
+}
+
+pub(super) struct RetainedStops {
+    check_key: String,
+    pub task: JoinHandle<Result<()>>,
+}
+
+fn retained_check_key(key: &str, record: &Record) -> String {
+    let encoded = serde_json::to_vec(&(
+        &record.name,
+        &record.sandbox_id,
+        &record.authority,
+        &record.promotion,
+        &record.generation,
+        &record.replaced,
+    ))
+    .expect("retained JSON values serialize");
+    format!("{key}:replaced:{:x}", sha2::Sha256::digest(encoded))
 }
 
 /// Select the next physical allocation without changing the logical generation.
@@ -31,6 +50,188 @@ pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
 }
 
 impl Owner {
+    /// Retained disks do not need live compute. Only committed predecessors are
+    /// eligible; a promotion's authoritative source remains the current record.
+    pub(super) async fn stop_replaced_workspace_compute(&mut self, key: &str) -> Result<bool> {
+        let Some(record) = self.store.records.get(key) else {
+            return Ok(true);
+        };
+        if !self.replaced_stops.contains_key(key) {
+            if record.replaced.is_empty() {
+                return Ok(true);
+            }
+            let check_key = retained_check_key(key, record);
+            if self
+                .next_check
+                .get(&check_key)
+                .is_some_and(|at| std::time::Instant::now() < *at)
+            {
+                return Ok(true);
+            }
+            let prefix = format!("{key}:replaced:");
+            self.next_check
+                .retain(|cached, _| !cached.starts_with(&prefix));
+            let record = record.clone();
+            let placement = self.placement.clone();
+            self.store.record(serde_json::json!({
+                "event":"workspace_replaced_stop_requested", "subject":key,
+            }));
+            let task = tokio::spawn(async move {
+                for value in &record.replaced {
+                    let old: Record = serde_json::from_value(value.clone())?;
+                    let Some(id) = old.sandbox_id.as_deref() else {
+                        continue;
+                    };
+                    ensure!(
+                        old.name != record.name && record.sandbox_id.as_deref() != Some(id),
+                        "retained predecessor is still the current workspace"
+                    );
+                    let authority = old
+                        .authority
+                        .as_ref()
+                        .or(record.authority.as_ref())
+                        .context("retained workspace authority missing")?;
+                    let Some(found) = placement.sandbox(authority, &old.name).await? else {
+                        continue;
+                    };
+                    ensure!(found.id == id, "retained workspace identity changed");
+                    if found.phase == super::placement::Phase::Stopped {
+                        continue;
+                    }
+                    let stopped = placement.stop(authority, &old.name, id).await?;
+                    ensure!(
+                        stopped.id == id && stopped.phase == super::placement::Phase::Stopped,
+                        "retained workspace stop is not confirmed"
+                    );
+                }
+                Ok(())
+            });
+            self.replaced_stops
+                .insert(key.to_owned(), RetainedStops { check_key, task });
+        }
+        // Match deletion reconciliation: keep fast acknowledgements on this pass,
+        // but leave a slow idempotent stop in flight without blocking other work.
+        let pending = self
+            .replaced_stops
+            .get_mut(key)
+            .context("retained stop missing")?;
+        let result = match tokio::time::timeout(Duration::from_millis(100), &mut pending.task).await
+        {
+            Ok(result) => result,
+            Err(_) => return Ok(false),
+        };
+        let pending = self
+            .replaced_stops
+            .remove(key)
+            .context("retained stop missing")?;
+        result.context("retained stop task failed")??;
+        self.store.record(serde_json::json!({
+            "event":"workspace_replaced_stopped", "subject":key,
+        }));
+        let current = self
+            .store
+            .records
+            .get(key)
+            .is_some_and(|record| pending.check_key == retained_check_key(key, record));
+        if current {
+            self.next_check.insert(
+                pending.check_key,
+                std::time::Instant::now() + super::CHECK_INTERVAL,
+            );
+        }
+        Ok(current)
+    }
+
+    /// Use the existing owner retry pacing independently of a parked successor.
+    pub(super) async fn reconcile_replaced_workspace_compute(
+        &mut self,
+        env: &serde_json::Value,
+    ) -> bool {
+        let Some(project) = env["projectId"].as_str() else {
+            return true;
+        };
+        let key = super::state::workspace_key(project);
+        if self
+            .store
+            .records
+            .get(&key)
+            .is_none_or(|record| record.replaced.is_empty())
+        {
+            if let Some(pending) = self.replaced_stops.remove(&key) {
+                pending.task.abort();
+                self.backoff.succeeded(&format!("{key}:replaced"));
+            }
+            let prefix = format!("{key}:replaced:");
+            self.next_check
+                .retain(|cached, _| !cached.starts_with(&prefix));
+            return true;
+        }
+        let subject = format!("{key}:replaced");
+        let check_key = retained_check_key(
+            &key,
+            self.store
+                .records
+                .get(&key)
+                .expect("retained workspace exists"),
+        );
+        let now = std::time::Instant::now();
+        if self.next_check.get(&check_key).is_some_and(|at| now < *at) {
+            return true;
+        }
+        let state = format!("{}:{}", env["phase"], env["generation"]);
+        if self.backoff.parked(&subject, &state) || !self.backoff.ready(&subject, now) {
+            return false;
+        }
+        let result = match self.adopt_environment_authority(env, &key) {
+            Ok(()) => match self.stop_replaced_workspace_compute(&key).await {
+                Ok(false) => return false,
+                Ok(true) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        let stopped = result.is_ok();
+        let failure = self.settled(
+            &subject,
+            &env["want"],
+            &env["phase"],
+            &env["generation"],
+            result,
+        );
+        if !stopped
+            && env["want"] == "run"
+            && matches!(
+                env["phase"].as_str(),
+                Some("requested" | "lost" | "suspended" | "starting")
+            )
+            && let Some((class, mut retry_at)) = failure
+        {
+            if self.backoff.parked(project, &state) {
+                retry_at = None;
+            } else if retry_at.is_some() {
+                let now = std::time::Instant::now();
+                let retry = self
+                    .backoff
+                    .retry_in(project, now)
+                    .max(self.backoff.retry_in(&subject, now));
+                retry_at = Some(
+                    (chrono::Utc::now()
+                        + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
+                    .to_rfc3339(),
+                );
+            }
+            self.queue_workspace_start_failure(
+                project,
+                &env["phase"],
+                &env["generation"],
+                class,
+                retry_at,
+            );
+            self.publish_workspace_start_status(env).await;
+        }
+        stopped
+    }
+
     /// Reconcile cleanup of an earlier allocation without deleting the current one.
     pub(super) async fn reconcile_prior_cleanup(&mut self, key: &str) -> Result<()> {
         let Some(record) = self.store.records.get(key).cloned() else {

@@ -728,6 +728,7 @@ pub(super) fn code(status: u16) -> &'static str {
         404 => "not_found",
         409 => "conflict",
         410 => "gone",
+        424 => "workspace_start_failed",
         429 => "rate_limited",
         501 => "not_configured",
         503 => "unavailable",
@@ -742,6 +743,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
     let code = code(status);
     let label = route.label();
     let recovery: String = match (code, route.retry()) {
+        ("workspace_start_failed", _) => format!("This request was not queued. Tell the person: {message} Do not retry this call until the workspace is restored."),
         ("not_configured", _) => "Retrying will not help: an operator has to set this up on the installation. Tell the person once what the message says, and continue with the setup steps that remain.".into(),
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()

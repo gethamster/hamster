@@ -192,10 +192,12 @@ async fn serve() -> anyhow::Result<()> {
     let transcript_state = state.clone();
     let transcript_sync = tokio::spawn(async move {
         loop {
-            if let Err(error) =
-                studio::integrations::sync_conversation_transcripts(&transcript_state).await
-            {
-                tracing::warn!(%error, "Conversation transcript sync pending");
+            match studio::integrations::sync_conversation_transcripts(&transcript_state).await {
+                Err(error) if studio::team_work::workspace::is_starting(&error) => {
+                    tracing::debug!(%error, "Conversation transcript sync pending");
+                }
+                Err(error) => tracing::warn!(%error, "Conversation transcript sync pending"),
+                Ok(_) => {}
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }

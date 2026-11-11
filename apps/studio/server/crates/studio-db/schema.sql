@@ -2856,6 +2856,10 @@ CREATE TABLE public.team_workspaces (
     agent_principal_id uuid,
     provider_revision bigint DEFAULT 1 NOT NULL,
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
+    start_failure_class text,
+    start_failed_at timestamp with time zone,
+    start_retry_at timestamp with time zone,
+    start_attempt_at timestamp with time zone,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
 );
 

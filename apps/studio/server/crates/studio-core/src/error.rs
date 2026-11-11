@@ -67,6 +67,8 @@ pub enum AppError {
     AgentSessionStarting,
     #[error("{0}")]
     Unavailable(String),
+    #[error("{0}")]
+    WorkspaceStartFailed(String),
     /// Something only an operator can install or configure is missing; retrying won't help.
     #[error("{0}")]
     NotConfigured(String),
@@ -95,6 +97,7 @@ impl IntoResponse for AppError {
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
             Self::AgentSessionStarting => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
+            Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
@@ -114,6 +117,9 @@ impl IntoResponse for AppError {
         }
         if matches!(self, Self::AgentSessionEnded) {
             body["code"] = json!("agent_session_ended");
+        }
+        if matches!(self, Self::WorkspaceStartFailed(_)) {
+            body["code"] = json!("workspace_start_failed");
         }
         (status, Json(body)).into_response()
     }

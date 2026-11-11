@@ -47,23 +47,28 @@ pub(crate) fn export_inference(body: Value) -> bool {
     inference_exporter().is_some_and(|sender| sender.try_send(body).is_ok())
 }
 
+/// The Delivery producer is optional: without its token file nothing is exported or
+/// reported. A configured exporter that cannot start is reported once; a full queue each time.
 pub(crate) fn export_delivery(body: Value) -> bool {
+    let mut failed_start = false;
     let exporter = DELIVERY_EXPORT.get_or_init(|| {
-        std::env::var_os("SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE")
-            .and_then(|path| start_exporter(path).ok())
+        let path = std::env::var_os("SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE")?;
+        let sender = start_exporter(path).ok();
+        failed_start = sender.is_none();
+        sender
     });
-    if exporter
-        .as_ref()
-        .is_some_and(|sender| sender.try_send(body).is_ok())
-    {
-        return true;
-    }
+    let message = match exporter.as_ref().map(|sender| sender.try_send(body)) {
+        Some(Ok(())) => return true,
+        Some(Err(_)) => "Delivery telemetry exporter cannot accept a sample",
+        None if failed_start => "Delivery telemetry exporter configuration unavailable",
+        None => return false,
+    };
     crate::platform_telemetry::record_error(
         "delivery",
         "telemetry.export",
         "unavailable",
         "telemetry.unavailable",
-        "Delivery telemetry exporter is unconfigured or cannot accept a sample",
+        message,
         None,
     );
     false

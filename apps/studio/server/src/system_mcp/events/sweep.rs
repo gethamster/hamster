@@ -429,6 +429,12 @@ pub(super) async fn observe<K: Observed>(
                 match external_agents::execute(state, grant, offer.operation, &args).await {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,
+                    // A starting workspace is retried next sweep; it is not a platform error.
+                    Err(error) if crate::team_work::workspace::is_starting(&error) => {
+                        tracing::debug!(%resource, %error, "MCP Events status read pending");
+                        complete = false;
+                        continue;
+                    }
                     Err(error) => {
                         tracing::warn!(%resource, %error, "MCP Events status read pending");
                         complete = false;
