@@ -13,6 +13,7 @@ const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
+let invitationPolicyError = null;
 const members = [{ id: 'owner', name: 'Owner', email: 'owner@example.test', active: true, kind: 'person' }, { id: 'member', name: 'Morgan Member', email: 'morgan@example.test', active: true, kind: 'person' }];
 const invitations = [{ id: 'invite', subject: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' }];
 const providers = [{ id: 'sso', name: 'Company sign-in' }];
@@ -28,7 +29,7 @@ await page.route('**/api/**', route => {
     members[1].active = route.request().postDataJSON().active;
     return reply(route, {});
   }
-  if (path === '/api/v1/identity/org-1') return identityUnavailable ? reply(route, { error: 'Identity service unavailable.' }, 503) : reply(route, { issuer: 'https://identity.example.test', mode: identityMode, users: members.map(member => ({ ...member, subject: member.id, recovery: member.id === 'owner' })), invitations, providers, capabilities: { manageIdentity: canManageIdentity, inviteNewIdentity: canInviteNewIdentity } });
+  if (path === '/api/v1/identity/org-1') return identityUnavailable ? reply(route, { error: 'Identity service unavailable.' }, 503) : reply(route, { issuer: 'https://identity.example.test', mode: identityMode, users: members.map(member => ({ ...member, subject: member.id, recovery: member.id === 'owner' })), invitations, providers, capabilities: { manageIdentity: canManageIdentity, inviteNewIdentity: canInviteNewIdentity }, invitationPolicyError });
   if (path.endsWith('/recovery')) return reply(route, { recoveryUrl: 'https://identity.example.test/recovery/fixture-only' });
   if (path === '/api/v1/identity/org-1/users') {
     const input = route.request().postDataJSON();
@@ -158,6 +159,23 @@ try {
   assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: 'Provisioned invitee', subject: 'provisioned-subject' });
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
   await account.getByText('Regular members sign in with single sign-on. This account provides recovery access.', { exact: true }).waitFor();
+  invitationPolicyError = "Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page.";
+  invitations.push({ id: 'invite', subject: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' });
+  await open('people');
+  await page.getByRole('alert').getByText(invitationPolicyError, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().waitFor();
+  await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
+  await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
+  assert.equal(await invite.getByLabel('Identity user ID', { exact: true }).isEnabled(), true);
+  assert.equal(await invite.getByRole('button', { name: 'Create', exact: true }).isEnabled(), true);
+  assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
+  assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
+  await revokeInvitation.click();
+  await confirmRevoke.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByText('No pending invitations', { exact: true }).waitFor();
+  assert.equal(writes.filter(write => write.path.endsWith('/invitations/invite') && write.method === 'DELETE').length, 2);
+  await page.getByRole('alert').getByText(invitationPolicyError, { exact: true }).waitFor();
+  invitationPolicyError = null;
   canInviteNewIdentity = true;
   canManageIdentity = false;
   await open('people');

@@ -476,7 +476,10 @@ async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_pass
             let overview = private_invitation_request(&state, "GET",
                 &format!("/api/v1/identity/{org}"), Some(&cookie), Value::Null).await?;
             assert_eq!(overview.status(), StatusCode::OK);
-            assert_eq!(private_invitation_json(overview).await?["capabilities"]["inviteNewIdentity"], false,
+            let overview = private_invitation_json(overview).await?;
+            assert_eq!(overview.get("invitationPolicyError"), Some(&Value::Null),
+                "disabled passwords are not a failed policy lookup");
+            assert_eq!(overview["capabilities"]["inviteNewIdentity"], false,
                 "disabled provider passwords must not advertise new-identity invitations");
             let response = private_invitation_request(&state, "POST",
                 &format!("/api/v1/identity/{org}/invitations"), Some(&cookie),
@@ -521,6 +524,73 @@ async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_pass
         let created: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE subject=$1)")
             .bind(subject).fetch_one(&pool).await?;
         assert!(!created, "{case} must not create a Studio identity or membership");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_private_invitation_policy_outage_preserves_overview_and_revocation() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_policy_outage_preserves_overview_and_revocation";
+    if std::env::var_os(PRIVATE_INVITATION_CHILD).is_none() {
+        for case in ["503", "403"] { private_invitation_child(TEST, case).await?; }
+        return Ok(());
+    }
+    let status: u16 = std::env::var(PRIVATE_INVITATION_CHILD)?.parse()?;
+    studio_db::test_util::isolated("private_invitation_policy_outage", |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let z = ZitadelClient::for_state(&state)?;
+        let (owner, org, cookie) = private_invitation_owner(&state, &z).await?;
+        let payload = private_invitation_link(&state, org, &cookie, "pending@example.test").await?;
+        let path = format!("/api/v1/identity/{org}");
+        let overview = private_invitation_request(&state, "GET", &path, Some(&cookie), Value::Null).await?;
+        assert_eq!(overview.status(), StatusCode::OK);
+        let before = private_invitation_json(overview).await?;
+        assert_eq!(before["capabilities"]["inviteNewIdentity"], true);
+        assert!(before["users"].as_array().unwrap().iter().any(|user| user["id"] == owner.user_id.to_string()));
+        let invitations = before["invitations"].as_array().unwrap();
+        assert_eq!(invitations.len(), 1);
+        assert_eq!(invitations[0]["subject"], payload["subject"]);
+        let invitation_id = invitations[0]["id"].as_str().unwrap();
+        let users_before = z.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
+        let pending_before: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(i) FROM identity_invitations i ORDER BY id")
+            .fetch_all(&pool).await?;
+        z.request(HttpMethod::POST, "/fixture/login-policy", Some(json!({"status":status}))).await?;
+
+        let overview = private_invitation_request(&state, "GET", &path, Some(&cookie), Value::Null).await?;
+        assert_eq!(overview.status(), StatusCode::OK, "provider {status} must not hide identity administration");
+        let overview = private_invitation_json(overview).await?;
+        for field in ["users", "providers", "invitations"] {
+            assert_eq!(overview[field], before[field], "provider {status} must preserve {field}");
+        }
+        assert_eq!(overview["capabilities"]["manageIdentity"], true);
+        assert_eq!(overview["capabilities"]["inviteNewIdentity"], false);
+        assert_eq!(overview["invitationPolicyError"].as_str(), Some(
+            "Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page.",
+        ), "provider {status} must be distinguished from disabled passwords");
+
+        let response = private_invitation_request(&state, "POST", &format!("{path}/invitations"), Some(&cookie),
+            json!({"name":"Denied teammate","email":"denied@example.test"})).await?;
+        assert!(response.status().is_client_error() || response.status().is_server_error(),
+            "provider {status} must fail closed for new-password invitations");
+        let users_after = z.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
+        assert_eq!(users_after["result"], users_before["result"], "provider {status} must not create a provider user");
+        let pending_after: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(i) FROM identity_invitations i ORDER BY id")
+            .fetch_all(&pool).await?;
+        assert_eq!(pending_after, pending_before, "provider {status} must not write invitations");
+
+        let response = private_invitation_request(&state, "DELETE", &format!("{path}/invitations/{invitation_id}"),
+            Some(&cookie), Value::Null).await?;
+        assert_eq!(response.status(), StatusCode::OK, "provider {status} must not prevent revocation");
+        let revoked: bool = sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM identity_invitations WHERE id=$1")
+            .bind(Uuid::parse_str(invitation_id)?).fetch_one(&pool).await?;
+        assert!(revoked);
+        let overview = private_invitation_request(&state, "GET", &path, Some(&cookie), Value::Null).await?;
+        assert_eq!(overview.status(), StatusCode::OK);
+        let overview = private_invitation_json(overview).await?;
+        assert_eq!(overview["invitations"], json!([]));
+        assert_eq!(overview["users"], before["users"]);
+        assert!(overview["invitationPolicyError"].as_str().is_some_and(|error| !error.is_empty()));
         Ok(())
     }).await
 }
@@ -586,8 +656,10 @@ async fn signup_fixture(hosted: bool) -> anyhow::Result<SignupFixture> {
 async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::Result<SignupFixture> {
         let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
         let fixture = users.clone();
+        let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
         let app = Router::new().fallback(move |request: axum::extract::Request| {
             let fixture = fixture.clone();
+            let policy_status = policy_status.clone();
             async move {
                 let path = request.uri().path().to_owned();
                 let method = request.method().clone();
@@ -613,7 +685,17 @@ async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::
                         assert_eq!(checks["password"]["password"], "fixture-current-password");
                         json!({"sessionId":user["id"],"sessionToken":"fixture-session-proof"})
                     }
-                    ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":allow_local,"allowExternalIdp":true}}),
+                    ("POST", "/fixture/login-policy") => {
+                        *policy_status.lock().await = StatusCode::from_u16(body["status"].as_u64().unwrap() as u16).unwrap();
+                        json!({})
+                    }
+                    ("GET", "/v2/settings/login") => {
+                        let status = *policy_status.lock().await;
+                        if !status.is_success() {
+                            return (status, Json(json!({"message":"fixture policy lookup unavailable"})));
+                        }
+                        json!({"settings":{"allowLocalAuthentication":allow_local,"allowExternalIdp":true}})
+                    }
                     _ if path.starts_with("/v2/sessions/") => {
                         let id = path.trim_start_matches("/v2/sessions/");
                         json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":id},"password":{"verifiedAt":chrono::Utc::now().to_rfc3339()}}}})

@@ -47,6 +47,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="People" />
     {error && (tab !== 'members' || data) && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
     {privateLink && <div className={formClass}>
