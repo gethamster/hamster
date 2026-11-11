@@ -258,21 +258,33 @@ FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73
 # before copying them.
 FROM scratch AS shared
 COPY --from=workspace-helper /out/kata-workspace /usr/local/bin/kata-workspace
-COPY --from=launcher /out/system-agent /usr/local/bin/system-agent
-COPY --from=launcher /out/contract /usr/local/share/system-sandbox/contract
 COPY --from=tools /tools/rg /usr/local/bin/rg
 COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha256
 
+# The files that come from the System source: the contract, its launcher and (thread
+# only) the dependency restore. Each target adds them last, over its `-base` stage, so
+# a System commit changes only that top layer. The managed build builds the `-base`
+# stages without the source and adds these on top of them and of their Kata guests
+# (.dagger/src/system_build/environments.py).
+FROM scratch AS team-workspace-system
+COPY --from=launcher /out/system-agent /usr/local/bin/system-agent
+COPY --from=launcher /out/contract /usr/local/share/system-sandbox/contract
+
+FROM team-workspace-system AS thread-minion-system
+COPY --from=source /src/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
+
 # /sandbox belongs to the sandbox user (uid 1000); the owner delivers the agent there.
-FROM os AS team-workspace
+FROM os AS team-workspace-base
 COPY --from=shared / /
 RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
 
-FROM os AS thread-minion
+FROM team-workspace-base AS team-workspace
+COPY --from=team-workspace-system / /
+
+FROM os AS thread-minion-base
 COPY --from=compiler-cache /sccache/bin/sccache /usr/bin/sccache
-COPY --from=source /src/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
 
 # git clones and pushes the project's GitHub repositories; gh opens pull requests.
 # Both reach GitHub only with credential placeholders the gateway substitutes. gh
@@ -342,3 +354,6 @@ CMD ["/bin/sleep", "infinity"]
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /usr/local/bin/
 COPY --from=tools /tools/cursor-agent /opt/cursor-agent
 RUN ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent
+
+FROM thread-minion-base AS thread-minion
+COPY --from=thread-minion-system / /
