@@ -37,13 +37,10 @@ pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Respo
         return Err(ApiError(StatusCode::FORBIDDEN, "owner_required"));
     }
     let app = app.for_tenant(&binding.tenant_id)?;
+    let (window, limit) = crate::limits::budget(&binding.tenant_id, "workloads", caller);
     let _permit = app
         .limits
-        .admit_as(
-            &binding.tenant_id,
-            crate::limits::LIFECYCLE_LIMIT,
-            "owner:workloads",
-        )
+        .admit_as(&window, limit, "owner:workloads")
         .await?;
     // Serialized with enrollment and placement, as every template write is.
     let _guard = app.store.mutation.lock().await;

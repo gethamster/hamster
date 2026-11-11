@@ -331,14 +331,19 @@ open, the number of newer tokens it took (`renewals`) and the reason:
 `open stream ended: its token is no longer accepted` at debug level for Studio's
 401, and `open stream ended: its authorization recheck failed` at warn level for
 any other reason (a refusal, no answer in five seconds). A bounded response
-producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
-600/minute per tenant and caller role (runtime and owner) for ForwardTcp
-streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
-The 120 are one window for the tenant's Studio, lifecycle owner and runtime together, and a
-call Access goes on to refuse (a denied authorization, a method policy rejects) still spends it.
+producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited per tenant and caller role: 120/minute
+for the runtime and for Studio, 600/minute for the lifecycle owner, and a separate
+600/minute per role (runtime and owner) for ForwardTcp
+streams, with 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
+Each role has its own window, so the owner's calls after a restart do not spend Studio's
+provider updates. The owner's limit is higher because its calls grow with the tenant's
+environments: about one a minute for each environment it tracks, and about a dozen for each
+after it restarts. A call Access goes on to refuse (a denied authorization, a method policy
+rejects) still spends its window. A gateway started with `--grpc-rate-limit-requests` has one
+limit for all its callers together, so set it to at least what its tenants' owners need.
 The first call a window refuses logs `admission window exhausted` at warn level with the
 window, the refused caller and the calls it admitted by role and method, for example
-`spent=owner:GetSandbox=82 studio:CreateProvider=38`. With
+`spent=owner:GetSandbox=420 owner:ExecSandboxInteractive=180`. With
 `RUST_LOG=system_sandbox_access::limits=debug`, every window logs the same tally when it
 closes (`admission window closed`), which shows a tenant's spending before it reaches the limit.
 

@@ -8,32 +8,45 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-/// Operations per minute for every call except ForwardTcp: lifecycle calls, the
-/// provisioner, snapshot uploads, thread-image downloads, and in their own
-/// window a tenant Studio's GitHub calls ([`github_budget`]).
+/// Operations per minute for one caller role's calls other than ForwardTcp:
+/// Studio's and the runtime's lifecycle calls, the provisioner, snapshot uploads,
+/// and in their own window a tenant Studio's GitHub calls ([`github_budget`]).
 pub const LIFECYCLE_LIMIT: u32 = 120;
+/// Operations per minute for the lifecycle owner's calls other than ForwardTcp.
+/// The owner reconciles every environment of its tenant, so its calls grow with
+/// them: about one a minute for each environment it tracks, and about a dozen for
+/// each in the minutes after it restarts. At [`LIFECYCLE_LIMIT`] a tenant with 37
+/// environments spent four windows in a row after every owner restart.
+pub const OWNER_LIFECYCLE_LIMIT: u32 = 600;
 /// Operations per minute for one caller role's ForwardTcp streams. The preview
 /// opens a stream per proxied HTTP request and authenticates as the tenant
 /// runtime, whose window it alone uses: the lifecycle owner's probes and tunnels
-/// count in the owner window, and the native agent opens no ForwardTcp. This
-/// limit is therefore above the lifecycle limit.
+/// count in the owner window, and the native agent opens no ForwardTcp.
 pub const FORWARD_LIMIT: u32 = 600;
 
-/// The admission window and per-minute limit for one tenant call. ForwardTcp
-/// streams (data-plane traffic such as readiness probes, relay polls and preview
-/// requests) have a window per registered caller role, so neither a sandbox that
-/// keeps reconnecting nor one role can starve the tenant's lifecycle calls or
-/// another role's forwards. The 128-stream semaphore in [`Limits`] stays global.
+fn role(caller: Caller) -> &'static str {
+    match caller {
+        Caller::Runtime => "runtime",
+        Caller::Owner => "owner",
+        Caller::Studio => "studio",
+    }
+}
+
+/// The admission window and per-minute limit for one tenant call. Each registered
+/// caller role has two windows, one for its ForwardTcp streams (data-plane traffic
+/// such as readiness probes, relay polls and preview requests) and one for every
+/// other call. So neither a sandbox that keeps reconnecting nor one role can
+/// starve another role's calls: an owner that reconciles after a restart does not
+/// spend Studio's provider updates, and Studio does not spend the owner's
+/// lookups. The 128-stream semaphore in [`Limits`] stays global.
 pub fn budget(tenant: &str, method: &str, caller: Caller) -> (String, u32) {
+    let role = role(caller);
     if method == "ForwardTcp" {
-        let role = match caller {
-            Caller::Runtime => "runtime",
-            Caller::Owner => "owner",
-            Caller::Studio => "studio",
-        };
         (format!("{tenant}:forward:{role}"), FORWARD_LIMIT)
+    } else if matches!(caller, Caller::Owner) {
+        (format!("{tenant}:lifecycle:{role}"), OWNER_LIFECYCLE_LIMIT)
     } else {
-        (tenant.to_owned(), LIFECYCLE_LIMIT)
+        (format!("{tenant}:lifecycle:{role}"), LIFECYCLE_LIMIT)
     }
 }
 
@@ -50,11 +63,7 @@ pub fn github_budget(tenant: &str) -> (String, u32) {
 /// `owner:GetSandbox`. Admission runs before policy, so the method is whatever the
 /// caller sent: it is cut to its first 48 ASCII letters and digits.
 pub fn spender(caller: Caller, method: &str) -> String {
-    let role = match caller {
-        Caller::Runtime => "runtime",
-        Caller::Owner => "owner",
-        Caller::Studio => "studio",
-    };
+    let role = role(caller);
     let method: String = method
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -73,7 +82,7 @@ struct Window {
     reported: bool,
 }
 impl Window {
-    /// The window's spenders, largest first, as `owner:GetSandbox=80 studio:CreateProvider=40`.
+    /// The window's spenders, largest first, as `owner:GetSandbox=80 owner:ExecSandbox=40`.
     fn tally(&self) -> String {
         let mut spent: Vec<_> = self.spent.iter().collect();
         spent.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -123,11 +132,11 @@ impl Limits {
             }
             open
         });
-        // Each identity can hold five windows: its own, one forward budget per
-        // caller role (runtime, owner, studio), and its Studio's GitHub calls.
+        // Each identity can hold seven windows: a lifecycle and a forward budget
+        // per caller role (runtime, owner, studio), and its Studio's GitHub calls.
         // Policy rejects ForwardTcp from Studio, but admission runs before policy,
         // so a Studio key still counts.
-        if windows.len() > 5002 && !windows.contains_key(key) {
+        if windows.len() > 7002 && !windows.contains_key(key) {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         let entry = windows.entry(key.to_owned()).or_insert_with(|| Window {

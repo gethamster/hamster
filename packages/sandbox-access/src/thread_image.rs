@@ -344,13 +344,10 @@ pub async fn download(
             "thread_image_not_in_registry",
         ));
     };
+    let (window, limit) = crate::limits::budget(&binding.tenant_id, "thread-image", caller);
     let permit = app
         .limits
-        .admit_as(
-            &binding.tenant_id,
-            crate::limits::LIFECYCLE_LIMIT,
-            "owner:thread-image",
-        )
+        .admit_as(&window, limit, "owner:thread-image")
         .await?;
     let serving = SERVING
         .try_acquire()

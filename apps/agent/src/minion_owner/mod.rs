@@ -329,7 +329,7 @@ const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
 const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
-// access rate limit (120/min per tenant) caps this near 30 environments.
+// owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// How long Studio must have seen a team workspace quiet before the owner moves it to
 /// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
@@ -340,8 +340,8 @@ const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The wait before a generation that is not serving is checked again, by the
 /// checks in a row that found it so: RECHECK_INTERVAL twice, then doubling up to
-/// CHECK_INTERVAL. Every check is one access lookup against the tenant's limit
-/// (120 a minute, shared with Studio and the runtime), whatever it answers. A
+/// CHECK_INTERVAL. Every check is one access lookup against the owner's limit
+/// (600 a minute for all its environments), whatever it answers. A
 /// generation that serves within seconds is seen as soon as before; ten that stay
 /// down, or whose lookups Access refuses, cost 2 lookups a minute each, not 12,
 /// which alone spent the limit.

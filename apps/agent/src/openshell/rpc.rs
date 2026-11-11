@@ -67,8 +67,8 @@ pub(crate) fn rate_limited(error: &anyhow::Error) -> bool {
 
 /// Whether Access itself refused the call with a 4xx answer: its rate limit (429),
 /// a denied authorization (403), or a request it does not accept. The same call
-/// gets the same answer a moment later, and all but the 429 spend the tenant's
-/// access limit (120 a minute), so such a read is not replayed.
+/// gets the same answer a moment later, and all but the 429 spend the caller's
+/// access limit, so such a read is not replayed.
 fn refused_by_request(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::PermissionDenied
         || (status.code() == tonic::Code::Internal
