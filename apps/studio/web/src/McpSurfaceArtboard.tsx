@@ -3,28 +3,17 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/StatusPill";
 import { JourneyArtboard } from "./JourneyArtboard";
+import { ATLAS_JOURNEY_PARTS, AtlasJourneyTag as JourneyMarks, AtlasMapLegend, AtlasOperationKind } from "./McpSurfaceMapLanguage";
 import { indexHash, type Flow, type IndexView } from "./mcp-apps-index.mjs";
 import surface from "./flows/mcp-surface.json";
 import "./mcp-surface-artboard.css";
 import "./settings-panel.css";
 
 type Operation = typeof surface.operations[number];
-const KINDS = [
-  { id: "read", label: "Read" },
-  { id: "write", label: "Write" },
-  { id: "destructive", label: "Destructive" },
-  { id: "hand-off", label: "Hand-off to a person" },
-];
-const JOURNEYS = ["getting-in", "team", "request-merge", "ask-decide", "operate"].flatMap(id => surface.journeyParts.filter(part => part.id === id));
 const operationKey = (operation: Pick<Operation, "server" | "name">) => `${operation.server}:${operation.name}`;
 const linkView: IndexView = { tab: "flows", sub: "web", flow: "", step: 1, platform: "", splices: false };
 const sourceDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${surface.date}T00:00:00Z`));
 const unreferenced = (operation: Pick<Operation, "journeySteps" | "evalRules">) => !operation.journeySteps.length && !operation.evalRules.length;
-
-function JourneyMarks({ parts }: { parts: string[] }) {
-  const journeys = JOURNEYS.filter(journey => parts.some(id => id === journey.id));
-  return <span className="mcp-surface-journey-marks">{journeys.map(journey => <span key={journey.id} className="mcp-surface-journey-mark" data-journey={journey.id} title={journey.label} role="img" aria-label={journey.label} />)}</span>;
-}
 
 export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds: string[] }) {
   const [filter, setFilter] = useState("all");
@@ -32,7 +21,7 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
   const visible = surface.operations.filter(operation => filter === "all" || (filter === "unmapped" ? unreferenced(operation) : operation.journeyParts.some(part => part === filter)));
   const ancillary = surface.ancillary.filter(item => filter === "all" || (filter === "unmapped" ? unreferenced(item) : item.journeyParts.some(part => part === filter)));
   const operation = visible.find(item => operationKey(item) === selected) ?? ancillary.find(item => `ancillary:${operationKey(item)}` === selected);
-  const filters = [{ id: "all", label: "All operations" }, ...surface.journeyParts, { id: "unmapped", label: "Not referenced" }];
+  const filters = [{ id: "all", label: "All operations" }, ...ATLAS_JOURNEY_PARTS, { id: "unmapped", label: "Not referenced" }];
   const notReferencedCount = surface.operations.filter(unreferenced).length;
 
   return <JourneyArtboard id="mcp-surface" title="MCP capability atlas" story={`From source at ${surface.sources.map(source => `${source.server} ${source.commit.slice(0, 12)}`).join(" and ")}, ${sourceDate}`}>
@@ -45,9 +34,7 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
       <section className="mcp-surface-not-buttons journey-overall"><h3>Not a bot button · {surface.notBotButtons.length}</h3>
         <dl className="mcp-index-vocabulary">{surface.notBotButtons.map(item => <div key={item.name}><dt title={item.description}>{item.name}</dt></div>)}</dl>
       </section>
-      <div className="mcp-surface-legend" aria-label="Journey legend">
-        {JOURNEYS.map(journey => <span key={journey.id}><JourneyMarks parts={[journey.id]} />{journey.label}</span>)}
-      </div>
+      <AtlasMapLegend present={{ parts: [...visible, ...ancillary].flatMap(item => item.journeyParts) }} />
       <p className="mcp-surface-muted" role="status">{filter === "all" ? visible.length : `${visible.length} of ${surface.operations.length}`} operations</p>
       <div className="mcp-surface-servers">
         {surface.sources.map(source => {
@@ -71,13 +58,12 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
                 return <section className={object ? "mcp-surface-object" : "mcp-surface-flat-tools"} key={object} aria-label={object ? `${source.server}: ${object}` : undefined}>
                 {object && <h4><JourneyMarks parts={sharedParts} />{object}</h4>}
                 <ul>{rows.map(item => {
-                  const kind = KINDS.find(kind => kind.id === item.kind);
                   const key = operationKey(item);
                   return <li key={key}>
                     <button type="button" className="mcp-surface-operation" data-operation={item.name} data-unmapped={unreferenced(item) || undefined} aria-label={item.name} title={item.name} aria-pressed={operation !== undefined && key === operationKey(operation)} onClick={() => setSelected(key)}>
                       <span className="mcp-surface-operation-name">{"path" in item && item.path ? <><span>{item.verb}</span>{" "}<code>{item.path.split("?")[0].split("[")[0].split("/").filter(Boolean).at(-1) || "/"}</code></> : <span>{item.name}</span>}</span>
                       <JourneyMarks parts={item.journeyParts.filter(id => !sharedParts.some(shared => shared === id))} />
-                      <span className="mcp-surface-kind">{kind?.label}{item.availability.length ? ` · ${item.availability.join(" · ")}` : ""}</span>
+                      <AtlasOperationKind kind={item.kind} availability={item.availability} />
                     </button>
                   </li>;
                 })}</ul>

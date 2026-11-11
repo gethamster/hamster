@@ -1,0 +1,10 @@
+.mcp-surface-kind { color: var(--brand-muted); margin-left: var(--space-1); }
+.mcp-surface-journey-marks { display: inline-flex; gap: var(--space-0_5); margin-inline: var(--space-1); vertical-align: middle; }
+.mcp-surface-journey-marks:empty { display: none; }
+.mcp-surface-journey-mark { display: inline-block; width: var(--space-0_5); height: var(--space-3); background: var(--journey-color); }
+.mcp-surface-journey-mark[data-journey="getting-in"] { --journey-color: var(--chart-1); }
+.mcp-surface-journey-mark[data-journey="team"] { --journey-color: var(--chart-2); }
+.mcp-surface-journey-mark[data-journey="request-merge"] { --journey-color: var(--chart-3); }
+.mcp-surface-journey-mark[data-journey="ask-decide"] { --journey-color: var(--chart-4); }
+.mcp-surface-journey-mark[data-journey="operate"] { --journey-color: var(--chart-5); }
+.mcp-surface-legend > span { display: inline-flex; align-items: center; }
