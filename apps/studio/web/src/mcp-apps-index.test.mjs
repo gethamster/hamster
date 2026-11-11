@@ -13,21 +13,20 @@ const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => n
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
 
-test("the overview has optional steps and detail strips, with unique boxes, valid proof states and journey links", () => {
+test("the overview has four detail strips, with unique boxes, valid proof states and journey links", () => {
   const overview = flowFile("overview.json");
   assert.ok(overview.entryName?.trim(), "overview entry name");
-  if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
+  assert.equal(overview.steps, undefined);
   assert.ok(Array.isArray(overview.strips), "overview strips");
   const partIds = new Set(JOURNEY_PARTS.map(part => part.id));
   const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
-  for (const step of overview.steps ?? []) assert.ok(partIds.has(step.part), `${step.id}: journey part`);
   for (const strip of overview.strips) {
     assert.ok(partIds.has(strip.part), `${strip.id}: journey part`);
     if (strip.optional !== undefined) assert.equal(typeof strip.optional, "boolean", `${strip.id}: optional strip`);
     assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
     for (const box of strip.boxes) assert.equal(box.part, undefined, `${box.id}: inherits the strip's part`);
   }
-  const boxes = [...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
+  const boxes = overview.strips.flatMap(strip => strip.boxes);
   assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique overview box ids");
   for (const box of boxes) {
     assert.ok(box.id?.trim(), "box id");
@@ -44,6 +43,63 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
       assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: authored step ${box.link.step}`);
     }
   }
+});
+
+test("the overview follows account setup, delivery, invitations and separate ask/decision paths", () => {
+  const overview = flowFile("overview.json");
+  const cards = boxes => boxes.map(({ id, label, actor }) => [id, label, actor]);
+  assert.deepEqual(overview.strips.map(strip => strip.id), ["B", "D", "C", "E"]);
+  const [setup, delivery, invitations, questions] = overview.strips;
+  assert.deepEqual(cards(setup.boxes), [
+    ["B1", "Copy the setup prompt, paste it into your bot", "you"],
+    ["B2", "Create account, verify email, sign in", "you"],
+    ["B3", "Approve your bot’s account access", "you"],
+    ["B5", "Name your team; confirm address, size and price", "you"],
+    ["B4", "Add a card or a code for credit", "you"],
+    ["B11", "Your instance is created", "system"],
+    ["B6", "Create your first project, connect your bot", "you"],
+    ["B8", "Install the GitHub App, open its connect link", "you"],
+    ["B9", "Your bot saves the chosen repositories", "bot"],
+    ["B10", "Connect your coding subscription", "you"],
+    ["B7", "Save and accept a team rule", "you"],
+  ]);
+  assert.equal(setup.boxes.at(-1).optional, true);
+  assert.equal(setup.boxes.at(-1).breakBefore, true);
+  assert.deepEqual(cards(delivery.boxes), [
+    ["D1", "Ask your bot for a change", "you"],
+    ["D3", "The change is built and checked", "system"],
+    ["D8", "A pull request is opened", "system"],
+    ["D4", "Web changes get a walkthrough and a preview", "system"],
+    ["D5", "Approve and merge", "you"],
+    ["D7", "Deployment reported back", "system"],
+  ]);
+  assert.equal(Boolean(delivery.boxes.find(box => box.id === "D4").optional), false);
+  assert.equal(delivery.boxes.at(-1).built, false);
+  assert.equal(delivery.boxes.at(-1).outsidePath, true);
+  assert.deepEqual(cards(invitations.boxes), [
+    ["C1", "Ask your bot to invite teammates", "you"],
+    ["C4", "Teammate opens the invitation, signs up and accepts", "teammate"],
+    ["C5", "Acceptance gives instance access", "system"],
+    ["C6", "Teammate connects their bot", "teammate"],
+    ["C7", "Their bot answers with the team’s rules", "teammate-bot"],
+  ]);
+  assert.deepEqual(cards(questions.boxes.slice(0, 4)), [
+    ["E1", "Ask a teammate a question", "you"],
+    ["E2", "Question reaches teammate’s bot", "system"],
+    ["E3", "Teammate answers", "teammate"],
+    ["E4", "Your request continues with the answer", "system"],
+  ]);
+  assert.deepEqual(cards(questions.boxes.slice(4)), [
+    ["E7", "Propose a decision for a teammate", "you"],
+    ["E8", "Your teammate reviews and accepts it", "teammate"],
+    ["E9", "A teammate’s bot finds the accepted decision", "teammate-bot"],
+  ]);
+  assert.ok(questions.boxes.slice(4).every(box => box.proof === "unproven"));
+  assert.equal(questions.boxes[4].breakBefore, true, "decisions start a separate path");
+  assert.equal(invitations.optional, true);
+  assert.equal(questions.optional, true);
+  for (const strip of overview.strips) assert.equal(strip.title, undefined, `${strip.id}: heading comes from its journey part`);
+  assert.equal(overview.catches.length, 2);
 });
 /** Every platform and bot bots.json names, as a word in our words. */
 const PLATFORM_NAMES = new RegExp(`\\b(${[...new Set(BOTS.platforms.flatMap(platform => [platform.label, platform.bot]))].sort((a, b) => b.length - a.length).join("|")})\\b`);
