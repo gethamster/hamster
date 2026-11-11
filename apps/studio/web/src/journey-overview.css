@@ -191,15 +191,10 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-1);
   font-size: var(--text-meta);
   line-height: 1.2;
-}
-
-.journeys-overview .overview-box-meta > span:first-child {
-  margin-right: auto;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
 }
 
 .journeys-overview .overview-box-label {
@@ -278,13 +273,14 @@
   gap: var(--space-2);
 }
 
-.journeys-overview .overview-strip-heading h3 > span {
-  color: var(--brand-muted);
-}
-
 .journeys-overview :is(.overview-strip-heading p, .overview-zoom, .overview-strip-boundary, .overview-strip-notes) {
   color: var(--brand-muted);
   font-size: var(--text-meta);
+}
+
+.journeys-overview .overview-strip-boundary + .overview-strip-boundary::before {
+  content: "→";
+  margin-right: var(--space-3);
 }
 
 .journeys-overview .overview-zoom {

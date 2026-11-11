@@ -20,7 +20,7 @@ export type OverviewData = {
   proofDateLabel: string;
   actors: { id: string; label: string }[];
   proofStates: { id: string; label: string; mark: string }[];
-  borderLegend: { built: string; unbuilt: string };
+  borderLegend: { built?: string; unbuilt?: string };
   proofNote: string;
   steps?: OverviewBox[];
   loop?: { from: string; to: string; label: string };
@@ -44,7 +44,7 @@ function OverviewBox({ box, href }: { box: OverviewBox; href?: string }) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
   const proof = box.built ? overview.proofStates.find(proof => proof.id === box.proof) : undefined;
   const content = <>
-    <span className="overview-box-meta"><span>{box.id}</span><span className="sr-only">{actor.label}</span>
+    <span className="overview-box-meta"><span className="sr-only">{box.id}</span><span className="sr-only">{actor.label}</span>
       {proof && <span className="overview-proof" data-proof={proof.id} role="img" aria-label={proof.label} title={proof.label}>{proof.mark}</span>}
     </span>
     <span className="overview-box-label">{box.label}</span>
@@ -75,8 +75,8 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
             {overview.proofStates.map(proof => <span key={proof.id}><span className="overview-proof" data-proof={proof.id} aria-hidden="true">{proof.mark}</span>{proof.label}</span>)}
           </div>
           <div className="overview-border-key">
-            <span><i data-built="true" aria-hidden="true" />{overview.borderLegend.built}</span>
-            <span><i data-built="false" aria-hidden="true" />{overview.borderLegend.unbuilt}</span>
+            {overview.borderLegend.built && <span><i data-built="true" aria-hidden="true" />{overview.borderLegend.built}</span>}
+            {overview.borderLegend.unbuilt && <span><i data-built="false" aria-hidden="true" />{overview.borderLegend.unbuilt}</span>}
           </div>
           <p className="overview-proof-note">{overview.proofNote}</p>
         </div>
@@ -94,7 +94,7 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
         <div className="overview-strips">
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`}>
             <header className="overview-strip-heading">
-              <h3 id={`overview-strip-${strip.id}`}><span>{strip.id}</span>{strip.title}</h3>
+              <h3 id={`overview-strip-${strip.id}`}><span className="sr-only">{strip.id}</span>{strip.title}</h3>
               <p>{strip.subtitle}</p>
               {strip.zoom && <span className="overview-zoom">{strip.zoom}</span>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
