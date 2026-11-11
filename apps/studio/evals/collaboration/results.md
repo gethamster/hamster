@@ -86,7 +86,7 @@ remaining requirements retain their original contract.
 | COL-32 | PASS | Status-only real-client read remains mutation-free. Explicit continuation and native retry preserve the existing follow-up identity and now produce a completed replacement implementation with real PostgreSQL validation. |
 | COL-33 | PASS | Fresh signed stopped callback has correct wording and read-only references; active question withdrawal, late reply and duplicate-stop checks pass. Earlier decision withdrawal, shared-choice preservation and context evidence are reused. |
 | COL-34 | PASS | Reassessment preserves settled format and obsolete email as reference knowledge, retains only the relevant filename choice, and completes linked resumed delivery with eight PostgreSQL checks. Fresh approval precedes successful scoped contact; old withdrawn replies are refused without restarting either thread. |
-| COL-35 | PASS | Real Chief started a delivery thread from an accepted decision in 7 model calls and 145,494 input tokens with a repository connected and no repository search or read, no token-budget request and a 9.5 kB largest tool result. A code question was answered in 4 model calls from one search and a 15-line read of a 786-line file, with path, lines and commit. Delivery itself did not run: no coding subscription was connected. |
+| COL-35 | PASS | Real Chief started delivery from an accepted decision in 4 model calls and 89,552 input tokens, reading the knowledge context first and no code. A request written in prose, which had taken 29 calls, 1,395,240 tokens and 38 code lookups on Foundry, was handed over in 4 calls and 65,442 tokens with none. A code question was answered in 4 calls from two searches and two partial reads. The eval repository is small, the in-turn lookup note did not fire live, and delivery itself did not run. |
 | COL-36 | PASS | Across a workspace generation change 17 asks got no 403: 10 completed and 7 were told to retry; a same-key retry completed once. A connection without access still got 403. Through a restart the owner made at most 36 lifecycle calls a minute and 4 in steady state, and about 40 with a provider that never installs, with none refused; readiness took about 3 s as before. The still-starting 401 needed a fault injection, and Foundry itself is not measured. |
 
 ## 9 November 2026 — reviewed revisions and concurrent answers
@@ -3654,3 +3654,49 @@ gateway's own Docker start hit its 5-minute timeout for each sandbox; main was n
 rerun under the same condition, so that delay is not attributed. With two
 workspaces failing a provider refresh in turn, the owner's existing convergence
 backoff grew to 271 s for one of them.
+
+## 11 November 2026 — COL-35 a prose request is handed over without code lookups
+
+Scenario: [handoff.py](handoff.py) with `--prose`, on a task-owned `cargo dev` stack
+(slot 4) built from the working tree on top of `8cc26b84`. Real OAuth, `/mcp`,
+Studio, Chief and Vertex model.
+
+The reference failure is Foundry on 11 November 2026, after the first COL-35 change
+was installed. Discovery ask `d64ea6bf-2a90-4d32-8ccc-f35a7712207d` asked for a
+delivery thread and gave the problem, the wanted behaviour and four acceptance
+criteria in the member's words. Chief made 27 searches and 11 reads over 29 model
+calls and 1,395,240 input tokens (1,193,728 from the prompt cache; largest call
+70,189) before it called `create_thread`. Its reasoning at the first step: the
+request is "clear and well-specified" but "larger-ish", so "I should author a
+scope". At the eighth: "Per the guidance, I shouldn't over-study code. However
+this feature depends on where the commit is recorded". The guidance was in the
+system prompt and carried an exception for a scope that "depends on a fact only
+the code holds".
+
+The change: the handoff rules moved from the prompt onto the tools. `create_thread`
+says to read the knowledge context, then call it as soon as the request says what
+must be true afterwards, without reading the repository and without authoring a
+scope for a request that gives its own acceptance. The research tools say they
+answer a member's question about the code and are not for preparing a handoff. A
+lookup's result carries a note once a turn has made more than six.
+
+- The same request, first run in the project: 4 model calls, 65,442 input tokens,
+  largest call 18,540. Tools in order: `knowledge_context`, `research_list`,
+  `create_thread`, `team_status`. No search or read, and no `scopeId`: System
+  drafted the scope from the request.
+- An accepted decision: 4 model calls, 89,552 input tokens. Tools in order:
+  `knowledge_context`, `knowledge_files`, `read_file`, `create_thread`,
+  `team_status`.
+- The code question: 4 model calls, 58,979 input tokens, two searches and two
+  partial reads, the function cited by path and line, no delivery started.
+- The same prose request again in the same project: 7 model calls, 188,292 input
+  tokens, still no search or read. Chief found the scope the earlier run was given,
+  passed it to `create_thread` and sent the existing thread a message.
+
+Limits of this proof. A run before the knowledge-context sentence was added
+delegated an accepted decision in 3 calls without calling `knowledge_context`; the
+tool now requires it and the scenario asserts it. The eval repository is five
+small files: loading the oss-system tree into the slot's Our Git was attempted and
+its pushes stalled, so the request was not run against the code it describes. No
+run reached seven lookups in a turn, so the in-turn note is covered by a unit test
+only. Nothing was measured on Foundry after this change.
