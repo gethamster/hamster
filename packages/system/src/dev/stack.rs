@@ -398,12 +398,7 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .args(["--model-provider", "vertex-local"])
         .arg("--sandbox-agent")
         .arg(&artifacts.sandbox_agent)
-        .args([
-            "--workspace-image-revision",
-            &artifacts.workspace_image,
-            "--retain-replaced-workspaces",
-            "true",
-        ])
+        .args(["--retain-replaced-workspaces", "true"])
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([

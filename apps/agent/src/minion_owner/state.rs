@@ -56,8 +56,13 @@ pub struct Record {
     /// SHA-256 of the organization execution grant this generation booted with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_sha256: Option<String>,
+    /// The workspace image revision this sandbox was created for (`workspace_image.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,
+    /// When the owner first saw this serving workspace behind the installed
+    /// workspace image revision, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_behind_since: Option<u64>,
     /// Digest of the delivered agent the current generation booted with; none for an
     /// image that carries its own agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
