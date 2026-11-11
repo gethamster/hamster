@@ -23,6 +23,11 @@ request. After SIGTERM the route answers 503 `stopping`, so the owner sends no n
 through a service that is about to exit. A hosted model call cannot be sent again; every
 other stream ends when the process exits and its caller reconnects.
 
+The service writes warnings and errors to standard output; `RUST_LOG` changes the level.
+A stop writes two warnings: `stop requested: waiting for hosted model calls in progress`
+with the calls open (`model_calls`), then `stopping` with the calls it cut
+(`unfinished_model_calls`) and the milliseconds it waited (`waited_ms`).
+
 Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 
 ```json
