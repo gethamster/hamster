@@ -509,12 +509,15 @@ pub(super) fn transition_catalog(
         .cloned()
         .collect::<Vec<_>>(); // Empty means controller-only, never all services.
     let installed = catalog(&config)?;
+    let previous_names = units::names(previous)?;
+    let installed_names = units::names(&installed)?;
     ensure!(
-        installed["profile"]["artifacts"] == previous["profile"]["artifacts"]
-            || installed["profile"]["artifacts"] == raw["profile"]["artifacts"],
+        (installed["profile"]["artifacts"] == previous["profile"]["artifacts"]
+            && installed_names == previous_names)
+            || (installed["profile"]["artifacts"] == raw["profile"]["artifacts"]
+                && installed_names == names),
         "host differs from migration journal"
     );
-    let previous_names = units::names(previous)?;
     let removed = previous_names
         .iter()
         .filter(|name| !names.contains(name))
@@ -529,12 +532,21 @@ pub(super) fn transition_catalog(
     for name in retired {
         let filename = format!("system-native-{name}.service");
         let file = directory.join(&filename);
-        if file.exists() {
-            ensure!(
-                fs::symlink_metadata(&file)?.is_file()
-                    && fs::read_to_string(&file)? == previous_units[&filename],
-                "retired unit differs from owned definition"
-            );
+        owned_unit_present(&file, &previous_units[&filename])?;
+    }
+    let mut introduced = selected
+        .iter()
+        .filter(|name| !previous_names.contains(name))
+        .peekable();
+    if introduced.peek().is_some() {
+        let destination_units = units::render(&config, &raw)?;
+        for name in introduced {
+            let filename = format!("system-native-{name}.service");
+            let present =
+                owned_unit_present(&directory.join(&filename), &destination_units[&filename])?;
+            if !present || !installed_names.contains(name) {
+                require_stopped_unit(&filename)?;
+            }
         }
     }
     // All staged archives remain checksum-verified; baked artifacts are reused by digest.
@@ -551,14 +563,16 @@ pub(super) fn transition_catalog(
     if needs_prepare {
         host::prepare_updates(&config, source)?;
     }
-    for name in previous_names
+    for name in installed_names
         .iter()
         .rev()
         .filter(|name| retired.contains(*name) || selected.contains(*name))
     {
         let filename = format!("system-native-{name}.service");
         if !retired.contains(name) {
-            systemctl(&["stop", &filename])?;
+            if previous_names.contains(name) || directory.join(&filename).exists() {
+                systemctl(&["stop", &filename])?;
+            }
             continue;
         }
         let file = directory.join(&filename);
@@ -570,15 +584,20 @@ pub(super) fn transition_catalog(
             // A previous attempt may have removed and unloaded this exact unit.
             // Do not require systemctl stop to succeed for an absent unit, or
             // silently accept an active unit whose definition is now missing.
-            let status = systemctl(&[
-                "show",
-                &filename,
-                "--property=LoadState,ActiveState,MainPID",
-            ])?;
-            ensure!(
-                retired_unit_stopped(&status),
-                "retired unit is active without its owned definition"
-            );
+            require_stopped_unit(&filename)?;
+        }
+    }
+    for name in previous_names
+        .iter()
+        .rev()
+        .filter(|name| retired.contains(*name) && !installed_names.contains(*name))
+    {
+        let filename = format!("system-native-{name}.service");
+        require_stopped_unit(&filename)?;
+        let file = directory.join(&filename);
+        if file.exists() {
+            systemctl(&["disable", &filename])?;
+            fs::remove_file(file)?;
         }
     }
     let rendered = host::render(&config, source)?;
@@ -603,6 +622,29 @@ pub(super) fn transition_catalog(
         systemctl(&["start", &format!("system-native-{name}.service")])?;
     }
     health(path, &selected)
+}
+
+fn owned_unit_present(path: &Path, expected: &str) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            ensure!(
+                metadata.is_file() && fs::read_to_string(path)? == expected,
+                "native unit differs from owned definition"
+            );
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn require_stopped_unit(filename: &str) -> Result<()> {
+    let status = systemctl(&["show", filename, "--property=LoadState,ActiveState,MainPID"])?;
+    ensure!(
+        retired_unit_stopped(&status),
+        "native unit must be inactive with no process before recovery"
+    );
+    Ok(())
 }
 
 fn retired_unit_stopped(status: &str) -> bool {

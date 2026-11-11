@@ -11,6 +11,16 @@
         "system-setup",
         "--lib",
         "host_update"
+      ],
+      [
+        "cargo",
+        "test",
+        "--locked",
+        "--release",
+        "-p",
+        "system-setup",
+        "--lib",
+        "native_host"
       ]
     ]
   },
