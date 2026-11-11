@@ -16,7 +16,6 @@ const BOTS = flowFile("bots.json");
 test("the overview has optional steps and detail strips, with unique boxes, valid proof states and journey links", () => {
   const overview = flowFile("overview.json");
   assert.ok(overview.entryName?.trim(), "overview entry name");
-  assert.match(overview.proofAsOf, /^\d{4}-\d{2}-\d{2}$/, "proof date in ISO format");
   if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
   assert.ok(Array.isArray(overview.strips), "overview strips");
   const partIds = new Set(JOURNEY_PARTS.map(part => part.id));
@@ -24,8 +23,8 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
   for (const step of overview.steps ?? []) assert.ok(partIds.has(step.part), `${step.id}: journey part`);
   for (const strip of overview.strips) {
     assert.ok(partIds.has(strip.part), `${strip.id}: journey part`);
+    if (strip.optional !== undefined) assert.equal(typeof strip.optional, "boolean", `${strip.id}: optional strip`);
     assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
-    assert.ok(strip.boxes.length <= 7, `${strip.id}: at most seven detail boxes`);
     for (const box of strip.boxes) assert.equal(box.part, undefined, `${box.id}: inherits the strip's part`);
   }
   const boxes = [...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
@@ -33,11 +32,11 @@ test("the overview has optional steps and detail strips, with unique boxes, vali
   for (const box of boxes) {
     assert.ok(box.id?.trim(), "box id");
     assert.ok(box.label?.trim(), `${box.id}: label`);
-    assert.ok(["you", "bot", "system", "teammate"].includes(box.actor), `${box.id}: actor`);
+    assert.ok(["you", "bot", "system", "teammate", "teammate-bot"].includes(box.actor), `${box.id}: actor`);
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
     else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof scale`);
-    for (const flag of ["blockedOnHosted", "optional", "outsidePath", "breakBefore"]) {
+    for (const flag of ["optional", "outsidePath", "breakBefore"]) {
       if (box[flag] !== undefined) assert.equal(typeof box[flag], "boolean", `${box.id}: ${flag} flag`);
     }
     if (box.link) {

@@ -9,6 +9,7 @@
 pub(crate) mod access;
 pub mod app;
 pub(crate) mod authority;
+pub(crate) mod device;
 mod flows;
 mod own_app;
 pub(crate) mod repositories;

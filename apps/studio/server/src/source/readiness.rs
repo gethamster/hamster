@@ -142,17 +142,37 @@ pub(crate) async fn with_connect_link(
         Some(false) => "expired",
         None => "none",
     });
+    use crate::github::device::Progress;
+    readiness["githubDeviceCode"] = json!(match crate::github::device::progress(org, actor) {
+        Some(Progress::Waiting) => "waiting",
+        Some(Progress::Expired) => "expired",
+        Some(Progress::Failed(detail)) => {
+            readiness["githubDeviceDetail"] = json!(detail);
+            "failed"
+        }
+        None => "none",
+    });
     Ok(())
 }
 
 /// What an admin hears about the connect link while GitHub is not connected.
 fn connect_link_step(readiness: &Value) -> Option<&'static str> {
+    // The device code is the newer way: while one is out, it is the one to follow.
+    match readiness["githubDeviceCode"].as_str() {
+        Some("waiting") => return Some(DEVICE_CODE_WAITING),
+        Some("expired") => return Some(DEVICE_CODE_EXPIRED),
+        Some("failed") => return Some(DEVICE_CODE_FAILED),
+        _ => {}
+    }
     match readiness["githubConnectLink"].as_str()? {
         "unopened" => Some(CONNECT_LINK_UNOPENED),
         "expired" => Some(CONNECT_LINK_EXPIRED),
         _ => None,
     }
 }
+const DEVICE_CODE_WAITING: &str = "githubDeviceCode is waiting: the person has not approved userCode on GitHub yet. Tell them to install the App with installUrl on the account that owns the code if they have not, then enter userCode at verificationUri. Studio connects GitHub by itself once they approve; when they say they are done, read source again";
+const DEVICE_CODE_EXPIRED: &str = "githubDeviceCode is expired: the person did not approve userCode in time. Call update github/installations again and send the new userCode with verificationUri";
+const DEVICE_CODE_FAILED: &str = "githubDeviceCode is failed: the person approved the code, but GitHub did not connect. Follow githubDeviceDetail, which says the next step";
 const CONNECT_LINK_UNOPENED: &str = "githubConnectLink is unopened: the person has not opened redirectUrl yet. Tell them the App install on GitHub is not enough, and send only redirectUrl again";
 const CONNECT_LINK_EXPIRED: &str = "githubConnectLink is expired: the person did not open redirectUrl within 10 minutes. Tell them the App install on GitHub is not enough, call update github/installations again, and send only the new redirectUrl";
 
@@ -354,7 +374,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             how.push(step.to_owned());
         } else if readiness["githubConnected"] == false {
             how.push(
-                "call update github/installations. Send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there. If they say the App is already installed, send only redirectUrl: installing on GitHub alone does not connect it. The page opens Studio; they return to the chat and say what it showed. A reply of done is not proof: read source".to_owned(),
+                "call update github/installations. When it returns userCode, send in one message installUrl (leave it out if they say the App is already installed) and userCode with verificationUri: they install the App on the account that owns the code, then enter the code on GitHub. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Their browser needs no Studio sign-in, and Studio connects GitHub by itself once they approve. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
             );
         } else if readiness["githubMemberAuthorized"] == false {
             how.push("call update github/installations, send redirectUrl to authorize this member, then read source/repositories again".to_owned());

@@ -15,12 +15,10 @@ import { kindLabels, personLabel, permissions, type Access, type PageProps, type
 import { userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
-/** The project the member is working in, when the admin data lists it as a project resource; "" otherwise. */
-const projectResource = (data: PageProps['data'], projectId: string) => (data.resources || []).some(resource => resource.id === projectId && resource.kind === 'project') ? projectId : '';
-
 // Access is granted only on the project the member is working in; finer-grained resources are not offered here.
 export function AccessPage(props: PageProps & { projectId: string }) {
-  const selected = projectResource(props.data, props.projectId);
+  // The general resource directory can be truncated; the project list is complete.
+  const selected = props.data.projects.some(project => project.id === props.projectId) ? props.projectId : '';
   return <AccessView key={selected} {...props} {...useResourceAccess(props.base, selected)} />;
 }
 
@@ -77,9 +75,9 @@ export function AccessView({ data, busy, base, mutate, projectId, access, loadin
   const [revoking, setRevoking] = useState<string | null>(null);
   const delegableId = useId();
   const resources = data.resources || [];
-  const selected = projectResource(data, projectId);
+  const selected = data.projects.some(project => project.id === projectId) ? projectId : '';
   const current = access?.resource.id === selected ? access : null;
-  const chosen = resources.find(resource => resource.id === selected);
+  const chosen = current?.resource;
   const role = data.roles.find(item => item.id === roleId);
   const resourceLabel = (resource: Resource) => {
     const project = data.projects.find(item => item.id === resource.projectId);

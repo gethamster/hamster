@@ -2,7 +2,6 @@
   "entryName": "How it works",
   "title": "How it works",
   "subtitle": "From a first prompt to a merged change.",
-  "proofAsOf": "2026-11-11",
   "actors": [
     {
       "id": "you",
@@ -19,6 +18,10 @@
     {
       "id": "teammate",
       "label": "A teammate"
+    },
+    {
+      "id": "teammate-bot",
+      "label": "A teammate's bot"
     }
   ],
   "steps": [
@@ -37,14 +40,18 @@
     {
       "id": "A2",
       "part": "getting-in",
-      "label": "Connect your bot to your account",
+      "label": "Create your account, approve your bot",
       "actor": "you",
       "built": true,
-      "proof": "hosted",
-      "link": {
-        "file": "2-sign-up.json",
-        "step": "approve-bot"
-      }
+      "proof": "hosted"
+    },
+    {
+      "id": "A9",
+      "part": "getting-in",
+      "label": "Add credit, create your instance",
+      "actor": "you",
+      "built": true,
+      "proof": "unproven"
     },
     {
       "id": "A3",
@@ -59,16 +66,15 @@
       }
     },
     {
-      "id": "A4",
-      "part": "bringing-the-team-in",
-      "label": "Invite teammates",
+      "id": "A10",
+      "part": "getting-in",
+      "label": "Connect your coding subscription",
       "actor": "you",
-      "optional": true,
       "built": true,
-      "proof": "hosted",
+      "proof": "unproven",
       "link": {
-        "file": "13-invite.json",
-        "step": "invite-marcus-and-priya"
+        "file": "2-sign-up.json",
+        "step": "connect-lenas-own-claude-subscription"
       }
     },
     {
@@ -84,18 +90,9 @@
       }
     },
     {
-      "id": "A6",
-      "part": "ask-and-decide",
-      "label": "Apply team input when needed",
-      "actor": "system",
-      "optional": true,
-      "built": true,
-      "proof": "local"
-    },
-    {
       "id": "A7",
       "part": "request-to-merged-change",
-      "label": "Deliver the change",
+      "label": "The change is built",
       "actor": "system",
       "built": true,
       "proof": "local"
@@ -118,11 +115,11 @@
       "id": "B",
       "part": "getting-in",
       "title": "Getting in",
-      "subtitle": "One person goes from nothing to an instance their bot can work in.",
+      "subtitle": "One person goes from a first prompt to a bot that can deliver a change.",
       "boxes": [
         {
           "id": "B1",
-          "label": "Ask your bot to set up Hamster OSS",
+          "label": "Paste the setup prompt",
           "actor": "you",
           "built": true,
           "proof": "unproven",
@@ -151,18 +148,21 @@
         },
         {
           "id": "B5",
-          "label": "Bot requests organization and instance creation",
-          "actor": "bot",
+          "label": "Name your team and instance",
+          "actor": "you",
           "built": true,
           "proof": "unproven"
         },
         {
           "id": "B4",
-          "label": "Fund the instance if needed",
+          "label": "Add a card or a code for credit",
           "actor": "you",
-          "optional": true,
           "built": true,
-          "proof": "unproven"
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "save-a-card-for-the-15-credit"
+          }
         },
         {
           "id": "B6",
@@ -172,10 +172,40 @@
           "proof": "unproven"
         },
         {
+          "id": "B8",
+          "label": "Install and authorize the GitHub App",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "connect-tesseras-github-repository"
+          }
+        },
+        {
+          "id": "B9",
+          "label": "Save the project’s repositories",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "B10",
+          "label": "Connect your coding subscription",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "connect-lenas-own-claude-subscription"
+          }
+        },
+        {
           "id": "B7",
           "label": "Save and accept a team rule",
           "actor": "you",
           "optional": true,
+          "breakBefore": true,
           "built": true,
           "proof": "local",
           "link": {
@@ -186,10 +216,67 @@
       ]
     },
     {
+      "id": "D",
+      "part": "request-to-merged-change",
+      "title": "From a request to a merged change",
+      "boxes": [
+        {
+          "id": "D1",
+          "label": "Request a change and start its thread",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "6-ship.json",
+            "step": "ask-for-the-frankfurt-label"
+          }
+        },
+        {
+          "id": "D3",
+          "label": "Built in a sandbox",
+          "actor": "system",
+          "built": true,
+          "proof": "local"
+        },
+        {
+          "id": "D4",
+          "label": "Preview or walkthrough",
+          "actor": "system",
+          "optional": true,
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "D5",
+          "label": "Approve and merge",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "6-ship.json",
+            "step": "lena-approves-and-merges"
+          }
+        },
+        {
+          "id": "D7",
+          "label": "Deployment reported back",
+          "actor": "system",
+          "outsidePath": true,
+          "built": false,
+          "proof": null,
+          "link": {
+            "file": "6-ship.json",
+            "step": "deployed"
+          }
+        }
+      ]
+    },
+    {
       "id": "C",
       "part": "bringing-the-team-in",
       "title": "Bringing the team in",
       "subtitle": "The lead asks once. Each teammate joins and works with their own bot.",
+      "optional": true,
       "boxes": [
         {
           "id": "C1",
@@ -237,7 +324,7 @@
         {
           "id": "C7",
           "label": "Bot retrieves guidance for the work",
-          "actor": "bot",
+          "actor": "teammate-bot",
           "built": true,
           "proof": "local",
           "link": {
@@ -248,67 +335,11 @@
       ]
     },
     {
-      "id": "D",
-      "part": "request-to-merged-change",
-      "title": "From a request to a merged change",
-      "boxes": [
-        {
-          "id": "D1",
-          "label": "Request a change and start its thread",
-          "actor": "you",
-          "built": true,
-          "proof": "local",
-          "link": {
-            "file": "6-ship.json",
-            "step": "ask-for-the-frankfurt-label"
-          }
-        },
-        {
-          "id": "D3",
-          "label": "Built in a sandbox",
-          "actor": "system",
-          "blockedOnHosted": true,
-          "built": true,
-          "proof": "local"
-        },
-        {
-          "id": "D4",
-          "label": "Preview or walkthrough",
-          "actor": "system",
-          "optional": true,
-          "built": true,
-          "proof": "unproven"
-        },
-        {
-          "id": "D5",
-          "label": "Approve and merge",
-          "actor": "you",
-          "built": true,
-          "proof": "unproven",
-          "link": {
-            "file": "6-ship.json",
-            "step": "lena-approves-and-merges"
-          }
-        },
-        {
-          "id": "D7",
-          "label": "Deployment reported back",
-          "actor": "system",
-          "outsidePath": true,
-          "built": false,
-          "proof": null,
-          "link": {
-            "file": "6-ship.json",
-            "step": "deployed"
-          }
-        }
-      ]
-    },
-    {
       "id": "E",
       "part": "ask-and-decide",
       "title": "Ask and decide without a meeting",
       "subtitle": "The bot gets one answer from the right person, and the work carries on.",
+      "optional": true,
       "boxes": [
         {
           "id": "E1",
@@ -356,7 +387,7 @@
         },
         {
           "id": "E5",
-          "label": "Record an adopted choice as reference",
+          "label": "An adopted choice is recorded as reference",
           "actor": "system",
           "breakBefore": true,
           "built": true,
@@ -369,7 +400,7 @@
         {
           "id": "E6",
           "label": "Other authorized bots retrieve the reference",
-          "actor": "bot",
+          "actor": "teammate-bot",
           "built": true,
           "proof": "local",
           "link": {
@@ -385,7 +416,6 @@
     "Account and instance bot connections are separate.",
     "After verifying email, sign in to continue.",
     "Joining gives access, not permission to approve code.",
-    "Delivery needs a coding subscription.",
     "A merge is not a deployment."
   ]
 }

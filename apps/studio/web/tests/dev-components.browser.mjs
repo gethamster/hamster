@@ -81,16 +81,13 @@ try {
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
     assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
     assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
+    assert.deepEqual(await section.locator('[data-overview-strip-optional]').allTextContents(), strip.optional ? [MAP_STATE_NAMES.optional] : []);
   }
   const usedProof = PROOF_STATES.filter(proof => overviewBoxes.some(box => box.built && box.proof === proof.id));
   assert.equal(await overview.locator('.map-legend').count(), 1);
   assert.deepEqual(await overview.locator('.map-legend-entry').allTextContents(),
     [...usedProof.map(proof => proof.label), ...(overviewBoxes.some(box => !box.built) ? [MAP_STATE_NAMES.notBuilt] : [])]);
-  assert.equal(await overview.locator('.map-legend time').getAttribute('datetime'), OVERVIEW.proofAsOf);
-  const proofDate = new Date(`${OVERVIEW.proofAsOf}T00:00:00Z`).toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
-  });
-  assert.equal(await overview.locator('.map-legend time').textContent(), `Proof as of ${proofDate}`);
+  assert.equal(await overview.locator('.map-legend time').count(), 0);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
   const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
@@ -122,7 +119,7 @@ try {
   })), overviewBoxes.map(box => {
     const actor = OVERVIEW.actors.find(actor => actor.id === box.actor).label;
     const proof = PROOF_STATES.find(proof => proof.id === box.proof);
-    const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
+    const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
     return {
       id: box.id,
       tag: box.link ? 'A' : 'DIV',
@@ -139,7 +136,7 @@ try {
   }));
   assert.equal(await overview.locator('.overview-box-actor').evaluateAll(words =>
     new Set(words.map(word => getComputedStyle(word).color)).size), 1,
-    'actor, Optional and blocker words share the same muted ink');
+    'actor and Optional words share the same muted ink');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
   for (const box of linkedBoxes) {
