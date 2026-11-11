@@ -1,5 +1,24 @@
 use super::*;
 impl Engine<'_> {
+    fn pending_resume(&self) -> Result<Option<PendingResume>> {
+        let pending = self.state.read::<PendingResume>("resume-pending.json")?;
+        if let Some(pending) = &pending {
+            ensure!(
+                pending.schema_version == 1
+                    && super::super::model::identifier(&pending.operation_id)
+                    && pending.generation > 0,
+                "invalid pending resume operation"
+            );
+        }
+        Ok(pending)
+    }
+    pub(super) fn require_no_pending_resume(&self) -> Result<()> {
+        ensure!(
+            !self.state.path("resume-pending.json")?.exists(),
+            "finish the pending resume operation before changing the installation"
+        );
+        Ok(())
+    }
     pub fn poll(&self) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
         let key = format!("control/runtime/{}/desired.json", self.config.tenant_id);
@@ -41,7 +60,7 @@ impl Engine<'_> {
         if let Some(maintenance) = &desired.maintenance {
             return self.maintenance(&desired, maintenance);
         }
-        if self.state.path("quiesced.json")?.exists() {
+        if self.state.path("quiesced.json")?.exists() || self.pending_resume()?.is_some() {
             return Ok(json!({"status":"quiesced","reason":"matching resume operation required"}));
         }
         if self.state.path("reader-journal.json")?.exists() {
@@ -119,6 +138,15 @@ impl Engine<'_> {
                 && !self.state.path("reader-journal.json")?.exists(),
             "cannot replace VM during an unfinished application update"
         );
+        let pending = self.pending_resume()?;
+        if let Some(pending) = &pending {
+            ensure!(
+                operation.action == "resume"
+                    && operation.operation_id == pending.operation_id
+                    && desired.generation >= pending.generation,
+                "resume request does not own the pending operation or generation"
+            );
+        }
         self.initialise()?;
         match operation.action.as_str() {
             "quiesce" => {
@@ -141,11 +169,13 @@ impl Engine<'_> {
             }
             "resume" => {
                 let marker = self.state.read::<Quiesced>("quiesced.json")?;
-                if let Some(marker) = marker {
+                if let Some(marker) = &marker {
                     ensure!(
                         marker.schema_version == 1 && marker.operation_id == operation.operation_id,
                         "resume operation does not own tenant quiescence"
                     );
+                }
+                if marker.is_some() || pending.is_some() {
                     let current = self
                         .state
                         .selection()?
@@ -159,6 +189,16 @@ impl Engine<'_> {
                         &current.artifacts,
                         &self.config.release_dir,
                     )?;
+                    if pending.is_none() {
+                        self.state.write(
+                            "resume-pending.json",
+                            &PendingResume {
+                                schema_version: 1,
+                                operation_id: operation.operation_id.clone(),
+                                generation: desired.generation,
+                            },
+                        )?;
+                    }
                     self.state.remove("quiesced.json")?;
                     let resumed = self.host.apply(&path, &[]).and_then(|health| {
                         ensure!(health["healthy"] == true, "resumed tenant failed readiness");
@@ -202,6 +242,7 @@ impl Engine<'_> {
                     "resumed tenant is unhealthy"
                 );
                 self.acknowledge(desired, Some(operation.operation_id.clone()))?;
+                self.state.remove("resume-pending.json")?;
                 Ok(json!({"status":"ready","operation_id":operation.operation_id}))
             }
             _ => anyhow::bail!("unsupported host maintenance action"),

@@ -80,6 +80,8 @@ pub struct App {
     pub limits: limits::Limits,
     pub fences: fences::Fences,
     pub github_apps: github::TenantApps,
+    /// Members' device authorizations in progress, for every tenant.
+    pub device_flows: Arc<system_github_authority::DeviceFlows>,
     /// Hosted model calls in progress, which a stop waits for.
     pub drain: drain::Drain,
 }
@@ -166,6 +168,8 @@ pub fn router(app: App) -> Router {
                 .delete(github::remove_app),
         )
         .route(route::LINK, post(github::link))
+        .route(route::DEVICE, post(github::device))
+        .route(route::DEVICE_LINK, post(github::device_link))
         .route(route::LINKS, get(github::links))
         .route(route::MEMBER, delete(github::unlink))
         .route(route::REPOSITORIES, get(github::repositories))
