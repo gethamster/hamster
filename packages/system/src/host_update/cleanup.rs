@@ -1,4 +1,4 @@
-//! Garbage collect only updater-owned, unreferenced content after durable selection.
+//! Collect unreferenced updater-owned content before acquisition and after durable selection.
 use super::{
     engine::Engine,
     model::hex,
@@ -170,9 +170,18 @@ impl Engine<'_> {
             }
         }
         self.host.cleanup(&artifacts)?;
-        remove_children(&self.state.path("cache")?, &artifacts, false)?;
+        let cache = self.state.path("cache")?;
+        if cache.exists() {
+            ensure!(
+                fs::symlink_metadata(&cache)?.is_dir(),
+                "updater cache root must be a real directory"
+            );
+            super::stage::recover_downloads(&cache)?;
+        }
+        remove_children(&cache, &artifacts, false)?;
         remove_children(&self.state.path("staged")?, &catalogs, true)?;
-        // Prepared binaries stay on the persistent disk only while current, rollback, pin, or journal references them.
+        // Keep prepared artifacts for current and previous selections, pins, readers,
+        // journals, and active acquisition candidates.
         remove_children(&self.state.path("prepared/artifacts")?, &artifacts, true)?;
         for (name, release) in manifests {
             if !records.contains(&release.release_id) {
