@@ -5,6 +5,10 @@
 //! successful result for its card. The cards reach nothing the path tools don't; which tools a
 //! connection sees is presentation, not access.
 //!
+//! A card call acts in the connection's home project unless it names another with `project`
+//! (`PROJECT_ARGUMENT`), which is resolved as a `projects/<project>/` path prefix is: the
+//! project must be one the connection covers and its member can read now.
+//!
 //! The card contract: a successful result's `structuredContent` has the fields its kind's
 //! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
 //! title. A refusal is `isError` with `{error}`, as for the path tools.
@@ -51,6 +55,78 @@ pub const CARD_KEY_PREFIX: &str = "mcp-app:";
 pub const DECIDE_AUDIT: &str = "mcp_apps.decide";
 /// The audit label of a decision the person asked their agent for in chat.
 pub const DECIDE_ON_REQUEST_AUDIT: &str = "mcp.decide";
+
+/// The argument every card tool and card action takes to act in a covered project other than
+/// the connection's home project. A card called with it carries the project in its result and
+/// in its widget `_meta`, and the view sends it back on every follow-up call.
+pub const PROJECT_ARGUMENT: &str = "project";
+
+fn project_input() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":200,"description":"The project to act in, by slug or id: a card's own project.slug, or one from read projects. Omit it for the home project."})
+}
+
+fn project_output() -> Value {
+    json!({"type":"object","description":"Only when the call named a project: the project this result is from (id, slug, name, home, path). Pass its slug as project on follow-up card calls; put its path before the path of a path tool call."})
+}
+
+/// A schema with the optional `project` argument or result field added.
+fn with_project(mut schema: Value, property: Value) -> Value {
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        properties.insert(PROJECT_ARGUMENT.to_owned(), property);
+    }
+    schema
+}
+
+/// A card call's arguments without `project`, and the project they name. The rest then fits
+/// the tool's own input, as the same call in the home project does.
+pub fn project_argument(tool: &str, arguments: &Value) -> Result<(Option<String>, Value), Value> {
+    let mut rest = arguments.clone();
+    let Some(named) = rest
+        .as_object_mut()
+        .and_then(|rest| rest.remove(PROJECT_ARGUMENT))
+    else {
+        return Ok((None, rest));
+    };
+    match named.as_str() {
+        Some(reference) if !reference.is_empty() && reference.len() <= 200 => {
+            Ok((Some(reference.to_owned()), rest))
+        }
+        _ => Err(invalid(tool, "project must be a project's slug or id")),
+    }
+}
+
+/// The refusal for a `project` the connection does not cover, or could not check.
+pub fn project_refused(reference: &str, error: crate::error::AppError) -> Value {
+    let unknown = matches!(error, crate::error::AppError::NotFound);
+    let (status, message) = tools::failure(error);
+    let (message, recovery) = if unknown {
+        (
+            format!("This connection covers no project {reference}."),
+            "Call read with path projects for the projects this connection covers, and use one's slug. The person adds a project to this connection in Studio, at Settings > Agents.",
+        )
+    } else {
+        (message, "Nothing changed. Call again shortly.")
+    };
+    tools::result(
+        tools::error(tools::code(status), status, &message, recovery),
+        true,
+    )
+}
+
+/// A card result of a call that named its project: the project in the structured content,
+/// for the model and for hosts that drop `_meta`, and in the card's widget `_meta`.
+pub fn in_project(result: Value, project: &Value) -> Value {
+    let mut result = tools::in_project(result, project);
+    if result["_meta"][CARD_META].is_object() {
+        result["_meta"][CARD_META][PROJECT_ARGUMENT] = project.clone();
+    }
+    result
+}
+
+/// A card action's refusal as its card shows it (`refusal`).
+pub fn action_refusal(result: Value) -> Value {
+    refusal(result)
+}
 
 /// How long `capture` holds the call for Chief: quick clarifications and fast
 /// answers return in the same call, and anything longer returns `working` for the card to poll.
@@ -155,7 +231,7 @@ pub fn decide_definition() -> Tool {
                 "properties": {
                     "documentId": string(), "action": string(), "reviewedRevision": string(),
                     "revision": {"type":["string","null"]}, "replayed": {"type":"boolean"},
-                    "studioUrl": string(),
+                    "studioUrl": string(), "project": project_output(),
                 },
                 "required": ["documentId", "action", "reviewedRevision", "revision", "replayed", "studioUrl"],
             },
@@ -184,17 +260,20 @@ pub fn decide_definition() -> Tool {
 fn decide_input_schema() -> Value {
     let uuid =
         |description: &str| json!({"type":"string","format":"uuid","description":description});
-    json!({
-        "type": "object",
-        "properties": {
-            "document_id": uuid("The proposed document's id"),
-            "revision": uuid("The knowledge revision the person reviewed"),
-            "action": {"type":"string","enum":["accept","reject"]},
-            "operation_id": uuid("A new id for each click; the same id records one decision"),
-        },
-        "required": ["document_id", "revision", "action", "operation_id"],
-        "additionalProperties": false,
-    })
+    with_project(
+        json!({
+            "type": "object",
+            "properties": {
+                "document_id": uuid("The proposed document's id"),
+                "revision": uuid("The knowledge revision the person reviewed"),
+                "action": {"type":"string","enum":["accept","reject"]},
+                "operation_id": uuid("A new id for each click; the same id records one decision"),
+            },
+            "required": ["document_id", "revision", "action", "operation_id"],
+            "additionalProperties": false,
+        }),
+        project_input(),
+    )
 }
 
 /// The refusal every MCP Apps tool may return instead of its result.
@@ -450,7 +529,10 @@ impl ChangeAction {
                 &["thread_id", "message", "operation_id", "approval"][..],
             ),
         };
-        json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+        with_project(
+            json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+            project_input(),
+        )
     }
 
     fn receipt_schema(self) -> Value {
@@ -473,7 +555,8 @@ impl ChangeAction {
     }
 
     pub fn definition(self) -> Tool {
-        let output = json!({"type":"object","anyOf":[self.receipt_schema(), refusal_schema()]});
+        let receipt = with_project(self.receipt_schema(), project_output());
+        let output = json!({"type":"object","anyOf":[receipt, refusal_schema()]});
         let meta = json!({"ui": {"resourceUri": *VIEW_URI, "visibility": ["app"]}});
         Tool::new(self.name(), self.description(), object(self.input_schema()))
             .with_title(self.title())
@@ -974,7 +1057,12 @@ impl Card {
         let text = |max: u32, description: &str| json!({"type":"string","minLength":1,"maxLength":max,"description":description});
         let uuid =
             |description: &str| json!({"type":"string","format":"uuid","description":description});
-        let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        let object = |properties: Value, required: &[&str]| {
+            with_project(
+                json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+                project_input(),
+            )
+        };
         match self {
             Card::OpenDecisions => object(json!({}), &[]),
             Card::FindDecisions => object(
@@ -1023,7 +1111,11 @@ impl Card {
 
     /// A successful result of this card's kind, or a refusal (`{error}`).
     fn output_schema(self) -> Value {
-        let mut shapes: Vec<Value> = self.kinds().iter().map(|kind| kind.schema()).collect();
+        let mut shapes: Vec<Value> = self
+            .kinds()
+            .iter()
+            .map(|kind| with_project(kind.schema(), project_output()))
+            .collect();
         shapes.push(refusal_schema());
         json!({"type":"object","anyOf":shapes})
     }

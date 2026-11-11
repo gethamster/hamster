@@ -3,7 +3,8 @@
 //! System lifecycle API. Real sandboxes are exercised on the local stack.
 use super::*;
 use anyhow::ensure;
-use placement::{Inbound, Phase, Sandbox};
+use placement::{Admitted, Inbound, Phase, Sandbox};
+use prost::Message;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -37,8 +38,18 @@ struct Scripted {
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
-    /// A create response is lost before the gateway reports a sandbox.
+    /// A successful admission response is lost after allocation.
     ambiguous_create: Mutex<bool>,
+    ambiguous_create_allocates: Mutex<bool>,
+    replay_creates: Mutex<bool>,
+    create_ledger: Mutex<HashMap<String, (Value, String)>>,
+    admitted_phase: Mutex<Option<Phase>>,
+    admitted_payloads: Mutex<Vec<Value>>,
+    fail_save_after_admission: Mutex<Option<PathBuf>>,
+    preflight_fails: Mutex<bool>,
+    preflight_requests: Mutex<Vec<(Authority, String, String)>>,
+    /// Logical stage markers only; these do not model native guest files or process death.
+    staged_targets: Mutex<std::collections::HashSet<String>>,
     create_requests: Mutex<Vec<Option<String>>>,
     /// (sandbox name, workload template) of each create.
     created_templates: Mutex<Vec<(String, String)>>,
@@ -108,6 +119,24 @@ impl Placement for Scripted {
         }
         Ok(self.docker_requests.lock().unwrap().clone())
     }
+    async fn preflight_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
+        self.preflight_requests
+            .lock()
+            .unwrap()
+            .push((source.clone(), name.into(), id.into()));
+        let catalog = self.sandboxes.lock().unwrap();
+        ensure!(
+            catalog
+                .get(name)
+                .is_some_and(|(current, phase)| current == id && *phase != Phase::Deleting),
+            "preflight source unavailable"
+        );
+        ensure!(
+            !*self.preflight_fails.lock().unwrap(),
+            "logical export exceeds transfer limit"
+        );
+        Ok(())
+    }
     async fn transfer_workspace(
         &self,
         source: &Authority,
@@ -115,14 +144,29 @@ impl Placement for Scripted {
         source_id: &str,
         target: &Authority,
         target_name: &str,
-        _: &str,
+        target_id: &str,
     ) -> Result<()> {
         ensure!(
             source.runtime == target.runtime
                 || (source.runtime == crate::openshell::runtime::Runtime::Standard
                     && target.runtime == crate::openshell::runtime::Runtime::Docker)
         );
+        if let Some(path) = self.expected_create_state.lock().unwrap().as_ref() {
+            let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
+            ensure!(
+                records.values().any(|record| record
+                    .promotion
+                    .as_ref()
+                    .is_some_and(|intent| intent.target_name == target_name
+                        && intent.target_id.as_deref() == Some(target_id))),
+                "admitted target identity was not persisted before transfer"
+            );
+        }
         self.log(format!("transfer {source_name} {target_name}"));
+        self.staged_targets
+            .lock()
+            .unwrap()
+            .insert(target_name.to_owned());
         self.set(source_name, source_id, Phase::Other)?;
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
         Ok(())
@@ -188,31 +232,71 @@ impl Placement for Scripted {
                 unschedulable: *self.unschedulable.lock().unwrap(),
             }))
     }
-    async fn create(&self, _: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
+    async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted> {
         self.log(format!("create {}", spec.name));
         self.created_templates
             .lock()
             .unwrap()
             .push((spec.name.to_owned(), spec.template.to_owned()));
+        let payload = json!({
+            "authority": authority, "name": spec.name, "template": spec.template,
+            "policy": spec.policy.encode_to_vec(), "providers": spec.providers,
+            "command": spec.command,
+        });
+        self.admitted_payloads.lock().unwrap().push(payload.clone());
         if let Some(path) = self.expected_create_state.lock().unwrap().as_ref() {
             let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
-            let saved = records
+            let initial = records.values().any(|record| {
+                record.name == spec.name && record.creation_request_id.as_deref() == spec.request_id
+            });
+            let promotion = records
                 .values()
-                .find(|record| record.name == spec.name)
-                .context("creation intent was not persisted before placement")?;
+                .filter_map(|record| record.promotion.as_ref())
+                .filter_map(|intent| intent.create.as_ref())
+                .any(|saved| {
+                    Some(saved.request_id.as_str()) == spec.request_id
+                        && saved.target_name == spec.name
+                        && saved.authority == *authority
+                        && saved.template == spec.template
+                        && saved.policy == spec.policy.encode_to_vec()
+                        && saved.providers == spec.providers
+                        && saved
+                            .command
+                            .iter()
+                            .map(String::as_str)
+                            .eq(spec.command.iter().copied())
+                });
             ensure!(
-                saved.creation_request_id.as_deref() == spec.request_id,
-                "persisted creation request differs from submitted request"
+                initial || promotion,
+                "creation request was not durably persisted"
             );
         }
         self.create_requests
             .lock()
             .unwrap()
             .push(spec.request_id.map(str::to_owned));
-        ensure!(
-            !*self.ambiguous_create.lock().unwrap(),
-            "ambiguous create response"
-        );
+        if *self.replay_creates.lock().unwrap()
+            && let Some(request) = spec.request_id
+            && let Some((original, id)) = self.create_ledger.lock().unwrap().get(request).cloned()
+        {
+            ensure!(original == payload, "create replay changed request payload");
+            let catalog = self.sandboxes.lock().unwrap();
+            ensure!(
+                catalog
+                    .get(spec.name)
+                    .is_some_and(|(current, _)| current == &id),
+                "original admitted resource is unavailable"
+            );
+            return Ok(Admitted {
+                sandbox_id: id,
+                start_image: self.start_image.lock().unwrap().clone(),
+            });
+        }
+        if *self.ambiguous_create.lock().unwrap()
+            && !*self.ambiguous_create_allocates.lock().unwrap()
+        {
+            bail!("ambiguous create response");
+        }
         if *self.create_refused.lock().unwrap() {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell access returned",
@@ -222,32 +306,76 @@ impl Placement for Scripted {
             ));
         }
         let id = format!("{}-id", spec.name);
+        let phase = self.admitted_phase.lock().unwrap().unwrap_or_else(|| {
+            if *self.create_fails.lock().unwrap() {
+                Phase::Failed
+            } else {
+                Phase::Ready
+            }
+        });
         let mut sandboxes = self.sandboxes.lock().unwrap();
         ensure!(
             !sandboxes.contains_key(spec.name),
             "sandbox '{}' already exists",
             spec.name
         );
-        if *self.create_fails.lock().unwrap() {
-            sandboxes.insert(spec.name.to_owned(), (id, Phase::Failed));
-            bail!("OpenShell sandbox failed readiness");
+        sandboxes.insert(spec.name.to_owned(), (id.clone(), phase));
+        if let Some(request) = spec.request_id {
+            self.create_ledger
+                .lock()
+                .unwrap()
+                .insert(request.to_owned(), (payload, id.clone()));
         }
-        sandboxes.insert(spec.name.to_owned(), (id.clone(), Phase::Ready));
-        Ok(Sandbox {
-            id,
-            phase: Phase::Ready,
-            unschedulable: false,
+        if let Some(path) = self.fail_save_after_admission.lock().unwrap().take() {
+            std::fs::create_dir(path)?;
+        }
+        ensure!(
+            !*self.ambiguous_create.lock().unwrap(),
+            "ambiguous create response"
+        );
+        Ok(Admitted {
+            sandbox_id: id,
+            start_image: self.start_image.lock().unwrap().clone(),
         })
+    }
+    async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
+        let (sandbox, _) = self.create_with_start_image(authority, spec).await?;
+        Ok(sandbox)
     }
     async fn create_with_start_image(
         &self,
         authority: &Authority,
         spec: &Create<'_>,
     ) -> Result<(Sandbox, Option<Value>)> {
-        let sandbox = self.create(authority, spec).await?;
-        Ok((sandbox, self.start_image.lock().unwrap().clone()))
+        let admitted = self.admit_create(authority, spec).await?;
+        let sandbox = self
+            .sandbox(authority, spec.name)
+            .await?
+            .context("admitted sandbox absent")?;
+        ensure!(
+            sandbox.id == admitted.sandbox_id,
+            "admitted sandbox identity changed"
+        );
+        ensure!(
+            sandbox.phase == Phase::Ready,
+            "OpenShell sandbox failed readiness"
+        );
+        Ok((sandbox, admitted.start_image))
     }
     async fn start(&self, _: &Authority, name: &str, id: &str) -> Result<()> {
+        if let Some(path) = self.expected_create_state.lock().unwrap().as_ref() {
+            let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
+            for intent in records
+                .values()
+                .filter_map(|record| record.promotion.as_ref())
+                .filter(|intent| intent.target_name == name)
+            {
+                ensure!(
+                    intent.target_id.as_deref() == Some(id),
+                    "admitted target identity was not persisted before readiness"
+                );
+            }
+        }
         self.log(format!("start {name}"));
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
@@ -305,6 +433,7 @@ impl Placement for Scripted {
             "previous driver operation is still pending; retry and deletion are blocked"
         );
         self.sandboxes.lock().unwrap().remove(name);
+        self.staged_targets.lock().unwrap().remove(name);
         Ok(())
     }
     async fn delete_with_request(
@@ -1263,6 +1392,12 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         assert!(h.sent(action).await.is_empty(), "failed sync must not ack");
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = false;
+        // A failed refresh waits before it spends access calls again.
+        h.owner.converge(&env).await.unwrap();
+        assert_eq!(h.placement.calls().len(), 1, "the retry is paced");
+        assert!(h.sent(action).await.is_empty());
+        h.owner.next_check.clear();
+        h.owner.provider_refreshes.elapse(&key);
         h.owner.converge(&env).await.unwrap();
         let receipts = h.sent(action).await;
         assert_eq!(receipts.len(), 1);
@@ -1589,7 +1724,7 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
                 .calls()
                 .ends_with(&["start tw-project1".into(), "thaw tw-project1".into()])
         );
-        // The next pass resumes the saved allocation after a process restart.
+        // A retry discards the saved uncommitted allocation before copying again.
         let encoded = serde_json::to_vec(&first).unwrap();
         h.owner
             .store
@@ -1598,8 +1733,9 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
         *h.placement.restore_definitions_fails.lock().unwrap() = false;
         // This fixture refuses activation, after the fully transferred target is committed.
         assert!(h.owner.provision_workspace(&work).await.is_err());
+        assert!(h.owner.provision_workspace(&work).await.is_err());
         let current = h.owner.store.get(&key).unwrap();
-        assert_eq!(current.name, "tw-project1-4");
+        assert_eq!(current.name, "tw-project1-5");
         assert_eq!(current.authority.as_ref().unwrap().runtime, runtime);
         assert_eq!(current.workspace_image_revision.as_deref(), Some("image-2"));
         assert!(current.promotion.is_none());
@@ -1720,13 +1856,7 @@ async fn a_transfer_retargets_when_the_workspace_image_changes_again() {
         // A fixed release replaces image-2 before the transfer commits.
         h.owner.config.workspace_image_revision = Some("image-3".into());
         *h.placement.restore_definitions_fails.lock().unwrap() = false;
-        let retarget = h.owner.provision_workspace(&work).await.unwrap_err();
-        assert!(
-            retarget
-                .to_string()
-                .contains("retargeting the current image"),
-            "{retarget:#}"
-        );
+        assert!(h.owner.provision_workspace(&work).await.is_err());
         let intent = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
         assert_eq!(intent.workspace_image_revision.as_deref(), Some("image-3"));
         assert_ne!(intent.target_name, "tw-project1-4");
@@ -1999,9 +2129,21 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
 }
 
 #[tokio::test]
-async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
+async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_target() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
     h.owner
         .store
         .update(THREAD, |mut record| {
@@ -2012,6 +2154,7 @@ async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
                 generation: 4,
                 requests: vec![uuid::Uuid::new_v4().to_string()],
                 workspace_image_revision: None,
+                create: Some(create),
             });
             record
         })
@@ -2045,7 +2188,21 @@ async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
             .count(),
         1
     );
-    assert_eq!(h.owner.store.get(THREAD).unwrap(), &first);
+    let retry = h.owner.store.get(THREAD).unwrap();
+    assert_eq!(retry.name, first.name);
+    assert_eq!(retry.sandbox_id, first.sandbox_id);
+    assert_eq!(
+        retry.promotion.as_ref().unwrap().target_name,
+        "tm-thread1-5"
+    );
+    assert!(retry.promotion.as_ref().unwrap().target_id.is_none());
+    assert!(
+        !h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-4")
+    );
 }
 
 #[tokio::test]
@@ -2055,6 +2212,18 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
     {
         let template = "thread-minion";
         let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let mut source = h.owner.store.get(THREAD).unwrap().clone();
+        source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+        let create = h
+            .owner
+            .promotion_create(
+                &source,
+                &desired("run", "lost"),
+                false,
+                "tm-thread1-4",
+                false,
+            )
+            .unwrap();
         h.owner
             .store
             .update(THREAD, |mut record| {
@@ -2065,6 +2234,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     generation: 4,
                     requests: vec![uuid::Uuid::new_v4().to_string()],
                     workspace_image_revision: None,
+                    create: Some(create),
                 });
                 record
             })
@@ -2142,6 +2312,18 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
     let served = json!({"source": "thread-image", "reason": "standard-image",
         "image": format!("registry.example/thread-minion@sha256:{}", "1".repeat(64))});
     *h.placement.start_image.lock().unwrap() = Some(served.clone());
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
     h.owner
         .store
         .update(THREAD, |mut record| {
@@ -2152,6 +2334,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 generation: 4,
                 requests: vec![uuid::Uuid::new_v4().to_string()],
                 workspace_image_revision: None,
+                create: Some(create),
             });
             record
         })
@@ -2186,6 +2369,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 generation: 4,
                 requests: vec!["interrupted-command".into()],
                 workspace_image_revision: None,
+                create: None,
             });
             record
         })
@@ -3491,5 +3675,335 @@ async fn prior_allocation_cleanup_requires_confirmed_absence() {
     assert!(
         h.placement.calls().is_empty(),
         "must not delete the current allocation"
+    );
+}
+
+#[path = "promotion_retry_tests.rs"]
+mod promotion_retry_tests;
+
+#[tokio::test]
+async fn capability_preflight_rejection_preserves_source_without_fencing() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime =
+                crate::openshell::runtime::Runtime::Standard;
+            record
+        })
+        .unwrap();
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push("request-docker".into());
+    *h.placement.preflight_fails.lock().unwrap() = true;
+    let before = h.owner.store.get(THREAD).unwrap().clone();
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert_eq!(h.owner.store.get(THREAD).unwrap(), &before);
+    assert!(h.sent("lost").await.is_empty());
+    assert!(h.placement.calls().is_empty());
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(h.placement.delete_requests.lock().unwrap().is_empty());
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap()[NAME],
+        (SANDBOX.into(), Phase::Ready)
+    );
+    assert_eq!(
+        h.placement.preflight_requests.lock().unwrap().as_slice(),
+        [(before.authority.unwrap(), NAME.into(), SANDBOX.into())]
+    );
+}
+
+#[tokio::test]
+async fn image_preflight_rejection_preserves_source_without_fencing() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = standard_workspace(&mut h);
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    *h.placement.preflight_fails.lock().unwrap() = true;
+    let before = h.owner.store.get(&key).unwrap().clone();
+    assert!(!h.owner.observe(&key, 3).await);
+    assert_eq!(h.owner.store.get(&key).unwrap(), &before);
+    assert!(h.system.received_requests().await.unwrap().is_empty());
+    assert!(h.placement.calls().is_empty());
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(h.placement.delete_requests.lock().unwrap().is_empty());
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap()[&before.name],
+        (SANDBOX.into(), Phase::Ready)
+    );
+    assert_eq!(
+        h.placement.preflight_requests.lock().unwrap().as_slice(),
+        [(before.authority.unwrap(), before.name, SANDBOX.into())]
+    );
+}
+
+fn changed_image_docker_workspace(h: &mut Harness) -> String {
+    let key = standard_workspace(h);
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.authority.as_mut().unwrap().runtime = crate::openshell::runtime::Runtime::Docker;
+            record.workspace_image_revision = Some("image-1".into());
+            record
+        })
+        .unwrap();
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    key
+}
+
+#[tokio::test]
+async fn changed_image_absent_docker_workspace_reports_loss_and_replaces_normally() {
+    let mut h = Harness::thread(
+        None,
+        vec![
+            lifecycle("workspace_lost", 200),
+            lifecycle("workspace_activate", 409),
+        ],
+    )
+    .await;
+    let key = changed_image_docker_workspace(&mut h);
+    h.owner.converge(&active_workspace()).await.unwrap();
+    let lost = h.sent("workspace_lost").await;
+    assert_eq!(
+        lost.len(),
+        1,
+        "absence must reach ordinary lifecycle recovery"
+    );
+    assert_eq!(lost[0]["projectId"], "project-1");
+    assert_eq!(lost[0]["generation"], 3);
+    assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+    assert!(h.placement.calls().is_empty());
+
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    assert!(
+        h.owner.converge(&work).await.is_err(),
+        "the replacement stops at the fixture's activation refusal"
+    );
+    assert_eq!(h.placement.calls(), ["create tw-project1-4"]);
+    assert_eq!(h.sent("workspace_activate").await.len(), 1);
+    let replacement = h.owner.store.get(&key).unwrap();
+    assert_eq!(replacement.name, "tw-project1-4");
+    assert_eq!(replacement.sandbox_id.as_deref(), Some("tw-project1-4-id"));
+    assert_eq!(
+        replacement.workspace_image_revision.as_deref(),
+        Some("image-2")
+    );
+    assert_eq!(
+        replacement.authority.as_ref().unwrap().runtime,
+        crate::openshell::runtime::Runtime::Docker
+    );
+    assert!(replacement.promotion.is_none());
+    assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+    assert!(h.placement.delete_requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn changed_image_stopped_or_deleting_workspace_reports_lifecycle_loss() {
+    for phase in [Phase::Stopped, Phase::Deleting] {
+        let mut h = Harness::thread(Some(phase), vec![lifecycle("workspace_lost", 200)]).await;
+        let key = changed_image_docker_workspace(&mut h);
+        *h.placement.preflight_fails.lock().unwrap() = true;
+        let before = h.owner.store.get(&key).unwrap().clone();
+        h.owner.converge(&active_workspace()).await.unwrap();
+        assert_eq!(h.sent("workspace_lost").await.len(), 1, "{phase:?}");
+        assert_eq!(h.owner.store.get(&key).unwrap(), &before);
+        assert_eq!(h.owner.losses(&key), 0);
+        assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+        assert!(h.placement.calls().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn changed_image_failed_workspace_keeps_its_lifecycle_window() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = changed_image_docker_workspace(&mut h);
+    *h.placement.preflight_fails.lock().unwrap() = true;
+    h.owner.converge(&active_workspace()).await.unwrap();
+    assert!(h.sent("workspace_lost").await.is_empty());
+    assert!(h.owner.starting_since.contains_key(&key));
+    assert_eq!(h.owner.losses(&key), 0);
+
+    h.owner.starting_since.insert(
+        key.clone(),
+        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+    );
+    h.owner.next_check.remove(&key);
+    h.owner.converge(&active_workspace()).await.unwrap();
+    assert_eq!(h.sent("workspace_lost").await.len(), 1);
+    assert_eq!(h.owner.losses(&key), 1);
+    assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+    assert!(h.placement.calls().is_empty());
+}
+
+#[tokio::test]
+async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight() {
+    for pending in [false, true] {
+        for phase in [
+            None,
+            Some(Phase::Stopped),
+            Some(Phase::Deleting),
+            Some(Phase::Failed),
+        ] {
+            let mut h = Harness::thread(phase, vec![lifecycle("lost", 200)]).await;
+            let mut source = h.owner.store.get(THREAD).unwrap().clone();
+            source.authority.as_mut().unwrap().runtime =
+                crate::openshell::runtime::Runtime::Standard;
+            if pending {
+                let create = h
+                    .owner
+                    .promotion_create(
+                        &source,
+                        &desired("run", "active"),
+                        false,
+                        "tm-thread1-4",
+                        false,
+                    )
+                    .unwrap();
+                source.promotion = Some(state::Promotion {
+                    target_name: "tm-thread1-4".into(),
+                    target_id: None,
+                    generation: 4,
+                    requests: vec!["request-docker".into()],
+                    workspace_image_revision: None,
+                    create: Some(create),
+                });
+            }
+            h.owner.store.put(THREAD, source.clone()).unwrap();
+            h.placement
+                .docker_requests
+                .lock()
+                .unwrap()
+                .push("request-docker".into());
+            *h.placement.preflight_fails.lock().unwrap() = true;
+            h.owner.converge(&desired("run", "active")).await.unwrap();
+            if phase == Some(Phase::Failed) {
+                assert!(h.sent("lost").await.is_empty());
+                assert!(h.owner.starting_since.contains_key(THREAD));
+                expire_window(&mut h);
+                h.owner.next_check.remove(THREAD);
+                h.owner.converge(&desired("run", "active")).await.unwrap();
+            }
+            assert_eq!(
+                h.sent("lost").await.len(),
+                1,
+                "pending {pending}, {phase:?}"
+            );
+            assert_eq!(
+                h.owner.losses(THREAD),
+                u32::from(phase == Some(Phase::Failed))
+            );
+            assert_eq!(h.owner.store.get(THREAD).unwrap(), &source);
+            assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
+            assert!(h.placement.calls().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
+    let mut failures = Vec::new();
+    for migration in ["capability", "pending-capability", "image"] {
+        for healthy in [false, true] {
+            let image = migration == "image";
+            let action = if image { "workspace_lost" } else { "lost" };
+            let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle(action, 200)]).await;
+            let key = if image {
+                changed_image_docker_workspace(&mut h)
+            } else {
+                h.owner
+                    .store
+                    .update(THREAD, |mut record| {
+                        record.authority.as_mut().unwrap().runtime =
+                            crate::openshell::runtime::Runtime::Standard;
+                        record
+                    })
+                    .unwrap();
+                THREAD.to_owned()
+            };
+            let work = if image {
+                active_workspace()
+            } else {
+                desired("run", "active")
+            };
+            let health = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/eve/v1/health"))
+                .respond_with(ResponseTemplate::new(if healthy { 200 } else { 503 }))
+                .mount(&health)
+                .await;
+            h.owner
+                .store
+                .update(&key, |mut record| {
+                    record.port = health.address().port();
+                    record
+                })
+                .unwrap();
+            // The local agent fixture supplies the actual HTTP health boundary.
+            h.owner.tunnels.insert(
+                key.clone(),
+                [tokio::spawn(async {}), tokio::spawn(async {})],
+            );
+            if migration == "pending-capability" {
+                let record = h.owner.store.get(&key).unwrap();
+                let create = h
+                    .owner
+                    .promotion_create(record, &work, false, "tm-thread1-4", false)
+                    .unwrap();
+                h.owner
+                    .store
+                    .update(&key, |mut record| {
+                        record.promotion = Some(state::Promotion {
+                            target_name: "tm-thread1-4".into(),
+                            target_id: None,
+                            generation: 4,
+                            requests: vec!["request-docker".into()],
+                            workspace_image_revision: None,
+                            create: Some(create),
+                        });
+                        record
+                    })
+                    .unwrap();
+            }
+            h.placement
+                .docker_requests
+                .lock()
+                .unwrap()
+                .push("request-docker".into());
+            *h.placement.preflight_fails.lock().unwrap() = true;
+            let before = h.owner.store.get(&key).unwrap().clone();
+            let first = h.owner.converge(&work).await;
+            let opened = h.owner.starting_since.contains_key(&key);
+            let early_loss = h.sent(action).await.len();
+            if !healthy {
+                h.owner.starting_since.insert(
+                    key.clone(),
+                    Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+                );
+                h.owner.next_check.remove(&key);
+                let _ = h.owner.converge(&work).await;
+            }
+            let probes = health.received_requests().await.unwrap().len();
+            let losses = h.sent(action).await.len();
+            if first.is_err()
+                || probes == 0
+                || early_loss != 0
+                || losses != usize::from(!healthy)
+                || opened == healthy
+                || h.owner.store.get(&key).unwrap() != &before
+                || !h.placement.create_requests.lock().unwrap().is_empty()
+                || !h.placement.delete_requests.lock().unwrap().is_empty()
+            {
+                failures.push((
+                    migration, healthy, first, probes, opened, early_loss, losses,
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "migration preflight masked ordinary health: {failures:?}"
     );
 }

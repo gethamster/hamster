@@ -93,8 +93,11 @@ cache copy.
 
 Mutating update and authorized retirement operations verify candidate manifests,
 then collect unreferenced updater-owned content before acquisition under the
-existing maintenance lease. Collection preserves current and previous selections,
-pins, readers, journals, signed provenance, and every active acquisition candidate.
+existing maintenance lease. Before cache collection, the updater removes its
+interrupted `.download-*` regular files through the existing recovery step.
+Unexpected file types still prevent recovery. Collection preserves current and
+previous selections, pins, readers, journals, signed provenance, and every active
+acquisition candidate.
 Composed staged catalogs remain protected through their retained artifact roots.
 Planning, status, and reader resolution do not collect.
 

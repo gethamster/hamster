@@ -39,7 +39,11 @@ pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Respo
     let app = app.for_tenant(&binding.tenant_id)?;
     let _permit = app
         .limits
-        .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
+        .admit_as(
+            &binding.tenant_id,
+            crate::limits::LIFECYCLE_LIMIT,
+            "owner:workloads",
+        )
         .await?;
     // Serialized with enrollment and placement, as every template write is.
     let _guard = app.store.mutation.lock().await;

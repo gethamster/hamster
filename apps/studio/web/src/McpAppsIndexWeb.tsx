@@ -38,8 +38,9 @@ import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { AgentWebhook } from "./AgentWebhook";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
+import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
-import type { DocumentView } from "./knowledge-types";
+import type { DocumentView, Summary } from "./knowledge-types";
 import "./knowledge.css";
 
 const nothing = () => {};
@@ -47,6 +48,7 @@ const nothing = () => {};
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
+  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */

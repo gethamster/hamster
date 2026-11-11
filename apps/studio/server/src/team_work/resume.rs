@@ -1,7 +1,7 @@
 //! Resume a member's threads once their coding subscription connects, so nobody has to
 //! tell a thread that the setup it asked for is done.
 use super::{ENDED, authorize, member_name};
-use crate::{AppState, agent_access, error::AppResult};
+use crate::{AppState, error::AppResult};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -51,7 +51,7 @@ async fn answer(
     let thread: Uuid = row.get("thread_id");
     let question: Uuid = row.get("question_id");
     // The same checks a person's answer passes: the owner's grant is active and may execute.
-    let owner = agent_access::active_grant(state, row.get("grant_id")).await?;
+    let owner = super::thread_grant(state, row.get("grant_id"), thread).await?;
     authorize(state, &owner, thread, "execute").await?;
     let mut tx = state.pool.begin().await?;
     let operation = format!("subscription-connected:{question}");

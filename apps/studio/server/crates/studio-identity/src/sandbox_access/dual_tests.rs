@@ -343,6 +343,20 @@ async fn dual_fixed_profile_saves_retry_after_a_partial_save_without_reading_pro
             gateways.providers[&("standard".to_owned(), provider.to_owned())],
             (profile.to_owned(), SHARED.to_owned())
         );
+        let writes = |runtime| {
+            gateways
+                .calls
+                .iter()
+                .filter(|(target, _, name)| target == runtime && name == provider)
+                .map(|(_, method, _)| method.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(writes("docker"), ["UpdateProvider", "UpdateProvider"]);
+        let mut expected = vec!["UpdateProvider", "CreateProvider", "UpdateProvider"];
+        if profile == "github-user" {
+            expected.push("UpdateProvider");
+        }
+        assert_eq!(writes("standard"), expected);
     }
     assert_eq!(gateways.providers.len(), saves.len() * 2);
     let profile_reads: Vec<_> = gateways

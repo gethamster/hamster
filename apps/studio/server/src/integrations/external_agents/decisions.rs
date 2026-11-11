@@ -53,7 +53,7 @@ impl Viewer<'_> {
         let (actor, org, project) = self.ids()?;
         match self {
             Self::External(g) => {
-                let live = crate::agent_access::active_grant(state, g.id).await?;
+                let live = crate::agent_access::active_grant(state, g.id, project).await?;
                 if (live.actor_id, live.org_id, live.project_id) != (actor, org, project) {
                     return Err(AppError::Forbidden);
                 }

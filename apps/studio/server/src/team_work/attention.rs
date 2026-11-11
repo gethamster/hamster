@@ -218,7 +218,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. From their agent chat: update providers/subscription with claude, codex or cursor. Or in Studio Settings → Providers. The thread continues once it is connected."}),
+            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. Connect it in Studio Settings → Providers. The thread continues once it is connected."}),
         );
     }
     if s.state == "failed" {

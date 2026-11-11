@@ -34,7 +34,7 @@ pub fn router() -> Router<AppState> {
 
 /// The caller's own live connection.
 async fn owned(state: &AppState, user: &CurrentUser, id: Uuid) -> AppResult<Grant> {
-    let grant = agent_access::active_grant(state, id)
+    let grant = agent_access::home_grant(state, id)
         .await
         .map_err(|_| AppError::NotFound)?;
     if grant.actor_id != user.user_id {
@@ -223,8 +223,10 @@ pub(super) async fn configure(
     // Read the proposals already waiting first; the transaction that saves the webhook
     // records them for its decision subscription, so they never arrive as events. The listing
     // reads object storage, so it cannot run inside that transaction.
+    // The webhook hears every project the connection covers.
     let seen = if events.contains(&DECISION_REQUESTED) {
-        sweep::seen(state, grant, None).await?
+        let projects = sweep::observed_projects(state, grant, None, false).await?;
+        sweep::seen(state, &projects, None).await?
     } else {
         store::Seen::default()
     };

@@ -307,13 +307,15 @@ mod tests {
             ),
             ["acknowledged"]
         );
-        let for_ana = team_messages::changed(&pool, &ana, None, before, 10).await?;
+        let for_ana =
+            team_messages::changed(&pool, &ana, &[ana.project_id], None, before, 10).await?;
         assert!(
-            for_ana.iter().any(|(m, _)| m.to_string() == id),
+            for_ana.iter().any(|(_, m, _)| m.to_string() == id),
             "{for_ana:?}"
         );
-        let for_bob = team_messages::changed(&pool, &bob, None, before, 10).await?;
-        let ids: Vec<String> = for_bob.iter().map(|(m, _)| m.to_string()).collect();
+        let for_bob =
+            team_messages::changed(&pool, &bob, &[bob.project_id], None, before, 10).await?;
+        let ids: Vec<String> = for_bob.iter().map(|(_, m, _)| m.to_string()).collect();
         assert!(ids.contains(&id) && ids.contains(&reply_id), "{ids:?}");
         Ok(())
     }

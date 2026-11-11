@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**35 of 35 scenarios passed: COL-01–35.** Partial proof is identified explicitly;
+**36 of 36 scenarios passed: COL-01–36.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -87,6 +87,7 @@ remaining requirements retain their original contract.
 | COL-33 | PASS | Fresh signed stopped callback has correct wording and read-only references; active question withdrawal, late reply and duplicate-stop checks pass. Earlier decision withdrawal, shared-choice preservation and context evidence are reused. |
 | COL-34 | PASS | Reassessment preserves settled format and obsolete email as reference knowledge, retains only the relevant filename choice, and completes linked resumed delivery with eight PostgreSQL checks. Fresh approval precedes successful scoped contact; old withdrawn replies are refused without restarting either thread. |
 | COL-35 | PASS | Real Chief started a delivery thread from an accepted decision in 7 model calls and 145,494 input tokens with a repository connected and no repository search or read, no token-budget request and a 9.5 kB largest tool result. A code question was answered in 4 model calls from one search and a 15-line read of a 786-line file, with path, lines and commit. Delivery itself did not run: no coding subscription was connected. |
+| COL-36 | PASS | Across a workspace generation change 17 asks got no 403: 10 completed and 7 were told to retry; a same-key retry completed once. A connection without access still got 403. Through a restart the owner made at most 36 lifecycle calls a minute and 4 in steady state, and about 40 with a provider that never installs, with none refused; readiness took about 3 s as before. The still-starting 401 needed a fault injection, and Foundry itself is not measured. |
 
 ## 9 November 2026 — reviewed revisions and concurrent answers
 
@@ -3576,3 +3577,80 @@ while the workspace sandbox was still starting after a stack restart, the second
 with a 401 from the agent one second after the workspace reported ready. A third
 attempt reached Chief and behaved as above, but its assertions did not run because
 the scenario looked for the transcript in the wrong schema; that is fixed.
+
+## 11 November 2026 — COL-36 asks across a workspace restart
+
+Live validation on a task-owned `cargo dev` stack (slot 1) serving the combined
+commit `fedd0956` (the refused-ask fix and the sandbox-access fix stacked on main
+`af9e3904`), driven through System MCP with the shared live-eval runner. Real
+OAuth, `/mcp`, Studio, lifecycle owner, Chief and model.
+
+The reference failure is the COL-35 run of 10 November: one second after the
+owner journalled `workspace_ready` for the next generation, an ask was answered
+403 "You do not have access to this action ... reconnect the System connector",
+`retryable: false`. Nobody's access had changed; the same ask succeeded a minute
+later. Studio had signed the request for the previous binding and kept resending
+it, the new generation's ingress answered 401, and Studio reported every agent 401
+as a refusal. Before the fix the reproduction got 403 for six waiting asks.
+
+- Serving commit: a clean detached checkout at `fedd0956be7f`; the baseline ask
+  `v2-baseline-1` completed.
+- Generation change (1 to 2): 17 asks, none `forbidden`. The owner's ingress
+  refused five signatures once; Studio signed each again and all 10 asks sent in
+  the 28 seconds before `workspace_ready` completed. The 7 earlier asks were
+  answered "The agent session is starting", `retryable: true`.
+- A 401 while the next generation was still starting: 7 asks were answered
+  `unavailable`, `retryable: true`, "The agent session is starting. Retry with the
+  same operation ID.", with no resend and no 403. A retry of one with its own key
+  (`live-45aab3f8-storm-10`) completed once the generation was ready.
+- A real permission failure: the teammate's consent for the founder's project was
+  answered 403 "You do not have access to this action."; reading the founder's ask
+  from the teammate's project was answered 404; an ask in the teammate's own
+  project completed.
+
+Limits of this proof. The still-starting case could not be hit naturally: the
+window between the owner activating its route and Studio marking the generation
+active is a few milliseconds. It was produced with a temporary database trigger on
+the eval slot that made the owner's next `workspace_ready` report fail once; the
+trigger was removed afterwards. That live run is the only coverage of the
+"route not serving, so starting" answer; the unit test covers the decision between
+the signed binding and the current one. The timing sample is two runs after the
+change and three before. Hosted clients' own handling of the retryable answer is
+not exercised.
+
+## 11 November 2026 — COL-36 owner lookups stay inside the access limit
+
+Live validation on a task-owned `cargo dev` stack (slot 4) with two team
+workspaces, serving the same combined commit `fedd0956`. Sandbox access admits 120
+lifecycle calls a minute for a tenant, in one window shared by Studio, the
+lifecycle owner and the runtime.
+
+The reference failures: Foundry's owner logged 179 lookups refused with 429
+`rate_limited` in two hours on 10 November, and the COL-35 stack logged 130 during
+one startup, when a provider whose credential had expired was polled every 200 ms
+and spent each window.
+
+- Restart that replaces both workspaces, then steady state. Lifecycle calls a
+  minute, all the owner's: 36, 8, 8, 8, 25 during the restart, then 4 for twelve
+  minutes with both workspaces serving. No `rate_limited` in the owner's journal
+  and no exhausted window in sandbox access. Before the change the same restart
+  peaked at 82 in a minute.
+- A provider that never installs, reproduced with a throwaway connection whose
+  credential was marked expired at the slot's gateway. Each attempt ended
+  "provider installation timed out" after 18 status calls. Windows: 40, 36, 39,
+  40, 40, 6, 39, 5, 2, 39, 5, 2. Before the change this case spent the full 120.
+- Readiness. `workspace_ready` came 2.89 s and 3.04 s after the sandbox was up
+  (before: 2.93, 2.96, 1.14 and 2.17 s). One Discovery ask through System MCP
+  after the restart completed in 46 seconds. The refused-ask run measured
+  `agent_delivered` to `workspace_ready` at 2.2 s and 1.2 s (before: 2.3 s and
+  1.2 s, and one 22.0 s slow sandbox start).
+
+Limits of this proof. Foundry was not measured and nothing was deployed for this
+run; the spenders there are unknown until the new sandbox-access warning names
+them. There is no earlier ask timing to compare the 46 seconds with. No ask was
+sent while the provider kept failing. In this run the two workspaces took 9 and 17
+minutes to come back after the stack had been down 13 minutes, because the
+gateway's own Docker start hit its 5-minute timeout for each sandbox; main was not
+rerun under the same condition, so that delay is not attributed. With two
+workspaces failing a provider refresh in turn, the owner's existing convergence
+backoff grew to 271 s for one of them.

@@ -118,6 +118,9 @@ fn subscription_step(origin: &str) -> String {
 }
 const SUBSCRIPTION_STEP: &str =
     "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
+/// Settings is the default: the person picks their provider there, and Studio posts
+/// `setup.updated` when it connects. An in-chat sign-in is only for a person who asks for one.
+const SUBSCRIPTION_IN_SETTINGS: &str = " Send the person that Settings link: they choose their provider and sign in there, then reply. Do not choose a provider for them. Start a sign-in in this chat with update providers/subscription only when the person asks to connect here and names claude, codex or cursor. Say coding subscription to the person, not a provider name.";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
 pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
@@ -192,10 +195,10 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(&subscription_step(origin));
-        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex or cursor if they already said they use one of those. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed. Say coding subscription to the person, not a provider name: Settings supports more providers than these.");
+        next.push_str(SUBSCRIPTION_IN_SETTINGS);
         if readiness["sourceReady"] == false {
             next.push_str(
-                " The subscription does not wait for GitHub: start its sign-in in the same reply.",
+                " The subscription does not wait for GitHub: send its Settings link in the same reply.",
             );
         }
     }
@@ -204,14 +207,14 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
     if readiness["githubUnavailable"] == true {
-        format!("{GITHUB_UNAVAILABLE} Continue the coding subscription in this chat.")
+        format!("{GITHUB_UNAVAILABLE} Continue with the coding subscription.")
     } else if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
         format!(
-            "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
+            "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue with the coding subscription."
         )
     } else if readiness["appConfigured"] == false {
         format!(
-            "{APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
+            "{APP_MISSING} Tell the person once, and continue with the coding subscription."
         )
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Studio at {url}.")
@@ -322,7 +325,8 @@ mod tests {
         assert!(
             next.starts_with(&format!("{SUBSCRIPTION_FIRST} {REPOSITORIES_WHEN_NEEDED}"))
                 && next.contains("coding session")
-                && next.contains("https://studio.test/#settings/providers"),
+                && next.contains("https://studio.test/#settings/providers")
+                && next.contains("Do not choose a provider"),
             "{next}"
         );
         assert_eq!(subscription["ready"], true);

@@ -2019,3 +2019,158 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(rows, 0, "a guest's refused decision records nothing");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_card_tools_act_in_the_project_they_name() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_card_projects", card_projects).await
+}
+
+/// A card call with `project` runs in that covered project exactly as the same call does in
+/// the home project: its result and widget `_meta` name the project, its card approvals are
+/// bound to it, and a project the connection does not cover names nothing.
+async fn card_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{cover, member, project, state_for, thread_in, work};
+    let state = state_for(pool.clone()).await?;
+    let mut owner = member(&state, "Owner").await?;
+    as_chatgpt(&pool, &mut owner, &format!("dcr_{}", "c".repeat(43))).await?;
+    let api = project(&pool, &owner, "API", "api").await?;
+    project(&pool, &owner, "Web", "web").await?;
+    cover(&pool, &owner, api).await?;
+    let (home_thread, _) = work(&pool, &owner).await?;
+    let api_thread = thread_in(&pool, &owner, api, "API work").await?;
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(api_thread)
+        .execute(&pool)
+        .await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), owner.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let has = |result: &Value, thread: Uuid| result.to_string().contains(&thread.to_string());
+    let named =
+        json!({"id": api, "slug": "api", "name": "API", "home": false, "path": "projects/api/"});
+
+    // Every card tool and card action takes the argument.
+    for tool in definitions(None)
+        .into_iter()
+        .chain([decide_definition()])
+        .chain(ChangeAction::ALL.map(ChangeAction::definition))
+    {
+        assert!(
+            tool.input_schema["properties"][PROJECT_ARGUMENT].is_object(),
+            "{}",
+            tool.name
+        );
+    }
+
+    // The list and one thread, by slug and by ID: the named project's, never the home one's.
+    for reference in [json!("api"), json!(api)] {
+        let listed = call("show_thread", json!({"project": reference})).await?;
+        assert_eq!(listed["isError"], false, "{listed}");
+        conforms(Card::ShowThread, &listed).unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            has(&listed, api_thread) && !has(&listed, home_thread),
+            "{listed}"
+        );
+        assert_eq!(listed["structuredContent"]["project"], named, "{listed}");
+        assert_eq!(listed["_meta"][CARD_META]["project"], named, "{listed}");
+        assert_eq!(listed["_meta"][CARD_META]["kind"], "threads");
+    }
+    let home = call("show_thread", json!({})).await?;
+    assert!(has(&home, home_thread) && !has(&home, api_thread), "{home}");
+    assert!(home["structuredContent"].get("project").is_none(), "{home}");
+    assert!(home["_meta"][CARD_META].get("project").is_none(), "{home}");
+
+    let shown = call(
+        "show_thread",
+        json!({"thread_id": api_thread, "project": "api"}),
+    )
+    .await?;
+    assert_eq!(shown["isError"], false, "{shown}");
+    conforms(Card::ShowThread, &shown).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(shown["structuredContent"]["threadId"], json!(api_thread));
+    assert_eq!(shown["structuredContent"]["project"], named);
+    assert_eq!(shown["_meta"][CARD_META]["project"], named);
+    // A finished thread's card holds an approval to ask for changes, bound to its project.
+    let approval = shown["_meta"][approvals::APPROVAL_META]["ask_for_changes"]
+        .as_str()
+        .expect("the card's approval")
+        .to_owned();
+    let bound: Vec<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM mcp_card_approvals WHERE actor_id=$1")
+            .bind(owner.actor_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(bound, vec![api], "the approval is the named project's");
+    // The same thread without its project is not in the home project, for a card or an action.
+    let elsewhere = call("show_thread", json!({"thread_id": api_thread})).await?;
+    assert_eq!(
+        elsewhere["structuredContent"]["error"]["code"], "not_found",
+        "{elsewhere}"
+    );
+    let ask = |project: Option<&str>| {
+        let mut arguments = json!({"thread_id": api_thread, "message": "Make it blue.", "operation_id": Uuid::new_v4(), "approval": approval});
+        if let Some(project) = project {
+            arguments["project"] = json!(project);
+        }
+        call("ask_for_changes", arguments)
+    };
+    let unnamed = ask(None).await?;
+    assert_eq!(
+        unnamed["structuredContent"]["error"]["code"], "not_found",
+        "{unnamed}"
+    );
+    let spent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp_card_approvals WHERE actor_id=$1 AND operation_id IS NOT NULL",
+    )
+    .bind(owner.actor_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(spent, 0, "a call outside the project spends nothing");
+
+    // The decision cards read the named project's knowledge and link its page.
+    let decisions = call("open_decisions", json!({"project": "api"})).await?;
+    assert_eq!(decisions["isError"], false, "{decisions}");
+    conforms(Card::OpenDecisions, &decisions).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        decisions["structuredContent"]["studioUrl"],
+        links::knowledge_page(state.config.origin(), api)
+    );
+    assert_eq!(decisions["structuredContent"]["project"], named);
+
+    // A project the connection does not cover, though its member can read it, names nothing:
+    // a card says so as a tool error, a card action as a refusal its card shows.
+    for (tool, arguments) in [
+        ("show_thread", json!({"project": "web"})),
+        ("open_decisions", json!({"project": "nowhere"})),
+    ] {
+        let refused = call(tool, arguments).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(refused["structuredContent"]["error"]["code"], "not_found");
+        assert!(
+            refused["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("This connection covers no project "),
+            "{refused}"
+        );
+    }
+    let refused = call(
+        "decide_proposal",
+        json!({"document_id": Uuid::new_v4(), "revision": Uuid::new_v4(), "action": "accept", "operation_id": Uuid::new_v4(), "project": "web"}),
+    )
+    .await?;
+    assert_eq!(refused["isError"], false, "{refused}");
+    assert_eq!(refused["structuredContent"]["error"]["code"], "not_found");
+    let invalid = call("show_thread", json!({"project": 7})).await?;
+    assert_eq!(
+        invalid["structuredContent"]["error"]["code"], "invalid_input",
+        "{invalid}"
+    );
+    Ok(())
+}

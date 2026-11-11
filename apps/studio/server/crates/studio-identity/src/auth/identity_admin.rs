@@ -208,8 +208,7 @@ async fn invite_subject(
     s.authz
         .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
         .await?;
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days') ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL").bind(id).bind(org).bind(&z.config.issuer).bind(&subject).bind(u.user_id).execute(&mut *tx).await?;
+    let id: Uuid = sqlx::query_scalar("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days') ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL RETURNING id").bind(Uuid::new_v4()).bind(org).bind(&z.config.issuer).bind(&subject).bind(u.user_id).fetch_one(&mut *tx).await?;
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -600,4 +599,108 @@ async fn revoke_invitation(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema and loopback mock"]
+    async fn postgres_reinvite_returns_stored_id() -> anyhow::Result<()> {
+        const CHILD: &str = "STUDIO_TEST_REINVITE_CHILD";
+        const TEST: &str = "auth::identity_admin::tests::postgres_reinvite_returns_stored_id";
+
+        if std::env::var_os(CHILD).is_none() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            let app = Router::new().route(
+                "/v2/users/existing-invitee",
+                get(|| async {
+                    Json(json!({"user":{"details":{"resourceOwner":"reinvite-org"}}}))
+                }),
+            );
+            let mut credential = tempfile::NamedTempFile::new()?;
+            writeln!(credential, "disposable-reinvite-fixture-token")?;
+            let executable = std::env::current_exe()?;
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+            // Keep the loopback provider live without mutating this process's environment.
+            let result = tokio::process::Command::new(executable)
+                .args(["--exact", TEST, "--ignored", "--nocapture"])
+                .env(CHILD, "1")
+                .env("STUDIO_OIDC_ISSUER", &origin)
+                .env("STUDIO_ZITADEL_API_URL", &origin)
+                .env("STUDIO_OIDC_CLIENT_ID", "reinvite-fixture")
+                .env("STUDIO_ZITADEL_ORG_ID", "reinvite-org")
+                .env("STUDIO_IDENTITY_MODE", "local")
+                .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", credential.path())
+                .env_remove("STUDIO_ZITADEL_SERVICE_KEY_FILE")
+                .status()
+                .await;
+            server.abort();
+            let _ = server.await;
+            anyhow::ensure!(
+                result?.success(),
+                "reinvitation handler regression failed in the isolated child process"
+            );
+            return Ok(());
+        }
+
+        let issuer = super::super::identity::IdentityConfig::from_env()?
+            .expect("child process has a fixture identity configuration")
+            .issuer;
+        studio_db::test_util::isolated("reinvite_stored_id", |pool| async move {
+            let state = super::super::identity_tests::state(pool.clone()).await?;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reinvite owner')")
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let user = CurrentUser {
+                user_id: owner,
+                session_id: Uuid::new_v4(),
+            };
+            let invitation = || {
+                Json(InviteSubject {
+                    subject: Some("existing-invitee".into()),
+                    name: "Existing invitee".into(),
+                    email: None,
+                })
+            };
+
+            let Json(first) =
+                invite_subject(State(state.clone()), user, Path(org), invitation()).await?;
+            let Json(second) =
+                invite_subject(State(state.clone()), user, Path(org), invitation()).await?;
+            let first_id: Uuid = serde_json::from_value(first["invitationId"].clone())?;
+            let second_id: Uuid = serde_json::from_value(second["invitationId"].clone())?;
+
+            let revoked = revoke_invitation(State(state), user, Path((org, second_id))).await;
+            assert!(
+                revoked.is_ok(),
+                "second response invitation ID {second_id} cannot be revoked: {revoked:?}"
+            );
+            let Json(revoked) = revoked?;
+            assert_eq!(revoked["ok"], json!(true));
+
+            let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+                "SELECT id,revoked_at IS NOT NULL FROM identity_invitations WHERE org_id=$1 AND issuer=$2 AND subject=$3",
+            )
+            .bind(org)
+            .bind(&issuer)
+            .bind("existing-invitee")
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(rows.len(), 1, "reinviting must retain exactly one invitation");
+            let (stored_id, revoked) = rows[0];
+            assert!(revoked, "revocation must update the stored invitation");
+            assert_eq!(second_id, stored_id, "reinvite must return the stored ID");
+            assert_eq!(first_id, stored_id, "the first response ID must remain valid");
+            Ok(())
+        })
+        .await
+    }
 }

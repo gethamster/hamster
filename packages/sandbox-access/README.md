@@ -306,6 +306,13 @@ cancels both request and response directions on failure. A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
 600/minute per tenant and caller role (runtime and owner) for ForwardTcp
 streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
+The 120 are one window for the tenant's Studio, lifecycle owner and runtime together, and a
+call Access goes on to refuse (a denied authorization, a method policy rejects) still spends it.
+The first call a window refuses logs `admission window exhausted` at warn level with the
+window, the refused caller and the calls it admitted by role and method, for example
+`spent=owner:GetSandbox=82 studio:CreateProvider=38`. With
+`RUST_LOG=system_sandbox_access::limits=debug`, every window logs the same tally when it
+closes (`admission window closed`), which shows a tenant's spending before it reaches the limit.
 
 Gateway response headers have a 720-second deadline for Create/Start/Stop/Delete
 Sandbox so real VM provisioning can complete. Other methods retain a 30-second

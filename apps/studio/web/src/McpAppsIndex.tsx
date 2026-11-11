@@ -87,6 +87,10 @@ function ChatText({ turn }: { turn: ChatTurn }) {
       : block.list === "ul"
       ? <ul key={index} className="mcp-index-chat-list" data-bullets>{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ul>
       : <span key={index}>{inline(block.lines.join("\n"))}</span>)}
+    {turn.mcp?.length ? <details className="mcp-index-chat-calls">
+      <summary>MCP calls</summary>
+      <ul>{turn.mcp.map(call => <li key={call}><code>{call}</code></li>)}</ul>
+    </details> : null}
     {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
   </>;
 }
@@ -238,7 +242,7 @@ function JourneyScreens({ screens, who, bot, clientOverride, gap = false }: { sc
     const label = agent ? client ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
     return <JourneyFrame key={`${person}:${index}`} agent={agent ? client : undefined}
       heading={<>{agent && <BotMark bot={client} />}{label}</>}
-      trailing={agent ? <strong className="journey-frame-person">{person}</strong> : <span className="journey-browser-dots" aria-hidden><i /><i /><i /></span>}
+      trailing={<strong className="journey-frame-person">{person}</strong>}
       footer={agent && <div className="journey-frame-composer" aria-hidden><Plus size={18} /><span>Message {client}</span><Mic size={16} /><span className="journey-send"><ArrowUp size={16} /></span></div>}>
       {contents.map((screen, at) => <ScreenBody key={at} who={person} screen={screen} bot={client} gap={gap} />)}
     </JourneyFrame>;

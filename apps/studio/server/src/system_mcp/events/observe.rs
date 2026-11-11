@@ -111,7 +111,8 @@ impl InvocationKey {
 
 /// The `discovery.updated` payload: the `read discovery/<invocationId>` result and the change.
 /// Studio's own recovery advice is prose for a tool caller, so it stays in the read: a failed
-/// ask's `error` keeps its `reason` code and the payload names the call as `askAgainWith`.
+/// ask's `error` keeps its `reason` code and the payload names the call: `continueWith` when
+/// Chief had worked on the ask, `askAgainWith` when it had not.
 pub fn invocation_payload(change: &str, status: &Value) -> Value {
     let mut data = status.clone();
     let Some(object) = data.as_object_mut() else {
@@ -465,6 +466,10 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
 /// The standing of a document the member can no longer read, or that no longer exists.
 pub const GONE: &str = "gone";
 
+/// Set on a status the sweep reads in a covered project other than the home project: the
+/// project's ID, for [`DecisionKey::project`]. Never part of a payload.
+pub const OBSERVED_PROJECT: &str = "observedProject";
+
 /// A knowledge document as `read knowledge/<documentId>` reports it to one member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionKey {
@@ -479,6 +484,10 @@ pub struct DecisionKey {
     /// Explicitly awaited by name; receives outcomes without gaining approval rights.
     #[serde(default)]
     pub awaited: bool,
+    /// The covered project the document is observed in, when it is not the connection's home
+    /// project. A subscription's recorded documents are compared one project at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<uuid::Uuid>,
 }
 
 impl DecisionKey {
@@ -493,6 +502,9 @@ impl DecisionKey {
             decider: status["decider"] == true,
             proposer: status["proposer"] == true,
             awaited: status["awaited"] == true,
+            project: status[OBSERVED_PROJECT]
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok()),
         }
     }
 
@@ -658,8 +670,12 @@ pub fn with_card(event: &str, data: &mut Value) {
             Some("proposed" | "accepted" | "historical" | "reference")
         )
     {
-        data["mcpApp"] =
-            json!({"tool":"show_decision","arguments":{"document_id":data["documentId"]}});
+        let mut arguments = json!({"document_id": data["documentId"]});
+        // A card call acts in the home project unless it names another.
+        if data["project"]["home"] == false {
+            arguments["project"] = data["project"]["slug"].clone();
+        }
+        data["mcpApp"] = json!({"tool": "show_decision", "arguments": arguments});
     }
     if event == super::MESSAGE_UPDATED && data["change"] == "received" {
         data["mcpApp"] =
@@ -761,6 +777,15 @@ fn calls(
                     ),
                 None,
             ),
+            // Chief worked on the ask before its turn failed: the next call continues that
+            // conversation. A new ask would start the work a second time.
+            "failed" if worked(data) => (
+                read,
+                Some((
+                    "continueWith",
+                    call("message", format!("discovery/{ask}?key=<key>")),
+                )),
+            ),
             "failed" => (
                 read,
                 Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
@@ -828,6 +853,14 @@ fn spoken(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (String
         return discovery_notice(change, data);
     }
     thread_notice(change, data, actor)
+}
+
+/// Whether a failed ask's turn had done anything before it stopped.
+fn worked(data: &Value) -> bool {
+    data["progress"]["stepsCompleted"].as_u64().unwrap_or(0) > 0
+        || data["startedThreads"]
+            .as_array()
+            .is_some_and(|threads| !threads.is_empty())
 }
 
 fn decision_notice(change: &str, data: &Value) -> (String, bool) {
@@ -969,12 +1002,23 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
             let written = data["untrusted"]
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("error")));
+            // "Failed" alone reads as "never ran". Say that Chief ran and how far it got.
+            let lead = if worked(data) {
+                let steps = data["progress"]["stepsCompleted"].as_u64().unwrap_or(0);
+                let threads = match data["startedThreads"].as_array().map_or(0, Vec::len) {
+                    0 => String::new(),
+                    1 => " and had started 1 delivery thread".to_owned(),
+                    count => format!(" and had started {count} delivery threads"),
+                };
+                format!(
+                    "Chief stopped partway through your Discovery ask after {steps} step(s){threads}"
+                )
+            } else {
+                "Your Discovery ask failed".to_owned()
+            };
             match words(&data["error"]["message"]).filter(|_| written) {
-                Some(message) => (
-                    punctuate(format!("Your Discovery ask failed: {}", quoted(&message))),
-                    true,
-                ),
-                None => ("Your Discovery ask failed.".into(), false),
+                Some(message) => (punctuate(format!("{lead}: {}", quoted(&message))), true),
+                None => (format!("{lead}."), false),
             }
         }
         _ => match words(&data["progress"]["summary"]) {
@@ -1414,6 +1458,55 @@ mod tests {
     }
 
     /// Studio's recovery prose stays in the read; the payload carries the code and the call.
+    /// Foundry, 11 November 2026: a failed ask that had already started a delivery thread
+    /// named the call that starts a new ask, and the client asked again.
+    #[test]
+    fn a_failed_ask_that_did_work_is_continued_not_asked_again() {
+        let me = uuid::Uuid::new_v4();
+        let ask = uuid::Uuid::new_v4();
+        let status = json!({
+            "invocationId": ask,
+            "status": "failed",
+            "error": {"code": -32000, "message": "A model call was interrupted.", "recovery": "Chief received this ask and worked on it, so do not ask again."},
+            "progress": {"summary": "Chief stopped after 29 step(s), most recently create_thread. It had started 1 delivery thread.", "stepsCompleted": 29, "recentTools": ["create_thread"]},
+            "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "state": "queued"}],
+        });
+        let mut worked = invocation_payload("failed", &status);
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut worked, me);
+        assert_eq!(
+            worked["continueWith"],
+            json!({"tool":"message","arguments":{"path":format!("discovery/{ask}?key=<key>")}})
+        );
+        assert!(worked.get("askAgainWith").is_none(), "{worked}");
+        assert_eq!(
+            worked["startedThreads"][0]["threadId"],
+            "13bd2396-7067-497c-9191-b55055d70eae"
+        );
+        assert!(worked["error"].get("recovery").is_none(), "{worked}");
+        let summary = worked["summary"].as_str().unwrap();
+        assert!(
+            summary.starts_with("Chief stopped partway through your Discovery ask after 29 step(s) and had started 1 delivery thread"),
+            "{summary}"
+        );
+        // An ask whose turn failed before any step still names the call that asks again.
+        let mut idle = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "message": "boom"}, "progress": {"summary": "Chief stopped before it completed a step.", "stepsCompleted": 0, "recentTools": []}}),
+        );
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut idle, me);
+        assert_eq!(
+            idle["askAgainWith"],
+            json!({"tool":"create","arguments":{"path":"discovery?key=<key>"}})
+        );
+        assert!(idle.get("continueWith").is_none(), "{idle}");
+        assert!(
+            idle["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("Your Discovery ask failed")
+        );
+    }
+
     #[test]
     fn discovery_payloads_carry_no_instructions() {
         let me = uuid::Uuid::new_v4();

@@ -15,6 +15,22 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: agent_connection_covers(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.agent_connection_covers(connection uuid, project uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT EXISTS(
+        SELECT 1 FROM agent_connections c
+        WHERE c.id = connection
+          AND (c.project_id = project
+               OR EXISTS(SELECT 1 FROM agent_connection_projects p
+                         WHERE p.connection_id = c.id AND p.project_id = project AND p.org_id = c.org_id))
+    )
+$$;
+
+--
 -- Name: authz_grant_expiry(uuid, text, uuid[]); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -401,6 +417,17 @@ CREATE TABLE public.agent_authorization_codes (
     resource text NOT NULL,
     code_challenge text NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
+);
+
+--
+-- Name: agent_connection_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_connection_projects (
+    connection_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -3186,6 +3213,13 @@ ALTER TABLE ONLY public.agent_authorization_codes
     ADD CONSTRAINT agent_authorization_codes_pkey PRIMARY KEY (code_hash);
 
 --
+-- Name: agent_connection_projects agent_connection_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_connection_projects
+    ADD CONSTRAINT agent_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
+
+--
 -- Name: agent_connections agent_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5421,6 +5455,20 @@ CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent
 
 ALTER TABLE ONLY public.agent_authorization_codes
     ADD CONSTRAINT agent_authorization_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_connection_projects agent_connection_projects_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_connection_projects
+    ADD CONSTRAINT agent_connection_projects_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: agent_connection_projects agent_connection_projects_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_connection_projects
+    ADD CONSTRAINT agent_connection_projects_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id);
 
 --
 -- Name: agent_connections agent_connections_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

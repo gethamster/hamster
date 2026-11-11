@@ -99,9 +99,18 @@ The output tail contains at most 4,000 characters and 8,000 UTF-8 bytes.
 Invalid UTF-8 and NUL become U+FFFD. Diagnostics use each pipe independently,
 with stdout precedence, and remain available after the tail evicts early output.
 Missing-toolchain names stop at 256 characters, with an ellipsis for truncation.
-Timeout, read failure, or cancellation attempts to terminate the validation's
-process group. The runtime does not check the signal result.
-Normal completion requires child exit and both pipe EOFs within the deadline.
+Timeout, read failure, or cancellation attempts to terminate the original process
+group and the exact child. Normal capture drains both pipes before it reaps the
+direct child. Before cleanup can reap that child, the runtime discards authority
+for further group signals. This order prevents signals to a reused process ID.
+
+Timeout and read failure allow one additional second to reap the child.
+If cleanup fails, the error retains the original cause and signal outcomes.
+
+Cancellation and incomplete cleanup use best-effort termination and child reaping
+on drop. These attempts do not guarantee termination of descendants that leave
+the original group. Normal completion requires child exit and both pipe EOFs
+within the command deadline.
 Dependency preparation is requested only by the trusted installation service,
 using current project source authority. Coding threads may restore matching
 successful artifacts through their lifecycle owner; they cannot publish shared

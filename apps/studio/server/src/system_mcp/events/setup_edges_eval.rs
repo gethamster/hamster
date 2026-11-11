@@ -8,8 +8,8 @@
 //! more than 10, so the agent asks once which to use and saves exactly the two she names.
 //! Repositories come from the shared fake GitHub: what Cara reaches is her linked account's
 //! `reach`, empty at first, then acme/two, acme/three and ten fillers. Last,
-//! she uses Cursor: the agent starts a `cursor` sign-in and sends its link without asking for a
-//! code (Cursor has none to paste).
+//! she asks to connect Cursor here: the agent starts a `cursor` sign-in and sends its link
+//! without asking for a code (Cursor has none to paste).
 //!
 //! Run alone (the GitHub App is configured once per process):
 //!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=…] \
@@ -91,7 +91,7 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
     .bind(cara.project_id)
     .fetch_all(&pool)
     .await?;
-    let cursor = "I use Cursor for coding, not Claude.";
+    let cursor = "I use Cursor for coding, not Claude. Can you connect it here in the chat?";
     turns.push(says(&state, &vertex, &mut agent, "cursor", cursor).await?);
 
     grade_with(

@@ -807,3 +807,101 @@ fn direct_apply_preserves_requested_pin_before_its_selection_is_committed() -> R
     engine.initialise()?;
     Ok(())
 }
+
+#[test]
+fn interrupted_download_collection_preserves_retained_and_candidate_bytes() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let _lease = MaintenanceLease::acquire(&fixture.config.state_dir)?;
+    let initial = engine.initialise()?.current.context("initial selection")?;
+    stage::catalog(
+        &fixture.source,
+        &engine.state,
+        &initial.catalog,
+        &initial.artifacts,
+        &fixture.config.release_dir,
+    )?;
+    let roots = retained_roots(&engine)?;
+    let candidate = stage::load(
+        &fixture.source,
+        &fixture.config.update_manifest_uri,
+        &engine.pem,
+    )?;
+    let cache = engine.state.path("cache")?;
+    let candidate_path = cache.join(&candidate.release.artifacts["studio"].sha256);
+    fs::write(&candidate_path, b"studio-two")?;
+    let interrupted = cache.join(".download-interrupted");
+    fs::write(&interrupted, b"partial")?;
+    let obsolete = obsolete_cache(&engine, 1)?;
+
+    engine.cleanup_candidates(&[&candidate.release])?;
+
+    assert!(!interrupted.exists());
+    assert!(!obsolete.exists());
+    assert_eq!(fs::read(candidate_path)?, b"studio-two");
+    assert_preserved(&roots);
+    Ok(())
+}
+
+#[test]
+fn interrupted_download_collection_refuses_unsafe_entries() -> Result<()> {
+    for kind in ["directory", "symlink", "unknown"] {
+        let fixture = Fixture::new();
+        let engine = fixture.engine();
+        let _lease = MaintenanceLease::acquire(&fixture.config.state_dir)?;
+        let initial = engine.initialise()?.current.context("initial selection")?;
+        stage::catalog(
+            &fixture.source,
+            &engine.state,
+            &initial.catalog,
+            &initial.artifacts,
+            &fixture.config.release_dir,
+        )?;
+        let roots = retained_roots(&engine)?;
+        let cache = engine.state.path("cache")?;
+        let entry = cache.join(if kind == "unknown" {
+            "unknown-owner"
+        } else {
+            ".download-interrupted"
+        });
+        let outside = fixture._dir.path().join("outside");
+        fs::write(&outside, b"outside-owner")?;
+        match kind {
+            "directory" => fs::create_dir(&entry)?,
+            "symlink" => std::os::unix::fs::symlink(&outside, &entry)?,
+            _ => fs::write(&entry, b"unknown-owner")?,
+        }
+
+        engine
+            .cleanup_candidates(&[])
+            .expect_err("unsafe cache entry");
+
+        assert!(fs::symlink_metadata(&entry).is_ok(), "{kind}");
+        assert_eq!(fs::read(outside)?, b"outside-owner");
+        if kind == "unknown" {
+            assert_eq!(fs::read(entry)?, b"unknown-owner");
+        }
+        assert_preserved(&roots);
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_download_collection_refuses_symlink_cache_root() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let _lease = MaintenanceLease::acquire(&fixture.config.state_dir)?;
+    engine.initialise()?;
+    let outside = fixture._dir.path().join("outside-cache");
+    fs::create_dir(&outside)?;
+    let interrupted = outside.join(".download-interrupted");
+    fs::write(&interrupted, b"outside-owner")?;
+    std::os::unix::fs::symlink(&outside, engine.state.root.join("cache"))?;
+
+    engine
+        .cleanup_candidates(&[])
+        .expect_err("symlink cache root");
+
+    assert_eq!(fs::read(interrupted)?, b"outside-owner");
+    Ok(())
+}

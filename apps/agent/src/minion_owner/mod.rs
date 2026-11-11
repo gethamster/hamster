@@ -79,6 +79,11 @@ struct Owner {
     released_stopped_providers: HashMap<String, (i64, i64, Vec<String>)>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
+    /// Checks in a row that found each environment's generation not serving; they
+    /// lengthen the wait before the next one (`recheck_pause`).
+    idle_checks: HashMap<String, (i64, u32)>,
+    /// Paces provider refreshes that keep failing, per environment.
+    provider_refreshes: providers::RefreshPacing,
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
@@ -284,6 +289,19 @@ const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
+/// The wait before a generation that is not serving is checked again, by the
+/// checks in a row that found it so: RECHECK_INTERVAL twice, then doubling up to
+/// CHECK_INTERVAL. Every check is one access lookup against the tenant's limit
+/// (120 a minute, shared with Studio and the runtime), whatever it answers. A
+/// generation that serves within seconds is seen as soon as before; ten that stay
+/// down, or whose lookups Access refuses, cost 2 lookups a minute each, not 12,
+/// which alone spent the limit.
+fn recheck_pause(idle_checks: u32) -> Duration {
+    RECHECK_INTERVAL
+        .saturating_mul(1 << idle_checks.saturating_sub(2).min(8))
+        .min(CHECK_INTERVAL)
+}
+
 /// What System wants for one environment (ADR 0010).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Want {
@@ -426,6 +444,8 @@ impl Owner {
             relays: HashMap::new(),
             routes,
             next_check: HashMap::new(),
+            idle_checks: HashMap::new(),
+            provider_refreshes: providers::RefreshPacing::default(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
@@ -870,8 +890,18 @@ impl Owner {
                     || revision.as_ref().is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(revision)
                     });
-                if self.check(&key, generation).await && providers_changed {
-                    self.refresh_provider_bindings(env).await?;
+                // The desired provider state a failing refresh is paced on.
+                let desired = format!("{}:{revision:?}", env["providerRevision"]);
+                if self.check(&key, generation).await
+                    && providers_changed
+                    && self.provider_refreshes.due(&key, &desired, Instant::now())
+                {
+                    if let Err(error) = self.refresh_provider_bindings(env).await {
+                        self.provider_refreshes
+                            .failed(&key, &desired, Instant::now());
+                        return Err(error);
+                    }
+                    self.provider_refreshes.succeeded(&key);
                     if let Some(revision) = revision {
                         self.checked_provider_bindings.insert(key, revision);
                     }
@@ -1198,10 +1228,7 @@ impl Owner {
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
         let template = placement::THREAD_TEMPLATE.to_owned();
-        let command = promotion::command(
-            &record.name,
-            &delivery::command(delivery::Role::Thread),
-        )?;
+        let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
             .placement
@@ -1583,6 +1610,7 @@ impl Owner {
             })
         {
             let target_name = cleanup::next_name(&record.name, generation)?;
+            let create = self.promotion_create(record, work, true, &target_name, true)?;
             self.store.update(&key, |r| Record {
                 promotion: Some(state::Promotion {
                     target_name,
@@ -1590,6 +1618,7 @@ impl Owner {
                     generation,
                     requests: vec![],
                     workspace_image_revision: Some(revision),
+                    create: Some(create),
                 }),
                 ..r
             })?;
@@ -1969,7 +1998,7 @@ impl Owner {
     }
 
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
-    /// it serves, every RECHECK_INTERVAL while it does not. The first check after
+    /// it serves, and after `recheck_pause` while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
     async fn check(&mut self, key: &str, generation: i64) -> bool {
         if self
@@ -1981,9 +2010,15 @@ impl Owner {
         }
         let serving = self.observe(key, generation).await;
         let wait = if serving {
+            self.idle_checks.remove(key);
             CHECK_INTERVAL
         } else {
-            RECHECK_INTERVAL
+            let idle = self.idle_checks.entry(key.to_owned()).or_default();
+            *idle = match *idle {
+                (counted, checks) if counted == generation => (generation, checks + 1),
+                _ => (generation, 1),
+            };
+            recheck_pause(idle.1)
         };
         self.next_check
             .insert(key.to_owned(), Instant::now() + wait);
@@ -2016,16 +2051,6 @@ impl Owner {
                 .await;
             return false;
         };
-        // A replaced image cannot become current by waiting for its old sandbox.
-        if record.kind.as_deref() == Some("workspace")
-            && self.config.workspace_image_revision.is_some()
-            && record.workspace_image_revision != self.config.workspace_image_revision
-        {
-            let reason = "workspace image revision changed";
-            self.lose(key, &record, generation, reason, Loss::Uncounted)
-                .await;
-            return false;
-        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the windows. The
         // startup window opens once a node takes the sandbox.
@@ -2076,6 +2101,24 @@ impl Owner {
                 false
             }
             Presence::Ready => {
+                // A replaced image cannot become current by waiting for its old sandbox.
+                if record.kind.as_deref() == Some("workspace")
+                    && self.config.workspace_image_revision.is_some()
+                    && record.workspace_image_revision != self.config.workspace_image_revision
+                {
+                    match self.preflight_workspace(&record).await {
+                        Err(error) => self
+                            .store
+                            .record(json!({"event":"workspace_transfer_preflight_failed",
+                            "subject":key,"error":format!("{error:#}")})),
+                        Ok(()) => {
+                            let reason = "workspace image revision changed";
+                            self.lose(key, &record, generation, reason, Loss::Uncounted)
+                                .await;
+                            return false;
+                        }
+                    }
+                }
                 // Open tunnels are kept: a check must not interrupt live traffic.
                 if !self.tunnels.contains_key(key)
                     && let Err(error) = self.forward(key).await
@@ -2357,6 +2400,30 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod recheck_tests {
+    use super::{CHECK_INTERVAL, RECHECK_INTERVAL, recheck_pause};
+
+    #[test]
+    fn a_generation_that_stays_down_is_checked_less_often_up_to_the_serving_check() {
+        assert_eq!(recheck_pause(1), RECHECK_INTERVAL);
+        assert_eq!(recheck_pause(2), RECHECK_INTERVAL);
+        assert_eq!(recheck_pause(3), RECHECK_INTERVAL * 2);
+        assert_eq!(recheck_pause(4), RECHECK_INTERVAL * 4);
+        for idle_checks in [5, 6, 60, u32::MAX] {
+            assert_eq!(recheck_pause(idle_checks), CHECK_INTERVAL);
+        }
+        // Three minutes down: 36 lookups before.
+        let mut elapsed = std::time::Duration::ZERO;
+        let mut checks = 0;
+        while elapsed < std::time::Duration::from_secs(180) {
+            checks += 1;
+            elapsed += recheck_pause(checks);
+        }
+        assert_eq!(checks, 9);
     }
 }
 

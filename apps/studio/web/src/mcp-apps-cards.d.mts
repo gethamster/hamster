@@ -117,6 +117,8 @@ export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: str
 export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard;
 
 export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
+export function cardProject(result: ToolResultLike | null | undefined): string;
+export function inProject(name: string, args: Record<string, unknown>, project: string): Record<string, unknown>;
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
 export function documentUrl(studioUrl: string | undefined, id: string | null, revision?: string): string;
 export function decisionsCard(data: unknown): DecisionsCard;

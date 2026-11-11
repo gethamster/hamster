@@ -346,7 +346,11 @@ pub async fn download(
     };
     let permit = app
         .limits
-        .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
+        .admit_as(
+            &binding.tenant_id,
+            crate::limits::LIFECYCLE_LIMIT,
+            "owner:thread-image",
+        )
         .await?;
     let serving = SERVING
         .try_acquire()

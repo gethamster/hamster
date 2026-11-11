@@ -114,6 +114,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/agent-connections/{id}/reconnect",
             post(connections::reconnect),
         )
+        .route(
+            "/api/v1/agent-connections/{id}/projects",
+            axum::routing::put(connections::set_projects),
+        )
         .route("/internal/agent-access/authenticate", post(authenticate))
         .route(
             "/.well-known/oauth-authorization-server",
@@ -260,16 +264,145 @@ fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
     Ok(identity)
 }
 
-/// Re-read both the grant and live Studio policy; a cached token is never authority.
-pub async fn active_grant(state: &AppState, id: Uuid) -> AppResult<Grant> {
-    let grant = sqlx::query_as::<_, Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
-        .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
+/// Most projects one connection covers beside its home project.
+pub const COVERED_PROJECTS_MAX: usize = 50;
+
+/// The live connection row, acting in its home project. No policy is checked here.
+async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
+    sqlx::query_as::<_, Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
+        .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)
+}
+
+/// Re-read the grant and live Studio policy for its home project: the project a path without
+/// a `projects/<project>` prefix means. A cached token is never authority.
+pub async fn home_grant(state: &AppState, id: Uuid) -> AppResult<Grant> {
+    let grant = connection(state, id).await?;
     crate::auth::tenant_roles::recheck_agent(state, grant.actor_id).await?;
     state
         .authz
         .check(grant.actor_id, grant.org_id, grant.project_id, "read")
         .await?;
     Ok(grant)
+}
+
+/// Re-read the grant and live Studio policy for one project. The grant returned acts in
+/// `project`, which the connection must cover: its home project, or one the member added.
+/// A project it does not cover is `Forbidden`, whatever the member's own access to it.
+pub async fn active_grant(state: &AppState, id: Uuid, project: Uuid) -> AppResult<Grant> {
+    let home = connection(state, id).await?;
+    if home.project_id != project && !covers(&state.pool, id, project).await? {
+        return Err(AppError::Forbidden);
+    }
+    crate::auth::tenant_roles::recheck_agent(state, home.actor_id).await?;
+    state
+        .authz
+        .check(home.actor_id, home.org_id, project, "read")
+        .await?;
+    Ok(Grant {
+        project_id: project,
+        ..home
+    })
+}
+
+/// The grant acting in a conversation's own project. A session keeps the project it started
+/// in as its scope, whichever project its connection treats as home; a conversation without
+/// a project acts in the home project.
+pub async fn conversation_grant(
+    state: &AppState,
+    id: Uuid,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Grant> {
+    let project: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM agent_conversations WHERE id=$1 AND org_id=$2")
+            .bind(conversation)
+            .bind(org)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::Forbidden)?;
+    match project {
+        Some(project) => active_grant(state, id, project).await,
+        None => home_grant(state, id).await,
+    }
+}
+
+/// Whether the connection covers the project. Coverage is not permission.
+pub async fn covers<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    connection: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT agent_connection_covers($1,$2)")
+        .bind(connection)
+        .bind(project)
+        .fetch_one(executor)
+        .await?)
+}
+
+/// One project a connection covers, as `read projects` lists it.
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct CoveredProject {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+    /// The project a path without a `projects/<project>` prefix means.
+    pub home: bool,
+}
+
+/// Every project the connection covers, home first, then by name. Coverage is not permission:
+/// a caller checks the member's live policy on a project before it acts or reads there.
+pub async fn covering<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    connection: Uuid,
+) -> AppResult<Vec<CoveredProject>> {
+    Ok(sqlx::query_as("SELECT p.id,p.slug,p.name,p.id=c.project_id AS home FROM agent_connections c JOIN projects p ON p.org_id=c.org_id AND p.archived_at IS NULL AND agent_connection_covers(c.id,p.id) WHERE c.id=$1 ORDER BY p.id<>c.project_id,p.name,p.id")
+        .bind(connection).fetch_all(executor).await?)
+}
+
+/// The projects this connection covers that its member can read now, home first, then by name.
+pub async fn covered_projects(state: &AppState, grant: &Grant) -> AppResult<Vec<CoveredProject>> {
+    let rows = covering(&state.pool, grant.id).await?;
+    let mut readable = Vec::with_capacity(rows.len());
+    for project in rows {
+        match state
+            .authz
+            .check(grant.actor_id, grant.org_id, project.id, "read")
+            .await
+        {
+            Ok(()) => readable.push(project),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(readable)
+}
+
+/// The grant acting in the project a path names by slug or ID, with that project. A project
+/// the connection does not cover, or the member can no longer read, is `NotFound`: it names
+/// nothing here.
+pub async fn grant_in(
+    state: &AppState,
+    grant: &Grant,
+    reference: &str,
+) -> AppResult<(Grant, CoveredProject)> {
+    let project: Option<CoveredProject> = sqlx::query_as("SELECT p.id,p.slug,p.name,p.id=c.project_id AS home FROM agent_connections c JOIN projects p ON p.org_id=c.org_id AND p.archived_at IS NULL AND agent_connection_covers(c.id,p.id) WHERE c.id=$1 AND (p.id::text=lower($2) OR p.slug=$2) ORDER BY p.id::text<>lower($2) LIMIT 1")
+        .bind(grant.id).bind(reference).fetch_optional(&state.pool).await?;
+    let project = project.ok_or(AppError::NotFound)?;
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, project.id, "read")
+        .await
+    {
+        Ok(()) => Ok((
+            Grant {
+                project_id: project.id,
+                ..grant.clone()
+            },
+            project,
+        )),
+        Err(AppError::Forbidden) => Err(AppError::NotFound),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Deserialize)]
@@ -288,7 +421,8 @@ async fn authenticate(
     Ok(Json(grant))
 }
 
-/// Resolve the existing opaque agent token and hold revocation ordering through the call.
+/// Resolve the existing opaque agent token and hold revocation ordering through the call. The
+/// grant acts in the connection's home project until a call names another (`grant_in`).
 pub async fn authenticate_token(
     state: &AppState,
     token: &str,
@@ -302,7 +436,7 @@ pub async fn authenticate_token(
         .await?
         .ok_or(AppError::Unauthorized)?;
     let guard = operation_guard(state, id).await?;
-    let grant = active_grant(state, id).await?;
+    let grant = home_grant(state, id).await?;
     let used = sqlx::query("UPDATE agent_connections SET last_used_at=now() WHERE id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now()")
         .bind(id).bind(hash(token)).execute(&state.pool).await?;
     if used.rows_affected() != 1 {

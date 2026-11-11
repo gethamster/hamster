@@ -111,3 +111,10 @@ Both screen types use the existing client frames and conversation bubbles. The
 client selector changes the presentation while keeping each person's identity,
 conversation and evidence intact. Notifications are inspectable on the canvas
 and in the step-through view; ordinary live card previews remain inert.
+
+Flows 14–17 illustrate the `LEARN-nn` contracts through connected clients.
+On an illustrated assistant turn, `mcp` lists the example calls in order as
+`verb path` strings. The **MCP calls** disclosure shows them beside the reply.
+Use placeholders for IDs, reviewed revisions and request keys. Keep private
+dreaming evidence in the scenario setup and show the subsequent client read.
+Studio Knowledge screens use the actual components with fixture records.

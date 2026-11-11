@@ -868,6 +868,183 @@ async fn postgres_project_feedback_is_scoped_and_replays() -> anyhow::Result<()>
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_connection_acts_in_each_project_it_covers() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_projects", covered_projects).await
+}
+
+/// One connection, three projects of its organization: its home project, one it covers and
+/// one it does not. A path acts in the project it names, and only in a covered one.
+async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for, work};
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let (api, web) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for (project, name, slug) in [(api, "API", "api"), (web, "Web", "web")] {
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+            .bind(project)
+            .bind(owner.org_id)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+    }
+    let in_api = Grant {
+        project_id: api,
+        ..owner.clone()
+    };
+    let (home_thread, _) = work(&pool, &owner).await?;
+    // `work` makes one ask per member, so the second project's thread is built here.
+    let (api_thread, conversation) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(api_thread).bind(in_api.org_id).bind(api).bind(in_api.actor_id).bind(conversation).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','API work','Contract')")
+        .bind(api_thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(in_api.org_id).bind(api_thread).bind(api).bind(in_api.actor_id).bind(api_thread.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+        .bind(api_thread).bind(in_api.org_id).bind(api).bind(conversation).bind(in_api.actor_id).bind(in_api.id).execute(&pool).await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), owner.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let threads = |result: &Value| -> Vec<Value> {
+        let listed = &result["structuredContent"];
+        listed["result"]
+            .as_array()
+            .or(listed["threads"].as_array())
+            .or(listed.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let has = |result: &Value, thread: uuid::Uuid| result.to_string().contains(&thread.to_string());
+
+    // Before the member adds it, the connection covers its home project only.
+    let listed = call("read", json!({"path":"projects"})).await?;
+    let projects = listed["structuredContent"]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{listed}");
+    assert_eq!(projects[0]["home"], true);
+    assert_eq!(projects[0]["path"], "projects/events/");
+    let uncovered = call("read", json!({"path":"projects/api/threads"})).await?;
+    assert_eq!(uncovered["isError"], true, "{uncovered}");
+    assert_eq!(uncovered["structuredContent"]["error"]["code"], "not_found");
+    assert!(
+        agent_access::active_grant(&state, owner.id, api)
+            .await
+            .is_err()
+    );
+
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(owner.id)
+    .bind(owner.org_id)
+    .bind(api)
+    .execute(&pool)
+    .await?;
+    let listed = call("read", json!({"path":"projects"})).await?;
+    let projects = listed["structuredContent"]["projects"].as_array().unwrap();
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| (project["slug"].as_str().unwrap(), project["home"] == true))
+            .collect::<Vec<_>>(),
+        vec![("events", true), ("api", false)],
+        "{listed}"
+    );
+
+    // A prefixed path acts in that project and says so; an unprefixed one stays home.
+    for path in [
+        "projects/api/threads".to_owned(),
+        format!("projects/{api}/threads"),
+    ] {
+        let scoped = call("read", json!({"path": path})).await?;
+        assert_eq!(scoped["isError"], false, "{scoped}");
+        assert!(
+            has(&scoped, api_thread) && !has(&scoped, home_thread),
+            "{scoped}"
+        );
+        assert!(!threads(&scoped).is_empty() || scoped["structuredContent"].is_object());
+    }
+    let home = call("read", json!({"path":"threads"})).await?;
+    assert!(has(&home, home_thread) && !has(&home, api_thread), "{home}");
+    let read = call(
+        "read",
+        json!({"path":format!("projects/api/threads/{api_thread}")}),
+    )
+    .await?;
+    assert_eq!(
+        read["structuredContent"]["threadId"],
+        json!(api_thread),
+        "{read}"
+    );
+    assert_eq!(
+        read["structuredContent"]["project"]["slug"], "api",
+        "{read}"
+    );
+    assert_eq!(
+        read["structuredContent"]["project"]["path"],
+        "projects/api/"
+    );
+    // Each thread exists only under its own project.
+    for path in [
+        format!("threads/{api_thread}"),
+        format!("projects/api/threads/{home_thread}"),
+    ] {
+        let elsewhere = call("read", json!({"path": path})).await?;
+        assert_eq!(
+            elsewhere["structuredContent"]["error"]["code"], "not_found",
+            "{elsewhere}"
+        );
+    }
+
+    // A change in the covered project runs under the thread's own project and is audited there.
+    let steer = json!({"path":format!("projects/api/threads/{api_thread}?key=steer-api"),"body":"Reuse the retry helper."});
+    let sent = call("message", steer).await?;
+    assert_eq!(sent["isError"], false, "{sent}");
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id='steer-api'",
+    )
+    .bind(api_thread)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued, 1);
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND resource_id=$1 AND data->>'grantId'=$2")
+        .bind(api).bind(owner.id.to_string()).fetch_one(&pool).await?;
+    assert!(
+        audited >= 3,
+        "calls in a project are audited on it: {audited}"
+    );
+
+    // A project of the same organization the connection does not cover names nothing, though
+    // its member can read it; nor does a project that does not exist.
+    for path in ["projects/web/threads", "projects/nowhere/threads"] {
+        let refused = call("read", json!({"path": path})).await?;
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "not_found",
+            "{refused}"
+        );
+    }
+    // Coverage removed, the next call is refused.
+    sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+        .bind(owner.id)
+        .execute(&pool)
+        .await?;
+    let removed = call("read", json!({"path":"projects/api/threads"})).await?;
+    assert_eq!(
+        removed["structuredContent"]["error"]["code"], "not_found",
+        "{removed}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_paths_run_their_studio_operations_under_the_grant() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_crud_tools", crud_paths).await
 }

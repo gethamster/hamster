@@ -33,7 +33,8 @@ async fn operation(
         return Err(AppError::Invalid("Unsupported agent operation.".into()));
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
-    let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    // This adapter names no project: it acts in the connection's home project.
+    let grant = agent_access::home_grant(&state, input.grant_id).await?;
     perform(&state, guard, &grant, &input.operation, &input.arguments)
         .await
         .map(Json)
@@ -117,7 +118,7 @@ where
     let invocation = json!({ "invocationId": first["invocationId"] });
     let reread = || async {
         let guard = agent_access::operation_guard(state, grant.id).await?;
-        let grant = agent_access::active_grant(state, grant.id).await?;
+        let grant = agent_access::active_grant(state, grant.id, grant.project_id).await?;
         perform(state, guard, &grant, "chief.get", &invocation).await
     };
     let next = || async {

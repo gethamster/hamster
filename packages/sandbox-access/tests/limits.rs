@@ -2,7 +2,7 @@ use std::time::Duration;
 use system_sandbox_access::{
     ApiError,
     fences::Fences,
-    limits::{LIFECYCLE_LIMIT, Limits, budget},
+    limits::{LIFECYCLE_LIMIT, Limits, budget, spender},
     store::Caller,
 };
 use tokio::sync::OwnedSemaphorePermit;
@@ -161,5 +161,50 @@ async fn replacement_waits_for_live_calls_and_other_tenants_continue() {
         )
         .await
         .is_ok()
+    );
+}
+#[test]
+fn a_call_is_counted_under_its_role_and_a_bounded_method_name() {
+    assert_eq!(spender(Caller::Owner, "GetSandbox"), "owner:GetSandbox");
+    assert_eq!(
+        spender(Caller::Studio, "CreateProvider"),
+        "studio:CreateProvider"
+    );
+    // Admission runs before policy, so the method is the caller's own text.
+    assert_eq!(
+        spender(Caller::Runtime, "Exec Sandbox=1\n"),
+        "runtime:ExecSandbox1"
+    );
+    assert_eq!(
+        spender(Caller::Runtime, &"a".repeat(500)).len(),
+        "runtime:".len() + 48
+    );
+}
+#[tokio::test]
+async fn a_counted_call_spends_the_same_window_as_an_uncounted_one() {
+    let limits = Limits::default();
+    for call in 0..LIFECYCLE_LIMIT {
+        let admitted = if call % 2 == 0 {
+            limits
+                .admit_as("tenant-a", LIFECYCLE_LIMIT, "owner:GetSandbox")
+                .await
+        } else {
+            limits.admit("tenant-a", LIFECYCLE_LIMIT).await
+        };
+        drop(admitted.expect("allowed request"));
+    }
+    for _ in 0..2 {
+        assert!(
+            limits
+                .admit_as("tenant-a", LIFECYCLE_LIMIT, "studio:CreateProvider")
+                .await
+                .is_err_and(|e| e.1 == "rate_limited")
+        );
+    }
+    assert!(
+        limits
+            .admit_as("tenant-b", LIFECYCLE_LIMIT, "owner:GetSandbox")
+            .await
+            .is_ok()
     );
 }

@@ -79,4 +79,12 @@ in `../docs/invite-eval-contracts.md`, as flows 7–12 illustrate `COL-nn`.
 Their ledger is `../evals/invite/results.md`; every invitation rule is **Not run**
 and has no recorded evidence.
 
+Flows 14–17 illustrate the learning contracts in
+`../docs/learning-eval-contracts.md`. Their status comes from
+`../evals/learning/results.md`. The examples show private memory recall, scheduled
+dreaming, project vocabulary, Knowledge documents and accepted lessons through
+connected-client conversations. Expand **MCP calls** to see the example tool
+sequence. Studio Knowledge fixtures show the underlying records and the
+vocabulary actions that happen in Studio.
+
 Any signed-in person can open it by its link; no navigation leads to it.

@@ -672,7 +672,13 @@ async fn native_operation(
         None => None,
     };
     let state = if let Some(id) = claims.external_grant_id {
-        let grant = crate::agent_access::active_grant(&state, id).await?;
+        let grant = crate::agent_access::conversation_grant(
+            &state,
+            id,
+            claims.organization_id,
+            claims.conversation_id,
+        )
+        .await?;
         if grant.actor_id != claims.actor_id || grant.org_id != claims.organization_id {
             return Err(AppError::Forbidden);
         }

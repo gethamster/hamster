@@ -501,20 +501,22 @@ async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppR
     Ok(receipt)
 }
 
-/// Messages in the grant's project whose news for the member is newer than `since`: sent to
-/// them, or acknowledged by a recipient of one they sent. Oldest first, at most `limit`.
+/// Messages in `projects` whose news for the grant's member is newer than `since`: sent to
+/// them, or acknowledged by a recipient of one they sent. Oldest first, at most `limit`, each
+/// as (project, message, when).
 pub(crate) async fn changed(
     pool: &sqlx::PgPool,
     grant: &Grant,
+    projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
     limit: i64,
-) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT id,max(at) AS at FROM ( \
-        SELECT t.id,t.created_at AS at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE r.recipient_id=$1 AND t.org_id=$2 AND t.project_id=$3 AND t.created_at>$4 \
-        UNION ALL SELECT t.id,r.responded_at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE t.sender_id=$1 AND t.org_id=$2 AND t.project_id=$3 AND r.state='acknowledged' AND r.responded_at>$4 \
-        ) changed WHERE ($5::uuid IS NULL OR id=$5) GROUP BY id ORDER BY max(at) LIMIT $6")
-        .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(since).bind(only).bind(limit)
+) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
+    Ok(sqlx::query_as("SELECT project_id,id,max(at) AS at FROM ( \
+        SELECT t.project_id,t.id,t.created_at AS at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE r.recipient_id=$1 AND t.org_id=$2 AND t.project_id=ANY($3) AND t.created_at>$4 \
+        UNION ALL SELECT t.project_id,t.id,r.responded_at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE t.sender_id=$1 AND t.org_id=$2 AND t.project_id=ANY($3) AND r.state='acknowledged' AND r.responded_at>$4 \
+        ) changed WHERE ($5::uuid IS NULL OR id=$5) GROUP BY project_id,id ORDER BY max(at) LIMIT $6")
+        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(since).bind(only).bind(limit)
         .fetch_all(pool).await?)
 }
 
