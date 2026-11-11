@@ -13,6 +13,38 @@ recorded `/etc/system/host.json` and its selected catalog; see
 [native tenant hosts](#native-tenant-vm-hosts). Do not substitute a different
 catalog or initialize over existing data.
 
+## Standalone first-owner setup
+
+The [Standalone operator guide](https://github.com/gethamster/oss-sre/tree/main/standalone)
+provisions a dedicated identity service in hosted mode. On a fresh installation
+with no configured bootstrap subject, its private setup capability creates the
+first human as an installation administrator with designated recovery sign-in.
+It does not enable public sign-up.
+
+After identity and Studio are ready:
+
+1. On the installation host, read `/var/lib/system/identity/setup-token` using
+   the operator account's administrative access. Keep this credential private.
+2. Open the installation's HTTPS Studio origin at `/#setup=<code>`, replacing
+   `<code>` with that file's contents. The fragment is not sent to the server.
+3. Create the administrator's account with an email and password, then sign in
+   and open Settings to configure the installation's identity providers.
+
+The capability works only while both Studio's user and organization stores are
+empty. A second claim is refused, including after a restart. It cannot add
+another administrator to an existing installation. Hosted installations with a
+configured bootstrap subject continue to require their provisioned SSO owner;
+the setup capability cannot replace that owner.
+
+Keep `STUDIO_IDENTITY_SETUP_TOKEN_FILE` configured in the installation-owned
+identity configuration after setup. Removing that setting without configuring
+a replacement bootstrap owner revokes the recovery administrator's installation
+authority on restart; it does not reopen setup.
+
+Hosted mode still refuses new-human private-link invitations. After configuring
+an upstream sign-in provider, invite existing SSO identities by their identity
+user IDs. This is separate from independent local-mode private-link invitations.
+
 ## Retained portable installer
 
 The portable `system install` path remains available for operating and migrating

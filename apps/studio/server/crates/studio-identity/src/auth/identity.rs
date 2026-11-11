@@ -65,17 +65,22 @@ impl IdentityConfig {
             setup_token_file: env::var_os("STUDIO_IDENTITY_SETUP_TOKEN_FILE").map(Into::into),
         }))
     }
+
+    fn permits_owner_setup(&self) -> bool {
+        !self.hosted || (self.bootstrap_subject.is_none() && self.setup_token_file.is_some())
+    }
 }
-/// A hosted instance has one owner, its bootstrap subject, and only that owner
-/// holds installation authority. An owner transfer restarts Studio with the new
-/// owner, so startup removes the authority a former owner held.
+/// Centrally provisioned hosted instances retain only their bootstrap owner's
+/// installation authority. Operator-commissioned recovery administrators remain
+/// authoritative while setup is configured and no bootstrap owner is configured.
 pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
     if !config.hosted {
         return Ok(0);
     }
-    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2")
+    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2 AND NOT ($3 AND e.recovery)")
         .bind(&config.issuer)
         .bind(config.bootstrap_subject.as_deref())
+        .bind(config.permits_owner_setup())
         .execute(pool)
         .await?
         .rows_affected())
@@ -993,7 +998,7 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
     let local = super::local::options(&s).await?;
     let mut r = response(
         StatusCode::OK,
-        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(|c|!c.hosted),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
+        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
     );
     set_cookie(&s, &mut r, "login", &token, 600)?;
     Ok(r)
@@ -1062,7 +1067,7 @@ fn email_address(value: &str) -> AppResult<String> {
     Ok(value.to_lowercase())
 }
 async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<Response> {
-    if z.config.hosted {
+    if !z.config.permits_owner_setup() {
         return Err(AppError::Forbidden);
     }
     let email = email_address(&i.email)?;
@@ -1086,15 +1091,19 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
     )
     .fetch_one(&mut *tx)
     .await?;
+    if z.config.hosted && !first {
+        return Err(AppError::Forbidden);
+    }
     if first && let Some(path) = &z.config.setup_token_file {
         let secret = tokio::fs::read_to_string(path)
             .await
             .map_err(|_| AppError::Unavailable("Setup credential unavailable.".into()))?;
-        if hash(secret.trim())
-            .as_bytes()
-            .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
-            .unwrap_u8()
-            != 1
+        if secret.trim().is_empty()
+            || hash(secret.trim())
+                .as_bytes()
+                .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
+                .unwrap_u8()
+                != 1
         {
             return Err(AppError::Forbidden);
         }
@@ -1109,7 +1118,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         subject,
         name,
         Some(&email),
-        false,
+        z.config.hosted,
     )
     .await?;
     let org = if first {
