@@ -18,6 +18,7 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const zoomValue = useRef(DEFAULT_ZOOM);
   const pendingPosition = useRef<(() => void) | null>(null);
+  const fitIntent = useRef(false);
   const applyZoom = useCallback((next: number, position: () => void) => {
     if (next === zoomValue.current) {
       if (stage.current && canvas.current) {
@@ -37,6 +38,17 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
       stage.current.style.height = `${canvas.current.offsetHeight * zoomValue.current}px`;
     }
   }, []);
+  const fit = useCallback(() => {
+    const element = viewport.current;
+    const board = canvas.current?.querySelector<HTMLElement>(".journey-artboard");
+    if (!element || !board) return;
+    fitIntent.current = true;
+    const next = Math.min(1, (element.clientWidth - 64) / board.offsetWidth, (element.clientHeight - 64) / board.offsetHeight);
+    applyZoom(next, () => element.scrollTo({
+      left: Math.max(0, (board.offsetLeft + board.offsetWidth / 2) * next - element.clientWidth / 2),
+      top: Math.max(0, (board.offsetTop + board.offsetHeight / 2) * next - element.clientHeight / 2),
+    }));
+  }, [applyZoom]);
   useLayoutEffect(() => {
     sizeStage();
     pendingPosition.current?.();
@@ -44,14 +56,20 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
   }, [zoom, sizeStage]);
   useLayoutEffect(() => {
     const element = canvas.current;
-    if (!element) return;
-    const observer = new ResizeObserver(sizeStage);
+    const container = viewport.current;
+    if (!element || !container) return;
+    const observer = new ResizeObserver(() => {
+      if (fitIntent.current) fit();
+      else sizeStage();
+    });
     observer.observe(element);
+    observer.observe(container);
     return () => observer.disconnect();
-  }, [sizeStage]);
+  }, [fit, sizeStage]);
   const [pan, setPan] = useState(true);
   const [dragging, setDragging] = useState(false);
   const zoomTo = useCallback((value: number, point?: { x: number; y: number }) => {
+    fitIntent.current = false;
     const next = Math.max(0.1, Math.min(4, value));
     const current = zoomValue.current;
     const element = viewport.current;
@@ -71,6 +89,7 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
     let delta = 0;
     let point = { x: 0, y: 0 };
     const wheel = (event: WheelEvent) => {
+      fitIntent.current = false;
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       const bounds = element.getBoundingClientRect();
@@ -85,17 +104,8 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
     element.addEventListener("wheel", wheel, { passive: false });
     return () => { element.removeEventListener("wheel", wheel); cancelAnimationFrame(frame); };
   }, [zoomTo]);
-  const fit = () => {
-    const element = viewport.current;
-    const board = canvas.current?.querySelector<HTMLElement>(".journey-artboard");
-    if (!element || !board) return;
-    const next = Math.min(1, (element.clientWidth - 64) / board.offsetWidth, (element.clientHeight - 64) / board.offsetHeight);
-    applyZoom(next, () => element.scrollTo({
-      left: Math.max(0, (board.offsetLeft + board.offsetWidth / 2) * next - element.clientWidth / 2),
-      top: Math.max(0, (board.offsetTop + board.offsetHeight / 2) * next - element.clientHeight / 2),
-    }));
-  };
   useLayoutEffect(() => {
+    fitIntent.current = false;
     applyZoom(DEFAULT_ZOOM, () => {
       const element = viewport.current;
       if (element && canvas.current) {
@@ -108,6 +118,7 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
     if ((!pan && event.button !== 1) || (event.button !== 0 && event.button !== 1) || !viewport.current) return;
     if (event.button === 0 && (event.target as HTMLElement).closest("button, a, input, textarea, select, summary")) return;
     event.preventDefault();
+    fitIntent.current = false;
     drag.current = { x: event.clientX, y: event.clientY, left: viewport.current.scrollLeft, top: viewport.current.scrollTop };
     event.currentTarget.setPointerCapture(event.pointerId);
     setDragging(true);
@@ -126,6 +137,9 @@ export function ArtboardCanvas({ artboardId, label = "Journey canvas", toolbar, 
     </div>
     <div className="journey-canvas-body">
     <div ref={viewport} className="journey-canvas-viewport" role="region" aria-label={label} tabIndex={0} data-pan={pan || undefined} data-dragging={dragging || undefined}
+      onKeyDown={event => {
+        if (!event.defaultPrevented && (event.key.startsWith("Arrow") || event.key.startsWith("Page") || event.key === "Home" || event.key === "End" || event.key === " ")) fitIntent.current = false;
+      }}
       onPointerDown={startPan} onPointerMove={event => {
         if (drag.current && viewport.current) viewport.current.scrollTo(drag.current.left - event.clientX + drag.current.x, drag.current.top - event.clientY + drag.current.y);
       }} onPointerUp={() => { drag.current = null; setDragging(false); }} onPointerCancel={() => { drag.current = null; setDragging(false); }} onLostPointerCapture={() => { drag.current = null; setDragging(false); }}>

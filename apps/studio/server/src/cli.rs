@@ -1,4 +1,4 @@
-//! Process entry: configuration, logging, the database pool and the HTTP server.
+//! Process entry: configuration, logging, the database pool and HTTP server.
 use crate::{AppState, authz::Authorization, config::Config};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;

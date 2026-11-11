@@ -139,6 +139,12 @@ pub struct PromotionCreate {
     pub policy: Vec<u8>,
     pub providers: Vec<String>,
     pub command: Vec<String>,
+    /// Whether this target may take another copy after an owner restart cut one
+    /// short. Set by the owner that plans the target and cleared when a copy into
+    /// it fails. A target planned by an earlier owner has no such record, kept its
+    /// image definitions outside the workspace, and is discarded as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reusable: bool,
 }
 
 pub fn workspace_key(project: &str) -> String {

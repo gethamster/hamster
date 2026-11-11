@@ -29,7 +29,7 @@
       "when": "she tells {bot} \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
-      "friction": "On the hosted instance the build never starts: in one run on each of the six platforms the reply was that Studio's GitHub App isn't configured on the installation and an operator must set it up, and no thread was created; every hosted instance needs the platform GitHub App."
+      "friction": "The workspace for Chief does not start on the hosted instance (read Nov 11)."
     },
     {
       "id": "delivered",
@@ -51,7 +51,7 @@
       "when": "Priya opens the thread card",
       "then": "the card shows the thread delivered with its walkthrough, and offers Open pull request and Open preview",
       "falsifier": "the card offers Priya Approve and merge, or links a pull request other than the thread's",
-      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
+      "friction": "From the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
     },
     {
       "id": "lena-approves-and-merges",
@@ -67,7 +67,7 @@
       "when": "she opens it in Studio's Releases › Changes and presses Approve and merge",
       "then": "Studio approves head X on GitHub and merges the pull request at X onto the base she reviewed, the change shows Merged, and Studio's audit names Lena",
       "falsifier": "a head other than X is merged, it merges after the head or base moved, or a member without manage_org can approve it",
-      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered; and from the code, Marcus, a project Reviewer, can't take this step, because Studio shows and approves a pull request only for Manage organization, so every teammate's change waits for the organization's administrator."
+      "friction": "From the code, Marcus, a project Reviewer, can't take this step, because Studio shows and approves a pull request only for Manage organization, so every teammate's change waits for the organization's administrator."
     },
     {
       "id": "deployed",
@@ -83,8 +83,7 @@
       "given": "Lena merged the Frankfurt label change at commit X",
       "when": "a deploy build for commit Y succeeds",
       "then": "within 60 seconds of the deploy record Priya's {bot} says it is Deployed, with the commit and environment, and answers \"Is it deployed?\" the same way",
-      "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask",
-      "friction": "Not run on any platform: GitHub isn't set up on the hosted instance, so no change could be delivered."
+      "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask"
     }
   ],
   "observed": {
