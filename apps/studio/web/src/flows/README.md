@@ -20,11 +20,11 @@ does not prove invocation or caller authorization. Each operation uses its first
 shares that primary part, the mark appears only in the panel heading; otherwise
 each row has at most one mark. This also applies to ancillary panels. Selected
 details name all associated journey parts. The atlas imports `MapLanguage.mjs`
-and `map-language.css` directly for canonical journey IDs, named journey tags,
-the legend, operation kinds and availability names. Availability arrays store
-semantic `MAP_STATE_NAMES` keys; journey names and colors are not duplicated in
-the atlas data. “Not referenced” remains local because the shared module does
-not define that state.
+and `map-language.css` directly for canonical journey IDs, journey tags,
+operation kinds and state names. Availability arrays store semantic
+`MAP_STATE_NAMES` keys; journey names and colors are not duplicated in the atlas
+data. Filter controls carry the journey names and colors. Rows show a compact
+journey mark and at most one exceptional kind or availability signal.
 
 Journeys are written as Given/When/Then scenarios with a falsifier. They are not Gherkin files: nothing parses or runs them, and there is no serializer. A flow's `title` names it and its `story` says in one line who does what; then come its scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false. The scenario text stays in the flow JSON beside its screens, so a step's words, screens and recordings cannot drift apart.
 

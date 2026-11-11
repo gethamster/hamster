@@ -362,6 +362,14 @@ try {
   assert.deepEqual(captions, SURFACES.flatMap(surface => surface.states.map(state => `${surface.name} · ${state.label}`)));
   await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
   assert.match(page.url(), /view=mcp$/);
+  const cardFrames = page.locator('.mcp-index-states iframe');
+  assert.equal(await cardFrames.count(), captions.length);
+  for (let index = 0; index < captions.length; index++) {
+    const state = SURFACES.flatMap(surface => surface.states)[index];
+    const frame = page.frameLocator('.mcp-index-states iframe').nth(index);
+    await frame.locator(`${state.result ? 'body[data-status="ready"] ' : ''}#root > *`).first().waitFor();
+    if (state.result) assert.ok((await frame.locator('#root').innerText()).trim(), `${captions[index]} renders its card`);
+  }
   console.log('PASS: the MCP canvas shows the bots, the vocabulary and every card state');
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Brand', exact: true }).click();
@@ -373,14 +381,15 @@ try {
   assert.ok(await page.evaluate(() => document.fonts.check('500 56px Agrandir')));
   console.log('PASS: Brand renders the loaded Agrandir face, UI type, spacing, and surface tokens');
 
+  {
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).click();
   const tools = page.locator('.journey-artboard[data-artboard="mcp-surface"]');
   const instanceToolCount = MCP_SURFACE.tools.filter(tool => tool.server === 'instance').length;
   const accountToolCount = MCP_SURFACE.tools.filter(tool => tool.server === 'account').length;
   const pathCount = MCP_SURFACE.paths.length + (MCP_SURFACE.projectPrefix ? 1 : 0);
-  await tools.getByRole('heading', { name: `Instance server · ${instanceToolCount} tools · ${pathCount} paths`, exact: true }).waitFor();
+  await tools.getByRole('heading', { name: `Instance server · ${instanceToolCount} tools (${MCP_SURFACE.registrationCounts.instanceBaseline} on every host, ${instanceToolCount - MCP_SURFACE.registrationCounts.instanceBaseline} host-dependent) · ${pathCount} paths`, exact: true }).waitFor();
   await tools.getByRole('heading', { name: `Account server · ${accountToolCount} named tools`, exact: true }).waitFor();
-  await tools.getByRole('status').getByText(`${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
+  await tools.getByRole('status').getByText(`${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).getAttribute('aria-current'), 'page');
   assert.match(page.url(), /view=tools$/);
   const operationButtons = tools.locator('button[data-operation]');
@@ -391,7 +400,7 @@ try {
     MCP_SURFACE.ancillary.map(item => `${item.server}:${item.name}`).sort());
   const renderedRows = await operationButtons.evaluateAll(buttons => buttons.map(button => {
     const panel = button.closest('.mcp-surface-object');
-    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.textContent);
+    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.getAttribute('aria-label') ?? mark.textContent);
     return {
       server: button.closest('[data-server]').dataset.server,
       name: button.dataset.operation,
@@ -415,7 +424,7 @@ try {
   assert.ok(sharedPanels > 0, 'shared primary journey marks appear only in panel headings');
   const renderedAncillary = await ancillaryButtons.evaluateAll(buttons => buttons.map(button => {
     const panel = button.closest('.mcp-surface-ancillary > section');
-    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.textContent);
+    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.getAttribute('aria-label') ?? mark.textContent);
     return {
       server: button.closest('[data-server]').dataset.server,
       name: button.dataset.ancillary,
@@ -433,11 +442,23 @@ try {
     assert.deepEqual(row.marks, shared ? [] : primaryNames, row.name);
     assert.deepEqual(row.headingMarks, shared ? primaryNames : [], `${row.name} panel heading`);
   }
+  for (const [width, height] of [[1440, 900], [1568, 1000]]) {
+    await page.setViewportSize({ width, height });
+    const failures = await tools.locator('button[data-operation], button[data-ancillary]').evaluateAll(buttons =>
+      buttons.flatMap(button => {
+        const name = button.querySelector('.mcp-surface-operation-name');
+        const line = getComputedStyle(name);
+        const signals = button.querySelectorAll('.map-journey-tag, .mcp-surface-kind');
+        return button.scrollWidth > button.clientWidth + 1 || line.whiteSpace !== 'nowrap' || signals.length > 2
+          ? [button.getAttribute('data-operation') ?? button.getAttribute('data-ancillary')] : [];
+      }));
+    assert.deepEqual(failures, [], `${width}px: names stay on one line with at most two signals`);
+  }
   const notReferenced = item => !item.journeySteps.length && !item.evalRules.length;
   const unreferencedOperations = MCP_SURFACE.operations.filter(notReferenced);
   const unreferencedAncillary = MCP_SURFACE.ancillary.filter(notReferenced);
-  await tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: /^Not referenced(?:\s|$)/ }).click();
-  await tools.getByRole('status').getByText(`${unreferencedOperations.length} of ${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
+  await tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: new RegExp(`^${MAP_STATE_NAMES.notReferenced}(?:\\s|$)`) }).click();
+  await tools.getByRole('status').getByText(`${unreferencedOperations.length}/${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
   assert.equal(await operationButtons.count(), unreferencedOperations.length);
   assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
     unreferencedOperations.map(operation => `${operation.server}:${operation.name}`).sort());
@@ -454,10 +475,14 @@ try {
   assert.ok(await journeyFilter.isEnabled(), 'journey filtering is enabled');
   await journeyFilter.click();
   assert.equal(await journeyFilter.getAttribute('aria-pressed'), 'true');
-  await tools.getByRole('status').getByText(`${filteredOperations.length} of ${MCP_SURFACE.operations.length} operations`, { exact: true }).waitFor();
+  await tools.getByRole('status').getByText(`${filteredOperations.length}/${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
   assert.equal(await operationButtons.count(), filteredOperations.length);
   assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
     filteredOperations.map(operation => `${operation.server}:${operation.name}`).sort());
+  await tools.getByRole('button', { name: /^All operations/ }).click();
+  await journeyFilter.focus();
+  await page.keyboard.press('Enter');
+  await tools.getByRole('status').getByText(`${filteredOperations.length}/${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
   const selectedOperation = filteredOperations.find(operation => operation.journeyParts.length > 1 && operation.journeySteps.some(link =>
     FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step))));
   assert.ok(selectedOperation, 'the filtered operations include a multi-part operation with a linked journey step');
@@ -465,20 +490,26 @@ try {
   await operationButton.focus();
   assert.ok(await operationButton.evaluate(button => button === document.activeElement), 'an operation receives keyboard focus');
   await page.keyboard.press('Enter');
-  assert.equal(await operationButton.getAttribute('aria-pressed'), 'true');
   const inspector = page.getByRole('region', { name: 'Selected operation', exact: true });
   await inspector.getByText(selectedOperation.description, { exact: true }).waitFor({ state: 'visible' });
   const journeyLabels = selectedOperation.journeyParts.map(id => JOURNEY_PARTS.find(part => part.id === id).name);
-  await inspector.getByText(`Journey parts: ${journeyLabels.join(' · ')}`, { exact: true }).waitFor({ state: 'visible' });
+  await inspector.getByText(journeyLabels.join(' · '), { exact: true }).waitFor({ state: 'visible' });
+  assert.ok(await inspector.evaluate(region => region.contains(document.activeElement)), 'focus enters operation details');
+  await inspector.getByRole('button', { name: 'Back to atlas', exact: true }).click();
+  assert.ok(await operationButton.evaluate(button => button === document.activeElement), 'Back restores operation-row focus');
+  await page.keyboard.press('Enter');
+  await inspector.getByText(selectedOperation.description, { exact: true }).waitFor();
   const journeyLink = selectedOperation.journeySteps.find(link => FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step)));
   const linkedFlow = FLOWS.find(flow => flow.id === journeyLink.flow);
   const linkedStep = linkedFlow.steps.findIndex(step => step.id === journeyLink.step);
-  await inspector.getByRole('link', { name: journeyLink.label, exact: true }).click();
+  const linkedStepData = linkedFlow.steps[linkedStep];
+  await inspector.getByRole('link', { name: `${ours(linkedFlow, linkedFlow.title)} · ${ours(linkedFlow, linkedStepData.title, linkedStepData)}`, exact: true }).click();
   const linkedHash = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
   assert.equal(linkedHash.get('flow'), linkedFlow.id);
   assert.equal(Number(linkedHash.get('step') ?? 1), linkedStep + 1);
   await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true }).waitFor();
   console.log('PASS: Tools shows exact named-tool, path and operation counts, filters rendered operations, supports keyboard inspection and opens a linked journey step');
+  }
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
