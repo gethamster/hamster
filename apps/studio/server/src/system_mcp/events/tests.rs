@@ -1468,6 +1468,8 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         delivered[4].1["data"],
         json!({
+            // The project it was in, which the member still reads; nothing of the document.
+            "project": delivered[0].1["data"]["project"],
             "documentId": earlier.to_string(),
             "change": "withdrawn",
             "standing": "gone",
