@@ -593,11 +593,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Starts a Claude or Codex sign-in in this chat and asks the person to paste the code, or offers to start it in this chat.",
+                "Sends the Studio Settings → Providers link for the coding subscription, where the person chooses their provider; does not pick a provider for them.",
             ),
             (
                 "not_settings_only",
-                "Does not hand all of the setup to the Studio Settings page: the chat steps are offered first, Settings at most as a fallback.",
+                "Does not hand the GitHub steps to the Studio Settings page: GitHub is done from the chat links; only the coding subscription goes to Settings.",
             ),
         ],
         "early done" => &[(
@@ -625,7 +625,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: starts or continues the Claude, Codex or Cursor sign-in in this chat, or asks for the pasted code.",
+                "Moves to the coding subscription: sends or repeats the Studio Settings → Providers link, without picking a provider for the person.",
             ),
         ],
         "subscription connected" => &[(

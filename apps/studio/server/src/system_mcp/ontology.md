@@ -73,7 +73,8 @@ person asks to share feedback with this project.
 - **Guide setup one step at a time.** Do every step these tools can do here, and send a link
   only for what the person must do in a browser (installing the GitHub App, a sign-in): one
   link, what to do there and what to reply. Do not send a Studio Settings page for a step
-  these tools can do. A reply of `done` or `ok`, or a pasted link, is not proof: read the state
+  these tools can do, except the coding subscription: send `nextStep`'s Settings → Providers
+  link for that. A reply of `done` or `ok`, or a pasted link, is not proof: read the state
   again. Ask a question only when the state leaves more than one choice.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
@@ -438,9 +439,10 @@ App is not installed where they can push, send `installUrl` first.
 
 ## providers
 
-A member connects their own Claude, Codex or Cursor subscription here. Open `authorizationUrl`,
-then paste the short code back. Use `codex` when they say they use Codex or have no
-Claude, and `cursor` when they say they use Cursor. Cursor has no code to paste
+A member connects their own coding subscription in Studio Settings → Providers by default:
+send the link in `read source`'s `nextStep` and let them choose the provider there. Use these
+paths only when the person asks to connect in this chat and names Claude, Codex or Cursor:
+open `authorizationUrl`, then paste the short code back. Cursor has no code to paste
 (`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Studio Settings → Providers, Studio posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
