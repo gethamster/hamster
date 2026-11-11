@@ -84,6 +84,8 @@ struct Owner {
     idle_checks: HashMap<String, (i64, u32)>,
     /// Paces provider refreshes that keep failing, per environment.
     provider_refreshes: providers::RefreshPacing,
+    /// Provider installation waits must not hold up another project's startup.
+    provider_updates: HashMap<String, providers::Pending>,
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
@@ -130,6 +132,9 @@ struct Owner {
 /// the owner loop. Ending the owner cancels its pending publications.
 impl Drop for Owner {
     fn drop(&mut self) {
+        for pending in self.provider_updates.values() {
+            pending.task.abort();
+        }
         for pending in self.deletions.values() {
             pending.task.abort();
         }
@@ -453,6 +458,7 @@ impl Owner {
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
+            provider_updates: HashMap::new(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
@@ -517,6 +523,17 @@ impl Owner {
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
+                    self.provider_updates.retain(|key, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                let subject = if env["kind"] == "workspace" {
+                                    env["projectId"].as_str().map(workspace_key)
+                                } else {
+                                    env["threadId"].as_str().map(str::to_owned)
+                                };
+                                subject.as_deref() == Some(key.as_str())
+                            })
+                    });
                     self.workspace_steps.retain(|_, pending| {
                         !pending.task.is_finished()
                             || environments.iter().any(|env| {
@@ -1025,6 +1042,9 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if self.settle_provider_refresh(env, &key).await? {
+            return Ok(());
+        }
         self.adopt_environment_authority(env, &key)?;
         if workspace
             && !self.workspace_steps.contains_key(&key)
@@ -1064,13 +1084,7 @@ impl Owner {
                 if self.upgrade_quiet_workspace(&key, env, generation).await {
                     return Ok(());
                 }
-                let revision = env["providerRevision"].as_i64().map(|revision| {
-                    (
-                        generation,
-                        revision,
-                        thread_providers(None, vec![], None, env),
-                    )
-                });
+                let revision = providers::revision(env);
                 let providers_changed = providers::bindings_changed(env)
                     || revision.as_ref().is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(revision)
@@ -1081,15 +1095,7 @@ impl Owner {
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
                 {
-                    if let Err(error) = self.refresh_provider_bindings(env).await {
-                        self.provider_refreshes
-                            .failed(&key, &desired, Instant::now());
-                        return Err(error);
-                    }
-                    self.provider_refreshes.succeeded(&key);
-                    if let Some(revision) = revision {
-                        self.checked_provider_bindings.insert(key, revision);
-                    }
+                    self.begin_provider_refresh(env, &key, revision, desired)?;
                 }
                 Ok(())
             }

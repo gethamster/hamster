@@ -136,68 +136,84 @@ impl Owner {
         }
         Ok(())
     }
-    pub(super) async fn refresh_provider_bindings(&mut self, work: &Value) -> Result<()> {
-        let workspace = work["kind"] == "workspace";
-        let subject = text(work, if workspace { "projectId" } else { "threadId" })?;
-        let key = if workspace {
-            workspace_key(subject)
-        } else {
-            subject.to_owned()
-        };
-        let record = self.store.get(&key)?.clone();
+    pub(super) fn begin_provider_refresh(
+        &mut self,
+        work: &Value,
+        key: &str,
+        revision: Option<(i64, i64, Vec<String>)>,
+        desired_revision: String,
+    ) -> Result<()> {
+        let record = self.store.get(key)?.clone();
         let authority = record
             .authority
             .as_ref()
             .context("missing provider placement authority")?;
-        let sandbox = record
-            .sandbox_id
-            .as_deref()
-            .context("missing provider placement")?;
-        // The same set the environment was created with: a narrower one detaches the
-        // member's subscription and the source providers (a later git push is denied).
-        let desired = self.environment_providers(work, workspace, &authority.actor);
-        self.placement
-            .sync_providers(
-                authority,
-                &record.name,
-                sandbox,
-                &desired,
-                self.config.model_provider.as_deref(),
-            )
-            .await?;
-        // A promoted thread keeps its previous sandbox. That sandbox still
-        // lists the member credential until it is detached, and OpenShell
-        // will not delete the credential while it does.
-        self.release_replaced(&record, &desired).await?;
-        // OpenShell injects updated references into new processes, not the
-        // already-running agent. Publish its current references before acking.
-        // The gateway does not project custom profile config, so Studio supplies
-        // the member's non-secret Codex account.
-        let codex_account = work["codexAccountId"]
-            .as_str()
-            .filter(|account| crate::provider_environment::valid_account(account));
-        let mut publish: Vec<String> = vec![
-            "/usr/local/bin/system-agent".into(),
-            "provider-environment".into(),
-        ];
-        if let Some(account) = codex_account {
-            publish.extend(["--codex-account".into(), account.to_owned()]);
-        }
-        self.placement
-            .exec(authority, &record.name, sandbox, publish, Vec::new())
-            .await?;
-        if !workspace && work["providerSlots"]["codex"].is_string() {
-            let mut command: Vec<String> =
-                vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()];
-            command.extend(codex_account.map(str::to_owned));
-            self.placement
-                .exec(authority, &record.name, sandbox, command, Vec::new())
-                .await?;
-        }
-        let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":work["generation"],"providerRevision":work["providerRevision"]});
-        result[if workspace { "projectId" } else { "threadId" }] = json!(subject);
-        self.api(result).await?;
+        let refresh = Refresh {
+            work: work.clone(),
+            record: record.clone(),
+            desired: self.environment_providers(
+                work,
+                work["kind"] == "workspace",
+                &authority.actor,
+            ),
+            installation: self.config.model_provider.clone(),
+            placement: self.placement.clone(),
+            http: self.http.clone(),
+            identity: self.config.identity.clone(),
+            system_url: self.config.system_url.clone(),
+        };
+        self.provider_updates.insert(
+            key.to_owned(),
+            Pending {
+                record,
+                revision,
+                desired_revision,
+                task: tokio::spawn(refresh.run()),
+            },
+        );
         Ok(())
+    }
+
+    /// Keep mutations of this sandbox serialized while other environments converge.
+    pub(super) async fn settle_provider_refresh(
+        &mut self,
+        work: &Value,
+        key: &str,
+    ) -> Result<bool> {
+        let Some(pending) = self.provider_updates.get(key) else {
+            return Ok(false);
+        };
+        if !pending.task.is_finished() {
+            return Ok(true);
+        }
+        let pending = self
+            .provider_updates
+            .remove(key)
+            .context("provider refresh missing")?;
+        let result = pending.task.await.context("provider refresh task failed")?;
+        let current = self.store.records.get(key).is_some_and(|record| {
+            record.generation == pending.record.generation
+                && record.sandbox_id == pending.record.sandbox_id
+                && record.authority == pending.record.authority
+        }) && revision(work) == pending.revision;
+        if !current {
+            return Ok(false);
+        }
+        match result {
+            Ok(()) => {
+                self.provider_refreshes.succeeded(key);
+                if let Some(revision) = pending.revision {
+                    self.checked_provider_bindings
+                        .insert(key.to_owned(), revision);
+                }
+            }
+            Err(error) => {
+                self.provider_refreshes
+                    .failed(key, &pending.desired_revision, Instant::now());
+                return Err(error);
+            }
+        }
+        Ok(false)
     }
 
     /// Drop managed providers a stopped thread no longer wants, including a
@@ -240,40 +256,137 @@ impl Owner {
                 )
                 .await?;
         }
-        self.release_replaced(&record, &keep).await?;
+        release_replaced(
+            self.placement.as_ref(),
+            &record,
+            &keep,
+            self.config.model_provider.as_deref(),
+        )
+        .await?;
         self.released_stopped_providers
             .insert(key.to_owned(), revision);
         Ok(())
     }
+}
 
-    async fn release_replaced(&self, record: &Record, keep: &[String]) -> Result<()> {
-        for retained in &record.replaced {
-            let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
-                continue;
-            };
-            let (Some(id), Some(authority)) = (previous.sandbox_id.clone(), previous.authority)
-            else {
-                continue;
-            };
-            // Retained records may outlive their allocation. Do not let a
-            // deleted sandbox block provider publication to its replacement,
-            // or detach credentials from a different sandbox reusing its name.
-            match self.placement.sandbox(&authority, &previous.name).await? {
-                Some(current) if current.id == id => {}
-                _ => continue,
-            }
+pub(super) fn revision(work: &Value) -> Option<(i64, i64, Vec<String>)> {
+    Some((
+        work["generation"].as_i64()?,
+        work["providerRevision"].as_i64()?,
+        thread_providers(None, vec![], None, work),
+    ))
+}
+
+pub(super) struct Pending {
+    record: Record,
+    revision: Option<(i64, i64, Vec<String>)>,
+    desired_revision: String,
+    pub task: JoinHandle<Result<()>>,
+}
+
+struct Refresh {
+    work: Value,
+    record: Record,
+    desired: Vec<String>,
+    installation: Option<String>,
+    placement: Arc<dyn Placement>,
+    http: reqwest::Client,
+    identity: system_identity::ServiceClient,
+    system_url: String,
+}
+
+impl Refresh {
+    async fn run(self) -> Result<()> {
+        let workspace = self.work["kind"] == "workspace";
+        let subject = text(&self.work, if workspace { "projectId" } else { "threadId" })?;
+        let record = &self.record;
+        let authority = record
+            .authority
+            .as_ref()
+            .context("missing provider placement authority")?;
+        let sandbox = record
+            .sandbox_id
+            .as_deref()
+            .context("missing provider placement")?;
+        // The same set the environment was created with: a narrower one detaches the
+        // member's subscription and the source providers (a later git push is denied).
+        let desired = &self.desired;
+        self.placement
+            .sync_providers(
+                authority,
+                &record.name,
+                sandbox,
+                desired,
+                self.installation.as_deref(),
+            )
+            .await?;
+        // A promoted thread keeps its previous sandbox. That sandbox still
+        // lists the member credential until it is detached, and OpenShell
+        // will not delete the credential while it does.
+        release_replaced(
+            self.placement.as_ref(),
+            record,
+            desired,
+            self.installation.as_deref(),
+        )
+        .await?;
+        // OpenShell injects updated references into new processes, not the
+        // already-running agent. Publish its current references before acking.
+        // The gateway does not project custom profile config, so Studio supplies
+        // the member's non-secret Codex account.
+        let codex_account = self.work["codexAccountId"]
+            .as_str()
+            .filter(|account| crate::provider_environment::valid_account(account));
+        let mut publish: Vec<String> = vec![
+            "/usr/local/bin/system-agent".into(),
+            "provider-environment".into(),
+        ];
+        if let Some(account) = codex_account {
+            publish.extend(["--codex-account".into(), account.to_owned()]);
+        }
+        self.placement
+            .exec(authority, &record.name, sandbox, publish, Vec::new())
+            .await?;
+        if !workspace && self.work["providerSlots"]["codex"].is_string() {
+            let mut command: Vec<String> =
+                vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()];
+            command.extend(codex_account.map(str::to_owned));
             self.placement
-                .release_absent_providers(
-                    &authority,
-                    &previous.name,
-                    &id,
-                    keep,
-                    self.config.model_provider.as_deref(),
-                )
+                .exec(authority, &record.name, sandbox, command, Vec::new())
                 .await?;
         }
+        let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":self.work["generation"],"providerRevision":self.work["providerRevision"]});
+        result[if workspace { "projectId" } else { "threadId" }] = json!(subject);
+        readiness::api(&self.http, &self.identity, &self.system_url, result).await?;
         Ok(())
     }
+}
+
+async fn release_replaced(
+    placement: &dyn Placement,
+    record: &Record,
+    keep: &[String],
+    installation: Option<&str>,
+) -> Result<()> {
+    for retained in &record.replaced {
+        let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
+            continue;
+        };
+        let (Some(id), Some(authority)) = (previous.sandbox_id.clone(), previous.authority) else {
+            continue;
+        };
+        // Retained records may outlive their allocation. Do not let a
+        // deleted sandbox block provider publication to its replacement,
+        // or detach credentials from a different sandbox reusing its name.
+        match placement.sandbox(&authority, &previous.name).await? {
+            Some(current) if current.id == id => {}
+            _ => continue,
+        }
+        placement
+            .release_absent_providers(&authority, &previous.name, &id, keep, installation)
+            .await?;
+    }
+    Ok(())
 }
 
 // Works in retained images too. The only token written is an identity-bound
