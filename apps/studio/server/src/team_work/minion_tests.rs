@@ -6,6 +6,8 @@ use sqlx::PgPool;
 
 #[path = "minion_tests/archived.rs"]
 mod archived;
+#[path = "minion_tests/diagnostic.rs"]
+mod diagnostic;
 #[path = "minion_tests/idle_disk.rs"]
 mod idle_disk;
 #[path = "minion_tests/model.rs"]
@@ -110,13 +112,8 @@ fn headers(token: &str, binding: Option<Uuid>, principal: &str) -> axum::http::H
     headers
 }
 
-async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<()> {
-    studio_db::migrate(pool).await?;
-    let identity = crate::identity_fixture::Fixture::start().await?;
-    identity.enable_management();
-    let delivery_bearer = identity.token("delivery");
-    let service_bearer = identity.token("runtime");
-    let state = AppState {
+async fn workspace_test_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+    Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
@@ -135,7 +132,16 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
             harness_service_secret: Some(SECRET.into()),
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-    };
+    })
+}
+
+async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<()> {
+    studio_db::migrate(pool).await?;
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let delivery_bearer = identity.token("delivery");
+    let service_bearer = identity.token("runtime");
+    let state = workspace_test_state(pool, url).await?;
     let actor = Uuid::new_v4();
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Minion contract')")
@@ -1779,12 +1785,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     assert_eq!(gen3.revision.as_deref(), Some("source:booted"));
     // Boxed: this function's future is already large.
     Box::pin(only_traffic_counts_as_workspace_activity(
-        &state,
-        pool,
-        project,
-        chief,
-        actor,
-        conversation,
+        &state, pool, project, chief, actor,
     ))
     .await?;
     Box::pin(workspace_conversations_follow_the_current_owner(
@@ -3363,16 +3364,15 @@ async fn workspace_admits_a_native_root_under_its_booted_revision(
     Ok(())
 }
 
-/// What counts as activity in a workspace, which the owner reads as `quietSeconds` to
-/// move a workspace to a new agent: a message, and events a Chief session produced.
-/// Reading does not: Studio's transcript copy, or a viewer's event stream.
+/// Passive reads preserve the owner's quiet clock; messages and workspace callbacks
+/// refresh it. Copied-output accounting is exercised through real HTTP transcripts in
+/// `diagnostic::postgres_diagnostic_workspace_demand_and_retained_sleep`.
 async fn only_traffic_counts_as_workspace_activity(
     state: &AppState,
     pool: &PgPool,
     project: Uuid,
     chief: Uuid,
     actor: Uuid,
-    thread_conversation: Uuid,
 ) -> anyhow::Result<()> {
     let rest = || {
         sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '10 minutes' WHERE project_id=$1")
@@ -3396,11 +3396,8 @@ async fn only_traffic_counts_as_workspace_activity(
     // The fixture's workspace has no agent to answer, so only the route matters here.
     let _ = conversations::load_without_activity(state, actor, chief, "read").await;
     assert!(quiet().await? >= 600, "a viewer's event stream");
-    // A delivery thread's session is not in the team workspace.
-    conversations::transcripts::produced(state, thread_conversation).await?;
-    assert!(quiet().await? >= 600, "another sandbox's events");
-    conversations::transcripts::produced(state, chief).await?;
-    assert!(quiet().await? < 60, "events the session produced");
+    crate::team_work::workspace::touch(state, project).await?;
+    assert!(quiet().await? < 60, "workspace callback activity");
     rest().execute(pool).await?;
     assert!(
         crate::team_work::workspace::route(state, chief)

@@ -331,12 +331,27 @@ the same recovery, so a later replacement supersedes the copy like any unsent on
 
 ## Team workspace
 
-Studio requests one Chief workspace for every project (at startup and every ten
-seconds for projects created since), and the owner places it. The privileged
-lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
+Studio requests one Chief workspace for each ordinary project at startup and every
+ten seconds for projects created since; the owner places it. The installation-owned
+diagnostic project waits for authorized Chief execution demand. The privileged
+lifecycle action `workspace_ensure {projectId}` records that demand too, including
+for a retained workspace that has not allocated a sandbox. Passive startup sweeps
+do not request diagnostic compute. Members talk to Chief with `conversations.create`
 and `conversations.message`; Chief delegates delivery with `create_thread`.
 A workspace whose agent stops serving is recorded `workspace_lost` and booted in
 place as its next generation; drafts restore from checkpoints after replacement.
+
+Before diagnostic idle sleep Studio copies bounded transcripts and checks the
+current Chief sessions in that workspace. A silent running turn protects compute
+for at most 30 minutes from its recorded turn start; reading history does not
+renew that ceiling or diagnostic activity. Completed turns and older stuck turns
+may sleep once the normal quiet period has elapsed. Ordinary read-activity policy
+is unchanged.
+
+Connected-agent follow-ups request compute before checking fresh invocation
+status. Scheduled memory work retries an expected startup wait every 15 seconds
+with the same run, conversation and operation, retaining its evidence claim
+without charging an attempt. The existing ten-minute run lease bounds this wait.
 
 ## Not covered here
 
