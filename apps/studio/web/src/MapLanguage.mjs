@@ -15,7 +15,6 @@ export const PROOF_STATES = [
 ];
 
 export const MAP_STATE_NAMES = {
-  blocked: "Blocked on hosted now",
   notBuilt: "Not built",
   notLiveYet: "Not live yet",
   localOrSelfHostedOnly: "Local or self-hosted only",

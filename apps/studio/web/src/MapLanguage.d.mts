@@ -16,7 +16,6 @@ export type MapLegendPresent = {
 export const JOURNEY_PARTS: readonly JourneyPart[];
 export const PROOF_STATES: readonly { readonly id: ProofState; readonly label: string; readonly filled: 0 | 1 | 2 }[];
 export const MAP_STATE_NAMES: {
-  blocked: "Blocked on hosted now";
   notBuilt: "Not built";
   notLiveYet: "Not live yet";
   localOrSelfHostedOnly: "Local or self-hosted only";

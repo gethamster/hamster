@@ -46,7 +46,6 @@ test("journey tags can show only their existing bar with an accessible name and 
 
 test("state and operation words are exact", () => {
   assert.deepEqual(MAP_STATE_NAMES, {
-    blocked: "Blocked on hosted now",
     notBuilt: "Not built",
     notLiveYet: "Not live yet",
     localOrSelfHostedOnly: "Local or self-hosted only",
@@ -110,13 +109,12 @@ test("legend deduplicates and orders parts, proof and Not built regardless of in
   for (const proof of PROOF_STATES) assert.ok(markup.includes(`<span aria-hidden="true">${proof.label}</span>`));
 });
 
-test("actors, blockers, availability and operation kinds never become legend entries", () => {
+test("actors, availability and operation kinds never become legend entries", () => {
   const markup = html(MapLegend, {
     present: {
       notBuilt: true,
       actors: ["Person", "Agent", "System", MAP_STATE_NAMES.optional],
       kinds: Object.keys(OPERATION_KINDS),
-      blocked: true,
       notLiveYet: true,
       localOrSelfHostedOnly: true,
       notReferenced: true,
@@ -125,7 +123,7 @@ test("actors, blockers, availability and operation kinds never become legend ent
   });
   assert.equal(entryCount(markup), 1);
   assert.ok(markup.includes("Not built"));
-  for (const absent of ["Person", "Agent", "System", ...Object.values(OPERATION_KINDS), MAP_STATE_NAMES.blocked, MAP_STATE_NAMES.notLiveYet, MAP_STATE_NAMES.localOrSelfHostedOnly, MAP_STATE_NAMES.notReferenced, MAP_STATE_NAMES.optional]) {
+  for (const absent of ["Person", "Agent", "System", ...Object.values(OPERATION_KINDS), MAP_STATE_NAMES.notLiveYet, MAP_STATE_NAMES.localOrSelfHostedOnly, MAP_STATE_NAMES.notReferenced, MAP_STATE_NAMES.optional]) {
     assert.ok(!markup.includes(absent), absent);
   }
 });
