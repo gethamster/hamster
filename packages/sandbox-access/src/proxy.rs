@@ -179,6 +179,8 @@ pub async fn forward(
         Ok(policy) => policy,
         Err(error) => return Ok(policy_refusal("method_denied", &error)),
     };
+    // Only admitted protocol method names reach span attributes.
+    platform_telemetry::attribute("rpc.method", method.as_str());
     let (_, body) = request.into_parts();
     let mut framed = Framed {
         body,
