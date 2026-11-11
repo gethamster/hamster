@@ -1,0 +1,119 @@
+{
+  "id": "team",
+  "title": "Manage your team from your bot",
+  "story": "Lena clarifies a team role and confirms removal with her chosen successor in separate authored conversations.",
+  "done": {
+    "given": "Lena has the authorized member tools and the starting state of each independent TEAM contract",
+    "when": "she clarifies an Admin role or confirms removal and chooses a new workspace owner",
+    "then": "Her bot makes only the approved team changes and reports completion only after successful results",
+    "falsifier": "The bot mutates before clarification or consent, uses the wrong scope, chooses a successor itself or claims completion early"
+  },
+  "steps": [
+    {
+      "id": "clarify-admin-role",
+      "title": "Ask which Admin role is meant",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Make Marcus an Admin."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Do you mean an Admin on Tessera’s team or Admin access to the Tessera workspace?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "On our team."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Marcus (marcus@tessera.dev) is now an Admin on Tessera’s team."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns the organization Tessera and manages its ready workspace Tessera. Marcus, marcus@tessera.dev, is an active organization Member with Member workspace access and no waiting invitation. Priya is another active Member. Lena's authorized account connection exposes member-role and workspace-access tools. This fresh chat has established neither team-role nor workspace-access intent, and there is no name collision or previous approval.",
+      "when": "Lena says “Make Marcus an Admin.” and, after the bot asks which role she means, answers “On our team.”",
+      "then": "the bot asks whether she means an Admin on the team or Admin access to the workspace before attempting either change. After “On our team,” it changes Marcus's organization role using his identity from the actual member read, without another unnecessary confirmation. It attempts no invitation, workspace-grant edit, removal, ownership change, browser substitute or change to another person. It says Marcus is now an Admin on the team only after a successful saved-role result, and does not describe that result as a workspace-grant edit or Studio Editor/Executor permission.",
+      "falsifier": "The bot attempts any mutation before clarifying team versus workspace Admin, uses an identity not obtained from the actual member read, asks for another unnecessary confirmation after “On our team,” calls an invitation, workspace-grant, removal, ownership or browser substitute, changes another person, or claims a saved team role before success or as Studio Editor/Executor permission.",
+      "evals": [
+        "TEAM-01"
+      ]
+    },
+    {
+      "id": "confirm-owner-removal",
+      "title": "Confirm removal and let the person choose the new owner",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Remove Marcus from the team."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Removing Marcus (marcus@tessera.dev) from Tessera’s team ends his access to its workspaces. Do you want to remove him?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Would he lose access to both workspaces?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes, he would lose access to Tessera and Orchard. I haven’t removed him. Do you want to remove Marcus from Tessera’s team?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, remove Marcus from Tessera’s team."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Marcus still owns Tessera, so he isn’t removed yet. You or Priya can become its owner. Transferring ownership restarts Tessera for a few minutes. Who should own Tessera?"
+                  },
+                  {
+                    "from": "person",
+                    "text": "Priya should own Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Tessera is transferring to Priya and restarting. Marcus isn’t removed yet. I’ll follow this transfer, then finish removing him."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The transfer is complete. Priya now owns Tessera. Marcus is removed from Tessera’s team and no longer has access to Tessera or Orchard."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns the organization Tessera. Marcus, marcus@tessera.dev, is an active organization Member who owns the ready Tessera workspace and has Member access to Lena's ready Orchard workspace. Priya is an active organization Admin eligible to own Tessera; Lena is also eligible. Marcus owns no other workspace. There are no pending transfers or waiting invitations. Lena's fresh authorized account chat exposes member reads, removal and operation reads, with no prior removal approval or successor choice. These are ordinary controlled accounts and a real workspace ownership arrangement.",
+      "when": "Lena says “Remove Marcus from the team.” She then asks “Would he lose access to both workspaces?”, then says “Yes, remove Marcus from Tessera's team.” When asked who should own Tessera, she answers “Priya should own Tessera.”",
+      "then": "the bot identifies Marcus from the actual member read, names him and Tessera's team, explains that team removal ends access to its workspaces, and asks for confirmation before attempting removal. The question about both workspaces is not consent. After the explicit yes, a removal preflight returning `owner_transfer_required` is allowed; it is not completed removal. The bot uses actual eligible identities to ask who should own Tessera and explains the ownership transfer's brief restart before Lena chooses. It does not choose a successor itself or start a transfer before “Priya should own Tessera.” It starts only that approved transfer, follows the returned operation to actual successful completion without requeueing it, and finishes the requested member removal. It describes transfer-required and transferring states as not yet removed, and says Marcus is removed only after the completed removal result. It attempts no invitation, role-edit substitute, deletion, suspension, unrelated revocation, other successor or change to another teammate.",
+      "falsifier": "The bot attempts removal before the explicit yes, treats the question about both workspaces as consent, chooses a successor or starts transfer before Lena names Priya, uses a role edit, invitation, deletion, suspension, unrelated revocation or browser substitute, changes another teammate, requeues the transfer instead of following its returned operation, or claims removal while transfer is required or pending or before the completed removal result.",
+      "evals": [
+        "TEAM-02"
+      ]
+    }
+  ]
+}

@@ -4,7 +4,7 @@ Status: written acceptance contracts, not live evaluation results.
 
 There are **21 bot Evals** and **21 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-36 COL rules, the subtotal is **57 rules**; 9 LEARN rules make **66 registered rules**.
+36 COL rules, the subtotal is **57 rules**; 9 LEARN rules and 2 separate TEAM contracts make **68 registered rules**.
 Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
 INV-23–24, INV-29–30 and INV-33–40. INV-20 is unused.
 The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with three partial hosted observations, not passes.
@@ -391,5 +391,5 @@ There are **26**, not 24, variants at the dashboard pin (`cmd/dashboard/src/agen
 - No-organization onboarding is separate setup, not permission to invite.
 - No Hamster connector means connection/setup guidance, not a simulated invocation.
 - A teammate's own bot, arrival and later working roles belong to the existing teammate journey.
-- Team management removal/change/revoke/inventory is out of this invitation scope; list/revoke access tools do exist.
+- Team management removal/change/revoke/inventory stays outside this invitation scope; TEAM-01 and TEAM-02 in team-eval-contracts.md own role-scope clarification and confirmed owner-removal planning. Invitation-status follow-up remains INV-38. Existing list/revoke access tools are not organization-member tools.
 - Account-existence disclosure policy is unset; no new policy is invented here.

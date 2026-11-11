@@ -23,7 +23,7 @@ const FRICTION_PASS = new Set(["deliver her-change-is-ready-to-look-at", "delive
 test("Flows is the default and shows every flow; a link restores a flow's step, its platform, our journey over it or a Components canvas", () => {
   assert.deepEqual(parseIndexHash("#dev/components"), { tab: "flows", sub: "web", flow: "", step: 1, platform: "", splices: false });
   for (const hash of ["#dev/components", "#dev/components?flow=ship", "#dev/components?flow=ship&step=4", "#dev/components?platform=claude",
-    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?flow=decide&platform=claude-duet&splices=1", "#dev/components?view=web", "#dev/components?view=mcp", "#dev/components?view=brand", "#dev/components?view=evals", "#dev/components?view=evals&eval=COL-34", "#dev/components?artboard=ship", "#dev/components?artboard=decide&platform=claude"]) {
+    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?flow=decide&platform=claude-duet&splices=1", "#dev/components?view=web", "#dev/components?view=mcp", "#dev/components?view=brand", "#dev/components?view=evals", "#dev/components?view=evals&eval=COL-34", "#dev/components?view=evals&eval=TEAM-01", "#dev/components?artboard=ship", "#dev/components?artboard=decide&platform=claude"]) {
     assert.equal(indexHash(parseIndexHash(hash)), hash);
   }
   assert.deepEqual(parseIndexHash("#dev/components?view=mcp"), { tab: "components", sub: "mcp", flow: "", step: 1, platform: "", splices: false });
@@ -308,7 +308,7 @@ test("each step has who, one Given, one When, one Then and one falsifier, in pla
 
 // A broken mapping must not silently lose a demonstration or invent a passing run.
 test("illustrated evaluation journeys cover every contract with valid evidence links", () => {
-  const contracts = ["collaboration", "invite", "learning"].map(name => readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8")).join("\n");
+  const contracts = ["collaboration", "invite", "learning", "team"].map(name => readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8")).join("\n");
   const ids = [...contracts.matchAll(/^### ([A-Z]+-\d{2}) — /gm)].map(match => match[1]);
   const linked = new Set();
   for (const flow of FLOWS) for (const step of flow.steps) for (const id of step.evals ?? []) {

@@ -87,4 +87,10 @@ connected-client conversations. Expand **MCP calls** to see the example tool
 sequence. Studio Knowledge fixtures show the underlying records and the
 vocabulary actions that happen in Studio.
 
+Flow 18 (`src/flows/18-team.json`) contains two authored conversations for
+`TEAM-01` and `TEAM-02`, defined in `../docs/team-eval-contracts.md` with their
+ledger in `../evals/team/results.md`. Both are **NOT RUN**, with no live evidence.
+The member tools are source-supported at `oss-dashboard@5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14`,
+but are not deployed on hosted `cb271135`.
+
 Any signed-in person can open it by its link; no navigation leads to it.
