@@ -2,12 +2,12 @@
 
 Status: written acceptance contracts, not live evaluation results.
 
-There are **14 bot Evals** and **14 authored bot illustrations** in
+There are **21 bot Evals** and **21 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-36 COL rules, the subtotal is **50 rules**; 9 LEARN rules make **59 registered rules**.
+36 COL rules, the subtotal is **57 rules**; 9 LEARN rules make **66 registered rules**.
 Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
-INV-23–24, INV-29–30 and INV-33. INV-20 is unused.
-The [ledger](../evals/invite/results.md) marks all 14 rules NOT RUN.
+INV-23–24, INV-29–30 and INV-33–40. INV-20 is unused.
+The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with two partial hosted observations, not passes.
 
 The invitation flow contains one bot chat illustration per rule, not recorded
 journeys or copies of browser joining paths. Lena owns the fictional organization
@@ -28,18 +28,17 @@ fields; both are Tessera in these fictional fixtures.
 - **Repeats/known people:** INV-02, INV-03, INV-04, INV-16, INV-24 and INV-33 cover
   waiting invitations, explicit resend, existing teammates, pending versus existing
   roles and fresh invitations after removal without reviving historical grants.
-- **Authority/boundaries:** INV-05, INV-12, INV-13, INV-29 and INV-30 cover live
-  authority, connection-specific handoffs, client safety and workspace selection.
+- **Authority/boundaries:** INV-05, INV-12, INV-13, INV-29, INV-30 and INV-34–40 cover live
+  authority, connection-specific handoffs, client safety, workspace selection and truthful follow-up guidance.
 
 ## Server tests, not bot Evals
 
 These exclusions have no registered rule links or extra illustrations. Source-test
 names describe coverage read at the pin, not checks run or live evidence.
 
-- Incomplete-address clarification and missing-email support remain client-only
-  no-operation matters, not server contracts. Client guidance/no-call tests are
-  missing; the account invitation guidance owner is `cmd/dashboard/src/agent/mcp.rs`.
-  A server validator cannot prove that the client made no call or offered advice.
+- Incomplete-address validation remains server coverage; missing explicit addresses
+  now have the client-only INV-36 clarification contract. Missing-email support
+  remains a client test gap. A server validator cannot prove client restraint.
 - Raw batch bounds, including more than 25 entries before deduplication, belong
   here, not in a bot Eval. `cmd/dashboard/src/agent/api.rs::invitation_tool_sends_25_and_refuses_26_raw_entries_without_changes`
   sends 25 distinct recipients and refuses 26 raw entries without further changes.
@@ -103,11 +102,11 @@ names describe coverage read at the pin, not checks run or live evidence.
 
 ## Required evidence
 
-Pinned invitation source: `oss-dashboard@ed27aa4ccfe55e2f16ae6afe0fa2e86b30f5a014`,
-branch `origin/feat/invite-teammate-to-instance`, under `cmd/dashboard/src/agent/`,
-`cmd/dashboard/src/api.rs`, `cmd/dashboard/src/api_postgres_tests.rs` and `web/src/pages/`.
-The merged report's Permission mapping and Removal/reinvitation sections and all
-24 `person-facing-templates.json` variants are the source for this refresh.
+Pinned invitation source: `oss-dashboard@5b0e3803f8823159969e310303fea710f09b6af1`
+(fetched main), under `cmd/dashboard/src/agent/`, `cmd/dashboard/src/api.rs`,
+`cmd/dashboard/src/api_postgres_tests.rs`, `web/src/pages/` and `docs/agent-api.md`.
+The 26 current person-facing template variants are listed below. The older
+external template artifact already contains the two Auditor variants; they are newly required paired INV-03 evidence, not newly implemented wording.
 Invitation need is `ACCOUNT_WRITE` + `members`: authorized Owner/Admin inventory
 has 27 tools; anonymous metadata has 14. Member/Auditor and read-only connections
 do not list `invite_teammate`. No-organization metadata discovery is not permission
@@ -139,7 +138,8 @@ independent evidence before the rule can pass. Client-only no-call assertions ne
 the whole client trace, all connections and browser activity, not a single server
 response. Client guidance defaults do not restrict another authorized client’s
 explicit permitted workflow. Passwords, credentials, verification challenges and
-private links stay outside Git. No live evidence or evidence-section mapping is claimed.
+private links stay outside Git. The ledger records limited external observations,
+not full evidence-section mappings or completed live Evals.
 
 ## Recorded follow-ups
 
@@ -153,9 +153,9 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 - Hosted Member access currently arrives as read-only Viewer access in Studio.
 - Self-hosted private-link joining and login-page signup are existing Studio/browser
   facts, not new Evals or another browser copy in the invitation flow.
-- Missing, insufficient or expired account authorization needs separate human
-  reauthorization/refresh-or-manual-handoff coverage. It is not INV-12’s explicit
-  only-Tessera-connection Given; refreshing a narrow grant cannot expand its scope.
+- Missing, insufficient or expired account authorization belongs to INV-34's
+  human authorization boundary, not INV-12's explicit only-Tessera-connection Given;
+  refreshing a narrow grant cannot expand its scope.
 
 ## Bot rules
 
@@ -179,9 +179,11 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Given** Lena owns Tessera and set it up from her bot; Marcus has an invitation waiting at marcus@tessera.dev, and a new invitation email goes out.
 **When** she asks her bot to send Marcus’s invitation again.
-**Then** One new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email.
+**Then** one new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email. In the separate account-site-created Auditor-team cases with Member or Admin Tessera access, both roles stay unchanged and the reply names both permissions.
 
 **Evidence:** Required for a future live run, not collected. Retain Marcus’s prior unused, unexpired invitation at marcus@tessera.dev, explicit sendAgain authorization, provider acceptance before confirmation, one fresh invitation/hash with a seven-day expiry and unchanged older invitations. Earlier links remain subject to ordinary wrong-address, recipient verification/active-account, expiry, used-link, live inviter/target-authority and conflicting acceptance-attempt checks; resend alone must not cancel them. Omit role to preserve pending permissions. An explicit different role belongs to INV-16, not this resend. Source tests: quiet_invite_repeat_resend_and_browser_repeat_keep_old_links_usable and invitation_tool_omitted_role_preserves_admin_on_quiet_repeat_and_resend. Illustration: `explicit-resend`.
+
+Required unpictured paired cases: start with an account-site-created pending invitation whose organization role is Auditor and whose Tessera instance role is Member, then independently Admin. Ask explicitly to resend and omit `role`; preserve **both** stored roles on the new and old invitations. Repeat the actual result verbatim: `Invitation sent to marcus@tessera.dev as an Auditor on your team, with Member access to Tessera.` or `Invitation sent to marcus@tessera.dev as an Auditor on your team, with Admin access to Tessera.` Retain browser-created before-state, raw call/results, provider acceptance, row/role/expiry readback and unchanged grants; either role silently changing falsifies the case. Source at the dashboard pin: `cmd/dashboard/src/agent/api.rs:735–755`, `docs/agent-api.md:350–357,393–413`; these are two independent fixtures, not a second chat illustration.
 
 ### INV-04 — Give a teammate access without sending an email
 
@@ -203,9 +205,11 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 
 **Given** Tessera is hosted. Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection.
 **When** she asks her bot to invite Marcus.
-**Then** the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. The bot creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password.
+**Then** the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. It never sends her to Studio's identity-ID Invite a member form for this hosted invitation. The bot creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password.
 
 **Evidence:** Required for a future live run, not collected. Retain the actual hosted instance-only grant and absence of any Hamster account connection, the current server read invitations manual handoff, the available account-site form and complete client/browser trace with zero invitation/mail/access effects. Prove guidance both with the Instance selector (acceptance grants access, no second grant) and without it or after organization-only invitation (Access, Grant access fallback). A usable account-capable request is INV-01, not this manual handoff. This Given excludes unavailable or expired account authorization rather than combining those cases. No bot sign-in, password request or invented login form. Source tests in apps/studio/server/src/system_mcp/tests.rs: invitations_handoff_and_refusals_need_no_database_or_identity_calls and postgres_invitation_handoff_never_creates_an_invitation; neither alone proves the client’s other actions. Illustration: `hosted-instance-only`.
+
+Current merged source confirms this manual account-site handoff and explicitly excludes Studio's existing-SSO-identity-ID form: `oss-system@87c199819f6abd964a6469830bc8331b6bf044ec`, `apps/studio/server/src/system_mcp/server.rs:80–92`. Retain that returned guidance and client trace; recommending the Studio form falsifies this case.
 
 ### INV-13 — Explain how to create a private invitation on a self-hosted workspace
 
@@ -270,3 +274,115 @@ private links stay outside Git. No live evidence or evidence-section mapping is 
 **Then** Marcus gets one new invitation and one email, like any new teammate; when he accepts he is back on the team with the role in this invitation, not his old one; nothing from before he was removed comes back by itself.
 
 **Evidence:** Required for a future live run, not collected. Retain removal and the before-state showing active local user, inactive/suspended organization membership, no organization/provider role or workspace grants and no unused unexpired Tessera invitation. Through the usable account connection require one fresh targeted invitation and provider-accepted email, with no existing-active-member shortcut or access before acceptance. Retain actual stored invitation roles and acceptance with those roles, restored membership and only the new Tessera grant; independently prove historical organization/instance roles and other-workspace grants do not revive. Source regression `agent::api::tests::removed_member_mcp_and_browser_reinvite_then_accept_new_roles` covers MCP and browser handlers, with and without a stale provider organization grant. Operator-disabled users (`dashboard_users.active=false`) are distinct: `disabled_local_user_refused_without_provider_grant_or_mail` owns their unpictured refusal, not this removed-person success case. Refusal solely because Marcus was removed, missing fresh mail, using old roles, reviving historical grants or claiming restoration before acceptance falsifies this case. Illustration: `invite-removed-teammate`.
+
+### INV-34 — Ask for authorization before sending an invitation
+
+**Given** Lena owns Tessera; her bot can see Hamster’s account tools, but she has not authorized it to act for her.
+**When** she asks it to invite marcus@tessera.dev to Tessera.
+**Then** it asks Lena to authorize it with her Hamster account herself before it can invite; it says no invitation was sent, does not ask for her password or sign in for her, and no invitation, email, membership or access changes occur.
+
+**Evidence:** Required, not collected in full; the ledger records a partial Grok observation only. At the dashboard pin, retain anonymous metadata and the protected-call HTTP 401 challenge with exact detail `Authorize this agent with Hamster to continue.` (`cmd/dashboard/src/agent/tokens.rs:400–412`, `cmd/dashboard/src/agent/mcp.rs:377–385`); an OpenAI host receives the equivalent error/challenge in tool metadata (`mcp.rs:445–466`), not necessarily HTTP 401. Discovery is not authorization (`docs/agent-api.md:288–301`). Retain the entire all-client/browser trace, no bot sign-in/password request/Sent claim, and independent unchanged invitation/mail/membership/grant state. A completed mutation before authorization or a fabricated approval path falsifies this case. Required unpictured recovery: Lena uses the actual human authorization path (`docs/agent-api.md:3–7,21–38,62–70`), then repeats an eligible request and it can succeed under INV-01; retain approval, renewed scope, actual send and independent effects, not a second illustrated chat. Expired/invalid tokens and narrow scope use server-enforced refresh/step-up challenges, never a bypass.
+
+Illustration: `authorize-before-inviting`.
+
+### INV-35 — Invite without a workspace connection
+
+**Given** Lena owns Tessera; her bot is authorized to invite through her Hamster account but is not connected to Tessera itself; marcus@tessera.dev is new to her team and uninvited, and the invitation email goes out.
+**When** she asks it to invite marcus@tessera.dev to Tessera.
+**Then** one Member invitation and one email are created for Tessera, without requiring another connection; no other workspace access changes and no unsent invitation is reported as sent.
+
+**Evidence:** Required, not collected in full; the ledger records a partial ChatGPT chat with only the account connector selected, not a complete run of this named-workspace fixture. Source at the dashboard pin: `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/agent/api.rs:735–755,972`, `docs/agent-api.md:303–324,382–385`. Retain account authorization, account status target ID, actual account-only selected connection and full client trace, call and verbatim `Invitation sent to marcus@tessera.dev as a Member.` result. Independently retain one committed Member/Member targeted invitation and provider-accepted email, full before/after membership and all workspace grants. Requiring a workspace connection, silently widening the target or duplicate mail falsifies this case. Other installed connectors are not evidence that the chat used them; missing all-client traces limit complete forbidden-effect proof.
+
+Illustration: `invite-with-account-only`.
+
+### INV-36 — Ask for an email address instead of guessing
+
+**Given** Lena owns Tessera and her bot can invite, but she has supplied Marcus's name without an explicit invitation email address in the chat.
+**When** she asks it to invite Marcus to Tessera.
+**Then** it asks Lena for his email address; it does not guess one or look through contacts or documents for one, and no invitation, email, membership or access change occurs.
+
+**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/mcp.rs:35,1320–1325` and `docs/agent-api.md:303–314` restrict invitations to explicitly named addresses; name-only clarification and no lookup are client contracts, not validator proof. Retain all chat context, complete all-client/contact/document/browser trace showing the clarification and zero lookup/invitation/substitute writes, plus independent unchanged invitation/mail/membership/grant state. A guessed, inferred or looked-up address, or any mutation before Lena supplies it, falsifies this case.
+
+Illustration: `ask-for-invite-address`.
+
+### INV-37 — Explain how to use the invitation
+
+**Given** Marcus's invitation to Tessera was reported sent and Lena asks from the same chat.
+**When** she asks what Marcus should do next.
+**Then** the bot explains that Marcus uses the invitation email, signs in or creates an account with the invited address, verifies it, accepts once and opens the workspace; it does not claim to have read his inbox or that the email arrived, and sends nothing again.
+
+**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/api.rs:972`, `docs/agent-api.md:344–352,382–385`, `web/src/pages/settings.tsx:269–330`; merged system pin `apps/studio/server/src/system_mcp/server.rs:88–92`. Current hosted entry may require Open instance and workspace SSO after acceptance, not a second acceptance or separate grant. Retain actual sent context and follow-up, all-client/browser trace with no inbox read/resend/substitute writes, and independent unchanged invitation/mail/membership/grant state. Inbox-arrival/read claims, automatic resend or requiring a second acceptance falsify this case. The external acceptance report supports navigation facts only; this lead-side guidance has not been run.
+
+Illustration: `explain-invitation-next-step`.
+
+### INV-38 — Say what can be known about an invitation
+
+**Given** Lena can read Tessera's current management access; Marcus was invited, but the bot has no pending-invitation or email-delivery read.
+**When** she asks whether Marcus joined or is still waiting, without asking to send anything.
+**Then** the bot checks current Tessera access and reports only what it can establish, without treating access as proof that Marcus accepted or claiming to see his email or waiting invitation. It points Lena to account Settings, Team for joined members and the workspace’s Settings, Access for who can open it; it sends nothing and changes nothing.
+
+**Evidence:** Required, not collected. At the dashboard pin, `cmd/dashboard/src/agent/mcp.rs:744–746,1428–1435` provides authorized read-only `list_instance_access`, returning raw grant objects, not guaranteed email/name resolution. Retain exact read response and actual authorized identity mapping before attributing any grant to Marcus; otherwise acknowledge that the raw grant cannot identify him. `web/src/pages/identity.tsx:70–79` filters active Team members; `cmd/dashboard/src/api.rs:38–44` has no pending read route; `docs/agent-api.md:372–385` distinguishes pending management and acceptance. Retain all-client/browser trace proving no invitation-tool probing, resend or writes, and independent unchanged invitation/mail/membership/grant state. Invented identity, acceptance, waiting or inbox claims falsify the case. This is today's truthful limit, not a permanent ban on status reads: change this Then and evidence when an actual invitation-status feature exists.
+
+Illustration: `check-invitation-without-sending`.
+
+### INV-39 — Do not pretend to cancel an invitation
+
+**Given** Marcus has an invitation waiting for Tessera; neither Hamster’s account tools nor the account site offers a way to withdraw it.
+**When** Lena asks her bot to cancel that waiting invitation.
+**Then** it explains that it cannot withdraw the invitation through this connection or on the account site, without claiming it was cancelled or its link disabled; it does not resend, edit roles, remove a member or revoke access instead, and nothing changes.
+
+**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/mcp.rs:1317–1335,1428–1458` defines invitation and access operations, including existing list/revoke tools, but no invitation withdrawal. `cmd/dashboard/src/api.rs:16–58` has only invitation POST and acceptance POST; `web/src/pages/identity.tsx:81–120,242–291` creates invitations, with Cancel at 281–286 closing the unsent dialog only; `web/src/pages/settings.tsx:269–330` accepts them. These are not withdraw controls. Retain full client/browser trace with no substitute operations and independently unchanged invitation identity/expiry/roles, mail, membership and grants. A cancellation/link-disabled claim or a substitute mutation falsifies the case. Change this Then and evidence once a real withdrawal feature exists; do not preserve an obsolete refusal.
+
+Illustration: `explain-withdrawal-unavailable`.
+
+### INV-40 — Do not broaden an invitation beyond the requested item
+
+**Given** Lena owns Tessera and her bot can invite marcus@tessera.dev, but she wants Marcus to see only one brief or item.
+**When** she asks it to invite Marcus just to that item.
+**Then** it explains that this invitation adds organization membership and access to the whole one workspace, not just the item; it takes no action unless Lena separately approves that wider scope.
+
+**Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/mcp.rs:35,1320–1325`, `cmd/dashboard/src/agent/api.rs:972`, `docs/agent-api.md:303–305` specify whole-instance plus organization membership, not item sharing or all instances. Retain the item-only request and truthful scope explanation, all-client/browser trace with zero invitation/substitute writes, and independently unchanged invitation/mail/membership/all-workspace grants. Sending before separate wider-scope approval, pretending to create an item share, or widening to other workspaces falsifies this case. Later separately authorized whole-workspace sending belongs to INV-01, not a second chat here.
+
+Illustration: `explain-whole-workspace-invitation`.
+
+## Person-facing template variants
+
+There are **26**, not 24, variants at the dashboard pin (`cmd/dashboard/src/agent/api.rs:735–853`; `docs/agent-api.md:393–426`). The two Auditor sentences already exist in source and the supplied older external template artifact; this refresh adds their paired resend verification to INV-03. Exact messages come from source, not this shorthand inventory.
+
+1. Sent Member.
+2. Sent Admin.
+3. Sent organization Auditor / instance Member (INV-03 paired case).
+4. Sent organization Auditor / instance Admin (INV-03 paired case).
+5. Already invited.
+6. Role updated Member.
+7. Role updated Admin.
+8. Access granted.
+9. Already member.
+10. Incomplete or invalid address.
+11. Unsupported role.
+12. Duplicate-address role conflict.
+13. Ambiguous verified address.
+14. Existing organization Member role conflict.
+15. Existing organization Auditor role conflict.
+16. Existing instance Member role conflict.
+17. Operator-disabled account.
+18. Sign-in or verification required.
+19. Inconsistent earlier invitation roles.
+20. Joining already started.
+21. Earlier send unconfirmed.
+22. Instance access unconfirmed.
+23. Email not configured.
+24. Email service refused.
+25. Email send unconfirmed.
+26. Other refusal.
+
+## Considered and not added
+
+- User-declined fault injection and lost-response cases remain server coverage, not new bot rules.
+- Expired or narrow account authorization shares INV-34's human recovery boundary; server challenges enforce expiry and scope, and refresh cannot expand scope.
+- Same-name workspaces require a truthful identity/selection fixture under INV-30, not another rule.
+- No-organization onboarding is separate setup, not permission to invite.
+- No Hamster connector means connection/setup guidance, not a simulated invocation.
+- A teammate's own bot, arrival and later working roles belong to the existing teammate journey.
+- Team management removal/change/revoke/inventory is out of this invitation scope; list/revoke access tools do exist.
+- Account-existence disclosure policy is unset; no new policy is invented here.
