@@ -14,7 +14,6 @@ type OverviewBox = {
   actor: string;
   built: boolean;
   proof: ProofState | null;
-  blockedOnHosted?: boolean;
   optional?: boolean;
   outsidePath?: boolean;
   breakBefore?: boolean;
@@ -25,7 +24,6 @@ export type OverviewData = {
   entryName: string;
   title: string;
   subtitle: string;
-  proofAsOf: string;
   actors: { id: string; label: string }[];
   steps?: (OverviewBox & { part: JourneyPartId })[];
   strips: {
@@ -33,6 +31,7 @@ export type OverviewData = {
     part: JourneyPartId;
     title: string;
     subtitle?: string;
+    optional?: boolean;
     entersAt?: string;
     endsAt?: string;
     boxes: OverviewBox[];
@@ -50,7 +49,7 @@ function partStyle(part: JourneyPartId): CSSProperties {
 
 function OverviewBox({ box, href, number, part, panel, selected, onOpen }: { box: OverviewBox; href?: string; number?: number; part?: JourneyPartId; panel?: ChartStepPanel; selected?: boolean; onOpen?: (id: string, card: HTMLElement) => void }) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
-  const word = box.blockedOnHosted ? MAP_STATE_NAMES.blocked : box.optional ? MAP_STATE_NAMES.optional : undefined;
+  const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
   const content = <>
     <span className="overview-box-meta"><span>{number}</span><span className="sr-only">{box.id}</span>
       {box.built && box.proof && <ProofScale state={box.proof} />}
@@ -89,7 +88,7 @@ export function JourneyOverview({ links, panels, selected, onOpen }: { links: Re
         <MapLegend present={{
           proof: boxes.flatMap(box => box.built && box.proof ? [box.proof] : []),
           notBuilt: boxes.some(box => !box.built),
-        }} proofAsOf={overview.proofAsOf} />
+        }} />
         {steps?.length ? <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
           <div className="overview-row-content">
             <ol className="overview-row overview-main-row" aria-label={overview.title}>
@@ -101,6 +100,7 @@ export function JourneyOverview({ links, panels, selected, onOpen }: { links: Re
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`} style={partStyle(strip.part)}>
             <header className="overview-strip-heading">
               <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
+              {strip.optional && <span className="overview-strip-boundary" data-overview-strip-optional="true">{MAP_STATE_NAMES.optional}</span>}
               {strip.subtitle && <p>{strip.subtitle}</p>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}
