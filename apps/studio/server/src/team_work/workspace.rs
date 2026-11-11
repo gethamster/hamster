@@ -9,13 +9,18 @@ use hmac::{Hmac, Mac};
 const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
 const WAKING: &str = "The team workspace is waking; retry shortly.";
 const STARTING: &str = "Chief's workspace is starting. Retry your message in a minute.";
+const RECOVERING: &str =
+    "Chief's workspace is recovering. An automatic start attempt is in progress.";
+const REQUESTED: &str = "Chief's workspace is waiting for a start attempt. It has not started yet.";
 
 /// A workspace or agent session that is still starting or waking: background
 /// loops retry it, so it is not a platform failure. Other `Unavailable` errors are.
 pub fn is_starting(error: &AppError) -> bool {
     match error {
         AppError::AgentSessionStarting => true,
-        AppError::Unavailable(message) => message == WAKING || message == STARTING,
+        AppError::Unavailable(message) => {
+            matches!(message.as_str(), WAKING | STARTING | RECOVERING | REQUESTED)
+        }
         _ => false,
     }
 }
@@ -108,14 +113,10 @@ pub(crate) async fn route(
         return Err(start_failed(failure.as_deref(), retry_at));
     }
     if phase == "lost" && attempting {
-        return Err(AppError::Unavailable(
-            "Chief's workspace is recovering. An automatic start attempt is in progress.".into(),
-        ));
+        return Err(AppError::Unavailable(RECOVERING.into()));
     }
     if phase == "requested" && !attempting {
-        return Err(AppError::Unavailable(
-            "Chief's workspace is waiting for a start attempt. It has not started yet.".into(),
-        ));
+        return Err(AppError::Unavailable(REQUESTED.into()));
     }
     match phase.as_str() {
         // Not yet stopped: a new message simply keeps the workspace active.

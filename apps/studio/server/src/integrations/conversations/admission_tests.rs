@@ -164,6 +164,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ChiefScope::Personal,
     )
     .await?;
+    // Retrying conversation creation must reach admission while its workspace starts.
+    let creation_operation: String =
+        sqlx::query_scalar("SELECT creation_operation FROM agent_conversations WHERE id=$1")
+            .bind(chief)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        create_chief(
+            &state,
+            actor,
+            &Create {
+                org_id: org,
+                thread_id: None,
+                project_id: Some(project),
+                operation_id: creation_operation,
+                scope: Some(ChiefScope::Personal),
+            },
+            ChiefScope::Personal,
+        )
+        .await?,
+        chief
+    );
     // A runtime send holds the same shared organization guard during I/O.
     // It must not block independent browser admission.
     let mut in_flight = pool.begin().await?;
@@ -182,6 +204,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         admission_ms < 100.0,
         "starting-workspace admission took {admission_ms:.2} ms"
     );
+    let waiting_stream = stream(
+        State(state.clone()),
+        user,
+        Path(chief),
+        Query(StreamQuery::default()),
+    )
+    .await?;
+    assert_eq!(waiting_stream.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body(waiting_stream).await["code"], "workspace_starting");
     enqueue(&state, user, chief, "second", "Repeated text").await?;
     // A retry of the first message must not put it behind the second.
     enqueue(&state, user, chief, "first", "Repeated text").await?;
