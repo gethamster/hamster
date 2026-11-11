@@ -68,6 +68,10 @@ async fn require_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
         .await
 }
 
+/// `create source/project`: an organization admin creates a project, and this connection
+/// covers it at once (`agent_access::cover_created`). A project that already has the name is
+/// returned as it is: this connection covers it only if the person adds it in Studio, because
+/// an agent never widens its own connection to a project that already holds work.
 async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResult<Value> {
     let name = name.trim();
     if name.is_empty() || name.len() > 200 {
@@ -75,16 +79,17 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
             "Enter a project name of at most 200 characters.".into(),
         ));
     }
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE org_id=$1 AND name=$2 ORDER BY id LIMIT 1",
+    require_admin(state, grant).await?;
+    let existing: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,slug FROM projects WHERE org_id=$1 AND name=$2 ORDER BY id LIMIT 1",
     )
     .bind(grant.org_id)
     .bind(name)
     .fetch_optional(&state.pool)
     .await?;
-    let note = "This connection does not cover the new project yet. The person adds it to this connection in Studio, at Settings > Agents; then paths starting projects/<project>/ act in it.";
-    if let Some(id) = existing {
-        return Ok(json!({"id": id, "name": name, "created": false, "note": note}));
+    if let Some((id, slug)) = existing {
+        let covered = crate::agent_access::covers(&state.pool, grant.id, id).await?;
+        return Ok(project_receipt(state, id, &slug, name, false, covered));
     }
     let mut tx = state.pool.begin().await?;
     let created = create_project_in_tx(
@@ -102,13 +107,47 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
         },
     )
     .await?;
+    let id: Uuid = serde_json::from_value(created["id"].clone())
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("created project has no id")))?;
+    let covered = crate::agent_access::cover_created(state, &mut tx, grant.id, id).await?;
+    let slug: String = sqlx::query_scalar("SELECT slug FROM projects WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(json!({
-        "id": created["id"],
+    Ok(project_receipt(state, id, &slug, name, true, covered))
+}
+
+/// What `create source/project` returns: the project, whether this connection covers it, the
+/// prefix that reaches it, and otherwise the one Studio page where the person adds it.
+fn project_receipt(
+    state: &AppState,
+    id: Uuid,
+    slug: &str,
+    name: &str,
+    created: bool,
+    covered: bool,
+) -> Value {
+    let mut receipt = json!({
+        "id": id,
+        "slug": slug,
         "name": name,
-        "created": true,
-        "note": note,
-    }))
+        "created": created,
+        "covered": covered,
+    });
+    if covered {
+        receipt["path"] = json!(format!("projects/{slug}/"));
+        receipt["note"] = json!(format!(
+            "This connection covers the project. Put projects/{slug}/ before a path to act in it."
+        ));
+    } else {
+        let url = format!("{}/#settings/agents", state.config.origin());
+        receipt["addProjectUrl"] = json!(url);
+        receipt["note"] = json!(format!(
+            "This connection does not cover this project. Only the person can add it to this connection, in Studio with their own sign-in. Send them {url}, then read projects."
+        ));
+    }
+    receipt
 }
 
 /// One receiver URL: its subscription IDs, whether it is a Studio webhook, its secret and

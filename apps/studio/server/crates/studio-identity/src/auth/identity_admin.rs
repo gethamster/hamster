@@ -39,7 +39,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/identity/me/totp/verify", post(verify_totp))
 }
 async fn authorize(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<ZitadelClient> {
-    s.authz.check(u.user_id, org, org, "manage_org").await?;
+    authorize_actor(s, u.user_id, org).await
+}
+/// An organization admin (`manage_org`) of an installation whose identity service is
+/// configured. Unlike `authorize_identity`, it needs no browser session.
+async fn authorize_actor(s: &AppState, actor: Uuid, org: Uuid) -> AppResult<ZitadelClient> {
+    s.authz.check(actor, org, org, "manage_org").await?;
     ZitadelClient::for_state(s)
 }
 async fn manages_identity(s: &AppState, u: &CurrentUser, z: &ZitadelClient) -> AppResult<bool> {
@@ -174,52 +179,41 @@ async fn invite_subject(
     Path(org): Path<Uuid>,
     Json(i): Json<InviteSubject>,
 ) -> AppResult<Json<Value>> {
-    let z = authorize(&s, &u, org).await?;
-    let mut email_code = None;
-    let subject = if let Some(subject) = &i.subject {
-        let subject = segment(subject)?;
-        let remote = z
-            .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
-            .await?;
-        if remote["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str()) {
-            return Err(AppError::Forbidden);
-        }
-        subject
-    } else {
-        authorize_identity(&s, &u, org).await?;
-        if z.config.hosted {
-            return Err(AppError::Invalid(
-                "Invite an existing SSO identity by its user ID.".into(),
-            ));
-        }
-        let email = i
-            .email
-            .as_deref()
-            .filter(|v| v.contains('@') && v.len() <= 200)
-            .ok_or_else(|| AppError::Invalid("Enter an email address.".into()))?;
-        let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Member"},"email":{"email":email,"returnCode":{}}}))).await?;
-        email_code = v["emailCode"].as_str().map(str::to_owned);
-        v["userId"]
-            .as_str()
-            .ok_or(AppError::Unauthorized)?
-            .to_owned()
-    };
-    let mut tx = s.pool.begin().await?;
-    s.authz
-        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
-        .await?;
-    let id: Uuid = sqlx::query_scalar("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days') ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL RETURNING id").bind(Uuid::new_v4()).bind(org).bind(&z.config.issuer).bind(&subject).bind(u.user_id).fetch_one(&mut *tx).await?;
-    crate::authz::Authorization::bump_in_tx(
-        &mut tx,
-        org,
+    if let Some(subject) = &i.subject {
+        return Ok(Json(
+            invite_existing_as(&s, u.user_id, org, subject, &i.name).await?,
+        ));
+    }
+    // A new identity account comes with a password code, so it needs the installation
+    // admin's own recent sign-in.
+    let z = authorize_identity(&s, &u, org).await?;
+    if z.config.hosted {
+        return Err(AppError::Invalid(
+            "Invite an existing SSO identity by its user ID.".into(),
+        ));
+    }
+    let email = i
+        .email
+        .as_deref()
+        .filter(|v| v.contains('@') && v.len() <= 200)
+        .ok_or_else(|| AppError::Invalid("Enter an email address.".into()))?;
+    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Member"},"email":{"email":email,"returnCode":{}}}))).await?;
+    let email_code = v["emailCode"].as_str().map(str::to_owned);
+    let subject = v["userId"]
+        .as_str()
+        .ok_or(AppError::Unauthorized)?
+        .to_owned();
+    let id = store_invitation(
+        &s,
         u.user_id,
         org,
-        "identity.invitation.create",
-        json!({"subject":subject,"name":i.name,"email":i.email}),
+        &z.config.issuer,
+        &subject,
+        &i.name,
+        i.email.as_deref(),
     )
     .await?;
-    tx.commit().await?;
-    let sign_in = if i.subject.is_none() {
+    let sign_in = {
         let reset = z
             .request(
                 HttpMethod::POST,
@@ -235,10 +229,57 @@ async fn invite_subject(
             URL_SAFE_NO_PAD
                 .encode(serde_json::to_vec(&payload).map_err(|_| AppError::Unauthorized)?)
         )
-    } else {
-        s.config.public_origin.clone()
     };
     Ok(Json(json!({"invitationId":id,"signInUrl":sign_in})))
+}
+/// Invite an existing identity account of this installation's identity service, as `actor`,
+/// an organization admin. It needs no recent sign-in: the account already exists, so no
+/// password or recovery code is issued, and the teammate signs in at Studio's origin. People
+/// settings and the actor's agent both use it.
+pub async fn invite_existing_as(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    subject: &str,
+    name: &str,
+) -> AppResult<Value> {
+    let z = authorize_actor(s, actor, org).await?;
+    let subject = segment(subject)?;
+    let remote = z
+        .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
+        .await?;
+    if remote["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str()) {
+        return Err(AppError::Forbidden);
+    }
+    let id = store_invitation(s, actor, org, &z.config.issuer, &subject, name, None).await?;
+    Ok(json!({"invitationId":id,"signInUrl":s.config.public_origin}))
+}
+/// Record an invitation, or renew the pending one for the same identity, for seven days.
+async fn store_invitation(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    issuer: &str,
+    subject: &str,
+    name: &str,
+    email: Option<&str>,
+) -> AppResult<Uuid> {
+    let mut tx = s.pool.begin().await?;
+    s.authz
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
+        .await?;
+    let id: Uuid = sqlx::query_scalar("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days') ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL RETURNING id").bind(Uuid::new_v4()).bind(org).bind(issuer).bind(subject).bind(actor).fetch_one(&mut *tx).await?;
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        actor,
+        org,
+        "identity.invitation.create",
+        json!({"subject":subject,"name":name,"email":email}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -579,10 +620,16 @@ async fn revoke_invitation(
     u: CurrentUser,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    authorize(&s, &u, org).await?;
+    revoke_invitation_as(&s, u.user_id, org, id).await?;
+    Ok(Json(json!({"ok":true})))
+}
+/// Revoke a pending invitation as `actor`, an organization admin. People settings and the
+/// actor's agent both use it.
+pub async fn revoke_invitation_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
+    authorize_actor(s, actor, org).await?;
     let mut tx = s.pool.begin().await?;
     s.authz
-        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let updated=sqlx::query("UPDATE identity_invitations SET revoked_at=now() WHERE id=$1 AND org_id=$2 AND revoked_at IS NULL").bind(id).bind(org).execute(&mut *tx).await?;
     if updated.rows_affected() == 0 {
@@ -591,14 +638,14 @@ async fn revoke_invitation(
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,
-        u.user_id,
+        actor,
         org,
         "identity.invitation.revoke",
         json!({"invitationId":id}),
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }
 
 #[cfg(test)]

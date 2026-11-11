@@ -1,0 +1,260 @@
+//! `members`, `invitations` and `grants`: what Settings > People and Settings > Access show and
+//! change, for an organization admin's agent, through the same Studio code those pages use and
+//! under the member's own live permissions. A step those pages tie to the person's own browser
+//! sign-in (creating an identity account) and invitations a hosted instance's account site owns
+//! are refused with the person's steps instead (`SystemMcp::people`).
+use crate::{
+    AppState,
+    agent_access::Grant,
+    authz::GrantInput,
+    error::{AppError, AppResult},
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub const MEMBERS: &str = "members.list";
+pub const INVITE: &str = "invitations.create";
+pub const REVOKE_INVITATION: &str = "invitations.revoke";
+pub const GRANT: &str = "grants.create";
+pub const REMOVE_GRANT: &str = "grants.remove";
+pub const OPERATIONS: [&str; 5] = [MEMBERS, INVITE, REVOKE_INVITATION, GRANT, REMOVE_GRANT];
+
+/// Most members one read lists, as Settings > People does.
+const MEMBERS_MAX: i64 = 500;
+
+pub(super) async fn execute(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+    hosted: bool,
+) -> AppResult<Value> {
+    match operation {
+        MEMBERS => members(state, grant, hosted).await,
+        INVITE => {
+            let subject = text(args, "subject")?;
+            identity_admin(state, grant).await?;
+            let name = args["name"].as_str().unwrap_or_default().trim();
+            if name.is_empty() || name.len() > 200 {
+                return Err(AppError::Invalid(
+                    "Give the teammate's name, at most 200 characters, as body.".into(),
+                ));
+            }
+            let mut invited = crate::auth::identity_admin::invite_existing_as(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                subject,
+                name,
+            )
+            .await?;
+            invited["sent"] = json!(false);
+            invited["guidance"] = json!(
+                "Studio sends no email. Tell the person to send the teammate signInUrl. The teammate signs in there with their existing identity account within seven days."
+            );
+            Ok(invited)
+        }
+        REVOKE_INVITATION => {
+            let id = id(args, "invitationId")?;
+            identity_admin(state, grant).await?;
+            crate::auth::identity_admin::revoke_invitation_as(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                id,
+            )
+            .await?;
+            Ok(json!({"invitationId": id, "revoked": true}))
+        }
+        GRANT => create_grant(state, grant, args).await,
+        REMOVE_GRANT => {
+            let id = id(args, "grantId")?;
+            crate::authz::remove_grant_as(state, grant.actor_id, grant.org_id, id).await?;
+            Ok(json!({"grantId": id, "removed": true}))
+        }
+        _ => Err(AppError::Invalid("Unsupported people operation.".into())),
+    }
+}
+
+/// An organization admin on an installation with its own identity service, which is where
+/// Studio's invitations live. The People page's calls then check both again.
+async fn identity_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
+        .await?;
+    if crate::auth::identity::IdentityConfig::from_env()?.is_none() {
+        return Err(AppError::NotConfigured(
+            "This installation has no identity service, so Studio holds no invitations. Members sign in with the installation's own sign-in.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn text<'a>(args: &'a Value, name: &str) -> AppResult<&'a str> {
+    args[name]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::Invalid(format!("Give ?{name}=.")))
+}
+
+fn id(args: &Value, name: &str) -> AppResult<Uuid> {
+    args[name]
+        .as_str()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| AppError::Invalid(format!("{name} must be an ID from read members.")))
+}
+
+/// `read members`: the organization's members as Settings > People lists them, each with the
+/// groups they belong to and the grants that reach them on resources whose access the reader
+/// manages, with the roles and groups a grant can name and, on a local instance, the pending
+/// invitations. Organization admins only, as the page.
+async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Value> {
+    let org = grant.org_id;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, grant.actor_id, org, org, "manage_org")
+        .await?;
+    let members: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,\
+         'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
+         'grants',COALESCE((SELECT jsonb_agg(jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,'expiresAt',g.expires_at,'via',grp.name,\
+           'resource',jsonb_build_object('id',res.id,'kind',res.kind,'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) ORDER BY r.name,g.id) \
+           FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id \
+           LEFT JOIN projects p ON p.id=res.id LEFT JOIN business_units b ON b.id=res.id LEFT JOIN organizations o ON o.id=res.id \
+           LEFT JOIN authz_groups grp ON g.subject_type='group' AND grp.org_id=g.org_id AND grp.id=g.subject_id \
+           WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) \
+           AND (g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members x WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)) \
+           AND authz_permission_valid($1,$2,res.id,'manage_access',false,ARRAY[]::uuid[])),'[]'::jsonb)) \
+         FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3",
+    )
+    .bind(org)
+    .bind(grant.actor_id)
+    .bind(MEMBERS_MAX)
+    .fetch_all(&mut *tx)
+    .await?;
+    let roles: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name,id",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let groups: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('groupId',id,'name',name) FROM authz_groups WHERE org_id=$1 ORDER BY name,id",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut result = json!({
+        "organizationId": org,
+        "projectId": grant.project_id,
+        "members": members,
+        "roles": roles,
+        "groups": groups,
+    });
+    if hosted {
+        result["invitationsNote"] = json!(
+            "This hosted instance's account site holds its invitations. Read invitations for the steps."
+        );
+    } else {
+        result["invitations"] = Value::Array(sqlx::query_scalar(
+            "SELECT jsonb_build_object('invitationId',id,'subject',subject,'expiresAt',expires_at) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id",
+        )
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?);
+    }
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// `create grants`: one role on one resource (this project unless `resource` names another)
+/// for one member or group, as Settings > Access grants it, under the member's own delegation
+/// (`authz::create_grant_as`). The same allow grant again returns the one that exists.
+async fn create_grant(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    let (subject_type, subject_id) = match (args.get("memberId"), args.get("groupId")) {
+        (Some(_), None) => ("user", id(args, "memberId")?),
+        (None, Some(_)) => ("group", id(args, "groupId")?),
+        _ => {
+            return Err(AppError::Invalid(
+                "Give exactly one of ?member= or ?group=.".into(),
+            ));
+        }
+    };
+    let role = id(args, "roleId")?;
+    let resource = match args.get("resourceId") {
+        Some(_) => id(args, "resourceId")?,
+        None => grant.project_id,
+    };
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type=$3 AND subject_id=$4 AND role_id=$5 AND effect='allow' AND (expires_at IS NULL OR expires_at>now()) ORDER BY id LIMIT 1",
+    )
+    .bind(grant.org_id)
+    .bind(resource)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(role)
+    .fetch_optional(&state.pool)
+    .await?;
+    // A grant that exists is shown only to someone who could have made it.
+    let (id, created) = match existing {
+        Some(id) => {
+            let mut conn = state.pool.acquire().await?;
+            let actions: Vec<String> =
+                sqlx::query_scalar("SELECT actions FROM authz_roles WHERE org_id=$1 AND id=$2")
+                    .bind(grant.org_id)
+                    .bind(role)
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .ok_or(AppError::NotFound)?;
+            state
+                .authz
+                .require_delegation_in_tx(
+                    &mut conn,
+                    grant.actor_id,
+                    grant.org_id,
+                    resource,
+                    &actions,
+                )
+                .await?;
+            (id, false)
+        }
+        None => {
+            let made = crate::authz::create_grant_as(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                GrantInput {
+                    resource_id: resource,
+                    subject_type: subject_type.into(),
+                    subject_id,
+                    role_id: role,
+                    effect: "allow".into(),
+                    delegable: false,
+                    expires_at: None,
+                },
+            )
+            .await?;
+            (id_of(&made)?, true)
+        }
+    };
+    let mut receipt = json!({
+        "grantId": id,
+        "created": created,
+        "resourceId": resource,
+        "roleId": role,
+    });
+    let subject = if subject_type == "user" {
+        "memberId"
+    } else {
+        "groupId"
+    };
+    receipt[subject] = json!(subject_id);
+    Ok(receipt)
+}
+
+fn id_of(made: &Value) -> AppResult<Uuid> {
+    serde_json::from_value(made["id"].clone())
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("created grant has no id")))
+}
