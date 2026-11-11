@@ -70,10 +70,14 @@ async fn interrupted(workspace: bool) -> (Harness, String, Value, String) {
     (h, key, work, name)
 }
 
+/// A copy that failed leaves a target the next copy does not build on, also when
+/// the owner restarts before that next copy.
 #[tokio::test]
 async fn owned_target_retry_discards_stage_after_reopen_before_fresh_copy() {
     for workspace in [false, true] {
         let (mut h, key, work, old) = interrupted(workspace).await;
+        let failed = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+        assert!(!failed.create.unwrap().reusable);
         let source = h.owner.store.get(&key).unwrap().clone();
         let original_request = h.placement.create_requests.lock().unwrap()[0].clone();
         *h.placement.transfer_fails.lock().unwrap() = false;
@@ -110,6 +114,153 @@ async fn owned_target_retry_discards_stage_after_reopen_before_fresh_copy() {
             1
         );
     }
+}
+
+/// A copy in progress when the owner stops: the target is recorded and no failure is.
+/// Returns the reopened owner with the recorded target's name and identity.
+async fn cut_by_restart(workspace: bool) -> (Harness, String, Value, String, String) {
+    let (mut h, key, work) = pending(workspace).await;
+    let source = h.owner.store.get(&key).unwrap().name.clone();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    h.placement
+        .transfer_gates
+        .lock()
+        .unwrap()
+        .insert(source.clone(), gate);
+    h.owner.promote(&work).await.unwrap();
+    let intent = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    let copying = format!("transfer {source} {}", intent.target_name);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.placement.calls().contains(&copying) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the copy starts");
+    // The process ends with the copy under way.
+    h.owner.promotions.remove(&key).unwrap().task.abort();
+    h.placement.transfer_gates.lock().unwrap().clear();
+    h = reopen(h);
+    // The cut export left the source quiesced: its main process has ended.
+    let source_id = h.owner.store.get(&key).unwrap().sandbox_id.clone().unwrap();
+    h.placement
+        .set(&source, &source_id, Phase::Completed)
+        .unwrap();
+    (h, key, work, intent.target_name, intent.target_id.unwrap())
+}
+
+/// Foundry, 11 November 2026: the owner restarted 37 times in 7 hours, at every
+/// release. Each restart that cut a copy deleted its target (45 to 90 s on Podman)
+/// before the next copy could start.
+#[tokio::test]
+async fn owned_target_retry_copy_cut_by_owner_restart_reuses_the_recorded_target() {
+    for workspace in [false, true] {
+        let (mut h, key, work, target, target_id) = cut_by_restart(workspace).await;
+        let source = h.owner.store.get(&key).unwrap().clone();
+        // Boot/activation is intentionally unavailable, but real promote commits before it.
+        let _ = complete_promotion(&mut h, &work).await;
+        let committed = h.owner.store.get(&key).unwrap();
+        assert_eq!(committed.name, target);
+        assert_eq!(committed.sandbox_id.as_deref(), Some(target_id.as_str()));
+        assert!(committed.promotion.is_none());
+        assert_eq!(committed.replaced.len(), 1);
+        assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
+        assert!(h.placement.delete_requests.lock().unwrap().is_empty());
+        let calls = h.placement.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| **call == format!("transfer {} {target}", source.name))
+                .count(),
+            2,
+            "the same target takes the second copy"
+        );
+        // The source is made ready to export before anything runs in the target.
+        let last = |call: String| calls.iter().rposition(|made| *made == call).unwrap();
+        assert!(last(format!("start {}", source.name)) < last(format!("start {target}")));
+    }
+}
+
+#[tokio::test]
+async fn owned_target_retry_cut_copy_is_not_reused_without_every_reuse_condition() {
+    for broken in [
+        "stale image",
+        "failed target",
+        "journaled deletion",
+        "earlier owner",
+    ] {
+        let (mut h, key, work, target, target_id) = cut_by_restart(true).await;
+        match broken {
+            "stale image" => h.owner.config.workspace_image_revision = Some("image-3".into()),
+            "failed target" => h.placement.set(&target, &target_id, Phase::Failed).unwrap(),
+            "journaled deletion" => h
+                .owner
+                .store
+                .update(&key, |record| Record {
+                    pending_deletion: Some(state::PendingDeletion {
+                        name: target.clone(),
+                        sandbox_id: target_id.clone(),
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        acknowledged: true,
+                    }),
+                    ..record
+                })
+                .unwrap(),
+            // A record written before targets could be reused carries no permission.
+            _ => h
+                .owner
+                .store
+                .update(&key, |mut record| {
+                    let create = record.promotion.as_mut().unwrap().create.as_mut().unwrap();
+                    create.reusable = false;
+                    record
+                })
+                .unwrap(),
+        }
+        complete_promotion(&mut h, &work).await.unwrap();
+        let retry = h.owner.store.get(&key).unwrap();
+        let intent = retry.promotion.as_ref().unwrap();
+        assert_ne!(intent.target_name, target, "{broken}");
+        assert!(intent.target_id.is_none(), "{broken}");
+        assert!(retry.pending_deletion.is_none(), "{broken}");
+        assert!(
+            !h.placement.sandboxes.lock().unwrap().contains_key(&target),
+            "{broken}"
+        );
+        assert_eq!(
+            h.placement
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("transfer "))
+                .count(),
+            1,
+            "{broken}: nothing more is copied into the old target"
+        );
+    }
+}
+
+/// A `cargo dev` stack, 11 November 2026: a source the gateway would not start made
+/// the owner create and delete one target every 13 seconds.
+#[tokio::test]
+async fn owned_target_retry_source_not_ready_keeps_the_untouched_target() {
+    let (mut h, key, work) = pending(true).await;
+    *h.placement.start_fails.lock().unwrap() = true;
+    let error = complete_promotion(&mut h, &work).await.unwrap_err();
+    assert!(
+        promotion_transfer::leaves_target_usable(&error),
+        "{error:#}"
+    );
+    let waiting = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    let target = waiting.target_name.clone();
+    assert!(waiting.create.as_ref().unwrap().reusable);
+    assert!(!h.placement.calls().contains(&format!("start {target}")));
+    *h.placement.start_fails.lock().unwrap() = false;
+    let _ = complete_promotion(&mut h, &work).await;
+    let committed = h.owner.store.get(&key).unwrap();
+    assert_eq!(committed.name, target);
+    assert_eq!(committed.sandbox_id, waiting.target_id);
+    assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
+    assert!(h.placement.delete_requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -679,15 +830,17 @@ async fn owned_target_retry_failed_identity_checkpoint_blocks_transfer_and_clean
         assert!(h.placement.delete_requests.lock().unwrap().is_empty());
     }
     std::fs::remove_dir(blocked).unwrap();
-    *h.placement.expected_delete_state.lock().unwrap() = Some(path);
-    complete_promotion(&mut h, &work).await.unwrap();
-    assert!(!h.placement.sandboxes.lock().unwrap().contains_key(&name));
+    // Once the identity is saved, the admitted target takes the copy: nothing ran
+    // in it and no copy into it failed. The fixture's placement refuses a transfer
+    // or a start whose target identity is not in the saved state.
+    // Boot/activation is intentionally unavailable, but real promote commits before it.
+    let _ = complete_promotion(&mut h, &work).await;
+    let committed = h.owner.store.get(&key).unwrap();
+    assert_eq!(committed.name, name);
+    assert_eq!(committed.sandbox_id, memory.promotion.unwrap().target_id);
+    assert!(committed.promotion.is_none());
     assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
-    assert_eq!(h.placement.delete_requests.lock().unwrap().len(), 1);
-    assert_eq!(
-        h.owner.store.get(&key).unwrap().sandbox_id.as_deref(),
-        Some(SANDBOX)
-    );
+    assert!(h.placement.delete_requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -973,7 +1126,10 @@ async fn pending_target_deletion_bypasses_backoff_and_admits_its_successor_promp
         h.owner
             .store
             .update(&key, |mut record| {
-                record.promotion.as_mut().unwrap().target_id = Some("target-4".into());
+                let intent = record.promotion.as_mut().unwrap();
+                intent.target_id = Some("target-4".into());
+                // A copy into this target failed, so it is deleted before its successor.
+                intent.create.as_mut().unwrap().reusable = false;
                 record
             })
             .unwrap();

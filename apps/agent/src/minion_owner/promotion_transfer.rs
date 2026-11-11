@@ -1,11 +1,32 @@
 //! Provider work for one durable promotion, independent of the owner loop.
-use super::promotion::{HELPER, creation_operation, definition_command, transfer_recovery_error};
+use super::promotion::{
+    HELPER, creation_operation, definition_command, definitions_snapshot, transfer_recovery_error,
+};
 use super::{Record, placement::Authority, state::Promotion};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
+
+/// An attempt that ended before anything ran in the target, because the source
+/// could not be brought to a state it can be exported from. The target is as it was.
+#[derive(Debug)]
+pub(super) struct SourceNotReady;
+
+impl std::fmt::Display for SourceNotReady {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the workspace to copy from is not ready")
+    }
+}
+
+/// Whether a failed attempt says nothing against its target: the source was not
+/// ready, or Access refused a call because the tenant's calls for the minute were
+/// spent. Any other failure may have left the target in a state a second copy
+/// should not build on, so that target is discarded.
+pub(super) fn leaves_target_usable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<SourceNotReady>().is_some() || crate::openshell::rpc::rate_limited(error)
+}
 
 pub(super) struct Transfer {
     pub(super) placement: Arc<dyn super::placement::Placement>,
@@ -33,13 +54,7 @@ impl Transfer {
             .target_id
             .as_deref()
             .context("target identity missing")?;
-        super::placement::start(
-            self.placement.as_ref(),
-            target_authority,
-            &intent.target_name,
-            target_id,
-        )
-        .await?;
+        // The source first: an attempt that cannot export must not touch the target.
         // A retry may find the source main completed after quiescence. Start
         // that same generation; the retained freeze marker prevents replay.
         super::placement::start(
@@ -48,8 +63,16 @@ impl Transfer {
             &source.name,
             source_id,
         )
+        .await
+        .map_err(|error| error.context(SourceNotReady))?;
+        super::placement::start(
+            self.placement.as_ref(),
+            target_authority,
+            &intent.target_name,
+            target_id,
+        )
         .await?;
-        let definitions = format!("/tmp/system-image-{operation}");
+        let definitions = definitions_snapshot(&operation);
         let transfer = async {
             if image_update {
                 self.placement
@@ -163,5 +186,37 @@ impl Pending {
             ]
             .iter()
             .all(|field| self.work[field] == work[field])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_failure_of_the_copy_itself_condemns_its_target() {
+        let refused = |status: tonic::Status| {
+            crate::openshell::rpc::status_error("OpenShell access returned", &status)
+        };
+        let not_ready = refused(tonic::Status::failed_precondition(
+            "start sandbox failed: Docker sandbox is already running generation 1",
+        ))
+        .context(SourceNotReady);
+        assert!(leaves_target_usable(&not_ready));
+        // The cause stays readable and classifiable beneath the marker.
+        assert!(format!("{not_ready:#}").starts_with("the workspace to copy from is not ready: "));
+        assert!(super::super::placement::already_running(&not_ready));
+        assert!(leaves_target_usable(&refused(tonic::Status::internal(
+            r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#,
+        ))));
+        for failed in [
+            anyhow::anyhow!("workspace transfer verification failed"),
+            anyhow::anyhow!(
+                "sandbox command exited 1: staged workspace archive holds 1 of 2 bytes"
+            ),
+            refused(tonic::Status::unavailable("gateway restarting")),
+        ] {
+            assert!(!leaves_target_usable(&failed), "{failed:#}");
+        }
     }
 }
