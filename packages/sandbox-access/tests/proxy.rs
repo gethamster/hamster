@@ -80,7 +80,11 @@ type ProviderWrites =
 
 #[derive(Clone)]
 pub(crate) struct ServerState {
-    allowed: Arc<AtomicBool>,
+    pub(crate) allowed: Arc<AtomicBool>,
+    /// Every bearer token Studio accepted on an authorization request, in order.
+    pub(crate) studio_tokens: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Every message a gateway received on a `ForwardTcp` stream, in order.
+    pub(crate) forwarded: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     /// A full Studio authorization response replacing `{"authorized": allowed}`.
     pub(crate) studio_reply: Arc<std::sync::Mutex<Option<Value>>>,
     /// Every authorization request body Studio received.
@@ -262,6 +266,8 @@ pub(crate) async fn fixture() -> Fixture {
         ),
         issuer: base.clone(),
         allowed: Arc::new(AtomicBool::new(true)),
+        studio_tokens: Default::default(),
+        forwarded: Default::default(),
         studio_reply: Default::default(),
         studio_bodies: Default::default(),
         studio_legacy: Default::default(),
@@ -303,7 +309,26 @@ pub(crate) async fn fixture() -> Fixture {
         .route(
             "/tenant/{tenant}/internal/sandbox/authorize",
             post(
-                |State(state): State<ServerState>, bytes: Bytes| async move {
+                |State(state): State<ServerState>,
+                 headers: axum::http::HeaderMap,
+                 bytes: Bytes| async move {
+                    // Studio authenticates the caller first: an expired token gets 401.
+                    let token = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("Bearer "))
+                        .unwrap_or_default()
+                        .to_owned();
+                    if expired(&state, &token) {
+                        return axum::response::IntoResponse::into_response(
+                            StatusCode::UNAUTHORIZED,
+                        );
+                    }
+                    state
+                        .studio_tokens
+                        .lock()
+                        .expect("studio fixture")
+                        .push(token);
                     let body: Value = serde_json::from_slice(&bytes).expect("studio fixture");
                     state
                         .studio_bodies
@@ -490,13 +515,35 @@ async fn serve(
 }
 
 pub(crate) fn mint(state: &ServerState, subject: &str) -> String {
+    mint_for(state, subject, 300)
+}
+
+/// Whether `token` is one of the fixture issuer's tokens and is past its expiry.
+fn expired(state: &ServerState, token: &str) -> bool {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+    validation.set_audience(&["openshell"]);
+    validation.validate_exp = false;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("valid test fixture")
+        .as_secs();
+    jsonwebtoken::decode::<Value>(
+        token,
+        &jsonwebtoken::DecodingKey::from_jwk(&state.jwk).expect("public key"),
+        &validation,
+    )
+    .is_ok_and(|token| token.claims["exp"].as_u64().is_some_and(|exp| exp <= now))
+}
+
+/// A token of the fixture issuer that lives `lifetime` seconds.
+pub(crate) fn mint_for(state: &ServerState, subject: &str, lifetime: u64) -> String {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
     header.kid = Some("test".into());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("valid test fixture")
         .as_secs();
-    jsonwebtoken::encode(&header,&json!({"iss":state.issuer,"sub":subject,"aud":"openshell","iat":now,"exp":now+300,"jti":uuid::Uuid::new_v4(),"realm_access":{"roles":["openshell-user"]},"scope":if subject.ends_with(":network-policy"){"config:write"}else{"sandbox:read sandbox:write"}}), &state.key).expect("valid test fixture")
+    jsonwebtoken::encode(&header,&json!({"iss":state.issuer,"sub":subject,"aud":"openshell","iat":now,"exp":now+lifetime,"jti":uuid::Uuid::new_v4(),"realm_access":{"roles":["openshell-user"]},"scope":if subject.ends_with(":network-policy"){"config:write"}else{"sandbox:read sandbox:write"}}), &state.key).expect("valid test fixture")
 }
 
 async fn upstream(
@@ -579,6 +626,32 @@ async fn upstream(
     {
         hold.entered.notify_one();
         hold.release.notified().await;
+    }
+    if method == "ForwardTcp" {
+        // Records every message and sends it back, so a caller sees its data pass.
+        let mut input = request.into_body();
+        let forwarded = state.forwarded.clone();
+        let stream = async_stream::stream! {
+            let mut buffer = bytes::BytesMut::new();
+            while let Some(Ok(frame)) = input.frame().await {
+                if let Ok(data) = frame.into_data() {
+                    buffer.extend_from_slice(&data);
+                }
+                while buffer.len() >= 5 {
+                    let length = u32::from_be_bytes(buffer[1..5].try_into().expect("length")) as usize;
+                    if buffer.len() < length + 5 {
+                        break;
+                    }
+                    let message = buffer.split_to(length + 5).freeze();
+                    forwarded.lock().expect("fixture forwards").push(message[5..].to_vec());
+                    yield Ok::<_, std::io::Error>(message);
+                }
+            }
+        };
+        return Response::builder()
+            .header("content-type", "application/grpc")
+            .body(Body::from_stream(stream))
+            .expect("stream response");
     }
     if method == "ExecSandboxInteractive" {
         assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
@@ -1153,7 +1226,7 @@ fn grpc(bytes: Vec<u8>, status: u32) -> Response<Body> {
         .expect("grpc response")
 }
 
-fn frame(payload: Vec<u8>) -> Bytes {
+pub(crate) fn frame(payload: Vec<u8>) -> Bytes {
     let mut result = vec![0];
     result.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     result.extend(payload);
@@ -1164,7 +1237,7 @@ fn scope(workspace: &str) -> Option<WorkspaceSelector> {
         selection: Some(workspace_selector::Selection::Workspace(workspace.into())),
     })
 }
-fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
+pub(crate) fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
     let operation = if method == "UpdateConfig" {
         system_sandbox_access::proto::openshell::v1::UpdateConfigRequest::decode(payload.as_slice())
             .expect("update fixture")

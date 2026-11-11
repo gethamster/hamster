@@ -249,14 +249,23 @@ timeout, a broken reply) also gets 503, because the owner cannot tell a restarti
 Studio from a lost reply; a relayed reservation can therefore be retried (see above).
 
 The owner reaches the guest relay through sandbox access `ForwardTcp` streams, one for
-each connection. Sandbox access ends a stream at its first authorization check after the
-token that opened it expires, which is 300 seconds at most after the stream opened
-(`packages/sandbox-access/README.md`). A poll that loses its stream polls again. A
-response upload that loses its stream loses the call, so the owner sends each upload on
+each connection. Sandbox access rechecks an open stream with the stream's token, and a
+token lives 300 seconds at most. The owner therefore sends each stream a newer token
+before the old one expires, when sandbox access says in its response headers that it
+takes one ([stream token renewal](../packages/sandbox-access/README.md#stream-token-renewal)).
+A response upload then stays open for as long as the response streams. Studio's
+authorization check still applies at every recheck: a stream whose authorization is
+revoked ends within 25 seconds.
+
+A sandbox access older than that rule takes no newer token. It ends a stream at its first
+recheck after the token that opened it expires. A poll that loses its stream polls again.
+A response upload that loses its stream loses the call, so the owner sends each upload on
 a new connection, whose stream opens with a token that has at least four fifths of its
-lifetime left (240 seconds by default). A response that streams for longer than that is
-still interrupted. A restart of sandbox access or of the owner also ends the streams in
-progress. The probe that tells the owner the guest's consumer is gone stops the broker
+lifetime left (240 seconds by default). With such a sandbox access a response that streams
+for longer than that is still interrupted, and the call is not sent again.
+
+A restart of sandbox access or of the owner ends the streams in progress with either
+version. The probe that tells the owner the guest's consumer is gone stops the broker
 call only on the guest's own answer, or after five probes in a row got none.
 
 Each hop writes the reason a response was interrupted, because the model client only
@@ -266,7 +275,7 @@ reads a body that broke off:
 |---|---|---|
 | Owner service log | `model relay request failed` | The hop that ended the response (`the model broker ended the response body`, `the connection to the guest relay through the sandbox tunnel ended`, `the guest relay answered ...`), milliseconds and bytes |
 | Model broker service log | `hosted model stream ended early` | `ended_by` (the client, the provider, the broker's deadline or authorization check, the output byte reservation), bytes and milliseconds |
-| Sandbox access service log | `open stream ended: its authorization recheck failed` (warn), `open stream ended: the token that opened it is no longer accepted` (debug) | Seconds the stream was open and the reason |
+| Sandbox access service log | `open stream ended: its authorization recheck failed` (warn), `open stream ended: its token is no longer accepted` (debug), `open stream kept its token: the newer one was not accepted` (warn) | Seconds the stream was open, the newer tokens it took (`renewals`) and the reason |
 | Sandbox output | `relayed model response ended before it was complete`, `hosted model stream interrupted` | The guest relay's and the model client's view |
 
 The owner and the broker write warnings and errors to standard error; `RUST_LOG` changes

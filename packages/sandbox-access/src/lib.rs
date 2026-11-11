@@ -19,6 +19,7 @@ mod snapshot;
 mod source_credentials;
 pub mod start_image;
 pub mod store;
+mod stream_token;
 mod templates;
 mod thread_image;
 
@@ -32,6 +33,8 @@ mod test_fixture;
 mod live_identity;
 #[cfg(test)]
 mod local_dogfood;
+#[cfg(test)]
+mod stream_token_tests;
 
 /// Unmodified OpenShell v0.1.6 wire contracts.
 #[allow(clippy::all, rustdoc::invalid_html_tags)]

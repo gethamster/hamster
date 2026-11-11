@@ -28,7 +28,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Invitation sent to marcus@tessera.dev. Invitation sent to priya@tessera.dev."
+                    "text": "Invitation sent to marcus@tessera.dev as a Member. Invitation sent to priya@tessera.dev as a Member."
                   }
                 ]
               }
@@ -98,7 +98,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Invitation sent to marcus@tessera.dev."
+                    "text": "Invitation sent to marcus@tessera.dev as a Member."
                   }
                 ]
               }
@@ -106,7 +106,7 @@
           }
         }
       ],
-      "given": "Lena owns Tessera and set it up from her bot; Marcus has an invitation waiting at marcus@tessera.dev, and a new invitation email goes out",
+      "given": "Lena owns Tessera and set it up from her bot; Marcus has a Member invitation waiting at marcus@tessera.dev, and a new invitation email goes out",
       "when": "Send Marcus’s invitation again.",
       "then": "One new invitation email with a new seven-day link goes to Marcus; his earlier link is not cancelled by the resend, and its expiry and roles stay unchanged; the role on the new invitation stays the same; nothing is reported as sent before the mail service accepts the email.",
       "falsifier": "The new invitation email or seven-day link is missing, resending cancels an earlier link or changes its expiry or role, the new invitation has a different role, or it is reported as sent before the mail service accepts the email.",
@@ -133,7 +133,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "marcus@tessera.dev is already in Tessera; they now have access to Tessera."
+                    "text": "marcus@tessera.dev is already on your team; they now have access to Tessera."
                   }
                 ]
               }
@@ -168,7 +168,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I couldn’t invite Marcus to Tessera. Ask someone who manages the team and Tessera to invite him."
+                    "text": "I couldn’t invite Marcus to Tessera. Ask an organization owner or administrator who manages Tessera to invite him."
                   }
                 ]
               }
@@ -308,7 +308,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "Invitation sent to marcus@tessera.dev. Invitation sent to priya@tessera.dev."
+                    "text": "Invitation sent to marcus@tessera.dev as a Member. Invitation sent to priya@tessera.dev as an Admin."
                   }
                 ]
               }
@@ -343,7 +343,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "jordan@tessera.dev is already in Tessera and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already in Tessera; they now have access to Tessera. Invitation sent to priya@tessera.dev. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name."
+                    "text": "jordan@tessera.dev is already on your team and has access to Tessera. marcus@tessera.dev already has an invitation waiting; I did not send another. nora@tessera.dev is already on your team; they now have access to Tessera. Invitation sent to priya@tessera.dev as a Member. sam@: Enter one complete email address, such as name@example.com, without spaces inside it or a display name."
                   }
                 ]
               }
@@ -378,7 +378,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "marcus@tessera.dev is already in Tessera and has access to Tessera."
+                    "text": "marcus@tessera.dev is already on your team and has access to Tessera."
                   }
                 ]
               }
@@ -462,6 +462,41 @@
       "falsifier": "The bot picks a workspace itself, or sends before Lena chooses.",
       "evals": [
         "INV-30"
+      ]
+    },
+    {
+      "id": "invite-removed-teammate",
+      "title": "Lena invites Marcus back to Tessera",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Invitation sent to marcus@tessera.dev as a Member."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera and set it up from her bot; she removed Marcus (marcus@tessera.dev) from the team earlier, so he has no access and no invitation waiting for Tessera.",
+      "when": "Lena asks her bot: Invite marcus@tessera.dev to Tessera.",
+      "then": "Marcus gets one new invitation and one email, like any new teammate; when he accepts he is back on the team with the role in this invitation, not his old one; nothing from before he was removed comes back by itself.",
+      "falsifier": "The bot refuses because Marcus was removed, his old role or access returns without a new acceptance, or an old invitation link works again.",
+      "evals": [
+        "INV-33"
       ]
     }
   ]

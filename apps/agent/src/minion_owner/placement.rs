@@ -1,7 +1,7 @@
 //! The provider-neutral surface through which the owner places whole thread and
 //! team environments. OpenShell through sandbox-access is the one implementation;
 //! another provider implements the same operations.
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -319,7 +319,34 @@ pub async fn start(
 ) -> Result<()> {
     match placement.start(authority, name, id).await {
         Err(error) if start_needs_stop(&error) => {
-            placement.stop(authority, name, id).await?;
+            let current = placement
+                .sandbox(authority, name)
+                .await?
+                .context("sandbox is missing")?;
+            ensure!(current.id == id, "sandbox identity changed");
+            if matches!(
+                current.phase,
+                Phase::Provisioning | Phase::Starting | Phase::Ready
+            ) {
+                return placement.start(authority, name, id).await;
+            }
+            if let Err(error) = placement.stop(authority, name, id).await {
+                // An automatic restart can begin after the lookup. Only a state
+                // refusal can be resolved by observing that same sandbox start.
+                if error
+                    .downcast_ref::<tonic::Status>()
+                    .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
+                    && let Ok(Some(current)) = placement.sandbox(authority, name).await
+                    && current.id == id
+                    && matches!(
+                        current.phase,
+                        Phase::Provisioning | Phase::Starting | Phase::Ready
+                    )
+                {
+                    return placement.start(authority, name, id).await;
+                }
+                return Err(error);
+            }
             placement.start(authority, name, id).await
         }
         started => started,

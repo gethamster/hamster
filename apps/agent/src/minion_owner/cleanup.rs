@@ -322,38 +322,36 @@ impl Owner {
                 "another cleanup remains pending"
             );
         }
-        match self.placement.sandbox(authority, name).await? {
-            None => {
-                if let Some(pending) = self.deletions.remove(key) {
-                    pending.task.abort();
-                }
-                self.store.update(key, |r| Record {
-                    pending_deletion: None,
-                    ..r
-                })?;
-                return Ok(());
-            }
-            Some(found) => ensure!(found.id == id, "cleanup target identity changed"),
-        }
-        let attempt = match pending {
-            Some(attempt) if !attempt.acknowledged => attempt,
-            _ => PendingDeletion {
-                name: name.into(),
-                sandbox_id: id.into(),
-                request_id: uuid::Uuid::new_v4().to_string(),
-                acknowledged: false,
-            },
-        };
-        self.store.update(key, |r| Record {
-            pending_deletion: Some(attempt.clone()),
-            ..r
-        })?;
-        if let Some(pending) = self.deletions.get(key) {
+        let attempt = if let Some(inflight) = self.deletions.get(key) {
             ensure!(
-                pending.attempt == attempt,
+                pending.as_ref() == Some(&inflight.attempt),
                 "cleanup request identity changed"
             );
+            inflight.attempt.clone()
         } else {
+            match self.placement.sandbox(authority, name).await? {
+                None => {
+                    self.store.update(key, |r| Record {
+                        pending_deletion: None,
+                        ..r
+                    })?;
+                    return Ok(());
+                }
+                Some(found) => ensure!(found.id == id, "cleanup target identity changed"),
+            }
+            let attempt = match pending {
+                Some(attempt) if !attempt.acknowledged => attempt,
+                _ => PendingDeletion {
+                    name: name.into(),
+                    sandbox_id: id.into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    acknowledged: false,
+                },
+            };
+            self.store.update(key, |r| Record {
+                pending_deletion: Some(attempt.clone()),
+                ..r
+            })?;
             let placement = self.placement.clone();
             let authority = authority.clone();
             let request = attempt.clone();
@@ -374,7 +372,8 @@ impl Owner {
                     task,
                 },
             );
-        }
+            attempt
+        };
         // Keep ordinary fast acknowledgements on this pass, but retain a slow RPC
         // under its original journaled identity while other environments converge.
         // Timing out this borrowed handle does not cancel the provider operation.
