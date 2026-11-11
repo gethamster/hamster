@@ -136,14 +136,15 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
   const projects = session.projects.filter(p => p.orgId === orgId && !p.archived);
   const hasProject = projects.length > 0;
-  const orgPages = orgId && managesOrg ? organizationPages : [];
+  // A link can name a project this session cannot see: it opens Appearance, and the next project page opens the first project.
+  const unknownProject = !!settingsProjectId && !projects.some(project => project.id === settingsProjectId);
+  const activeProjectId = unknownProject ? projects[0]?.id ?? "" : settingsProjectId || projects[0]?.id || "";
+  const canManageAccess = !!projects.find(project => project.id === activeProjectId)?.canManageAccess;
+  const orgPages = orgId ? organizationPages.filter(item => item.id === "access" ? canManageAccess : managesOrg) : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions.
   const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies" || p.id === "telemetry");
   const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
-  // A link can name a project this session cannot see: it opens Appearance, and the next project page opens the first project.
-  const unknownProject = !!settingsProjectId && !projects.some(project => project.id === settingsProjectId);
-  const activeProjectId = unknownProject ? projects[0]?.id ?? "" : settingsProjectId || projects[0]?.id || "";
   const selectedProjectPage = projectPages.some(item => item.id === selected);
   const page: SettingsPage = visible.includes(selected) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
   const onProjectPage = projectPages.some(item => item.id === page);
@@ -200,7 +201,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} projectId={activeProjectId} page={page} />}
+            {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}

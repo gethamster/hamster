@@ -31,6 +31,10 @@ pub struct Route {
     pub binding: Uuid,
     pub url: String,
     pub key: String,
+    /// The application revision a team workspace generation booted with, when its owner
+    /// reported it: the only one its agent accepts, whatever the organization's
+    /// current revision is. None signs for the conversation's own revision.
+    pub revision: Option<String>,
 }
 
 fn service_secret() -> AppResult<String> {
@@ -105,6 +109,7 @@ pub async fn route(state: &AppState, conversation: Uuid) -> AppResult<Option<Rou
         binding,
         url: row.get("route_url"),
         key: binding_key(&service_secret()?, binding)?,
+        revision: None,
     }))
 }
 

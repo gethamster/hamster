@@ -298,6 +298,43 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
             )
             .is_err()
     );
+    // A team workspace generation accepts only the revision it booted with, so its
+    // route's revision is signed whatever the organization's revision has become.
+    conversation.application_revision = Some("source:new".into());
+    for (booted, signed) in [
+        (Some("source:booted"), "source:booted"),
+        (None, "source:new"),
+    ] {
+        let route = crate::team_work::minion::Route {
+            binding: Uuid::new_v4(),
+            url: "http://127.0.0.1:18820/sandboxes/tw-a/".into(),
+            key: "generation-key-with-at-least-32-bytes".into(),
+            revision: booted.map(Into::into),
+        };
+        conversation.minion = Some(route.clone());
+        let request = clients
+            .conversation_request(
+                reqwest::Method::GET,
+                &["sessions"],
+                &conversation,
+                actor,
+                None,
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let key =
+            system_identity::proof::SigningKey::derive(&route.key, "system-to-agent").unwrap();
+        let claims: Value = system_identity::proof::verify(
+            request.headers()["x-studio-assertion"].to_str().unwrap(),
+            &key.public_key(),
+            &clients.principal,
+            "adam-studio",
+            chrono::Utc::now().timestamp() as u64,
+        )
+        .unwrap();
+        assert_eq!(claims["application_revision"], signed);
+    }
 }
 
 #[tokio::test]

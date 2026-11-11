@@ -181,6 +181,14 @@ pub enum Error {
     /// not change it.
     #[error("identity service rejected the request")]
     Rejected,
+    /// The issuer's address answered 404 for the OIDC discovery document, so nothing
+    /// serves the identity service there. The credentials were not sent. Either the
+    /// configured issuer is wrong, or the route to it is not in place: a proxy without
+    /// the identity paths, or a hosted tenant whose public route is not published. It
+    /// works once that route serves the issuer. Every caller that treats a 4xx as final
+    /// treats this the same way.
+    #[error("identity service is not served at its issuer address (discovery answered 404)")]
+    NotServed,
     /// The request got no usable reply, though the service was not unreachable: a non-2xx
     /// other than a 4xx or a 502-504 (such as the service's own 500), an oversized body, a
     /// body that is not the expected JSON, or a request error other than a connect failure,
