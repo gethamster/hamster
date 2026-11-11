@@ -16,8 +16,8 @@ pub(super) fn bindings_changed(environment: &Value) -> bool {
 const REFRESH_RETRY_CAP: Duration = Duration::from_secs(300);
 
 /// Paces provider refreshes that keep failing, per environment. A refresh spends
-/// the tenant's access limit (120 calls a minute, shared with Studio and the
-/// runtime) on every attempt, and one that cannot succeed, such as a provider
+/// the owner's access limit (600 calls a minute for all its environments) on
+/// every attempt, and one that cannot succeed, such as a provider
 /// whose credential expired, would otherwise be tried at every check. A failed
 /// refresh waits 5s doubling to five minutes; a new desired revision is tried at once.
 pub(super) struct RefreshPacing {

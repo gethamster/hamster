@@ -132,7 +132,7 @@ impl Callbacks {
             }
             _ => {
                 // Each failed poll opens a new tunnel connection, a rate-limited access
-                // operation (120/min per tenant): back off while the sandbox is down.
+                // operation (600/min for the owner's forwards): back off while the sandbox is down.
                 tokio::time::sleep(*pause).await;
                 *pause = (*pause * 2).min(Duration::from_secs(30));
                 None
