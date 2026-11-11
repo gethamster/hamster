@@ -4,7 +4,7 @@ Accepted: React frontend; Rust/Axum backend; direct PostgreSQL; copied/adapted A
 
 ## Shared code and ownership
 
-Parent owns Cargo.toml/Cargo.lock, src/lib.rs, src/main.rs, src/config.rs, src/error.rs, migration 0001, API contract and final assembly. Workers own their directories and their numbered migration. Do not edit another worker's files; message parent for dependencies.
+Parent owns Cargo.toml/Cargo.lock, src/lib.rs, src/main.rs, src/cli.rs (the process entry point main.rs calls), src/config.rs, src/error.rs, migration 0001, API contract and final assembly. Workers own their directories and their numbered migration. Do not edit another worker's files; message parent for dependencies.
 
 All feature routers return `axum::Router<crate::AppState>` through `pub fn router()`. State is cloneable and exposes `pool: PgPool`, `config: Arc<Config>`, `authz: Arc<authz::Authorization>` (`studio_identity::AppState`). Shared error is `studio_core::error::{AppResult,AppError}`. Authentication extractor is `auth::CurrentUser { user_id: Uuid, session_id: Uuid }`; implement FromRequestParts<AppState>. Resource scope always resolved server-side. Actor ids never come from a browser request body.
 
