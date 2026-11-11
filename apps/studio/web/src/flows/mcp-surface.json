@@ -10,8 +10,56 @@
       "commit": "7e869a00f196e6ca24dca9aa4c8486e173b29fbf"
     }
   ],
+  "hostedAccountBuild": {
+    "observedDate": "2026-11-11",
+    "commit": "70c48f53f1aec4389920d29bf40d86c8ddfabea5",
+    "imageDigest": "sha256:92732ca3d280b39ae1816f48160a41f3674ecc465ca67110b417c5a6dbd9327b",
+    "comparedCommit": "5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14",
+    "sourcePath": "cmd/dashboard/src/agent/mcp.rs",
+    "evidence": "Hosted image revision from usage.md deployment record; registered tool names independently extracted from tool_def calls in both source revisions. Registration availability does not establish invocation, usage, or caller authorization.",
+    "registeredTools": [
+      "add_funds",
+      "add_payment_method",
+      "create_instance",
+      "create_organization",
+      "delete_instance",
+      "fetch_doc",
+      "get_billing",
+      "get_install_command",
+      "get_instance",
+      "get_operation",
+      "get_pricing",
+      "get_release_track",
+      "grant_instance_access",
+      "invite_teammate",
+      "list_instance_access",
+      "list_instance_activity",
+      "list_members",
+      "redeem_code",
+      "remove_member",
+      "resize_instance",
+      "resume_instance",
+      "retry_instance",
+      "revoke_instance_access",
+      "search_docs",
+      "set_auto_topup",
+      "set_member_role",
+      "set_release_track",
+      "status",
+      "suspend_instance",
+      "transfer_instance_ownership",
+      "update_instance",
+      "update_organization"
+    ],
+    "unavailableTools": [
+      "get_default_release_track",
+      "get_usage",
+      "list_organization_activity",
+      "set_default_release_track"
+    ]
+  },
   "dataStatus": "Source-audited tool registrations and accepted path forms; journey and eval links are written contract associations, not execution results.",
-  "coverageNote": "The final source audit contains 158 records. Account exposes 36 named tools. Instance baseline is seven tools: six path verbs (create, read, update, delete, search, message) and submit_feedback. Supported hosts can expose up to 18 instance tools, including seven card-display tools and four card-only actions; the four actions require a pinned host. The 83 accepted path forms comprise 82 concrete verb/path forms plus one cross-project prefix. Concrete forms have 77 unique exact path templates; identical templates may support different verbs. Path forms are operations behind tools, not separately registered tools. Prompts, resources, app/card records, custom event methods, event kinds and account discovery metadata are listed separately as ancillary surfaces. Journey steps and eval rules come from audited explicit references or contract dependencies; the five journey parts are navigational groupings of those linked steps. A record with neither link is not referenced by a journey or rule in this dataset, not proven orphaned or unused. Authored conversations and written requirements do not prove live use or passing evals. Hosted false marks an audited unavailable/local-only contract; null means deployment availability is not established here.",
+  "coverageNote": "The final source audit contains 158 records. Account source exposes 36 named tools; the audited hosted build 70c48f53 registers 32, with four source tools absent. Instance baseline is seven tools: six path verbs (create, read, update, delete, search, message) and submit_feedback. Supported hosts can expose up to 18 instance tools, including seven card-display tools and four card-only actions; the four actions require a pinned host. The 83 accepted path forms comprise 82 concrete verb/path forms plus one cross-project prefix. Concrete forms have 77 unique exact path templates; identical templates may support different verbs. Path forms are operations behind tools, not separately registered tools. Prompts, resources, app/card records, custom event methods, event kinds and account discovery metadata are listed separately as ancillary surfaces. Journey steps and eval rules come from audited explicit references or contract dependencies; the five journey parts are navigational groupings of those linked steps. A record with neither link is not referenced by a journey or rule in this dataset, not proven orphaned or unused. Authored conversations and written requirements do not prove live use or passing evals. Hosted true marks registration in the audited hosted account build, not a successful call or permission for every caller; false marks an audited unavailable/local-only contract; null means deployment availability is not established here.",
   "tools": [
     {
       "server": "account",
@@ -20,7 +68,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Paying for the workspace",
       "availability": "baseline"
     },
@@ -31,7 +79,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing your organization",
       "availability": "baseline"
     },
@@ -42,7 +90,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing your organization",
       "availability": "baseline"
     },
@@ -53,7 +101,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing your organization",
       "availability": "baseline"
     },
@@ -64,7 +112,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -75,7 +123,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -86,7 +134,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Inviting teammates",
       "availability": "baseline"
     },
@@ -97,7 +145,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Managing the team",
       "availability": "baseline"
     },
@@ -108,7 +156,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Managing the team",
       "availability": "baseline"
     },
@@ -119,7 +167,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Managing the team",
       "availability": "baseline"
     },
@@ -130,7 +178,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -141,7 +189,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -152,7 +200,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -163,7 +211,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -174,7 +222,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -185,7 +233,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Choosing workspace updates",
       "availability": "baseline"
     },
@@ -196,7 +244,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Choosing workspace updates",
       "availability": "baseline"
     },
@@ -229,7 +277,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -240,7 +288,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Running and sizing the workspace",
       "availability": "baseline"
     },
@@ -251,7 +299,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing workspace access",
       "availability": "baseline"
     },
@@ -262,7 +310,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing workspace access",
       "availability": "baseline"
     },
@@ -273,7 +321,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing workspace access",
       "availability": "baseline"
     },
@@ -284,7 +332,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Managing workspace access",
       "availability": "baseline"
     },
@@ -295,7 +343,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Reviewing activity",
       "availability": "baseline"
     },
@@ -317,7 +365,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Paying for the workspace",
       "availability": "baseline"
     },
@@ -328,7 +376,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Paying for the workspace",
       "availability": "baseline"
     },
@@ -339,7 +387,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Paying for the workspace",
       "availability": "baseline"
     },
@@ -361,7 +409,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Paying for the workspace",
       "availability": "baseline"
     },
@@ -372,7 +420,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Paying for the workspace",
       "availability": "baseline"
     },
@@ -383,7 +431,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Finding product documentation",
       "availability": "baseline"
     },
@@ -394,7 +442,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Finding product documentation",
       "availability": "baseline"
     },
@@ -405,7 +453,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": null,
+      "hosted": true,
       "object": "Installing your own workspace",
       "availability": "baseline"
     },
@@ -1140,7 +1188,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1194,7 +1242,7 @@
           "label": "Invite without a workspace connection"
         }
       ],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1209,7 +1257,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1224,7 +1272,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1252,7 +1300,7 @@
         }
       ],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1275,7 +1323,7 @@
         }
       ],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1443,7 +1491,7 @@
           "label": "Do not broaden an invitation beyond the requested item"
         }
       ],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1480,12 +1528,10 @@
           "label": "Confirm removal and let the person choose the new owner"
         }
       ],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "Not live yet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1510,12 +1556,10 @@
           "label": "Ask which Admin role is meant"
         }
       ],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "Not live yet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1540,12 +1584,10 @@
           "label": "Confirm removal and let the person choose the new owner"
         }
       ],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "Not live yet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1557,7 +1599,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1572,7 +1614,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1587,7 +1629,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1602,7 +1644,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1630,7 +1672,7 @@
           "label": "Confirm removal and let the person choose the new owner"
         }
       ],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1645,7 +1687,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1660,7 +1702,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1709,7 +1751,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1724,7 +1766,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1752,7 +1794,7 @@
           "label": "Say what can be known about an invitation"
         }
       ],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1767,7 +1809,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1782,7 +1824,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1810,7 +1852,7 @@
           "label": "Confirm removal and let the person choose the new owner"
         }
       ],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1825,7 +1867,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1865,7 +1907,7 @@
         }
       ],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1880,7 +1922,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1895,12 +1937,10 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "Not live yet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1929,12 +1969,10 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "Not live yet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1946,7 +1984,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1961,7 +1999,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1976,7 +2014,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -1991,7 +2029,7 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": null,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
       "availability": []

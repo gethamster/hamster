@@ -298,6 +298,34 @@ try {
   assert.equal(await ancillaryButtons.count(), MCP_SURFACE.ancillary.length);
   assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
     MCP_SURFACE.ancillary.map(item => `${item.server}:${item.name}`).sort());
+  const renderedRows = await operationButtons.evaluateAll(buttons => buttons.map(button => {
+    const panel = button.closest('.mcp-surface-object');
+    const marks = element => [...element.querySelectorAll('.mcp-surface-journey-mark')].map(mark => mark.dataset.journey);
+    return {
+      server: button.closest('[data-server]').dataset.server,
+      name: button.dataset.operation,
+      marks: marks(button),
+      headingMarks: panel ? marks(panel.querySelector(':scope > h4')) : [],
+      panelNames: panel ? [...panel.querySelectorAll('button[data-operation]')].map(row => row.dataset.operation) : [],
+    };
+  }));
+  let sharedPanels = 0;
+  for (const row of renderedRows) {
+    const operation = MCP_SURFACE.operations.find(item => item.server === row.server && item.name === row.name);
+    const primary = operation.journeyParts[0];
+    const shared = row.panelNames.length > 0 && primary && row.panelNames.every(name =>
+      MCP_SURFACE.operations.find(item => item.server === row.server && item.name === name).journeyParts[0] === primary);
+    assert.ok(row.marks.length <= 1, `${row.name} has at most one journey mark`);
+    assert.deepEqual(row.marks, shared ? [] : operation.journeyParts.slice(0, 1), row.name);
+    assert.deepEqual(row.headingMarks, shared ? [primary] : [], `${row.name} panel heading`);
+    if (shared) sharedPanels++;
+  }
+  assert.ok(sharedPanels > 0, 'shared primary journey marks appear only in panel headings');
+  assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => [
+    `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`,
+    [...button.querySelectorAll('.mcp-surface-journey-mark')].map(mark => mark.dataset.journey),
+  ]))).sort(([a], [b]) => a.localeCompare(b)),
+    MCP_SURFACE.ancillary.map(item => [`${item.server}:${item.name}`, item.journeyParts.slice(0, 1)]).sort(([a], [b]) => a.localeCompare(b)));
   const notReferenced = item => !item.journeySteps.length && !item.evalRules.length;
   const unreferencedOperations = MCP_SURFACE.operations.filter(notReferenced);
   const unreferencedAncillary = MCP_SURFACE.ancillary.filter(notReferenced);
@@ -320,9 +348,9 @@ try {
   assert.equal(await operationButtons.count(), filteredOperations.length);
   assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
     filteredOperations.map(operation => `${operation.server}:${operation.name}`).sort());
-  const selectedOperation = filteredOperations.find(operation => operation.journeySteps.some(link =>
+  const selectedOperation = filteredOperations.find(operation => operation.journeyParts.length > 1 && operation.journeySteps.some(link =>
     FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step))));
-  assert.ok(selectedOperation, 'the filtered operations include a linked journey step');
+  assert.ok(selectedOperation, 'the filtered operations include a multi-part operation with a linked journey step');
   const operationButton = tools.locator(`[data-server="${selectedOperation.server}"] button[data-operation="${selectedOperation.name}"]`);
   await operationButton.focus();
   assert.ok(await operationButton.evaluate(button => button === document.activeElement), 'an operation receives keyboard focus');
@@ -330,6 +358,8 @@ try {
   assert.equal(await operationButton.getAttribute('aria-pressed'), 'true');
   const inspector = page.getByRole('region', { name: 'Selected operation', exact: true });
   await inspector.getByText(selectedOperation.description, { exact: true }).waitFor({ state: 'visible' });
+  const journeyLabels = selectedOperation.journeyParts.map(id => MCP_SURFACE.journeyParts.find(part => part.id === id).label);
+  await inspector.getByText(`Journey parts: ${journeyLabels.join(' · ')}`, { exact: true }).waitFor({ state: 'visible' });
   const journeyLink = selectedOperation.journeySteps.find(link => FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step)));
   const linkedFlow = FLOWS.find(flow => flow.id === journeyLink.flow);
   const linkedStep = linkedFlow.steps.findIndex(step => step.id === journeyLink.step);

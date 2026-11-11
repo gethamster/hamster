@@ -24,27 +24,27 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
   const filters = [{ id: "all", label: "All operations" }, ...ATLAS_JOURNEY_PARTS, { id: "unmapped", label: "Not referenced" }];
   const notReferencedCount = surface.operations.filter(unreferenced).length;
 
-  return <JourneyArtboard id="mcp-surface" title="MCP capability atlas" story={`From source at ${surface.sources.map(source => `${source.server} ${source.commit.slice(0, 12)}`).join(" and ")}, ${sourceDate}`}>
+  return <JourneyArtboard id="mcp-surface" title="MCP capability atlas" story={`${surface.sources.map(source => `${source.server} ${source.commit.slice(0, 12)}`).join(" · ")} · hosted account build ${surface.hostedAccountBuild.commit.slice(0, 8)} · ${sourceDate}`}>
     <div className="mcp-surface-atlas">
       <nav className="mcp-surface-filters" aria-label="Filter operations by journey">
         {filters.map(item => <span className="mcp-surface-filter" key={item.id}><Button variant={filter === item.id ? "secondary" : "ghost"} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>
           {item.label}
         </Button>{item.id === "unmapped" && <span className="mcp-surface-muted" aria-label="Not referenced count">{notReferencedCount}</span>}</span>)}
       </nav>
-      <section className="mcp-surface-not-buttons journey-overall"><h3>Not a bot button · {surface.notBotButtons.length}</h3>
+      <section className="mcp-surface-not-buttons journey-overall"><h3>Unavailable operations</h3>
         <dl className="mcp-index-vocabulary">{surface.notBotButtons.map(item => <div key={item.name}><dt title={item.description}>{item.name}</dt></div>)}</dl>
       </section>
-      <AtlasMapLegend present={{ parts: [...visible, ...ancillary].flatMap(item => item.journeyParts) }} />
+      <AtlasMapLegend present={{ parts: [...visible, ...ancillary].flatMap(item => item.journeyParts.slice(0, 1)) }} />
       <p className="mcp-surface-muted" role="status">{filter === "all" ? visible.length : `${visible.length} of ${surface.operations.length}`} operations</p>
       <div className="mcp-surface-servers">
         {surface.sources.map(source => {
           const operations = visible.filter(item => item.server === source.server);
           const groups = source.server === "instance"
-            ? [{ id: "tools", label: "Other named tools", operations: operations.filter(item => item.surface === "tool") }, { id: "paths", label: "Paths", operations: operations.filter(item => item.surface === "path") }]
+            ? [{ id: "tools", label: "Named tools", operations: operations.filter(item => item.surface === "tool") }, { id: "paths", label: "Paths", operations: operations.filter(item => item.surface === "path") }]
             : [{ id: "tools", label: "", operations }];
           return <section key={source.server} className="mcp-surface-server journey-overall" data-server={source.server} aria-labelledby={`mcp-server-${source.server}`}>
             <h3 id={`mcp-server-${source.server}`}>{source.server === "account" ? "Account" : "Instance"} server · {surface.tools.filter(tool => tool.server === source.server).length} {source.server === "account" ? "named tools" : `tools · ${surface.paths.length + (surface.projectPrefix ? 1 : 0)} paths`}</h3>
-            {source.server === "instance" && <p className="mcp-surface-registration-note mcp-surface-muted">{surface.registrationCounts.instanceBaseline} baseline tools</p>}
+            {source.server === "instance" && <p className="mcp-surface-registration-note mcp-surface-muted">{surface.registrationCounts.instanceBaseline} tools on every host</p>}
             {source.server === "instance" && <section className="mcp-surface-verbs" aria-label="Path verbs"><h4>Path verbs</h4>
               <ul>{surface.tools.filter(tool => tool.server === source.server && tool.mode === "path-verb").map(tool => <li key={tool.name} title={tool.description}><StatusPill>{tool.name}</StatusPill></li>)}</ul>
             </section>}
@@ -53,8 +53,8 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
               <div className="mcp-surface-objects">
               {(source.server === "instance" && group.id === "tools" ? [""] : [...new Set(group.operations.map(item => item.object))]).map(object => {
                 const rows = group.operations.filter(item => !object || item.object === object);
-                const firstParts = rows[0]?.journeyParts ?? [];
-                const sharedParts = object && rows.every(item => item.journeyParts.length === firstParts.length && firstParts.every(part => item.journeyParts.some(id => id === part))) ? firstParts : [];
+                const primaryPart = rows[0]?.journeyParts[0];
+                const sharedParts = object && primaryPart && rows.every(item => item.journeyParts[0] === primaryPart) ? [primaryPart] : [];
                 return <section className={object ? "mcp-surface-object" : "mcp-surface-flat-tools"} key={object} aria-label={object ? `${source.server}: ${object}` : undefined}>
                 {object && <h4><JourneyMarks parts={sharedParts} />{object}</h4>}
                 <ul>{rows.map(item => {
@@ -62,7 +62,7 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
                   return <li key={key}>
                     <button type="button" className="mcp-surface-operation" data-operation={item.name} data-unmapped={unreferenced(item) || undefined} aria-label={item.name} title={item.name} aria-pressed={operation !== undefined && key === operationKey(operation)} onClick={() => setSelected(key)}>
                       <span className="mcp-surface-operation-name">{"path" in item && item.path ? <><span>{item.verb}</span>{" "}<code>{item.path.split("?")[0].split("[")[0].split("/").filter(Boolean).at(-1) || "/"}</code></> : <span>{item.name}</span>}</span>
-                      <JourneyMarks parts={item.journeyParts.filter(id => !sharedParts.some(shared => shared === id))} />
+                      <JourneyMarks parts={sharedParts.length ? [] : item.journeyParts.slice(0, 1)} />
                       <AtlasOperationKind kind={item.kind} availability={item.availability} />
                     </button>
                   </li>;
@@ -78,14 +78,18 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
         <span>Cross-project prefix: <code>{surface.projectPrefix.path}</code> · {surface.projectPrefix.verbs.join(", ")}</span>
       </section>
       <div className="mcp-surface-ancillary" aria-label="Additional MCP surfaces">
-        {[...new Set(ancillary.map(item => item.type))].map(type => <section key={type} aria-label={type.replaceAll("_", " ")}>
-          <h4>{type.replaceAll("_", " ")}</h4>
-          <ul>{ancillary.filter(item => item.type === type).map(item => <li key={operationKey(item)} data-server={item.server}>
+        {[...new Set(ancillary.map(item => item.type))].map(type => {
+          const rows = ancillary.filter(item => item.type === type);
+          const primaryPart = rows[0]?.journeyParts[0];
+          const sharedParts = primaryPart && rows.every(item => item.journeyParts[0] === primaryPart) ? [primaryPart] : [];
+          return <section key={type} aria-label={type.replaceAll("_", " ")}>
+          <h4><JourneyMarks parts={sharedParts} />{type.replaceAll("_", " ")}</h4>
+          <ul>{rows.map(item => <li key={operationKey(item)} data-server={item.server}>
             <button type="button" className="mcp-surface-operation" data-ancillary={item.name} title={`${item.server}: ${item.description}`} aria-pressed={selected === `ancillary:${operationKey(item)}`} onClick={() => setSelected(`ancillary:${operationKey(item)}`)}>
-              <code>{item.name}</code><JourneyMarks parts={item.journeyParts} />{item.availability.length > 0 && <span className="mcp-surface-kind">{item.availability.join(" · ")}</span>}
+              <code>{item.name}</code><JourneyMarks parts={sharedParts.length ? [] : item.journeyParts.slice(0, 1)} />{item.availability.length > 0 && <span className="mcp-surface-kind">{item.availability.join(" · ")}</span>}
             </button>
           </li>)}</ul>
-        </section>)}
+        </section>; })}
       </div>
       <Dialog.Root open={!!operation} onOpenChange={open => { if (!open) setSelected(null); }}>
         <Dialog.Portal>
@@ -97,6 +101,7 @@ export function McpSurfaceArtboard({ flows, evalIds }: { flows: Flow[]; evalIds:
           <p>{operation.description}</p>{"caller" in operation && <p className="mcp-surface-muted">Caller: {operation.caller}</p>}
           {operation.availability.map(label => <p key={label}>{label}</p>)}
           {"cardOnly" in operation && operation.cardOnly && <p>Card only</p>}
+          {operation.journeyParts.length > 0 && <p>Journey parts: {operation.journeyParts.map(id => ATLAS_JOURNEY_PARTS.find(part => part.id === id)?.label).join(" · ")}</p>}
           <ul className="mcp-surface-links" aria-label="Linked journeys and evals">
             {operation.journeySteps.map(step => {
               const flow = flows.find(item => item.id === step.flow);

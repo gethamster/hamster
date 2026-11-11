@@ -58,13 +58,25 @@ test("availability marks distinguish rollout state from local-only contracts", (
     }
   }
   assert.equal(atlas.journeyParts.find(part => part.id === "ask-decide").label, "Ask and decide");
+  const unavailableAccountTools = ["get_default_release_track", "get_usage", "list_organization_activity", "set_default_release_track"];
+  assert.equal(atlas.hostedAccountBuild.commit.slice(0, 8), "70c48f53");
+  assert.deepEqual(atlas.hostedAccountBuild.unavailableTools, unavailableAccountTools);
+  assert.deepEqual(atlas.operations.filter(operation => operation.server === "account" && operation.availability.includes("Not live yet")).map(operation => operation.name).sort(), unavailableAccountTools);
+  for (const name of ["list_members", "set_member_role", "remove_member", "list_instance_access", "revoke_instance_access"]) {
+    assert.ok(atlas.hostedAccountBuild.registeredTools.includes(name), name);
+    assert.equal(atlas.tools.find(tool => tool.server === "account" && tool.name === name)?.hosted, true, name);
+    const operation = atlas.operations.find(operation => operation.server === "account" && operation.name === name);
+    assert.ok(operation, name);
+    assert.equal(operation.hosted, true, name);
+    assert.deepEqual(operation.availability, [], name);
+  }
 });
 
 test("named registrations stay separate from instance verb and path operations", () => {
   uniqueNames(atlas.tools);
   assert.equal(atlas.tools.filter(tool => tool.server === "account").length, 36);
   assert.deepEqual(atlas.tools.filter(tool => tool.server === "instance").map(tool => tool.name).sort(), [...instanceTools].sort());
-  assert.equal(atlas.tools.filter(tool => tool.server === "account" && tool.hosted === false).length, 9);
+  assert.equal(atlas.tools.filter(tool => tool.server === "account" && tool.hosted === false).length, 4);
   for (const tool of atlas.tools) {
     assert.ok(servers.has(tool.server));
     nonempty(tool.name, "tool name");

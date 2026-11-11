@@ -9,8 +9,14 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 from the flow registry. Its pinned server sources, named tool registrations,
 paths, operations, ancillary surfaces, journey-step links and eval links drive
 the Tools artboard. “Not referenced” means no journey-step or eval-rule reference here,
-not evidence that an operation is unused or untested. Hosted support describes
-the source contract, not a deployment check.
+not evidence that an operation is unused or untested. Account availability compares
+the pinned source registrations with hosted build `70c48f53`: 32 of 36 tools are
+registered there; `get_usage`, `list_organization_activity`,
+`get_default_release_track` and `set_default_release_track` are absent. Registration
+does not prove invocation or caller authorization. Each operation uses its first
+`journeyParts` entry as its primary journey mark. When every row in an object panel
+shares that primary part, the mark appears only in the panel heading; otherwise
+each row has at most one mark. Selected details name all associated journey parts.
 
 Journeys are written as Given/When/Then scenarios with a falsifier. They are not Gherkin files: nothing parses or runs them, and there is no serializer. A flow's `title` names it and its `story` says in one line who does what; then come its scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false. The scenario text stays in the flow JSON beside its screens, so a step's words, screens and recordings cannot drift apart.
 
@@ -130,6 +136,6 @@ Studio Knowledge screens use the actual components with fixture records.
 Flow 18 (`18-team.json`) contains one authored conversation each for `TEAM-01`
 and `TEAM-02`, defined in `../../../docs/team-eval-contracts.md` with their ledger
 in `../../../evals/team/results.md`. Both are **NOT RUN**, without an `observed`
-layer or live evidence. The member tools are source-supported at
-`oss-dashboard@5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14`, but are not deployed on
-hosted `cb271135`.
+layer or live execution evidence. The member tools are source-supported at
+`oss-dashboard@5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14` and registered on hosted
+build `70c48f53`; their availability does not change the evals’ **NOT RUN** status.
