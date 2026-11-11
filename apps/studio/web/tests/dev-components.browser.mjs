@@ -3,16 +3,17 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { BROWSER, SURFACES, fillBot, flowCast, lane, seen, splice } from '../src/mcp-apps-index.mjs';
+import { BROWSER, SURFACES, fillBot, flowCast, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
-import { JOURNEY_PARTS } from '../src/MapLanguage.mjs';
+import { JOURNEY_PARTS, getJourneyPart, MAP_STATE_NAMES, PROOF_STATES } from '../src/MapLanguage.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
-const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && !['bots.json', 'mcp-surface.json'].includes(name))
+const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && !['bots.json', 'overview.json', 'mcp-surface.json'].includes(name))
   .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
 const MCP_SURFACE = JSON.parse(readFileSync(new URL('mcp-surface.json', flowsDir), 'utf8'));
+const OVERVIEW = JSON.parse(readFileSync(new URL('overview.json', flowsDir), 'utf8'));
 const INVITES = parseEvalCatalog(
   readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
@@ -33,7 +34,6 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 await page.route('**/api/**', route => reply(route, []));
-await page.route('**/chatgpt/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
@@ -45,17 +45,92 @@ try {
   await page.getByRole('heading', { name: 'User journeys', exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Journeys', exact: true }).getAttribute('aria-current'), 'page');
   const index = page.getByRole('navigation', { name: 'Artboards' });
-  const journeyRowStyle = await index.locator('.nav-row').first().evaluate(row => {
+  const overview = page.locator('[data-artboard="overview"]');
+  await overview.waitFor();
+  assert.equal(await index.locator('.nav-row').count(), FLOWS.length + 1);
+  assert.equal(await index.locator('.nav-row').first().getAttribute('aria-current'), 'page');
+  await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
+  await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
+  const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+  assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
+  assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
+    (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
+  assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
+    OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
+  assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
+    id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
+  }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
+  for (const strip of OVERVIEW.strips) {
+    const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
+    assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
+    assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
+    assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
+  }
+  const usedProof = PROOF_STATES.filter(proof => overviewBoxes.some(box => box.built && box.proof === proof.id));
+  assert.equal(await overview.locator('.map-legend').count(), 1);
+  assert.deepEqual(await overview.locator('.map-legend-entry').allTextContents(),
+    [...usedProof.map(proof => proof.label), ...(overviewBoxes.some(box => !box.built) ? [MAP_STATE_NAMES.notBuilt] : [])]);
+  assert.equal(await overview.locator('.map-legend time').getAttribute('datetime'), OVERVIEW.proofAsOf);
+  const proofDate = new Date(`${OVERVIEW.proofAsOf}T00:00:00Z`).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+  });
+  assert.equal(await overview.locator('.map-legend time').textContent(), `Proof as of ${proofDate}`);
+  assert.equal(await overview.locator('.overview-zoom').count(), 0);
+  assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(items => items.map(item => {
+    const actor = item.querySelector('.overview-box-actor');
+    return {
+      id: item.dataset.overviewBox,
+      actor: actor.firstChild.textContent,
+      actorTitle: actor.getAttribute('title'),
+      accessibleActor: actor.querySelector('.sr-only')?.textContent ?? null,
+      proof: [...item.querySelectorAll('.map-proof-scale')].map(scale => ({
+        state: scale.dataset.proof,
+        label: scale.getAttribute('aria-label'),
+        cells: [...scale.querySelectorAll('.map-proof-cell')].map(cell => cell.dataset.filled),
+      })),
+    };
+  })), overviewBoxes.map(box => {
+    const actor = OVERVIEW.actors.find(actor => actor.id === box.actor).label;
+    const proof = PROOF_STATES.find(proof => proof.id === box.proof);
+    return {
+      id: box.id,
+      actor: box.blockedOnHosted ? MAP_STATE_NAMES.blocked : actor,
+      actorTitle: box.blockedOnHosted ? actor : null,
+      accessibleActor: box.blockedOnHosted ? ` · ${actor}` : null,
+      proof: box.built ? [{
+        state: proof.id,
+        label: proof.label,
+        cells: [0, 1].map(index => String(index < proof.filled)),
+      }] : [],
+    };
+  }));
+  const linkedBox = overviewBoxes.find(box => box.link);
+  assert.ok(linkedBox, 'overview has an authored journey link');
+  const linkedFlow = JSON.parse(readFileSync(new URL(linkedBox.link.file, flowsDir), 'utf8'));
+  const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === linkedBox.link.step);
+  const linkedStep = linkedFlow.steps[linkedStepIndex];
+  await overview.locator(`[data-overview-box="${linkedBox.id}"]`).click();
+  const linkedView = parseIndexHash(new URL(page.url()).hash);
+  assert.equal(linkedView.flow, linkedFlow.id);
+  assert.equal(linkedView.step, linkedStepIndex + 1);
+  await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true })
+    .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true }).waitFor();
+  await index.locator(`button[title="${FLOWS[0].id}"]`).click();
+  console.log(`PASS: Journeys defaults to ${OVERVIEW.entryName}, shows ${overviewBoxes.length} boxes, and opens an authored step from ${linkedBox.id}`);
+  const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
   });
   const search = page.getByRole('textbox', { name: 'Search artboards' });
+  await search.fill(OVERVIEW.entryName);
+  assert.equal(await index.locator('.nav-row').count(), 1);
+  await index.getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await search.fill('DECIDE');
   assert.equal(await index.locator('.nav-row').count(), 1);
   await search.fill('no matching journey');
   await index.getByRole('status').getByText('No matching artboards').waitFor();
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
-  assert.equal(await index.locator('.nav-row').count(), FLOWS.length);
+  assert.equal(await index.locator('.nav-row').count(), FLOWS.length + 1);
   for (const flow of FLOWS) {
     await index.locator(`button[title="${flow.id}"]`).click();
     const row = page.getByRole('region', { name: ours(flow, flow.title), exact: true });
@@ -157,6 +232,7 @@ try {
   // that it is ours, and it shows its friction when it has one.
   const shownLine = text => text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g, '$1');
   const renders = async (article, screens) => {
+    let cardIndex = 0;
     for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
       // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
       // paragraphs render in one block, so the first line is found within it.
@@ -166,7 +242,11 @@ try {
         ? article.locator('strong', { hasText: screen.wireframe.title })
         : article.getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
       if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
-      if (screen.card) await article.locator('iframe').first().waitFor();
+      if (screen.card) {
+        const card = article.frameLocator('iframe').nth(cardIndex++);
+        await card.locator('body[data-status="ready"] #root > *').first().waitFor();
+        assert.ok((await card.locator('#root').innerText()).trim(), `${screen.card}: rendered card content`);
+      }
     }
   };
   const inBot = screen => !screen.web && !screen.wireframe;
@@ -192,6 +272,16 @@ try {
         await article.locator('.status-pill', { hasText: /^Our journey$/ }).waitFor();
       }
       await renders(article, JSON.parse(ours(each, JSON.stringify(step.screens), step)));
+      if (each.id === 'ship' && step.id === 'ask-for-the-frankfurt-label') {
+        const card = article.frameLocator('iframe').first();
+        await card.getByText('Frankfurt region label and CET/CEST on the latency and crash views', { exact: true }).waitFor();
+        await card.getByText('Working', { exact: true }).waitFor();
+      }
+      if (each.id === 'teammate' && step.id === 'marcuss-bot-already-knows-the-rules') {
+        const card = article.frameLocator('iframe').first();
+        await card.getByText('Must follow', { exact: true }).waitFor();
+        await card.getByText('Every cutover step names its rollback before it runs', { exact: true }).waitFor();
+      }
     }
   }
   console.log('PASS: our journey renders every step from the code, says so in words, with cards, Studio screens, wireframes and missing screens');

@@ -1,3 +1,4 @@
+import { readFile, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
@@ -5,6 +6,31 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // Studio's public routes; System MCP and its OAuth discovery match hosted installs.
 const backend = (process.env.STUDIO_DEV_BACKEND ?? process.env.STUDIO_DEV_BACKEND) || "http://127.0.0.1:17310"
+const viewVersion = readFileSync(new URL('./chatgpt-view-version', import.meta.url), 'utf8').trim()
+const localCardAssets: Plugin = {
+  name: 'local-card-assets',
+  configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      const url = request.url?.split('?')[0]
+      const file = url === `/chatgpt/${viewVersion}/view.js` ? 'view.js'
+        : url === `/chatgpt/${viewVersion}/view.css` ? 'view.css' : null
+      if (!file) return next()
+      readFile(new URL(`./dist/chatgpt/${viewVersion}/${file}`, import.meta.url), (error, bytes) => {
+        if (error && error.code !== 'ENOENT') return next(error)
+        response.setHeader('Access-Control-Allow-Origin', '*')
+        response.setHeader('Cache-Control', 'no-cache')
+        if (error) {
+          response.statusCode = 404
+          response.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          response.end(`Missing built card asset ${file}. Run npm --prefix apps/studio/web run build from the repository root.\n`)
+          return
+        }
+        response.setHeader('Content-Type', file === 'view.js' ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8')
+        response.end(bytes)
+      })
+    })
+  },
+}
 const consentHeaders: Plugin = {
   name: 'consent-security-headers',
   configureServer(server) {
@@ -21,4 +47,4 @@ const consentHeaders: Plugin = {
     })
   },
 }
-export default defineConfig({ plugins: [consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/chatgpt":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })
+export default defineConfig({ plugins: [localCardAssets, consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/chatgpt":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })
