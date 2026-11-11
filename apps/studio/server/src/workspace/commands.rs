@@ -962,6 +962,29 @@ pub(crate) async fn review_in_transaction(
 #[cfg(test)]
 mod external_human_tests {
     #[test]
+    fn execution_commands_do_not_require_comment_permission() {
+        for action in [
+            "retry",
+            "stop",
+            "build",
+            "feedback",
+            "finding",
+            "resolve_finding",
+        ] {
+            assert_eq!(super::permission(action).unwrap(), "execute", "{action}");
+        }
+        for action in [
+            "message",
+            "forward_message",
+            "add_link",
+            "remove_link",
+            "answer_question",
+        ] {
+            assert_eq!(super::permission(action).unwrap(), "comment", "{action}");
+        }
+    }
+
+    #[test]
     fn external_permission_never_records_human_approval() {
         for action in [
             "review",
