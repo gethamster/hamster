@@ -20,6 +20,8 @@ use tonic::{
     transport::{Certificate, Channel, ClientTlsConfig},
 };
 
+#[path = "provision_cleanup.rs"]
+mod cleanup;
 #[path = "provision_membership.rs"]
 mod membership;
 pub(crate) use membership::ensure_members;
@@ -461,6 +463,9 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
+    if cascade {
+        cleanup::remove_providers(&mut client, binding).await?;
+    }
     crate::templates::remove_named(&mut client, binding, crate::templates::NAME).await?;
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, binding, placement.template).await?;
@@ -624,6 +629,10 @@ pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
     }
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[cfg(test)]
+#[path = "provision_cleanup_tests.rs"]
+mod cleanup_tests;
 
 #[cfg(test)]
 mod tests {

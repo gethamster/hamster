@@ -132,7 +132,7 @@ pub(crate) struct ServerState {
         >,
     >,
     pub(crate) sandboxes: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<Sandbox>>>>,
-    workspaces: Arc<
+    pub(crate) workspaces: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
                 String,
@@ -146,6 +146,14 @@ pub(crate) struct ServerState {
             std::collections::HashMap<
                 String,
                 system_sandbox_access::proto::openshell::v1::ProviderProfile,
+            >,
+        >,
+    >,
+    pub(crate) providers: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                system_sandbox_access::proto::openshell::datamodel::v1::Provider,
             >,
         >,
     >,
@@ -302,6 +310,7 @@ pub(crate) async fn fixture() -> Fixture {
         authorities: Default::default(),
         members: Default::default(),
         profiles: Default::default(),
+        providers: Default::default(),
         profile_imports: Default::default(),
         profile_lookup_misses: Default::default(),
         profile_import_refused: Default::default(),
@@ -622,6 +631,9 @@ async fn upstream(
     let operator_lookup = matches!(
         method.as_str(),
         "GetSandbox"
+            | "ListProviders"
+            | "ListProviderProfiles"
+            | "DeleteProviderProfile"
             | "GetProviderProfile"
             | "ImportProviderProfiles"
             | "CreateProvider"
@@ -1000,9 +1012,122 @@ async fn upstream(
                 {
                     return grpc(Vec::new(), 9);
                 }
+                let prefix = format!("{}/{}/", gateway.0, request.name);
+                if state
+                    .providers
+                    .lock()
+                    .await
+                    .keys()
+                    .any(|key| key.starts_with(&prefix))
+                    || state.profiles.lock().await.iter().any(|(key, profile)| {
+                        key.starts_with(&prefix) && profile.scope != "platform"
+                    })
+                {
+                    return grpc(Vec::new(), 9);
+                }
                 state.workspaces.lock().await.remove(&request.name);
                 grpc(
                     v::DeleteWorkspaceResponse {
+                        outcome: v::DeletionOutcome::Completed as i32,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListProviders" => {
+                let request = v::ListProvidersRequest::decode(&body[5..]).expect("list providers");
+                let prefix = format!(
+                    "{}/{}/",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope)
+                );
+                let mut all: Vec<_> = state
+                    .providers
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                let start: usize = request.page_token.parse().unwrap_or(0);
+                let next = if start + 2 < all.len() {
+                    (start + 2).to_string()
+                } else {
+                    String::new()
+                };
+                grpc(
+                    v::ListProvidersResponse {
+                        providers: all
+                            .into_iter()
+                            .skip(start)
+                            .take(2)
+                            .map(|(_, value)| value)
+                            .collect(),
+                        next_page_token: next,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListProviderProfiles" => {
+                let request =
+                    v::ListProviderProfilesRequest::decode(&body[5..]).expect("list profiles");
+                let prefix = format!(
+                    "{}/{}/",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope)
+                );
+                let mut all: Vec<_> = state
+                    .profiles
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .map(|(key, value)| {
+                        let mut value = value.clone();
+                        if value.scope.is_empty() {
+                            value.scope = "workspace".into();
+                        }
+                        (key.clone(), value)
+                    })
+                    .collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                let start: usize = request.page_token.parse().unwrap_or(0);
+                let next = if start + 2 < all.len() {
+                    (start + 2).to_string()
+                } else {
+                    String::new()
+                };
+                grpc(
+                    v::ListProviderProfilesResponse {
+                        profiles: all
+                            .into_iter()
+                            .skip(start)
+                            .take(2)
+                            .map(|(_, value)| value)
+                            .collect(),
+                        next_page_token: next,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "DeleteProviderProfile" => {
+                let request =
+                    v::DeleteProviderProfileRequest::decode(&body[5..]).expect("delete profile");
+                assert!(request.allow_missing);
+                let workspace = selected_workspace(request.workspace_scope);
+                let key = format!("{}/{workspace}/{}", gateway.0, request.id);
+                if state.providers.lock().await.iter().any(|(key, provider)| {
+                    key.starts_with(&format!("{}/{workspace}/", gateway.0))
+                        && provider.r#type == request.id
+                }) {
+                    return grpc(Vec::new(), 9);
+                }
+                state.profiles.lock().await.remove(&key);
+                grpc(
+                    v::DeleteProviderProfileResponse {
                         outcome: v::DeletionOutcome::Completed as i32,
                     }
                     .encode_to_vec(),
@@ -1148,6 +1273,13 @@ async fn upstream(
                 let request =
                     v::DeleteProviderRequest::decode(&body[5..]).expect("provider delete");
                 assert!(request.allow_missing, "a missing provider is removed");
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope),
+                    request.name
+                );
+                state.providers.lock().await.remove(&key);
                 state
                     .provider_writes
                     .lock()
