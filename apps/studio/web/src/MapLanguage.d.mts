@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 
-export type JourneyPartId = "getting-in" | "bringing-the-team-in" | "request-to-merged-change" | "ask-and-decide" | "operating-the-workspace";
+export type JourneyPartId = "getting-in" | "bringing-the-team-in" | "request-to-merged-change" | "ask-and-decide" | "operating-the-instance";
 export type ProofState = "unproven" | "local" | "hosted";
 export type JourneyPart = {
   readonly id: JourneyPartId;
