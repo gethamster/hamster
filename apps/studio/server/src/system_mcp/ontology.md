@@ -98,7 +98,7 @@ own, named by its `invocationId`.
 | message | `discovery/<invocationId>?key=<key>` | required: the follow-up | Follows up a finished ask in the same conversation, so the agent keeps its context. |
 | read | `discovery/<invocationId>` | none | The ask's state. Reads stored state; call it as often as you need. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
-| read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it when the person asks what waits for them. |
+| read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it, with `read messages?state=pending`, when the person asks what waits for them. |
 | read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. For routed teammate questions, the first recorded answer wins. A competing answer returns `alreadyAnswered` with the committed `answeredRequests`, without replacing it or resuming work again. Exact retries recover the original result. |
 | delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
@@ -312,7 +312,7 @@ confirm with the person first.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `messages[?box=inbox\|sent][&state=pending\|replied\|acknowledged][&limit=1-100][&offset=<offset>]` | none | Your received messages (`inbox`, the default) or sent ones, newest first. Each has `messageId`, `from`, `to` (each recipient's `state` and `respondedAt`), `body`, `replyTo` and `sentAt`; one you received also has `yourState` and, while pending, `answerWith`. `state=pending` lists what waits for your answer. Follow `nextOffset` for more. |
+| read | `messages[?box=inbox\|sent][&state=pending\|replied\|acknowledged][&limit=1-100][&offset=<offset>]` | none | Your received messages (`inbox`, the default) or sent ones, newest first. Each has `messageId`, `from`, `to` (each recipient's `state` and `respondedAt`), `body`, `replyTo` and `sentAt`; one you received also has `yourState` and, while pending, `answerWith`. `state=pending` lists what waits for your answer: read it, with `read discovery/requests`, when the person asks what waits for them. Follow `nextOffset` for more. |
 | read | `messages/<messageId>` | none | One message you sent or received, with its `replies`. |
 | update | `messages/<messageId>?key=<key>` | optional: your reply | Answers a message sent to you. With a body, sends your reply to the sender and the other recipients, and returns its receipt. Without a body, acknowledges it and returns the message. Your state changes only from `pending`; a later reply still sends. |
 
