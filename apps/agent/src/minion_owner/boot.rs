@@ -446,8 +446,10 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
 pub struct Grant {
     /// SHA-256 of the whole grant.
     pub sha256: String,
-    /// SHA-256 of the grant without its application revisions: the organizations and
-    /// their tenants, projects, runtime URLs and applications.
+    /// SHA-256 of the grant without its application revisions and runtime URLs: the
+    /// organizations and their tenants, projects and applications. The runtime URL is
+    /// the host Agent's address. No sandbox uses it, and a Standalone install moves the
+    /// Agent to another port with every Agent revision.
     pub scope_sha256: String,
     /// The application revision, when every organization's grant names the same one.
     pub revision: Option<String>,
@@ -470,7 +472,10 @@ impl Grant {
         };
         let mut revisions: Vec<Option<Value>> = grants
             .values_mut()
-            .map(|grant| grant.remove("revision"))
+            .map(|grant| {
+                grant.remove("runtimeUrl");
+                grant.remove("revision")
+            })
             .collect();
         revisions.dedup();
         let revision = match revisions.as_slice() {
@@ -487,9 +492,10 @@ impl Grant {
     /// True when a serving workspace needs a new generation to work under this grant.
     /// `booted` is the grant its generation booted with. `booted_scope` is given only
     /// while System signs for the application revision that generation booted with:
-    /// then a grant that differs in its revisions alone keeps the generation, which a
-    /// release would otherwise end in the middle of a turn. Any other change, or a
-    /// generation System signs another revision for, boots the next generation.
+    /// then a grant that differs only in its revisions and runtime URLs keeps the
+    /// generation, which a release would otherwise end in the middle of a turn. Any
+    /// other change, or a generation System signs another revision for, boots the next
+    /// generation.
     pub fn replaces(&self, booted: Option<&str>, booted_scope: Option<&str>) -> bool {
         booted != Some(self.sha256.as_str()) && booted_scope != Some(self.scope_sha256.as_str())
     }
@@ -713,22 +719,28 @@ mod tests {
             Some(booted.scope_sha256.as_str()),
         );
         assert!(!booted.replaces(full, None));
-        // A release changes the revision alone: a generation System signs for stays.
+        // A release changes the revision, and on a Standalone install the host Agent's
+        // port with it: a generation System signs for stays.
         let released = write(grant("http://127.0.0.1:1/", "source:b"));
         assert!(!released.replaces(full, scope));
+        assert!(!write(grant("http://127.0.0.1:2/", "source:b")).replaces(full, scope));
         // A generation System does not sign the booted revision for boots again, as
         // does one booted before grants were recorded.
         assert!(released.replaces(full, None));
         assert!(released.replaces(None, None));
         // Any other field still needs a new generation.
-        for other in [
-            grant("http://127.0.0.1:2/", "source:a"),
-            serde_json::json!({"org": {"tenantId": "other", "projectId": "p",
-                "runtimeUrl": "http://127.0.0.1:1/", "applicationId": "system-agent",
-                "revision": "source:a"}}),
-            serde_json::json!({"org": booted_grant(), "second": booted_grant()}),
+        let mut others = vec![serde_json::json!({"org": booted_grant(), "second": booted_grant()})];
+        for (field, value) in [
+            ("tenantId", "other"),
+            ("projectId", "other"),
+            ("applicationId", "other"),
         ] {
-            assert!(write(other).replaces(full, scope));
+            let mut other = serde_json::json!({"org": booted_grant()});
+            other["org"][field] = value.into();
+            others.push(other);
+        }
+        for other in others {
+            assert!(write(other.clone()).replaces(full, scope), "{other}");
         }
         // Organizations on different revisions name no single revision to record.
         let mut mixed = serde_json::json!({"org": booted_grant(), "second": booted_grant()});

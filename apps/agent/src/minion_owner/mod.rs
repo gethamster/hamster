@@ -2050,7 +2050,8 @@ impl Owner {
     /// True when a serving workspace's generation cannot work under the current
     /// execution grant. `signed` is the application revision System signs for this
     /// generation (`applicationRevision` in its desired state): while it is the one the
-    /// generation booted with, a changed revision alone does not end the generation.
+    /// generation booted with, a changed revision or host Agent address does not end
+    /// the generation.
     fn booted_under_other_grant(&self, record: &Record, signed: Option<&str>) -> bool {
         let scope = record
             .execution_scope_sha256
@@ -2487,7 +2488,8 @@ impl Owner {
                     let _ = self.publish_route(key);
                 }
                 // A changed execution grant needs a new workspace generation, unless
-                // only its revision changed and System signs for the booted one.
+                // only its revision and the host Agent's address changed and System
+                // signs for the booted revision.
                 if record.kind.as_deref() == Some("workspace")
                     && self.booted_under_other_grant(&record, signed_revision)
                 {

@@ -2133,7 +2133,11 @@ async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
 }
 
 fn execution_grant(runtime_url: &str, revision: &str) -> String {
-    json!({"org-1": {"tenantId": "t", "projectId": "p", "runtimeUrl": runtime_url,
+    execution_grant_of("t", runtime_url, revision)
+}
+
+fn execution_grant_of(tenant: &str, runtime_url: &str, revision: &str) -> String {
+    json!({"org-1": {"tenantId": tenant, "projectId": "p", "runtimeUrl": runtime_url,
         "applicationId": "system-agent", "revision": revision}})
     .to_string()
 }
@@ -2159,15 +2163,18 @@ fn serving_workspace(h: &mut Harness) -> String {
 #[tokio::test]
 async fn a_release_that_changes_only_the_revision_keeps_a_serving_workspace() {
     const URL: &str = "http://127.0.0.1:1/";
+    // A Standalone install moves the host Agent to another port with its revision.
+    const MOVED: &str = "http://127.0.0.1:2/";
     for (signed, released, loses) in [
         (json!("source:a"), execution_grant(URL, "source:b"), false),
+        (json!("source:a"), execution_grant(MOVED, "source:b"), false),
         // System signs new conversations for the released revision: an owner or a
         // System from before the report, or a generation another owner booted.
         (Value::Null, execution_grant(URL, "source:b"), true),
         (json!("source:b"), execution_grant(URL, "source:b"), true),
         (
             json!("source:a"),
-            execution_grant("http://127.0.0.1:2/", "source:a"),
+            execution_grant_of("other", URL, "source:a"),
             true,
         ),
     ] {

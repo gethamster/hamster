@@ -71,11 +71,13 @@ revision it booted with, so the owner reports that revision when it activates a 
 generation (`applicationRevision` in `workspace_activate`). Studio records it on the
 generation's binding, signs for it while that binding is active, and returns it in the
 workspace's desired state. While Studio returns the revision a generation booted with,
-the owner keeps that generation serving when only the revision changes; it takes the
-current grant with its next generation, usually the agent upgrade above. A change to any
-other grant field, or a generation Studio signs no such revision for (an owner or a
-Studio from before this report), still ends the generation at once with "organization
-execution grant changed".
+the owner keeps that generation serving when only the revision changes, or the revision
+and the host Agent's address (`runtimeUrl`, which no sandbox uses and a Standalone install
+moves with each Agent revision); it takes the current grant with its next generation,
+usually the agent upgrade above. A change to an organization, tenant, project or
+application, or a generation Studio signs no such revision for (an owner or a Studio from
+before this report), still ends the generation at once with "organization execution
+grant changed".
 
 A new team-workspace image alone replaces no workspace: its digest changes on every
 build. A workspace is copied into a sandbox from the installed image only when the
