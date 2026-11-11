@@ -1,15 +1,13 @@
 import { readFile, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin, type PreviewServer, type ViteDevServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // Studio's public routes; System MCP and its OAuth discovery match hosted installs.
 const backend = (process.env.STUDIO_DEV_BACKEND ?? process.env.STUDIO_DEV_BACKEND) || "http://127.0.0.1:17310"
 const viewVersion = readFileSync(new URL('./chatgpt-view-version', import.meta.url), 'utf8').trim()
-const localCardAssets: Plugin = {
-  name: 'local-card-assets',
-  configureServer(server) {
+const serveLocalCardAssets = (server: ViteDevServer | PreviewServer) => {
     server.middlewares.use((request, response, next) => {
       const url = request.url?.split('?')[0]
       const file = url === `/chatgpt/${viewVersion}/view.js` ? 'view.js'
@@ -29,7 +27,11 @@ const localCardAssets: Plugin = {
         response.end(bytes)
       })
     })
-  },
+}
+const localCardAssets: Plugin = {
+  name: 'local-card-assets',
+  configureServer: serveLocalCardAssets,
+  configurePreviewServer: serveLocalCardAssets,
 }
 const consentHeaders: Plugin = {
   name: 'consent-security-headers',
