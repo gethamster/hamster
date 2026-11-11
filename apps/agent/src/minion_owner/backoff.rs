@@ -82,9 +82,24 @@ impl std::fmt::Display for Waiting {
 
 impl std::error::Error for Waiting {}
 
-/// The delay an attempt asked for when it ended in an expected wait.
+/// The longest an attempt waits after Access refused it because the tenant's calls
+/// for the minute are spent. The refusal spends nothing and ends when the minute
+/// does, so the wait does not grow with each refusal.
+const RATE_LIMITED: Duration = Duration::from_secs(20);
+
+/// The delay an attempt asked for when it ended in an expected wait: its own, or
+/// 10 to 20 s after a rate-limit refusal, spread so that the subjects refused in
+/// one minute do not all return in the same second of the next.
 pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
-    error.downcast_ref::<Waiting>().map(|waiting| waiting.delay)
+    waiting_with(error, jitter())
+}
+
+fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
+    if let Some(waiting) = error.downcast_ref::<Waiting>() {
+        return Some(waiting.delay);
+    }
+    crate::openshell::rpc::rate_limited(error)
+        .then(|| RATE_LIMITED.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0)))
 }
 
 impl Backoff {
@@ -203,6 +218,37 @@ mod tests {
         // The next real failure is the second, not the ninth.
         assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
         assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
+    }
+
+    /// Foundry, 2026-11-11: an owner restart spent the tenant's 120 calls in 20 s.
+    /// Each workspace was then refused four times and waited 4, 8, 15 and 33 s, the
+    /// last one past the start of the next minute.
+    #[test]
+    fn a_rate_limit_refusal_waits_a_steady_time_and_adds_no_failure() {
+        let refused = crate::openshell::rpc::status_error(
+            "OpenShell lookup returned",
+            &tonic::Status::internal(
+                r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#,
+            ),
+        );
+        assert!(refused_by_caller(&refused) && !permanent(&refused));
+        assert_eq!(waiting_with(&refused, 0.0), Some(Duration::from_secs(10)));
+        assert_eq!(waiting_with(&refused, 1.0), Some(Duration::from_secs(20)));
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..8 {
+            let delay = super::waiting(&refused).unwrap();
+            assert!(delay >= Duration::from_secs(10) && delay <= RATE_LIMITED);
+            backoff.wait("p", now, delay);
+        }
+        // The first real failure after them is still the first.
+        assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(5));
+        // Another refusal by the caller's side, such as a failing proxy, still backs off.
+        let proxy = crate::openshell::rpc::status_error(
+            "OpenShell access returned",
+            &tonic::Status::internal("HTTP 502 Bad Gateway: "),
+        );
+        assert!(refused_by_caller(&proxy) && super::waiting(&proxy).is_none());
     }
 
     #[test]
