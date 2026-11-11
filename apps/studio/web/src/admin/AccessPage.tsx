@@ -15,7 +15,7 @@ import { kindLabels, personLabel, permissions, type Access, type PageProps, type
 import { userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
-// Access is granted only on the project the member is working in; finer-grained resources are not offered here.
+// Access is granted only on the project selected in Settings; finer-grained resources are not offered here.
 export function AccessPage(props: PageProps & { projectId: string }) {
   // The general resource directory can be truncated; the project list is complete.
   const selected = props.data.projects.some(project => project.id === props.projectId) ? props.projectId : '';
@@ -111,7 +111,7 @@ export function AccessView({ data, busy, base, mutate, projectId, access, loadin
     {current && <>
       <section className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-medium">{chosen?.name || current.resource.name || 'Selected resource'}</h3>
+          <h3 className="text-sm font-medium">{current.resource.name || 'Selected resource'}</h3>
         </div>
         <p className="text-sm text-muted-foreground">Your permissions: {permissions(current.effectiveActions) || 'None'}</p>
         <DividedList as="div" card><SettingsRow label="Inheritance" description={current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>} /></DividedList>
