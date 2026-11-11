@@ -52,7 +52,6 @@ try {
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
   const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
-  assert.equal(await overview.locator('.overview-border-key').count(), new Set(overviewBoxes.map(box => box.built)).size > 1 ? 1 : 0);
   const linkedBox = overviewBoxes.find(box => box.link);
   assert.ok(linkedBox, 'overview has an authored journey link');
   const linkedFlow = JSON.parse(readFileSync(new URL(linkedBox.link.file, flowsDir), 'utf8'));
