@@ -74,8 +74,14 @@ person asks to share feedback with this project.
 - **Guide setup one step at a time.** Do every step these tools can do here, and send a link
   only for what the person must do in a browser (installing the GitHub App, a sign-in): one
   link, what to do there and what to reply. Do not send a Studio Settings page for a step
-  these tools can do, except the coding subscription: send `nextStep`'s Settings → Providers
-  link for that. A reply of `done` or `ok`, or a pasted link, is not proof: read the state
+  these tools can do. That includes the coding subscription: start its sign-in in this chat
+  (see `providers`), and send the Settings → Providers link in `nextStep` only when that
+  sign-in cannot start here. Do setup in this order: GitHub (or the project's source), the
+  coding subscription, then the repositories. Offer Supabuild updates only after these are
+  done, or when nothing required is left.
+- **Speak in plain words.** Never name a tool, path, field or id to the person (not `read /`,
+  `nextStep` or `providers/subscription`). Say what you are doing in everyday words, for
+  example "I'm checking your setup". A reply of `done` or `ok`, or a pasted link, is not proof: read the state
   again. Ask a question only when the state leaves more than one choice.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
@@ -92,7 +98,9 @@ person asks to share feedback with this project.
 ## projects
 
 A connection has a home project and can cover more projects of the same organization. The
-person chooses them when they connect, and changes them in Studio at Settings > Agents.
+person chooses them when they connect: the consent page asks them to choose a project from
+the ones they can use, or, when none exists and they are an organization admin, to name their
+first project. They change the covered projects in Studio at Settings > Agents.
 Every path in this file acts in the home project. To act in another covered project, put
 `projects/<project>/` before the path, where `<project>` is the project's `slug` or `id`:
 `read projects/<project>/threads`, `create projects/<project>/discovery?key=<key>`.
@@ -523,10 +531,10 @@ App is not installed where they can push, send `installUrl` first.
 
 ## providers
 
-A member connects their own coding subscription in Studio Settings → Providers by default:
-send the link in `read source`'s `nextStep` and let them choose the provider there. Use these
-paths only when the person asks to connect in this chat and names Claude, Codex or Cursor:
-open `authorizationUrl`, then paste the short code back. Cursor has no code to paste
+A member connects their own coding subscription in this chat first: ask which one they use
+(Claude, Codex or Cursor), start the sign-in with these paths, open `authorizationUrl`, then
+paste the short code back. Send the Settings → Providers link in `read source`'s `nextStep`
+only when the sign-in cannot start in this chat. Cursor has no code to paste
 (`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Studio Settings → Providers, Studio posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
