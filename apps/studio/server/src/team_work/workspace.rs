@@ -29,6 +29,8 @@ pub fn is_starting(error: &AppError) -> bool {
 pub(crate) struct Binding {
     pub project: Uuid,
     pub org: Uuid,
+    /// The application revision this generation booted with, when its owner reported it.
+    pub revision: Option<String>,
 }
 
 fn secret() -> AppResult<String> {
@@ -63,12 +65,13 @@ pub(crate) async fn placed(state: &AppState, conversation: Uuid) -> AppResult<bo
 
 /// Active binding and key for a verified workspace callback.
 pub(crate) async fn active(state: &AppState, id: Uuid) -> AppResult<(Binding, String)> {
-    let row = sqlx::query("SELECT b.project_id,w.org_id FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active')")
+    let row = sqlx::query("SELECT b.project_id,b.application_revision,w.org_id FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active')")
         .bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
     Ok((
         Binding {
             project: row.get("project_id"),
             org: row.get("org_id"),
+            revision: row.get("application_revision"),
         },
         binding_key(&secret()?, id)?,
     ))
@@ -89,20 +92,30 @@ pub(crate) async fn route(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
-    route_with_demand(state, conversation, true).await
+    routed(state, conversation, true, true).await
 }
 
+/// Required reads retain ordinary workspace activity without demanding diagnostic compute.
 pub(crate) async fn read_route(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
-    route_with_demand(state, conversation, false).await
+    routed(state, conversation, false, true).await
 }
 
-async fn route_with_demand(
+/// Background copies and event streams preserve an active workspace's quiet clock.
+pub(crate) async fn route_without_activity(
+    state: &AppState,
+    conversation: Uuid,
+) -> AppResult<Option<minion::Route>> {
+    routed(state, conversation, false, false).await
+}
+
+async fn routed(
     state: &AppState,
     conversation: Uuid,
     demand: bool,
+    activity: bool,
 ) -> AppResult<Option<minion::Route>> {
     let Some((project, _)) = chief_project(state, conversation).await? else {
         return Ok(None);
@@ -160,7 +173,7 @@ async fn route_with_demand(
             sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now(),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
         }
-        "active" if !diagnostic || demand => {
+        "active" if activity && (!diagnostic || demand) => {
             sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1")
                 .bind(project)
                 .execute(&mut *tx)
@@ -176,7 +189,7 @@ async fn route_with_demand(
         _ => {}
     }
     tx.commit().await?;
-    let row = sqlx::query("SELECT b.id,b.route_url FROM team_workspaces w LEFT JOIN team_workspace_bindings b ON b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase='active' WHERE w.project_id=$1")
+    let row = sqlx::query("SELECT b.id,b.route_url,b.application_revision FROM team_workspaces w LEFT JOIN team_workspace_bindings b ON b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase='active' WHERE w.project_id=$1")
         .bind(project).fetch_one(&state.pool).await?;
     let binding: Uuid = row
         .get::<Option<Uuid>, _>("id")
@@ -185,6 +198,7 @@ async fn route_with_demand(
         binding,
         url: row.get("route_url"),
         key: binding_key(&secret()?, binding)?,
+        revision: row.get("application_revision"),
     }))
 }
 
@@ -383,11 +397,21 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                     "Workspace sandbox identity changed.".into(),
                 ));
             }
+            // The application revision of the execution grant this generation boots
+            // with. Its agent accepts no other, so Studio signs for it while the binding
+            // is active (`Route::revision`) and a later release needs no new generation.
+            // `desired` tells the owner which revision Studio signs for. A revision
+            // Studio cannot sign (too long, or with control characters) is stored as
+            // none: the workspace still starts and the owner ends its generation when
+            // the grant changes, as it did before revisions were reported.
+            let revision = text(input, "applicationRevision", 256)
+                .ok()
+                .filter(|revision| !revision.chars().any(char::is_control));
             let binding = Uuid::new_v4();
             sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE project_id=$1 AND state='active'")
                 .bind(project).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
-                .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url,application_revision) VALUES($1,$2,$3,$4,$5,$6,$7)")
+                .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).bind(revision).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=CASE WHEN EXISTS(SELECT 1 FROM projects WHERE id=$1 AND backend_project_id='system-operations') THEN wake_requested_at ELSE NULL END,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
             json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})
@@ -484,6 +508,9 @@ pub(crate) async fn archive_in_tx(tx: &mut sqlx::PgConnection, projects: &[Uuid]
 /// suspended one stopped until a recorded wake. `quietSeconds` is the time since its
 /// last activity, the same signal idle stopping uses: the owner moves a running
 /// workspace to a newly installed agent only once it has been quiet for a while.
+/// `applicationRevision` is the revision Studio signs for the current generation, when
+/// its owner reported one: the owner keeps that generation across a release that
+/// changes only the revision.
 pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     let mut tx = state.pool.begin().await?;
     let archived: Vec<Uuid> = sqlx::query_scalar("SELECT w.project_id FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NOT NULL")
@@ -495,14 +522,15 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     sqlx::query("WITH retired AS (UPDATE team_workspaces w SET phase=CASE WHEN w.sandbox_id IS NULL THEN 'suspended' ELSE 'idle' END,start_failure_class=NULL,start_retry_at=NULL,start_attempt_at=NULL,updated_at=now() FROM projects p WHERE p.id=w.project_id AND p.archived_at IS NULL AND p.backend_project_id='system-operations' AND w.phase IN ('requested','starting','active','lost') AND w.wake_requested_at IS NULL AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.project_id=p.id AND (c.harness_session_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_sessions s WHERE s.conversation_id=c.id) OR EXISTS(SELECT 1 FROM backend_operations o WHERE o.resource_id=c.id))) RETURNING w.project_id) UPDATE team_workspace_bindings b SET state='revoked',revoked_at=now(),revoke_reason='idle_suspension' FROM retired r WHERE b.project_id=r.project_id AND b.state='active'")
         .execute(&mut *tx).await?;
     tx.commit().await?;
-    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
+    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
             "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
             "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
             "sandboxId":r.get::<Option<String>,_>("sandbox_id"),"sandboxName":r.get::<Option<String>,_>("sandbox_name"),
             "replacing":r.get::<Option<String>,_>("sandbox_id"),
             "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),
-            "generation":r.get::<i64,_>("generation"),"quietSeconds":r.get::<i64,_>("quiet")})).collect();
+            "generation":r.get::<i64,_>("generation"),"quietSeconds":r.get::<i64,_>("quiet"),
+            "applicationRevision":r.get::<Option<String>,_>("application_revision")})).collect();
     minion::with_model_providers(state, &mut environments).await?;
     Ok(environments)
 }
@@ -597,6 +625,23 @@ async fn running_chief_turn(state: &AppState, project: Uuid) -> AppResult<bool> 
                 .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                 .is_some_and(|at| at > cutoff)
     }))
+}
+
+/// Newly stored Chief events are activity only for their current session and workspace
+/// generation. The caller commits this clock update with the copied transcript.
+pub(crate) async fn touch_conversation<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    conversation: Uuid,
+    generation: i64,
+    route: Option<Uuid>,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_workspaces w SET last_activity_at=now() FROM team_workspace_bindings b,conversation_sessions s,agent_conversations c WHERE c.id=$1 AND c.application_id='system-agent' AND c.project_id=w.project_id AND c.org_id=w.org_id AND NOT EXISTS(SELECT 1 FROM team_work t WHERE t.conversation_id=c.id) AND s.conversation_id=c.id AND s.generation=$2 AND s.state='active' AND s.harness_session_id=c.harness_session_id AND s.route_binding=$3 AND b.id=$3 AND b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase IN ('starting','active')")
+        .bind(conversation)
+        .bind(generation)
+        .bind(route)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// A verified workspace callback is activity for idle accounting.

@@ -12,6 +12,13 @@ use std::{
 };
 use tokio::sync::RwLock;
 
+/// A caller's verified token: whose it is and the moment it expires, which is at most
+/// 300 seconds after its issuer made it.
+pub(crate) struct Presented {
+    pub(crate) principal: system_identity::Principal,
+    pub(crate) expires: tokio::time::Instant,
+}
+
 /// Canonical issuer verification and a separate host-only policy service identity.
 #[derive(Clone)]
 pub struct Identity {
@@ -57,15 +64,17 @@ impl Identity {
         store: &crate::store::Store,
         headers: &HeaderMap,
     ) -> Result<system_identity::Principal, ApiError> {
-        self.authenticate_token(store, bearer(headers)?).await
+        let presented = self.authenticate_token(store, bearer(headers)?).await?;
+        Ok(presented.principal)
     }
-    /// The registered caller a token belongs to, however the token arrived: in a
-    /// request's `authorization` header, or in an open stream's renewal frame.
+    /// The registered caller a token belongs to and when the token expires, however it
+    /// arrived: in a request's `authorization` header, or in an open stream's renewal
+    /// frame.
     pub(crate) async fn authenticate_token(
         &self,
         store: &crate::store::Store,
         token: &str,
-    ) -> Result<system_identity::Principal, ApiError> {
+    ) -> Result<Presented, ApiError> {
         use base64::Engine;
         if token.len() > 32768 {
             return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
@@ -117,7 +126,13 @@ impl Identity {
         if verified.principal != principal {
             return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
         }
-        Ok(verified.principal)
+        let left = (std::time::UNIX_EPOCH + Duration::from_secs(verified.expires_at))
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default();
+        Ok(Presented {
+            principal: verified.principal,
+            expires: tokio::time::Instant::now() + left,
+        })
     }
     pub(crate) fn policy_principal(&self) -> &system_identity::Principal {
         self.policy.principal()

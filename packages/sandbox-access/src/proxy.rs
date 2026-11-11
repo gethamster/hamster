@@ -90,8 +90,9 @@ pub async fn forward(
             "grpc_required",
         ));
     }
-    let principal = app.identity.authenticate(&app.store, headers).await?;
     let token = bearer(headers)?.to_owned();
+    let presented = app.identity.authenticate_token(&app.store, &token).await?;
+    let (principal, token_expires) = (presented.principal, presented.expires);
     let (binding, caller) = app
         .store
         .caller(&principal)
@@ -235,7 +236,7 @@ pub async fn forward(
         .await;
     authorize(&app, &binding, &context, &operation, &token)
         .await
-        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
+        .map_err(|error| authorization_refusal(&error))?;
     release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
     let runtime = select_runtime(
         &app,
@@ -245,7 +246,21 @@ pub async fn forward(
         context.operation_id,
     )?;
     if let Some(expected) = expected_id {
-        verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await?;
+        match verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await {
+            Ok(()) => {}
+            Err(LookupRefusal::Access(error)) => return Err(error),
+            Err(LookupRefusal::Gateway(status)) => {
+                // The answer is HTTP 200 with a gRPC status, so nothing else records it.
+                tracing::warn!(tenant = %binding.tenant_id, %method, sandbox = %operation.sandbox_ref, "the gateway declined the sandbox identity lookup");
+                platform_telemetry::failure(
+                    "platform_error",
+                    "gateway_declined_lookup",
+                    "sandbox-access",
+                    "gateway_declined_lookup",
+                );
+                return Ok(status.into_http());
+            }
+        }
     }
     if provider_write
         && method == "GetProviderProfile"
@@ -300,7 +315,7 @@ pub async fn forward(
     // The watchdog presents the stream's current token. A ForwardTcp caller replaces it
     // with a newer one before it expires (`stream_token`); every other call keeps the
     // token that opened it.
-    let stream_token = crate::stream_token::Current::new(token.clone());
+    let stream_token = crate::stream_token::Current::new(token.clone(), token_expires);
     let mut renewal = (method == "ForwardTcp").then(|| crate::stream_token::Renewal {
         app: app.clone(),
         binding: binding.clone(),
@@ -310,51 +325,18 @@ pub async fn forward(
         current: stream_token.clone(),
         attempted: None,
     });
-    let watch_cancel = cancellation.clone();
-    let watch_app = app.clone();
-    let watch_binding = binding.clone();
-    let watch_context = context.clone();
-    let watch_operation = operation.clone();
-    let watch_token = stream_token;
-    let watch_method = method.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            watch_app.config.authorization_recheck_seconds.min(25),
-        ));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        let opened = std::time::Instant::now();
-        loop {
-            tokio::select! {
-                _=watch_cancel.cancelled()=>break,
-                _=interval.tick()=>{
-                    let token=watch_token.get();
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&token)).await;
-                    let (reason, expired) = match check {
-                        Ok(Ok(())) => continue,
-                        Ok(Err(error)) => (
-                            format!("{error:#}"),
-                            error.downcast_ref::<Denied>().is_some_and(|denied| denied.0 == reqwest::StatusCode::UNAUTHORIZED),
-                        ),
-                        Err(_) => ("Studio did not answer in 5 seconds".to_owned(), false),
-                    };
-                    // The recheck presents the stream's current token. A caller's token
-                    // lives 300 seconds at most, so a stream whose caller sent no newer
-                    // one ends here with Studio's 401: expected, and logged at debug
-                    // level. Any other reason ends streams that should have stayed open.
-                    let open_seconds = opened.elapsed().as_secs();
-                    let renewals = watch_token.renewals();
-                    if expired {
-                        tracing::debug!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its token is no longer accepted");
-                    } else {
-                        tracing::warn!(tenant = %watch_binding.tenant_id, method = %watch_method, sandbox = %watch_operation.sandbox_ref, open_seconds, renewals, %reason, "open stream ended: its authorization recheck failed");
-                    }
-                    watch_cancel.cancel();
-                    break;
-                }
-            }
+    let ended = crate::recheck::Ended::default();
+    tokio::spawn(
+        crate::recheck::Watch {
+            app: app.clone(),
+            binding: binding.clone(),
+            context: context.clone(),
+            operation: operation.clone(),
+            token: stream_token,
+            ended: ended.clone(),
         }
-    });
+        .run(cancellation.clone()),
+    );
     let input_cancel = cancellation.clone();
     let stream = async_stream::try_stream! {
         if input_cancel.is_cancelled(){Err(io::Error::other("authorization revoked"))?;}
@@ -367,11 +349,12 @@ pub async fn forward(
             let Some(message)=message else{break};
             // A renewal frame is for sandbox access alone: it never reaches the gateway.
             if let Some(renewal)=renewal.as_mut() && let Some(offered)=crate::stream_token::offered(&message[5..]){
-                let revoked=tokio::select!{
-                    _=input_cancel.cancelled()=>true,
-                    ()=renewal.offer(offered)=>false,
+                let open=tokio::select!{
+                    _=input_cancel.cancelled()=>false,
+                    open=renewal.offer(offered)=>open,
                 };
-                if revoked{Err(io::Error::other("authorization revoked"))?;}
+                // Studio's refusal of the newer token is a revocation: both directions end.
+                if !open{input_cancel.cancel();Err(io::Error::other("authorization revoked"))?;}
                 continue;
             }
             if let Err(error)=policy.accept(&message[5..]){input_cancel.cancel();Err(io::Error::other(error))?;}
@@ -394,8 +377,26 @@ pub async fn forward(
         .header("authorization", format!("Bearer {downstream_token}"))
         .body(request_body)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
-    let response =
-        receive_upstream_headers(&method, &cancellation, app.upstream.request(upstream)).await?;
+    let response = match receive_upstream_headers(
+        &method,
+        &cancellation,
+        app.upstream.request(upstream),
+    )
+    .await
+    {
+        // The watchdog ended the wait for the gateway's answer. Only Studio's refusal
+        // is a revocation, which a lifecycle owner does not retry. A call that ended
+        // because Studio gave no decision before its token expired is retried.
+        Err(ApiError(StatusCode::FORBIDDEN, "authorization_revoked"))
+            if ended.without_decision() =>
+        {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "authorization_unavailable",
+            ));
+        }
+        response => response?,
+    };
     let (mut parts, mut body) = response.into_parts();
     if let Some(value) = start_image.and_then(|start| start.header_value()) {
         parts.headers.insert(crate::start_image::HEADER, value);
@@ -588,7 +589,7 @@ async fn verify_sandbox_id(
     expected: &str,
     token: &str,
     runtime: crate::runtime::Runtime,
-) -> Result<(), ApiError> {
+) -> Result<(), LookupRefusal> {
     use crate::proto::openshell::v1::GetSandboxRequest;
     let mut request = tonic::Request::new(GetSandboxRequest {
         name: operation.sandbox_ref.clone(),
@@ -613,7 +614,7 @@ async fn verify_sandbox_id(
             tonic_prost::ProstCodec::default(),
         )
         .await
-        .map_err(|_| ApiError(StatusCode::CONFLICT, "sandbox_identity_unavailable"))?;
+        .map_err(|status| lookup_refusal(&status))?;
     let sandbox = response.into_inner().sandbox.ok_or(ApiError(
         StatusCode::BAD_GATEWAY,
         "invalid_sandbox_identity",
@@ -623,7 +624,7 @@ async fn verify_sandbox_id(
         .as_ref()
         .is_none_or(|metadata| metadata.id != expected)
     {
-        return Err(ApiError(StatusCode::CONFLICT, "sandbox_identity_changed"));
+        return Err(ApiError(StatusCode::CONFLICT, "sandbox_identity_changed").into());
     }
     if let Some(requested) = &operation.update_profile {
         let baseline = sandbox.spec.and_then(|spec| spec.policy).ok_or(ApiError(
@@ -639,6 +640,50 @@ async fn verify_sandbox_id(
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "network_update_denied"))?;
     }
     Ok(())
+}
+
+/// Why the sandbox identity lookup before a call did not confirm the sandbox.
+#[derive(Debug)]
+enum LookupRefusal {
+    /// Access's own answer about the sandbox or the request.
+    Access(ApiError),
+    /// The gateway declined the lookup for its own reasons; the caller gets that
+    /// status as it would from the gateway.
+    Gateway(tonic::Status),
+}
+
+impl From<ApiError> for LookupRefusal {
+    fn from(error: ApiError) -> Self {
+        Self::Access(error)
+    }
+}
+
+/// How a failed identity lookup is reported. Access looks the sandbox up at the
+/// gateway before every call that names one, so the lookup meets the gateway's rate
+/// limit and its restarts like any other call. Those say nothing about the sandbox:
+/// the caller must see them as the gateway's refusal (`ResourceExhausted`, which a
+/// direct call would get too) or as an unavailable gateway (502), which it retries
+/// without holding them against the sandbox. Only an answer about the sandbox itself
+/// (absent, or not this caller's) is `sandbox_identity_unavailable`.
+fn lookup_refusal(status: &tonic::Status) -> LookupRefusal {
+    use tonic::Code;
+    match status.code() {
+        Code::ResourceExhausted => LookupRefusal::Gateway(tonic::Status::resource_exhausted(
+            "the gateway declined the sandbox identity lookup",
+        )),
+        Code::Unavailable
+        | Code::DeadlineExceeded
+        | Code::Unknown
+        | Code::Internal
+        | Code::Cancelled
+        | Code::Aborted => {
+            LookupRefusal::Access(ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))
+        }
+        _ => LookupRefusal::Access(ApiError(
+            StatusCode::CONFLICT,
+            "sandbox_identity_unavailable",
+        )),
+    }
 }
 
 // Keep policy bytes intact: generated response types discard unknown protobuf fields.
@@ -733,6 +778,9 @@ pub async fn authorize(
         }
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
+    if status.is_server_error() {
+        return Err(anyhow::anyhow!("Studio answered {status}").context(Unavailable));
+    }
     if !status.is_success() {
         return Err(Denied(status).into());
     }
@@ -755,6 +803,35 @@ impl std::fmt::Display for Denied {
 }
 impl std::error::Error for Denied {}
 
+/// Studio gave no decision on an authorization request: it was not reached, its answer
+/// did not arrive, or it failed with a 5xx status. Nothing new is known about the
+/// caller. A request for a new call is answered 503 (`authorization_refusal`); an open
+/// call is asked about again (`recheck`).
+#[derive(Debug)]
+pub struct Unavailable;
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("authorization unavailable")
+    }
+}
+
+/// How a failed authorization is reported to the caller of a new call. Only Studio's
+/// refusal is a denial (403), which a lifecycle owner does not retry. A Studio that gave
+/// no decision (`Unavailable`) decided nothing, so the caller gets 503 and retries. A
+/// 401 is Studio not accepting the caller's token, which a caller cures with its next
+/// token.
+fn authorization_refusal(error: &anyhow::Error) -> ApiError {
+    if error.is::<Unavailable>() {
+        return ApiError(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable");
+    }
+    match error.downcast_ref::<Denied>() {
+        Some(Denied(reqwest::StatusCode::UNAUTHORIZED)) => {
+            ApiError(StatusCode::UNAUTHORIZED, "invalid_identity")
+        }
+        _ => ApiError(StatusCode::FORBIDDEN, "authorization_denied"),
+    }
+}
+
 /// Send one authorization request and read its bounded response.
 async fn post_authorization(
     client: &reqwest::Client,
@@ -769,9 +846,9 @@ async fn post_authorization(
         .timeout(Duration::from_secs(5))
         .send()
         .await
-        .context("authorization unavailable")?;
+        .context(Unavailable)?;
     let status = response.status();
-    let bytes = response.bytes().await?;
+    let bytes = response.bytes().await.context(Unavailable)?;
     ensure!(bytes.len() <= 16384, "invalid authorization response");
     Ok((status, bytes))
 }
@@ -1112,6 +1189,106 @@ mod runtime_tests {
             select_runtime(&app, &binding, &operation, None, id)
                 .expect("valid runtime test fixture"),
             Runtime::Docker
+        );
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn lookup(code: tonic::Code) -> LookupRefusal {
+        lookup_refusal(&tonic::Status::new(code, "gateway detail"))
+    }
+
+    #[test]
+    fn a_rate_limited_identity_lookup_is_the_gateways_refusal_not_a_sandbox_conflict() {
+        // The gateway has one rate limit for every tenant. When the lookup before a
+        // call meets it, the caller must read the gateway's refusal, as a direct call
+        // would, and not a verdict about its sandbox.
+        match lookup(tonic::Code::ResourceExhausted) {
+            LookupRefusal::Gateway(status) => {
+                assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+                assert!(
+                    !status.message().contains("gateway detail"),
+                    "no gateway text reaches the caller"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unavailable_gateway_is_not_a_sandbox_conflict() {
+        for code in [
+            tonic::Code::Unavailable,
+            tonic::Code::DeadlineExceeded,
+            tonic::Code::Unknown,
+            tonic::Code::Internal,
+            tonic::Code::Cancelled,
+            tonic::Code::Aborted,
+        ] {
+            match lookup(code) {
+                LookupRefusal::Access(ApiError(status, reason)) => {
+                    assert_eq!(status, StatusCode::BAD_GATEWAY, "{code:?}");
+                    assert_eq!(reason, "gateway_unavailable");
+                }
+                other => panic!("{code:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_about_the_sandbox_stays_an_identity_conflict() {
+        for code in [
+            tonic::Code::NotFound,
+            tonic::Code::PermissionDenied,
+            tonic::Code::Unauthenticated,
+            tonic::Code::FailedPrecondition,
+        ] {
+            match lookup(code) {
+                LookupRefusal::Access(ApiError(status, reason)) => {
+                    assert_eq!(status, StatusCode::CONFLICT, "{code:?}");
+                    assert_eq!(reason, "sandbox_identity_unavailable");
+                }
+                other => panic!("{code:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_decision_by_studio_is_an_authorization_denial() {
+        let refusal = |error: anyhow::Error| {
+            let ApiError(status, reason) = authorization_refusal(&error);
+            (status.as_u16(), reason)
+        };
+        // Studio was not reached or failed with a 5xx status, as while it restarts for a
+        // release (`authorize` marks both).
+        assert_eq!(
+            refusal(anyhow::anyhow!("connection refused").context(Unavailable)),
+            (503, "authorization_unavailable")
+        );
+        // Studio did not accept the caller's token.
+        assert_eq!(
+            refusal(Denied(reqwest::StatusCode::UNAUTHORIZED).into()),
+            (401, "invalid_identity")
+        );
+        // Studio decided, or the tenant's enrollment no longer matches.
+        for status in [403, 404, 429] {
+            let studio = reqwest::StatusCode::from_u16(status).expect("an HTTP status");
+            assert_eq!(
+                refusal(Denied(studio).into()),
+                (403, "authorization_denied"),
+                "Studio answered {status}"
+            );
+        }
+        assert_eq!(
+            refusal(anyhow::anyhow!("authorization denied")),
+            (403, "authorization_denied")
+        );
+        assert_eq!(
+            refusal(anyhow::anyhow!("tenant no longer enrolled")),
+            (403, "authorization_denied")
         );
     }
 }

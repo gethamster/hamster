@@ -2831,6 +2831,7 @@ CREATE TABLE public.team_workspace_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     revoke_reason text,
+    application_revision text,
     CONSTRAINT team_workspace_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_workspace_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );

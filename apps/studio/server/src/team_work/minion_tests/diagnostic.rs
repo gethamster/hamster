@@ -53,6 +53,12 @@ async fn postgres_diagnostic_running_turn_ceiling_sleeps() -> anyhow::Result<()>
     diagnostic_workspace_case("ceiling").await
 }
 
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone; real identity management, no model calls"]
+async fn postgres_ordinary_silent_running_turn_stays_active() -> anyhow::Result<()> {
+    diagnostic_workspace_case("ordinary_running").await
+}
+
 async fn diagnostic_workspace_case(case: &'static str) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     let identity = crate::identity_fixture::Fixture::start().await?;
@@ -98,6 +104,51 @@ async fn diagnostic_workspace_case(case: &'static str) -> anyhow::Result<()> {
         }
         let diagnostic: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND backend_project_id='system-operations'")
             .bind(org).fetch_one(&pool).await?;
+        if case == "ordinary_running" {
+            owner(&state, ordinary, "workspace_ensure", 0).await?;
+            let conversation = crate::integrations::conversations::ensure(
+                &state, actor, org, None, Some(ordinary), &Uuid::new_v4().to_string(),
+            ).await?;
+            lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":ordinary,"generation":1,
+                "sandboxId":"ordinary-running","sandboxName":"test",
+                "routeUrl":format!("{runtime}/sandboxes/test/")})).await?;
+            owner(&state, ordinary, "workspace_ready", 1).await?;
+            sqlx::query("UPDATE agent_conversations SET harness_session_id='ordinary-running' WHERE id=$1")
+                .bind(conversation).execute(&pool).await?;
+            let route = workspace::route_without_activity(&state, conversation).await?.unwrap();
+            crate::integrations::conversations::transcripts::bind(&pool, conversation, "ordinary-running", Some(route.binding)).await?;
+            unsafe { std::env::set_var("STUDIO_WORKSPACE_IDLE_SECONDS", "900") };
+            let output = json!({"type":"message.completed","meta":{"id":"ordinary-output"},
+                "data":{"message":"Genuine ordinary Chief output."}});
+            harness.sessions.lock().unwrap().insert("ordinary-running".into(), vec![output.clone()]);
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
+                .bind(ordinary).execute(&pool).await?;
+            assert!(!workspace::idle_one(&state).await?, "new ordinary output defeats the atomic idle recheck");
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
+                .bind(ordinary).execute(&pool).await?;
+            let quiet = snapshot(&pool, ordinary).await?.unwrap()["last_activity_at"].clone();
+            assert!(workspace::idle_one(&state).await?, "ordinary catch-up without output must allow sleep");
+            assert_eq!(snapshot(&pool, ordinary).await?.unwrap()["last_activity_at"], quiet);
+            workspace::route(&state, conversation).await?;
+            let started = chrono::Utc::now() - chrono::Duration::minutes(16);
+            let events = vec![output, json!({"type":"turn.started",
+                "meta":{"id":"ordinary-start","at":started.to_rfc3339()},
+                "data":{"sequence":1,"turnId":"ordinary-turn"}})];
+            harness.sessions.lock().unwrap().insert("ordinary-running".into(), events.clone());
+            crate::integrations::conversations::transcripts::sync_project(&state, ordinary).await?;
+            let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index")
+                .bind(conversation).fetch_all(&pool).await?;
+            assert_eq!(stored, events);
+            sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '16 minutes' WHERE project_id=$1")
+                .bind(ordinary).execute(&pool).await?;
+            let before = snapshot(&pool, ordinary).await?.unwrap();
+            assert!(!workspace::idle_one(&state).await?, "a current ordinary silent turn protects execution");
+            let after = snapshot(&pool, ordinary).await?.unwrap();
+            assert_eq!(after["phase"], "active");
+            assert_eq!(after["last_activity_at"], before["last_activity_at"], "passive reads cannot renew ordinary activity");
+            assert_eq!(harness.bounded_reads.load(std::sync::atomic::Ordering::SeqCst), 4);
+            return Ok(());
+        }
         println!("before ensure_all: ordinary={:?}, System Operations={:?}", snapshot(&pool, ordinary).await?, snapshot(&pool, diagnostic).await?);
         let ensured = workspace::ensure_all(&state).await?;
         println!("after ensure_all: ordinary={:?}, System Operations={:?}", snapshot(&pool, ordinary).await?, snapshot(&pool, diagnostic).await?);
