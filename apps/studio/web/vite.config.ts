@@ -13,7 +13,7 @@ const serveLocalCardAssets = (server: ViteDevServer | PreviewServer) => {
       const file = url === `/chatgpt/${viewVersion}/view.js` ? 'view.js'
         : url === `/chatgpt/${viewVersion}/view.css` ? 'view.css' : null
       if (!file) return next()
-      readFile(new URL(`./dist/chatgpt/${viewVersion}/${file}`, import.meta.url), (error, bytes) => {
+      readFile(path.resolve(server.config.root, server.config.build.outDir, 'chatgpt', viewVersion, file), (error, bytes) => {
         if (error && error.code !== 'ENOENT') return next(error)
         response.setHeader('Access-Control-Allow-Origin', '*')
         response.setHeader('Cache-Control', 'no-cache')

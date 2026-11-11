@@ -19,7 +19,7 @@ await page.route('**/auth/session', route => reply(route, {
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
   projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }],
 }));
-await page.route('**/api/v1/identity/org-1', route => reply(route, { issuer: 'http://identity.example.test', mode: 'local', users: [], providers: [], invitations: [], capabilities: { manageIdentity: true } }));
+await page.route('**/api/v1/identity/org-1', route => reply(route, { issuer: 'http://identity.example.test', mode: 'local', users: [], providers: [], invitations: [], capabilities: { manageIdentity: true, inviteNewIdentity: true } }));
 await page.route('**/api/v1/identity/me/providers', route => reply(route, { providers: [] }));
 await page.route('**/api/v1/identity/me/password', route => reply(route, { configured: true }));
 await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true }));

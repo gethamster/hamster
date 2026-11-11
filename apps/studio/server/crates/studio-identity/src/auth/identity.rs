@@ -65,17 +65,44 @@ impl IdentityConfig {
             setup_token_file: env::var_os("STUDIO_IDENTITY_SETUP_TOKEN_FILE").map(Into::into),
         }))
     }
+
+    fn permits_owner_setup(&self) -> bool {
+        !self.hosted || (self.bootstrap_subject.is_none() && self.setup_token_file.is_some())
+    }
+
+    /// Whether this installation owns private-link invitations rather than an account site.
+    pub fn permits_private_invitations(
+        &self,
+        federation: &super::federation::config::FederationConfig,
+    ) -> bool {
+        !self.hosted
+            || (self.permits_owner_setup()
+                && federation.mode != super::federation::config::Mode::Tenant
+                && federation.dashboard_origin.is_none()
+                && env::var_os("STUDIO_FEDERATION_DASHBOARD_ORIGIN").is_none()
+                && env::var_os("STUDIO_ZITADEL_UPSTREAM_IDP_ID").is_none())
+    }
 }
-/// A hosted instance has one owner, its bootstrap subject, and only that owner
-/// holds installation authority. An owner transfer restarts Studio with the new
-/// owner, so startup removes the authority a former owner held.
+
+pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider. Enable local authentication before creating a private-link invitation. Or invite an existing SSO identity by its user ID.";
+
+fn local_authentication_allowed(policy: &Value) -> bool {
+    policy["allowLocalAuthentication"]
+        .as_bool()
+        .or_else(|| policy["allowUsernamePassword"].as_bool())
+        .unwrap_or(false)
+}
+/// Centrally provisioned hosted instances retain only their bootstrap owner's
+/// installation authority. Operator-commissioned recovery administrators remain
+/// authoritative while setup is configured and no bootstrap owner is configured.
 pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
     if !config.hosted {
         return Ok(0);
     }
-    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2")
+    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2 AND NOT ($3 AND e.recovery)")
         .bind(&config.issuer)
         .bind(config.bootstrap_subject.as_deref())
+        .bind(config.permits_owner_setup())
         .execute(pool)
         .await?
         .rows_affected())
@@ -191,6 +218,27 @@ impl ZitadelClient {
                 })?
                 .clone(),
         })
+    }
+
+    async fn login_policy(&self) -> AppResult<Value> {
+        self.request(
+            HttpMethod::GET,
+            &format!("/v2/settings/login?ctx.orgId={}", segment(&self.config.org_id)?),
+            None,
+        )
+        .await
+    }
+
+    /// A password invitation needs both installation ownership and provider permission.
+    pub async fn private_password_invitations_available(
+        &self,
+        federation: &super::federation::config::FederationConfig,
+    ) -> AppResult<bool> {
+        if !self.config.permits_private_invitations(federation) {
+            return Ok(false);
+        }
+        let policy = self.login_policy().await?;
+        Ok(local_authentication_allowed(&policy["settings"]))
     }
     pub async fn service_token(&self) -> AppResult<String> {
         self.service_token_for(None).await
@@ -993,7 +1041,7 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
     let local = super::local::options(&s).await?;
     let mut r = response(
         StatusCode::OK,
-        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(|c|!c.hosted),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
+        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
     );
     set_cookie(&s, &mut r, "login", &token, 600)?;
     Ok(r)
@@ -1062,7 +1110,7 @@ fn email_address(value: &str) -> AppResult<String> {
     Ok(value.to_lowercase())
 }
 async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<Response> {
-    if z.config.hosted {
+    if !z.config.permits_owner_setup() {
         return Err(AppError::Forbidden);
     }
     let email = email_address(&i.email)?;
@@ -1086,15 +1134,19 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
     )
     .fetch_one(&mut *tx)
     .await?;
+    if z.config.hosted && !first {
+        return Err(AppError::Forbidden);
+    }
     if first && let Some(path) = &z.config.setup_token_file {
         let secret = tokio::fs::read_to_string(path)
             .await
             .map_err(|_| AppError::Unavailable("Setup credential unavailable.".into()))?;
-        if hash(secret.trim())
-            .as_bytes()
-            .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
-            .unwrap_u8()
-            != 1
+        if secret.trim().is_empty()
+            || hash(secret.trim())
+                .as_bytes()
+                .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
+                .unwrap_u8()
+                != 1
         {
             return Err(AppError::Forbidden);
         }
@@ -1109,7 +1161,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         subject,
         name,
         Some(&email),
-        false,
+        z.config.hosted,
     )
     .await?;
     let org = if first {
@@ -1265,23 +1317,11 @@ pub(super) async fn complete(
         return Err(AppError::Unauthorized);
     }
     let designated_recovery:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2 AND recovery)").bind(&z.config.issuer).bind(sub).fetch_one(&s.pool).await?;
-    let policy = z
-        .request(
-            HttpMethod::GET,
-            &format!(
-                "/v2/settings/login?ctx.orgId={}",
-                segment(&z.config.org_id)?
-            ),
-            None,
-        )
-        .await?;
-    let policy = &policy["settings"];
+    let login_policy = z.login_policy().await?;
+    let policy = &login_policy["settings"];
     if !external
         && !designated_recovery
-        && !policy["allowLocalAuthentication"]
-            .as_bool()
-            .or_else(|| policy["allowUsernamePassword"].as_bool())
-            .unwrap_or(false)
+        && !local_authentication_allowed(policy)
     {
         return Err(AppError::Forbidden);
     }
@@ -1355,7 +1395,11 @@ pub(super) async fn complete(
     .fetch_optional(&mut *tx)
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
-    if z.config.hosted && !external && !recovery {
+    if z.config.hosted
+        && !external
+        && !recovery
+        && !z.config.permits_private_invitations(&s.config.federation)
+    {
         return Err(AppError::Forbidden);
     }
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);

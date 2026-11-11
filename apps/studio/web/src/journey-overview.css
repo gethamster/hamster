@@ -129,10 +129,6 @@
   font-size: var(--text-meta);
 }
 
-.journeys-overview .overview-box-actor[data-blocked="true"] {
-  color: color-mix(in oklab, var(--destructive) 85%, var(--brand-ink));
-}
-
 .journeys-overview a.overview-box:focus-visible {
   outline: 3px solid var(--brand-ink);
   outline-offset: 2px;
