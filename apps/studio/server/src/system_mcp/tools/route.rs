@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::signals;
+use crate::system_mcp::{people, signals};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -171,6 +171,14 @@ const INCIDENT: Seg = Seg::Id {
     name: "incidentId",
     arg: "incidentId",
 };
+const INVITATION: Seg = Seg::Id {
+    name: "invitationId",
+    arg: "invitationId",
+};
+const ACCESS_GRANT: Seg = Seg::Id {
+    name: "grantId",
+    arg: "grantId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -198,8 +206,39 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 75] = [
+pub(super) static ROUTES: [Route; 80] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
+    // Settings > People and Settings > Access for an organization admin's agent
+    // (`people.rs`), under the member's own permissions.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("name"),
+        query: &[Query::Text("subject", "subject")],
+        ..base(&[Seg::Lit("invitations")], people::INVITE)
+    },
+    Route {
+        verb: Verb::Delete,
+        ..base(
+            &[Seg::Lit("invitations"), INVITATION],
+            people::REVOKE_INVITATION,
+        )
+    },
+    base(&[Seg::Lit("members")], people::MEMBERS),
+    Route {
+        verb: Verb::Create,
+        query: &[
+            Query::Text("member", "memberId"),
+            Query::Text("group", "groupId"),
+            Query::Text("role", "roleId"),
+            Query::Text("resource", "resourceId"),
+        ],
+        requires: Some("role"),
+        ..base(&[Seg::Lit("grants")], people::GRANT)
+    },
+    Route {
+        verb: Verb::Delete,
+        ..base(&[Seg::Lit("grants"), ACCESS_GRANT], people::REMOVE_GRANT)
+    },
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
@@ -1020,9 +1059,9 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations, projects, teammates or messages."
+                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, members, invitations, grants, projects, teammates or messages."
             ),
-            r#"For inviting a teammate or questions about people, members or access, read invitations. It gives instructions, not a people directory. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            r#"For the organization's people and their access, read members. For inviting a teammate, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));
@@ -1050,7 +1089,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             .collect();
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
-            ("invitations", _) => "System MCP cannot send an invitation. No invitation was sent. Read invitations for the person's next steps.".to_owned(),
+            ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
             ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),

@@ -2,7 +2,7 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, prompts, setup, signals, source, tools};
+use super::{Access, feedback, links, mcp_apps, people, prompts, setup, signals, source, tools};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -102,7 +102,11 @@ pub(super) fn invitation_handoff(
     };
     let mut handoff = serde_json::json!({
         "mode": if hosted { "hosted" } else { "local" },
-        "message": "This connection cannot send invitations. No invitation was sent.",
+        "message": if hosted {
+            "This connection cannot send invitations. No invitation was sent."
+        } else {
+            "This connection cannot create an identity account or send an email. No invitation was sent."
+        },
         "agentInstruction": if hosted {
             "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
         } else {
@@ -115,6 +119,24 @@ pub(super) fn invitation_handoff(
             serde_json::json!("This instance has not supplied the account site's address.");
     }
     handoff
+}
+
+/// A refusal that hands the person's invitation steps to the agent: `message`, then
+/// `recovery` as `first` followed by the handoff's own words and steps, and the handoff itself.
+fn with_handoff(structured: &mut Value, message: &Value, first: &str, handoff: Value) {
+    structured["error"]["message"] = message.clone();
+    let mut recovery = String::from(first);
+    for text in [message, &handoff["agentInstruction"]]
+        .into_iter()
+        .chain(handoff["steps"].as_array().into_iter().flatten())
+        .chain(handoff.get("accountSiteNote"))
+        .filter_map(Value::as_str)
+    {
+        recovery.push('\n');
+        recovery.push_str(text);
+    }
+    structured["error"]["recovery"] = Value::String(recovery);
+    structured["error"]["handoff"] = handoff;
 }
 
 impl SystemMcp {
@@ -352,13 +374,16 @@ impl SystemMcp {
                 let (message, recovery) = if unknown {
                     (
                         format!("This connection covers no project {reference}."),
-                        "Call read with path projects for the projects this connection covers, and use one's path. The person adds a project to this connection in Studio, at Settings > Agents.",
+                        format!(
+                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in Studio with their own sign-in: send them {}/#settings/agents.",
+                            self.state.config.origin()
+                        ),
                     )
                 } else {
-                    (message, "Call again shortly.")
+                    (message, "Call again shortly.".to_owned())
                 };
                 return Ok(tools::result(
-                    tools::error(tools::code(status), status, &message, recovery),
+                    tools::error(tools::code(status), status, &message, &recovery),
                     true,
                 ));
             }
@@ -396,19 +421,8 @@ impl SystemMcp {
                 match self.invitations() {
                     Ok(handoff) => {
                         let mut structured = refused["structuredContent"].take();
-                        structured["error"]["message"] = handoff["message"].clone();
-                        let mut recovery = String::from("Read invitations.");
-                        for text in [&handoff["message"], &handoff["agentInstruction"]]
-                            .into_iter()
-                            .chain(handoff["steps"].as_array().into_iter().flatten())
-                            .chain(handoff.get("accountSiteNote"))
-                            .filter_map(Value::as_str)
-                        {
-                            recovery.push('\n');
-                            recovery.push_str(text);
-                        }
-                        structured["error"]["recovery"] = Value::String(recovery);
-                        structured["error"]["handoff"] = handoff;
+                        let message = handoff["message"].clone();
+                        with_handoff(&mut structured, &message, "Read invitations.", handoff);
                         tools::result(structured, true)
                     }
                     Err(error) => {
@@ -471,6 +485,9 @@ impl SystemMcp {
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
                 tools::outcome(&call, self.invitations())
+            }
+            Ok(tools::Resolved::Call(call)) if people::OPERATIONS.contains(&call.operation()) => {
+                self.people(&call, access).await?
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {
                 let outcome = self.decide_on_request(&call, access).await?;
@@ -550,6 +567,67 @@ impl SystemMcp {
                 self.with_walkthrough(&call, access, result).await
             }
         })
+    }
+
+    /// `members`, `invitations` and `grants` (`people.rs`), audited as agent operations. An
+    /// invitation this connection may not issue or revoke is refused with the person's steps
+    /// from `read invitations`, before anything is called: a new identity account needs the
+    /// person's own recent browser sign-in, and a hosted instance's account site owns its
+    /// invitations.
+    async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
+        let handoff = match self.invitations() {
+            Ok(handoff) => handoff,
+            Err(error) => return Ok(tools::outcome(call, Err(error))),
+        };
+        let hosted = handoff["mode"] == "hosted";
+        let refusal = match call.operation() {
+            people::INVITE | people::REVOKE_INVITATION if hosted => Some(format!(
+                "This hosted instance's account site holds its invitations, not Studio. {}",
+                if call.operation() == people::INVITE {
+                    "No invitation was sent."
+                } else {
+                    "Nothing was revoked."
+                }
+            )),
+            people::INVITE if call.arguments.get("subject").is_none() => Some(
+                "This connection cannot create a new identity account: that needs the person's own Studio sign-in within the last five minutes. No invitation was sent.".to_owned(),
+            ),
+            _ => None,
+        };
+        if let Some(message) = refusal {
+            let mut structured = tools::error("forbidden", 403, &message, "");
+            with_handoff(
+                &mut structured,
+                &Value::String(message),
+                "Nothing changed.",
+                handoff,
+            );
+            return Ok(tools::result(structured, true));
+        }
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = people::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            hosted,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(tools::outcome(
+            call,
+            match recorded {
+                Ok(()) => guard.commit().await.and(outcome),
+                Err(error) => Err(error),
+            },
+        ))
     }
 
     fn invitations(&self) -> Result<Value, AppError> {

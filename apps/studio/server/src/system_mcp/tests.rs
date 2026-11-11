@@ -396,7 +396,11 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
         assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" });
         assert_eq!(
             handoff["message"],
-            "This connection cannot send invitations. No invitation was sent."
+            if hosted {
+                "This connection cannot send invitations. No invitation was sent."
+            } else {
+                "This connection cannot create an identity account or send an email. No invitation was sent."
+            }
         );
         let text = handoff.to_string();
         assert!(text.contains(ORIGIN), "{read}");
@@ -457,13 +461,36 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                 grant.clone(),
                 None,
                 verb,
-                json!({"path":"/invitations/?key=invite-1","body":"teammate@example.com"}),
+                json!({"path":"/invitations/","body":"teammate@example.com"}),
             )
             .await?;
             let error = &refused["result"]["structuredContent"]["error"];
             assert_eq!(refused["result"]["isError"], true, "{refused}");
-            assert_eq!(error["code"], "method_not_allowed", "{refused}");
-            assert_eq!(error["allow"], json!(["read"]));
+            if verb == "create" {
+                // A new identity account, or any invitation on a hosted instance, is the
+                // person's own step: refused before Studio or the identity service is called.
+                assert_eq!(error["code"], "forbidden", "{refused}");
+                let message = error["message"].as_str().unwrap();
+                assert!(message.ends_with("No invitation was sent."), "{refused}");
+                assert!(
+                    message.contains(if hosted {
+                        "account site"
+                    } else {
+                        "five minutes"
+                    }),
+                    "{refused}"
+                );
+            } else {
+                assert_eq!(error["code"], "method_not_allowed", "{refused}");
+                assert_eq!(error["allow"], json!(["create", "read"]));
+                assert!(
+                    error["recovery"]
+                        .as_str()
+                        .unwrap()
+                        .contains(handoff["message"].as_str().unwrap()),
+                    "{refused}"
+                );
+            }
             assert_eq!(error["retryable"], false);
             assert_eq!(error["handoff"], *handoff);
             let recovery = error["recovery"].as_str().unwrap();
@@ -471,13 +498,29 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                 assert!(recovery.contains(step.as_str().unwrap()), "{refused}");
             }
             assert!(
-                recovery.contains(handoff["message"].as_str().unwrap()),
-                "{refused}"
-            );
-            assert!(
                 recovery.contains(handoff["agentInstruction"].as_str().unwrap()),
                 "{refused}"
             );
+        }
+        if hosted {
+            let revoke = call_as(
+                state.clone(),
+                grant.clone(),
+                None,
+                "delete",
+                json!({"path":"invitations/33333333-3333-4333-8333-333333333333"}),
+            )
+            .await?;
+            let error = &revoke["result"]["structuredContent"]["error"];
+            assert_eq!(error["code"], "forbidden", "{revoke}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Nothing was revoked."),
+                "{revoke}"
+            );
+            assert_eq!(error["handoff"], *handoff);
         }
     }
     // The lazy database and missing operation guard cannot perform writes. No identity
@@ -533,13 +576,16 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
             config.federation.allow_loopback = true;
             for (verb, arguments) in [
                 ("read", json!({"path":"invitations"})),
-                ("create", json!({"path":"invitations?key=invite-1","body":"teammate@example.com"})),
+                ("create", json!({"path":"invitations","body":"teammate@example.com"})),
+                ("create", json!({"path":"invitations?subject=existing-account","body":"Teammate"})),
             ] {
                 let guard = agent_access::operation_guard(&state, member.id).await?;
-                let reply = call_as(state.clone(), member.clone(), Some(guard), verb, arguments).await?;
+                let reply = call_as(state.clone(), member.clone(), Some(guard), verb, arguments.clone()).await?;
                 assert_eq!(reply["result"]["isError"], verb == "create", "{reply}");
                 if verb == "create" {
-                    assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "method_not_allowed");
+                    // Without an identity service a local admin's invitation has nowhere to go.
+                    let code = if !hosted && arguments["path"] != "invitations" { "not_configured" } else { "forbidden" };
+                    assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code, "{reply}");
                 }
             }
         }
@@ -555,6 +601,219 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
         );
         Ok(())
     }).await
+}
+
+/// A member of `admin`'s organization who may only read it, with an agent connection to the
+/// admin's project.
+async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {
+    let pool = &state.pool;
+    let actor = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(actor)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(admin.org_id)
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(uuid::Uuid::new_v4()).bind(admin.org_id).bind(actor).execute(pool).await?;
+    let grant = Grant {
+        id: uuid::Uuid::new_v4(),
+        actor_id: actor,
+        ..admin.clone()
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Viewer',$5,now()+interval '1 hour')")
+        .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id).bind(uuid::Uuid::new_v4().to_string()).execute(pool).await?;
+    Ok(grant)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_admin_manages_projects_and_people_through_their_agent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_people", projects_and_people).await
+}
+
+/// An organization admin's agent covers the project it creates, reads the members and grants
+/// and removes a role, as Studio's settings do. A member who only reads the organization is
+/// refused each of these, and nothing changes for them.
+async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let admin = member(&state, "Admin").await?;
+    let reader = viewer(&state, &admin, "Reader").await?;
+    let call = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let refused = |result: &Value| result["structuredContent"]["error"]["code"].clone();
+
+    // The admin's new project is covered at once and reachable by its prefix.
+    let created = call(
+        &admin,
+        "create",
+        json!({"path":"source/project","body":"Payments"}),
+    )
+    .await?;
+    let project = &created["structuredContent"];
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(project["created"], true);
+    assert_eq!(project["covered"], true);
+    let prefix = project["path"].as_str().unwrap().to_owned();
+    assert!(prefix.starts_with("projects/payments"), "{created}");
+    let listed = call(&admin, "read", json!({"path":"projects"})).await?;
+    assert!(listed.to_string().contains(&prefix), "{listed}");
+    let threads = call(&admin, "read", json!({"path": format!("{prefix}threads")})).await?;
+    assert_eq!(threads["isError"], false, "{threads}");
+    // A project that already exists is never added by the agent: the person adds it.
+    let other = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Billing','billing')")
+        .bind(other)
+        .bind(admin.org_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(other).bind(admin.org_id).bind(admin.actor_id).execute(&pool).await?;
+    let existing = call(
+        &admin,
+        "create",
+        json!({"path":"source/project","body":"Billing"}),
+    )
+    .await?;
+    let existing = &existing["structuredContent"];
+    assert_eq!(existing["created"], false, "{existing}");
+    assert_eq!(existing["covered"], false, "{existing}");
+    let settings = format!("{}/#settings/agents", state.config.origin());
+    assert_eq!(existing["addProjectUrl"], settings);
+    assert!(!agent_access::covers(&pool, admin.id, other).await?);
+    let uncovered = call(&admin, "read", json!({"path":"projects/billing/threads"})).await?;
+    assert!(
+        uncovered["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains(&settings),
+        "{uncovered}"
+    );
+    let by_reader = call(
+        &reader,
+        "create",
+        json!({"path":"source/project","body":"Billing"}),
+    )
+    .await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    assert!(
+        !by_reader.to_string().contains(&other.to_string()),
+        "{by_reader}"
+    );
+
+    // Members, with their grants, roles and groups.
+    let members = call(&admin, "read", json!({"path":"members"})).await?;
+    let read = &members["structuredContent"];
+    assert_eq!(members["isError"], false, "{members}");
+    let reader_row = read["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["memberId"] == json!(reader.actor_id))
+        .unwrap()
+        .clone();
+    assert_eq!(reader_row["grants"][0]["role"], "Viewer", "{members}");
+    assert_eq!(read["invitations"], json!([]), "{members}");
+    assert!(
+        read["untrusted"].to_string().contains("members"),
+        "{members}"
+    );
+    let editor = read["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "Editor")
+        .unwrap()["roleId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        refused(&call(&reader, "read", json!({"path":"members"})).await?),
+        "forbidden"
+    );
+
+    // A role on this project for the reader, once; then removed.
+    let path = format!("grants?role={editor}&member={}", reader.actor_id);
+    let granted = call(&admin, "create", json!({"path": path})).await?;
+    assert_eq!(granted["structuredContent"]["created"], true, "{granted}");
+    assert_eq!(
+        granted["structuredContent"]["resourceId"],
+        json!(admin.project_id)
+    );
+    let again = call(&admin, "create", json!({"path": path})).await?;
+    assert_eq!(again["structuredContent"]["created"], false, "{again}");
+    let grant_id = granted["structuredContent"]["grantId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(again["structuredContent"]["grantId"], grant_id);
+    state
+        .authz
+        .check(reader.actor_id, admin.org_id, admin.project_id, "edit")
+        .await?;
+    let self_grant = call(&reader, "create", json!({"path": format!("grants?role={editor}&member={}&resource={}", reader.actor_id, admin.org_id)})).await?;
+    assert_eq!(refused(&self_grant), "forbidden", "{self_grant}");
+    let by_reader = call(
+        &reader,
+        "delete",
+        json!({"path": format!("grants/{grant_id}")}),
+    )
+    .await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    let removed = call(
+        &admin,
+        "delete",
+        json!({"path": format!("grants/{grant_id}")}),
+    )
+    .await?;
+    assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
+    assert!(
+        state
+            .authz
+            .check(reader.actor_id, admin.org_id, admin.project_id, "edit")
+            .await
+            .is_err()
+    );
+    let gone = call(
+        &admin,
+        "delete",
+        json!({"path": format!("grants/{grant_id}")}),
+    )
+    .await?;
+    assert_eq!(refused(&gone), "not_found", "{gone}");
+
+    // Invitations need an organization admin before anything else.
+    let invitation = uuid::Uuid::new_v4();
+    for (verb, arguments) in [
+        (
+            "create",
+            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
+        ),
+        (
+            "delete",
+            json!({"path": format!("invitations/{invitation}")}),
+        ),
+    ] {
+        let by_reader = call(&reader, verb, arguments.clone()).await?;
+        assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+        let by_admin = call(&admin, verb, arguments).await?;
+        assert_eq!(refused(&by_admin), "not_configured", "{by_admin}");
+    }
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation' IN ('members.list','grants.create','grants.remove','invitations.create','invitations.revoke')")
+        .fetch_one(&pool).await?;
+    assert!(audited >= 10, "each people call is audited: {audited}");
+    Ok(())
 }
 
 #[tokio::test]

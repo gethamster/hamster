@@ -35,6 +35,7 @@ mod feedback;
 pub(crate) mod links;
 mod mcp_apps;
 mod overview;
+mod people;
 mod prompts;
 mod server;
 pub(crate) mod setup;

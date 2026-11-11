@@ -430,6 +430,29 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         ("help.get", object(json!({}), &[])),
         ("invitations.help", object(json!({}), &[])),
+        (crate::system_mcp::people::MEMBERS, object(json!({}), &[])),
+        (
+            crate::system_mcp::people::INVITE,
+            object(
+                json!({"name": text(), "subject": {"type":"string","minLength":1,"maxLength":200}}),
+                &["name"],
+            ),
+        ),
+        (
+            crate::system_mcp::people::REVOKE_INVITATION,
+            object(json!({"invitationId": uuid()}), &["invitationId"]),
+        ),
+        (
+            crate::system_mcp::people::GRANT,
+            object(
+                json!({"memberId": uuid(), "groupId": uuid(), "roleId": uuid(), "resourceId": uuid()}),
+                &["roleId"],
+            ),
+        ),
+        (
+            crate::system_mcp::people::REMOVE_GRANT,
+            object(json!({"grantId": uuid()}), &["grantId"]),
+        ),
         ("source.get", object(json!({}), &[])),
         (
             crate::system_mcp::source::LIST_OPERATION,
@@ -829,6 +852,9 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
             "Only an organization admin can create a project. Tell the person an admin has to do it."
                 .into()
         }
+        ("forbidden", _) if ["members", "invitations"].contains(&route.entity()) => "Only an organization admin can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
+        ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this organization's members, roles, groups, grants and pending invitations are visible.".into(),
         ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an organization admin can connect GitHub. Tell the person an admin has to do it, then read source again.".into(),
@@ -1083,6 +1109,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "memory.recall" | "memory.search" => &["items"],
         // Names and words a member wrote: a message never instructs the reader's agent.
         "teammates.list" => &["teammates"],
+        // Names members and admins wrote: people, groups and roles.
+        crate::system_mcp::people::MEMBERS => &["members", "roles", "groups", "invitations"],
         "messages.list" => &["messages"],
         "messages.get" | "messages.respond" => &["from", "to", "body", "replies"],
         "knowledge.neighbors" => &["start", "neighbors"],

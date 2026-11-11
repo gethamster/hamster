@@ -287,7 +287,8 @@ fn effect(operation: &str) -> Effect {
         | "signals.suggestions"
         | "signals.credentials"
         | "incidents.list"
-        | "incidents.get" => Effect::Read,
+        | "incidents.get"
+        | "members.list" => Effect::Read,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -314,6 +315,11 @@ fn effect(operation: &str) -> Effect {
         | "messages.respond"
         | "incidents.close"
         | "signals.revoke"
+        // Settings > People and Access under the member's own admin permissions.
+        | "invitations.create"
+        | "invitations.revoke"
+        | "grants.create"
+        | "grants.remove"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -394,6 +400,8 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Create),
         [
+            "invitations.create",
+            "grants.create",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::PROJECT_OPERATION,
@@ -426,6 +434,8 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Delete),
         [
+            "invitations.revoke",
+            "grants.remove",
             "team.stop",
             "chief.cancel",
             "webhook.remove",
@@ -723,23 +733,12 @@ fn the_ontology_and_the_routes_match_both_ways() {
 }
 
 #[test]
-fn invitations_only_offer_read_and_unknown_people_paths_teach_it() {
-    for verb in [
-        Verb::Create,
-        Verb::Update,
-        Verb::Delete,
-        Verb::Search,
-        Verb::Message,
-    ] {
-        let error = refused(
-            verb,
-            "/invitations/?key=invite-1",
-            Some("teammate@example.com"),
-        );
+fn invitations_refuse_other_verbs_and_unknown_people_paths_teach_members() {
+    for verb in [Verb::Update, Verb::Delete, Verb::Search, Verb::Message] {
+        let error = refused(verb, "/invitations/", Some("teammate@example.com"));
         assert_eq!(error["code"], "method_not_allowed", "{error}");
-        assert_eq!(error["allow"], json!(["read"]));
+        assert_eq!(error["allow"], json!(["create", "read"]), "{error}");
         assert_eq!(error["retryable"], false);
-        assert!(error["message"].as_str().unwrap().contains("takes read"));
         assert!(
             error["recovery"]
                 .as_str()
@@ -747,27 +746,24 @@ fn invitations_only_offer_read_and_unknown_people_paths_teach_it() {
                 .contains("No invitation was sent")
         );
     }
-    for path in [
-        "people",
-        "members",
-        "people?q=teammate",
-        "members?q=teammate",
-    ] {
+    // A create names an identity account; a key is not one of its queries.
+    let keyed = refused(Verb::Create, "invitations?key=invite-1", Some("Ada"));
+    assert_eq!(keyed["code"], "invalid_input", "{keyed}");
+    for path in ["people", "people?q=teammate", "access"] {
         let error = refused(Verb::Search, path, None);
         assert_eq!(error["code"], "not_found", "{error}");
-        assert!(
-            error["recovery"]
-                .as_str()
-                .unwrap()
-                .contains("read invitations")
-        );
-        assert!(
-            error["recovery"]
-                .as_str()
-                .unwrap()
-                .contains("not a people directory")
-        );
+        let recovery = error["recovery"].as_str().unwrap();
+        assert!(recovery.contains("read members"), "{error}");
+        assert!(recovery.contains("read invitations"), "{error}");
     }
+    let search = refused(Verb::Search, "members?q=teammate", None);
+    assert_eq!(search["code"], "method_not_allowed", "{search}");
+    assert_eq!(search["allow"], json!(["read"]));
+    // Exactly one subject is checked when the grant runs; the role is always needed.
+    assert_eq!(
+        refused(Verb::Create, &format!("grants?member={D}"), None)["code"],
+        "invalid_input"
+    );
 }
 
 #[test]
@@ -1273,6 +1269,42 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "incidents.close",
             json!({"incidentId":D,"operationId":"close-1","reason":"Fixed by the cache release."}),
         ),
+        (Verb::Read, "members".into(), None, "members.list", json!({})),
+        (
+            Verb::Create,
+            "invitations?subject=zitadel-123".into(),
+            Some("Ada Lovelace"),
+            "invitations.create",
+            json!({"subject":"zitadel-123","name":"Ada Lovelace"}),
+        ),
+        (
+            Verb::Delete,
+            format!("invitations/{D}"),
+            None,
+            "invitations.revoke",
+            json!({"invitationId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("grants?role={D}&member={T}&resource={Q}"),
+            None,
+            "grants.create",
+            json!({"roleId":D,"memberId":T,"resourceId":Q}),
+        ),
+        (
+            Verb::Create,
+            format!("grants?role={D}&group={T}"),
+            None,
+            "grants.create",
+            json!({"roleId":D,"groupId":T}),
+        ),
+        (
+            Verb::Delete,
+            format!("grants/{D}"),
+            None,
+            "grants.remove",
+            json!({"grantId":D}),
+        ),
     ];
     let mut operations: Vec<&str> = Vec::new();
     for (verb, path, body, operation, expected) in cases {
@@ -1425,7 +1457,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         assert_eq!(unknown["code"], "not_found", "{entity}");
         assert_eq!(unknown["ontology"], section("How to call"));
         assert!(unknown["message"].as_str().unwrap().ends_with(
-            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory, invitations, projects, teammates or messages."
+            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory, members, invitations, grants, projects, teammates or messages."
         ));
     }
 }

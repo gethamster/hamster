@@ -213,6 +213,55 @@ pub(super) async fn cover(
         .await?;
     Ok(())
 }
+/// Add a project the connection's own member just created through it to what the connection
+/// covers, in the creating transaction. A new project holds nothing the member had not
+/// already consented to share, so no new consent is needed; an existing project is added only
+/// by the member in Studio (`set_projects`). Returns false, changing nothing, when the
+/// connection already covers `COVERED_PROJECTS_MAX` further projects.
+pub async fn cover_created(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    connection: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    let home = sqlx::query_as::<_, Grant>("SELECT id,actor_id,org_id,project_id,client_id FROM agent_connections WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE")
+        .bind(connection).fetch_optional(&mut *conn).await?.ok_or(AppError::Unauthorized)?;
+    if home.project_id == project {
+        return Ok(true);
+    }
+    let further: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_connection_projects WHERE connection_id=$1 AND project_id<>$2",
+    )
+    .bind(connection)
+    .bind(project)
+    .fetch_one(&mut *conn)
+    .await?;
+    if further >= COVERED_PROJECTS_MAX as i64 {
+        return Ok(false);
+    }
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
+    )
+    .bind(project)
+    .bind(home.org_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !active {
+        return Err(AppError::NotFound);
+    }
+    state
+        .authz
+        .check_in_tx(conn, home.actor_id, home.org_id, project, "read")
+        .await?;
+    sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(connection)
+        .bind(home.org_id)
+        .bind(project)
+        .execute(&mut *conn)
+        .await?;
+    audit(conn, &home, "agent_connection.projects").await?;
+    Ok(true)
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Projects {
