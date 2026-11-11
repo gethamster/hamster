@@ -283,6 +283,9 @@ async fn continuation(
                 "An earlier message in that conversation is not confirmed yet. Retry that ask with its own path, key and body, then continue.".into(),
             ));
         }
+        // A new follow-up is execution demand, even before its fresh status preflight.
+        super::super::conversations::authorized(state, grant.actor_id, id, "comment").await?;
+        crate::team_work::workspace::route(state, id).await?;
         let earlier = invocation(state, grant, id, None).await?;
         if matches!(
             earlier["status"].as_str(),
