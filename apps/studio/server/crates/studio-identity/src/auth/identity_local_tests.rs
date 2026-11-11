@@ -494,7 +494,6 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
             .bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
             .bind(project).bind(org).bind(invited).execute(&pool).await?;
-        let mut contributor_permissions = Vec::new();
         for (actor, label, administrator) in [
             (invited, "accepted self-host invitation", false),
             (member, "synchronized hosted Member", false),
@@ -527,11 +526,9 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
                 (thread, "execute", true, "workspace/commands.rs:270-281 / build, stop, retry"),
                 (project, "approve", administrator, "knowledge_files/acceptance.rs:165-176 / approve decision"),
                 (project, "git_merge", administrator, "source/submissions.rs:248,264 / approve and merge source"),
-                (org, "manage_org", administrator, "source/changes/github.rs:564 / source administration"),
-                (org, "manage_org", administrator, "authz/admin_overview.rs:20 / People, Groups, Roles settings"),
+                (org, "manage_org", administrator, "source/changes/github.rs:564 and authz/admin_overview.rs:20 / Source administration; People, Groups and Roles settings"),
                 (project, "manage_access", administrator, "authz/admin.rs:300-425 / project Access settings"),
             ];
-            let mut permissions = Vec::new();
             for (resource, action, expected, handler) in gates {
                 let allowed = match state.authz.check(actor, org, resource, action).await {
                     Ok(()) => true,
@@ -539,12 +536,8 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
                     Err(error) => return Err(error.into()),
                 };
                 assert_eq!(allowed, expected, "{label}: {handler}, resource={resource}, action={action}");
-                permissions.push(allowed);
             }
-            if !administrator { contributor_permissions.push(permissions); }
         }
-        assert_eq!(contributor_permissions[0], contributor_permissions[1],
-            "hosted Member must match a real accepted self-host invitation on every day-one gate");
         Ok(())
     }).await
 }

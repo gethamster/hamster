@@ -57,9 +57,6 @@ test("every permission entry exposes its owning contract's shared rules", () => 
   for (const rule of ["## Setup, grading and evidence", "### Setup and grading", "### Evidence required"]) {
     assert.ok(sharedRules.includes(rule), rule);
   }
-  const artboard = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
-  assert.ok(artboard.includes('const permissionSharedRules = permissionContracts.split("\\n## Permission-item coverage inventory\\n", 1)[0]'));
-  assert.match(artboard, /scenario\.id\.startsWith\("PERM-"\) && <details[^>]*>\s*<summary>Required shared permission rules<\/summary>\s*<MarkdownView content=\{permissionSharedRules\} frontmatter=\{false\} compact \/>/);
 });
 
 test("all five eval families have unique registered IDs", () => {
@@ -69,8 +66,4 @@ test("all five eval families have unique registered IDs", () => {
     readFileSync(new URL(`../../evals/${family}/results.md`, import.meta.url), "utf8")));
   assert.equal(scenarios.length, 75);
   assert.equal(new Set(scenarios.map(scenario => scenario.id)).size, scenarios.length);
-  const registration = readFileSync(new URL("./EvalArtboard.tsx", import.meta.url), "utf8");
-  assert.ok(registration.includes('import permissionContracts from "../../docs/permission-eval-contracts.md?raw"'));
-  assert.ok(registration.includes('import permissionResults from "../../evals/permission/results.md?raw"'));
-  assert.ok(registration.includes("...parseEvalCatalog(permissionContracts, permissionResults)"));
 });

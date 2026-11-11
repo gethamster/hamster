@@ -1828,7 +1828,6 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-// The human/session protocol matches identity_local_tests::signup_fixture_with_policy.
 // Keep the provider in the parent; each admission case owns its process configuration.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; isolated schemas and identity provider"]
