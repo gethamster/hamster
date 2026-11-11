@@ -484,7 +484,9 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
     Ok(page)
 }
 
-pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
+/// With `sandboxes` false, only Studio, identity, Postgres, RustFS, Chief and the web
+/// server start: no images, OpenShell gateway, sandbox access or lifecycle owner.
+pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     services::require_docker()?;
     super::orphans::sweep(slot());
     leftovers::stop(layout);
@@ -496,15 +498,19 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     super::orphans::record(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     // gcloud takes a few seconds to mint the token; do it while the builds run.
-    let token = std::thread::spawn(access::provisioner_token);
-    let artifacts = build::all(layout)?;
-    let preparation = match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
-        Ok(preparation) => preparation,
-        Err(error) => {
-            eprintln!(
-                "[dev] Dependency preparation unavailable ({error}); threads install normally"
-            );
-            None
+    let token = sandboxes.then(|| std::thread::spawn(access::provisioner_token));
+    let artifacts = build::all(layout, sandboxes)?;
+    let preparation = if !sandboxes {
+        None
+    } else {
+        match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
+            Ok(preparation) => preparation,
+            Err(error) => {
+                eprintln!(
+                    "[dev] Dependency preparation unavailable ({error}); threads install normally"
+                );
+                None
+            }
         }
     };
     let mut vite = web(layout)?;
@@ -513,35 +519,39 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let our_git = super::our_git::ensure(layout);
     let minion_image = &artifacts.minion_image;
     identity::ensure(layout)?;
-    gateway::ensure_pki(layout)?;
-    gateway::write_config(layout)?;
     supervise::install_signal_handlers();
     let mut supervisor = Supervisor::new(&layout.path("logs"))?;
-    let mut gateway_process = command(&layout.openshell_gateway);
-    gateway_process
-        .arg("--config")
-        .arg(layout.path("gateway.toml"))
-        .env(
-            "RUST_LOG",
-            env::var("RUST_LOG").unwrap_or_else(|_| "info,openshell_server::multiplex=warn".into()),
-        );
-    openshell_env(&mut gateway_process, layout);
-    supervisor.spawn("gateway", &mut gateway_process)?;
-    wait_for(&mut supervisor, "gateway", || {
-        gateway::cli(layout, &["workspace", "list"]).is_ok()
-    })?;
-    access::write_config(layout, minion_image, &artifacts.workspace_image)?;
-    let mut access_process = command(&artifacts.sandbox_access);
-    access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
-    supervisor.spawn("access", &mut access_process)?;
-    wait_for(&mut supervisor, "access", access::ready)?;
-    eprintln!("==> Enroll the local workspace with sandbox access");
-    let token = token
-        .join()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
-    access::enroll(&token)?;
-    gateway::ensure_profiles(layout)?;
-    let model = gateway::ensure_vertex(layout)?;
+    let mut model = true;
+    if let Some(token) = token {
+        gateway::ensure_pki(layout)?;
+        gateway::write_config(layout)?;
+        let mut gateway_process = command(&layout.openshell_gateway);
+        gateway_process
+            .arg("--config")
+            .arg(layout.path("gateway.toml"))
+            .env(
+                "RUST_LOG",
+                env::var("RUST_LOG")
+                    .unwrap_or_else(|_| "info,openshell_server::multiplex=warn".into()),
+            );
+        openshell_env(&mut gateway_process, layout);
+        supervisor.spawn("gateway", &mut gateway_process)?;
+        wait_for(&mut supervisor, "gateway", || {
+            gateway::cli(layout, &["workspace", "list"]).is_ok()
+        })?;
+        access::write_config(layout, minion_image, &artifacts.workspace_image)?;
+        let mut access_process = command(&artifacts.sandbox_access);
+        access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
+        supervisor.spawn("access", &mut access_process)?;
+        wait_for(&mut supervisor, "access", access::ready)?;
+        eprintln!("==> Enroll the local workspace with sandbox access");
+        let token = token
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
+        access::enroll(&token)?;
+        gateway::ensure_profiles(layout)?;
+        model = gateway::ensure_vertex(layout)?;
+    }
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
@@ -598,11 +608,20 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         ]);
     supervisor.spawn("chief", &mut chief_process)?;
     wait_for(&mut supervisor, "chief", || listening(ports().chief))?;
-    supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
+    if sandboxes {
+        supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
+    }
     supervisor.spawn("web", &mut vite)?;
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
+    if !sandboxes {
+        eprintln!(
+            "Started with --no-sandboxes: no sandbox images, OpenShell gateway, sandbox access or \
+             owner. Anything that needs a sandbox (threads, Discovery, Delivery, team workspaces, \
+             provider sign-in) fails until you restart without it.\n"
+        );
+    }
     if open_browser && cfg!(target_os = "macos") {
         let _ = Command::new("open").arg(&link).status();
     }
