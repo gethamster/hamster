@@ -2,11 +2,44 @@
 
 The recorded runs are the baseline: what the product did on each platform when it was recorded. Each recording's `recorded` says when, against what, and the build where it is known. Our journey is what we want to be true. The team reads the differences between the two to decide what to add and what to remove.
 
-The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every file here, so adding or editing a flow needs no code.
+The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every numbered flow file here, so adding or editing a flow needs no code.
+
+`overview.json` owns “How it works”: summaries, optional journey-step links, a top row and zoom strips. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence.
+
+Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
+
+B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
+
+**Overview proof**
+
+| Cards | Mark | Retained evidence and limit |
+| --- | --- | --- |
+| A3, Connect the repo | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
+| A8 and D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+
+An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
 
 Journeys are written as Given/When/Then scenarios with a falsifier. They are not Gherkin files: nothing parses or runs them, and there is no serializer. A flow's `title` names it and its `story` says in one line who does what; then come its scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false. The scenario text stays in the flow JSON beside its screens, so a step's words, screens and recordings cannot drift apart.
 
 A flow is two layers that never share text: `{ id, title, story, done, steps, observed? }`.
+
+## Map vocabulary
+
+Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAMES` and `OPERATION_KINDS` from `../MapLanguage.mjs`; consumers import `../map-language.css` explicitly.
+
+| Rule | Map language |
+| --- | --- |
+| Journey part | Colour only Getting in, Bringing the team in, Request to merged change, Ask and decide, and Operating the instance, mapped in that order to `--chart-1` through `--chart-5` via `--map-part-1` through `--map-part-5`. Use the canonical names and `JourneyTag`. |
+| Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
+| Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
+| Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
+| Optional | Use `optional: true` for conditional actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
+| Not built | Reserve dashed outlines for Not built; keep the deployment box. |
+| Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
+| Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
+| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind, availability or blocker words already printed on items. Put the proof-as-of date last. |
+
+Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained with a proof-as-of date, not a report of test results.
 
 ## Our journey: `title`, `story`, `done` and `steps`
 
@@ -62,7 +95,9 @@ A browser or Studio step is never a splice. Friction, our note on the gap, shows
 
 The known gaps today: `ship` and `deliver` have no unblocked recording past their first step, so for seeing a change and shipping it the page shows our journey alone; and many `sign-up` recordings differ because of the starting state, not the product.
 
-`npm test` checks every file; `npm run test:dev-components` renders every step and every platform's ground truth in Chrome.
+`npm test` checks every file. After `npm run build`, `npm run test:dev-components` renders every step and every platform's ground truth in Chrome, first on the dev server and then on the production preview. Set `STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR` to an absolute output directory from `vite build --outDir` to check an isolated production build; build its card assets with `vite build --config vite.mcp-apps.config.ts --outDir <output>/chatgpt/<version>` so both builds share that output directory.
+
+Fit stays active while cards or the viewport resize, until manual pan, manual zoom or a new artboard selection. For cold verification, set `STUDIO_DEV_COMPONENTS_CACHE_DIR` to a fresh temporary directory for each run; this isolates the dev cache from running previews. The isolated output directory also supplies the dev server's card assets.
 
 ## Illustrated collaboration journeys
 

@@ -64,9 +64,16 @@ used by the journey canvas. The bundled Agrandir face is from the brand site's
 card vocabulary, and every MCP card state.
 
 `?flow=…&step=…`, `?platform=…`, `?splices=1`, `?view=web`, `?view=mcp`, and `?view=brand` link to a
-view. Flow JSON holds our journey's Given/When/Then scenarios beside their screens. The view must be built
-(`npm run build`) for Studio to serve it. `npm run test:dev-components` checks the
-canvas, step navigation, each platform's recordings, and brand tab in Chrome.
+view. Flow JSON holds our journey's Given/When/Then scenarios beside their screens.
+Run `npm run build` in this directory before `npm run dev` or
+`npm run test:dev-components`: local development cards require the built view.
+Vite serves its real renderer from `dist/chatgpt/<version>/view.js` and `view.css`,
+using `chatgpt-view-version`, rather than forwarding these two asset requests to
+the backend. A missing asset returns 404 with the build instruction.
+The renderer displays authored fixtures, not live backend delivery.
+The build also produces the view served by Studio. `npm run test:dev-components`
+checks the canvas, step navigation, real card content, each platform's recordings,
+and brand tab in Chrome.
 
 The Evals section reads the BDD scenarios from `../docs/collaboration-eval-contracts.md`
 and their recorded statuses from `../evals/collaboration/results.md`. Each scenario
