@@ -67,19 +67,21 @@ try {
   assert.equal(await index.locator('.nav-row').first().getAttribute('aria-current'), 'page');
   await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
-  const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+  const overviewBoxes = OVERVIEW.strips.flatMap(strip => strip.boxes);
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
-  assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
-    (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
-  assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
-    OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
+  assert.deepEqual(await overview.locator('.overview-box-label').allTextContents(), overviewBoxes.map(box => box.label));
   assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
     id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
   }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
+  assert.deepEqual(await overview.locator('.overview-strips > section h3').evaluateAll(headings => headings.map(heading => heading.id)),
+    OVERVIEW.strips.map(strip => `overview-strip-${strip.id}`));
   for (const strip of OVERVIEW.strips) {
     const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
     assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
+    assert.equal(await section.getByRole('list', { name: getJourneyPart(strip.part).name, exact: true }).count(), 1);
+    assert.deepEqual(await section.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => box.dataset.overviewBox)),
+      strip.boxes.map(box => box.id));
     assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
     assert.deepEqual(await section.locator('[data-overview-strip-optional]').allTextContents(), strip.optional ? [MAP_STATE_NAMES.optional] : []);
   }
@@ -90,7 +92,7 @@ try {
   assert.equal(await overview.locator('.map-legend time').count(), 0);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
-  const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
+  const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
   assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
     separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
@@ -137,8 +139,57 @@ try {
   assert.equal(await overview.locator('.overview-box-actor').evaluateAll(words =>
     new Set(words.map(word => getComputedStyle(word).color)).size), 1,
     'actor and Optional words share the same muted ink');
+  const initialViewport = page.viewportSize();
+  const initiallyDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 1568, height: 1000 }]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+        const board = document.querySelector('[data-artboard="overview"]').getBoundingClientRect();
+        return board.left >= viewport.left - 1 && board.right <= viewport.right + 1
+          && board.top >= viewport.top - 1 && board.bottom <= viewport.bottom + 1;
+      });
+      const geometry = await overview.evaluate(board => {
+        const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+          && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+        return {
+          rowsFit: [...board.querySelectorAll('.overview-row-scroll')].every(row => row.scrollWidth <= row.clientWidth + 1),
+          labels: [...board.querySelectorAll('.overview-box-label')].map(label => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+            const lineTops = [];
+            for (const rect of rects) if (!lineTops.some(top => Math.abs(top - rect.top) < 1)) lineTops.push(rect.top);
+            const bounds = label.getBoundingClientRect();
+            const card = label.closest('[data-overview-box]');
+            return {
+              id: card.dataset.overviewBox,
+              fontSize: getComputedStyle(label).fontSize,
+              lines: lineTops.length,
+              unclipped: label.scrollHeight <= label.clientHeight + 1 && label.scrollWidth <= label.clientWidth + 1
+                && contains(card.getBoundingClientRect(), bounds) && rects.every(rect => contains(bounds, rect)),
+            };
+          }),
+        };
+      });
+      const context = `${theme} ${viewport.width}x${viewport.height}`;
+      assert.ok(geometry.rowsFit, `${context}: all overview rows fit without horizontal clipping`);
+      for (const label of geometry.labels) {
+        assert.equal(label.fontSize, '14px', `${context} ${label.id}: unchanged label font`);
+        assert.ok(label.lines >= 1 && label.lines <= 3, `${context} ${label.id}: ${label.lines} label lines`);
+        assert.ok(label.unclipped, `${context} ${label.id}: full label fits inside its card`);
+      }
+    }
+  }
+  await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), initiallyDark);
+  await page.setViewportSize(initialViewport);
+  console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with unclipped 14px labels of at most three lines');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
+  assert.equal(await overview.locator('a[data-overview-box]').count(), linkedBoxes.length);
   for (const box of linkedBoxes) {
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
