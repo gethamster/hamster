@@ -420,7 +420,7 @@ impl SystemMcp {
                         .as_str()
                         .is_some_and(|text| text.starts_with("## invitations\n")) =>
             {
-                match self.invitations() {
+                match self.invitations().await {
                     Ok(handoff) => {
                         let mut structured = refused["structuredContent"].take();
                         let message = handoff["message"].clone();
@@ -488,7 +488,7 @@ impl SystemMcp {
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
-                tools::outcome(&call, self.invitations())
+                tools::outcome(&call, self.invitations().await)
             }
             Ok(tools::Resolved::Call(call)) if people::OPERATIONS.contains(&call.operation()) => {
                 self.people(&call, access).await?
@@ -579,7 +579,15 @@ impl SystemMcp {
     /// person's own recent browser sign-in, and a provisioned hosted instance's account site
     /// owns its invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
-        let handoff = match self.invitations() {
+        let handoff = if call.operation() == people::INVITE
+            && call.arguments.get("subject").is_none()
+        {
+            self.invitations().await
+        } else {
+            crate::auth::identity::IdentityConfig::from_env()
+                .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
+        };
+        let handoff = match handoff {
             Ok(handoff) => handoff,
             Err(error) => return Ok(tools::outcome(call, Err(error))),
         };
@@ -634,9 +642,27 @@ impl SystemMcp {
         ))
     }
 
-    fn invitations(&self) -> Result<Value, AppError> {
+    async fn invitations(&self) -> Result<Value, AppError> {
         let identity = crate::auth::identity::IdentityConfig::from_env()?;
-        let hosted = identity.as_ref().is_some_and(|identity| {
+        let mut handoff = self.invitation_ownership_handoff(identity.as_ref())?;
+        if handoff["mode"] == "local"
+            && let Some(identity) = identity
+            && !crate::auth::identity::ZitadelClient::new(identity)?
+                .private_password_invitations_available(&self.state.config.federation)
+                .await?
+        {
+            let message = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+            handoff["message"] = serde_json::json!(message);
+            handoff["steps"] = serde_json::json!([message]);
+        }
+        Ok(handoff)
+    }
+
+    fn invitation_ownership_handoff(
+        &self,
+        identity: Option<&crate::auth::identity::IdentityConfig>,
+    ) -> Result<Value, AppError> {
+        let hosted = identity.is_some_and(|identity| {
             !identity.permits_private_invitations(&self.state.config.federation)
         }) || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();

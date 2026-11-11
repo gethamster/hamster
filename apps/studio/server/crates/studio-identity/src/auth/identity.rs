@@ -83,6 +83,15 @@ impl IdentityConfig {
                 && env::var_os("STUDIO_ZITADEL_UPSTREAM_IDP_ID").is_none())
     }
 }
+
+pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider. Enable local authentication before creating a private-link invitation. Or invite an existing SSO identity by its user ID.";
+
+fn local_authentication_allowed(policy: &Value) -> bool {
+    policy["allowLocalAuthentication"]
+        .as_bool()
+        .or_else(|| policy["allowUsernamePassword"].as_bool())
+        .unwrap_or(false)
+}
 /// Centrally provisioned hosted instances retain only their bootstrap owner's
 /// installation authority. Operator-commissioned recovery administrators remain
 /// authoritative while setup is configured and no bootstrap owner is configured.
@@ -209,6 +218,27 @@ impl ZitadelClient {
                 })?
                 .clone(),
         })
+    }
+
+    async fn login_policy(&self) -> AppResult<Value> {
+        self.request(
+            HttpMethod::GET,
+            &format!("/v2/settings/login?ctx.orgId={}", segment(&self.config.org_id)?),
+            None,
+        )
+        .await
+    }
+
+    /// A password invitation needs both installation ownership and provider permission.
+    pub async fn private_password_invitations_available(
+        &self,
+        federation: &super::federation::config::FederationConfig,
+    ) -> AppResult<bool> {
+        if !self.config.permits_private_invitations(federation) {
+            return Ok(false);
+        }
+        let policy = self.login_policy().await?;
+        Ok(local_authentication_allowed(&policy["settings"]))
     }
     pub async fn service_token(&self) -> AppResult<String> {
         self.service_token_for(None).await
@@ -1287,23 +1317,11 @@ pub(super) async fn complete(
         return Err(AppError::Unauthorized);
     }
     let designated_recovery:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2 AND recovery)").bind(&z.config.issuer).bind(sub).fetch_one(&s.pool).await?;
-    let policy = z
-        .request(
-            HttpMethod::GET,
-            &format!(
-                "/v2/settings/login?ctx.orgId={}",
-                segment(&z.config.org_id)?
-            ),
-            None,
-        )
-        .await?;
-    let policy = &policy["settings"];
+    let login_policy = z.login_policy().await?;
+    let policy = &login_policy["settings"];
     if !external
         && !designated_recovery
-        && !policy["allowLocalAuthentication"]
-            .as_bool()
-            .or_else(|| policy["allowUsernamePassword"].as_bool())
-            .unwrap_or(false)
+        && !local_authentication_allowed(policy)
     {
         return Err(AppError::Forbidden);
     }

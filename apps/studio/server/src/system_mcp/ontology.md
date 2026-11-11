@@ -478,6 +478,11 @@ origin or managed upstream provider ID. Standalone's identity mode remains
 `hosted`; invitation ownership does not open public signup. Provisioned hosted
 tenants retain the account-site handoff even when its public address is missing.
 
+The steps below require the identity provider to allow local password
+authentication. If it does not, the handoff instead explains how to enable it
+or invite an existing SSO identity. Studio creates no new account or invitation
+until this policy permits the password-based link.
+
 1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
 2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.
 3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.

@@ -48,6 +48,11 @@ setup-token setting remains configured and it has no bootstrap subject, account
 site or managed upstream provider configured. Keep these ownership settings for
 later teammate sign-ins. Public sign-up remains closed.
 
+The identity provider must also allow local password authentication. If it does
+not, Studio hides new-identity invitations and refuses them before creating an
+account. Enable local authentication in the provider or invite an existing SSO
+identity by its user ID instead.
+
 1. Sign in as the installation administrator. Creating an identity requires a
    sign-in within the last five minutes; complete reauthentication if prompted.
 2. Open Settings → People → Invitations → Invite a member. Under Identity,

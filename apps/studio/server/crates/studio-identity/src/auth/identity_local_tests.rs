@@ -2,6 +2,17 @@ use super::*;
 use std::{io::Write, sync::Arc};
 
 #[test]
+fn local_authentication_policy_prefers_modern_setting_and_defaults_to_denial() {
+    assert!(local_authentication_allowed(&json!({"allowLocalAuthentication":true})));
+    assert!(local_authentication_allowed(&json!({"allowUsernamePassword":true})));
+    assert!(!local_authentication_allowed(&json!({
+        "allowLocalAuthentication":false,"allowUsernamePassword":true,
+    })));
+    assert!(!local_authentication_allowed(&json!({})));
+    assert!(!local_authentication_allowed(&json!({"allowLocalAuthentication":"true"})));
+}
+
+#[test]
 fn email_sign_in_rejects_handles_and_preserves_password_independence() {
     assert_eq!(
         email_address(" Owner@Example.test ").unwrap(),
@@ -458,8 +469,46 @@ async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_pass
     studio_db::test_util::isolated("private_invitation_denied", |pool| async move {
         let state = super::super::identity_tests::state(pool.clone()).await?;
         let z = ZitadelClient::for_state(&state)?;
-        let (_, org, cookie) = private_invitation_owner(&state, &z).await?;
-        let payload = private_invitation_link(&state, org, &cookie, "denied@example.test").await?;
+        let (owner, org, cookie) = private_invitation_owner(&state, &z).await?;
+        let payload = if case == "password_disabled" {
+            let users_before = z.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
+            assert_eq!(users_before["result"].as_array().unwrap().len(), 1);
+            let overview = private_invitation_request(&state, "GET",
+                &format!("/api/v1/identity/{org}"), Some(&cookie), Value::Null).await?;
+            assert_eq!(overview.status(), StatusCode::OK);
+            assert_eq!(private_invitation_json(overview).await?["capabilities"]["inviteNewIdentity"], false,
+                "disabled provider passwords must not advertise new-identity invitations");
+            let response = private_invitation_request(&state, "POST",
+                &format!("/api/v1/identity/{org}/invitations"), Some(&cookie),
+                json!({"name":"Denied teammate","email":"denied@example.test"})).await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let error = private_invitation_json(response).await?.to_string().to_lowercase();
+            assert!(error.contains("enable") && error.contains("local authentication")
+                && error.contains("existing") && error.contains("sso"),
+                "policy refusal must explain enabling provider local authentication or inviting existing SSO: {error}");
+            let users_after = z.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
+            assert_eq!(users_after["result"], users_before["result"],
+                "policy refusal must not create a provider user");
+            let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM identity_invitations")
+                .fetch_one(&pool).await?;
+            assert_eq!(pending, 0, "policy refusal must not create a pending invitation");
+
+            // An invitation issued before the policy changed must still be refused at acceptance.
+            let human = z.request(HttpMethod::POST, "/v2/users/human", Some(json!({
+                "username":"denied@example.test","organization":{"orgId":z.config.org_id},
+                "profile":{"givenName":"Denied","familyName":"Member"},
+                "email":{"email":"denied@example.test","returnCode":{}},
+            }))).await?;
+            let subject = human["userId"].as_str().unwrap();
+            sqlx::query("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days')")
+                .bind(Uuid::new_v4()).bind(org).bind(&z.config.issuer).bind(subject)
+                .bind(owner.user_id).execute(&pool).await?;
+            let reset = z.request(HttpMethod::POST, &format!("/v2/users/{subject}/password_reset"),
+                Some(json!({"returnCode":{}}))).await?;
+            json!({"subject":subject,"code":reset["verificationCode"],"emailCode":human["emailCode"]})
+        } else {
+            private_invitation_link(&state, org, &cookie, "denied@example.test").await?
+        };
         let subject = payload["subject"].as_str().unwrap();
         match case.as_str() {
             "expired" => { sqlx::query("UPDATE identity_invitations SET expires_at=now()-interval '1 second' WHERE subject=$1").bind(subject).execute(&pool).await?; }
