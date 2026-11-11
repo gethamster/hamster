@@ -1926,9 +1926,22 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 ..state.clone()
             };
             authorize(&scoped, &grant, thread, "execute").await?;
-            let history =
-                conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id"))
-                    .await?;
+            let history = match conversations::history_as(
+                &scoped,
+                row.get("actor_id"),
+                row.get("conversation_id"),
+            )
+            .await
+            {
+                Ok(history) => history,
+                Err(error @ (AppError::Unavailable(_) | AppError::AgentSessionStarting)) => {
+                    // Behind the others, so one thread whose history cannot be read stalls none.
+                    sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$2")
+                        .bind(thread).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).execute(&state.pool).await?;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             match parked_on_session_limit(&history) {
                 // Every message re-parks on the pending request, so it is answered here
                 // rather than reported as waiting for a message.
