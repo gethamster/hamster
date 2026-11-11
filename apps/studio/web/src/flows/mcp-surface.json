@@ -2437,7 +2437,7 @@
       "description": "Removes a role grant immediately.",
       "kind": "destructive",
       "object": "Managing workspace permissions",
-      "caller": "Requires a valid instance bearer token that has not expired or been revoked, an active user and active organization membership, and current read permission on the home project. The selected project must be covered by this connection and currently readable by you. Requires resource access-management permission through authz::remove_grant_as. The exact additional permission check is not established in this record. No body or key is accepted.",
+      "caller": "Requires an active user and organization membership, a valid workspace connection, and permission to read the home and selected projects. On the resource whose grant you remove, you must be allowed to manage access, delegate permissions, and perform every action included in that grant. No body or request key is accepted.",
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
