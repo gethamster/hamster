@@ -1,14 +1,24 @@
 //! Durable workspace transfers for capability requests and workspace image updates.
 use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
+use super::promotion_transfer::{Pending, Transfer};
 use super::state::{Promotion, PromotionCreate};
 use super::{Create, Owner, Presence, Record, compact, text, workspace_key};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use prost::Message;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const HELPER: &str = "/usr/local/bin/kata-workspace";
+pub(super) const HELPER: &str = "/usr/local/bin/kata-workspace";
+
+/// Keep the original typed cause while putting its details before recovery context.
+pub(super) fn transfer_recovery_error(
+    error: anyhow::Error,
+    recovery: anyhow::Error,
+) -> anyhow::Error {
+    let detail = format!("{error:#}; source recovery pending: {recovery:#}");
+    error.context(detail)
+}
 
 pub(super) fn transfer_recovery_error(
     error: anyhow::Error,
@@ -38,7 +48,7 @@ pub(super) fn command(name: &str, argv: &[String]) -> Result<Vec<String>> {
 /// the destination image when it carries its own agent. Keep their snapshot until the
 /// owner commits the transfer. An image that takes a delivered agent seeds none: its
 /// entry installs the delivered definitions at every boot.
-fn definition_command(snapshot: &str, restore: bool) -> Vec<String> {
+pub(super) fn definition_command(snapshot: &str, restore: bool) -> Vec<String> {
     let script = if restore {
         r#"test -f "$1/ready"
 if [ -d "$1/compile" ]; then
@@ -67,7 +77,7 @@ fi"#
     ]
 }
 
-fn creation_operation(source_id: &str, target_name: &str) -> String {
+pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
     let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
     let mut operation = [0u8; 16];
     operation.copy_from_slice(&digest[..16]);
@@ -258,6 +268,9 @@ impl Owner {
         } else {
             text(work, "threadId")?.to_owned()
         };
+        if self.settle_promotion(work, &key).await? {
+            return Ok(());
+        }
         // Save-error retries must not treat an in-memory request or ID as durable.
         self.store.update(&key, |record| record)?;
         let source = self.store.get(&key)?.clone();
@@ -435,119 +448,106 @@ impl Owner {
                 start_image: None,
                 ..r
             })?;
-            anyhow::bail!(
-                "promotion target deletion confirmed; retrying a fresh physical allocation"
-            );
+            return Ok(());
         }
+        // Admission and identity are durable before any long-running provider work.
+        let source = self.store.get(&key)?.clone();
+        let transfer = Transfer {
+            placement: self.placement.clone(),
+            source: source.clone(),
+            intent,
+            target_authority,
+        };
+        self.promotions.insert(
+            key,
+            Pending {
+                work: work.clone(),
+                source,
+                task: tokio::spawn(transfer.run()),
+            },
+        );
+        Ok(())
+    }
+
+    /// A stopped or retired thread keeps its authoritative source until the
+    /// exact admitted destination has been removed through the normal journal.
+    pub(super) async fn discard_thread_promotion(
+        &mut self,
+        key: &str,
+        source: &Record,
+    ) -> Result<()> {
+        let Some(intent) = &source.promotion else {
+            return Ok(());
+        };
+        let id = intent.target_id.as_deref().context(
+            "uncommitted promotion identity is unresolved; preserve the source and admission journal",
+        )?;
+        ensure!(
+            intent.target_name != source.name && source.sandbox_id.as_deref() != Some(id),
+            "promotion destination aliases its authoritative source"
+        );
+        let mut authority = source
+            .authority
+            .clone()
+            .context("source authority missing")?;
+        if intent.workspace_image_revision.is_none() {
+            authority.runtime = Runtime::Docker;
+        }
+        self.delete_before_reallocation(key, &authority, &intent.target_name, id)
+            .await
+    }
+
+    pub(super) async fn settle_promotion(&mut self, work: &Value, key: &str) -> Result<bool> {
+        let Some(pending) = self.promotions.get(key) else {
+            return Ok(false);
+        };
+        if !pending.task.is_finished() {
+            return Ok(true);
+        }
+        let pending = self
+            .promotions
+            .remove(key)
+            .context("promotion task missing")?;
+        let current = pending.current(work, self.store.records.get(key));
+        let result = pending.task.await.context("promotion task failed");
+        // Keep an interrupted copy journaled for the next reconciliation. Changed
+        // desired state can never activate the generation captured by this task.
+        if current {
+            result??;
+            self.commit_promotion(work, key, pending.source).await?;
+        }
+        Ok(true)
+    }
+
+    async fn commit_promotion(&mut self, work: &Value, key: &str, source: Record) -> Result<()> {
+        let workspace = work["kind"] == "workspace";
+        let intent = source
+            .promotion
+            .as_ref()
+            .context("promotion intent missing")?;
+        let image_update = intent.workspace_image_revision.is_some();
+        let source_authority = source
+            .authority
+            .as_ref()
+            .context("source authority missing")?;
+        let source_id = source
+            .sandbox_id
+            .as_deref()
+            .context("source identity missing")?;
         let target_id = intent
             .target_id
             .as_deref()
             .context("target identity missing")?;
-        super::placement::start(
-            self.placement.as_ref(),
-            &target_authority,
-            &intent.target_name,
-            target_id,
-        )
-        .await?;
-        // A retry may find the source main completed after quiescence. Start
-        // that same generation; the retained freeze marker prevents replay.
-        super::placement::start(
-            self.placement.as_ref(),
-            &source_authority,
-            &source.name,
-            source_id,
-        )
-        .await?;
+        let target_authority = Authority {
+            runtime: if image_update {
+                source_authority.runtime
+            } else {
+                Runtime::Docker
+            },
+            ..source_authority.clone()
+        };
+        let operation = creation_operation(source_id, &intent.target_name);
         let definitions = format!("/tmp/system-image-{operation}");
-        let transfer = async {
-            if image_update {
-                self.placement
-                    .exec(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        definition_command(&definitions, false),
-                        vec![],
-                    )
-                    .await?;
-            }
-            self.placement
-                .transfer_workspace(
-                    &source_authority,
-                    &source.name,
-                    source_id,
-                    &target_authority,
-                    &intent.target_name,
-                    target_id,
-                )
-                .await?;
-            ensure!(
-                self.placement
-                    .capture(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        vec![HELPER.into(), "protocol".into()]
-                    )
-                    .await?
-                    == b"openshell-kata-workspace/1\n",
-                "target helper protocol mismatch"
-            );
-            // Docker promotion must prove the new build capability. A workspace
-            // image refresh preserves its runtime; a locally Docker-hosted
-            // Discovery workspace does not include the Delivery Docker CLI.
-            if !image_update && target_authority.runtime == Runtime::Docker {
-                self.placement
-                    .exec(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        vec!["docker".into(), "info".into()],
-                        vec![],
-                    )
-                    .await?;
-            }
-            if image_update {
-                self.placement
-                    .exec(
-                        &target_authority,
-                        &intent.target_name,
-                        target_id,
-                        definition_command(&definitions, true),
-                        vec![],
-                    )
-                    .await?;
-            }
-            Ok::<(), anyhow::Error>(())
-        }
-        .await;
-        if let Err(error) = transfer {
-            // Source files and identity remain authoritative. A retry discards this target.
-            let recovery = async {
-                super::placement::start(
-                    self.placement.as_ref(),
-                    &source_authority,
-                    &source.name,
-                    source_id,
-                )
-                .await?;
-                self.placement
-                    .exec(
-                        &source_authority,
-                        &source.name,
-                        source_id,
-                        vec![HELPER.into(), "thaw".into()],
-                        vec![],
-                    )
-                    .await
-            }
-            .await;
-            if let Err(recovery) = recovery {
-                return Err(transfer_recovery_error(error, recovery));
-            }
-            return Err(error);
-        }
         let mut retained = source.clone();
         retained.promotion = None;
         retained.pending_deletion = None;
@@ -582,11 +582,7 @@ impl Owner {
         };
         self.store.record(json!({"event":event,"subject":key,"sandboxId":target_id,"interruptedCommands":intent.requests,"automaticReplay":false}));
         // The source is no longer writable; cleanup retries use the retained record.
-        if let Err(error) = self
-            .placement
-            .stop(&source_authority, &source.name, source_id)
-            .await
-        {
+        if let Err(error) = self.stop_replaced_workspace_compute(key).await {
             self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
         }
         if image_update
