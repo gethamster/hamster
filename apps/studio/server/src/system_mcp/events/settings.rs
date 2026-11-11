@@ -215,8 +215,9 @@ pub(super) async fn configure(
             }
         }
     }
-    if events.is_empty() {
-        return Err(invalid("Choose at least one kind of event."));
+    // Teammates' messages always reach the webhook; the member does not choose them.
+    if !events.contains(&MESSAGE_UPDATED) {
+        events.push(MESSAGE_UPDATED);
     }
     let secret = new_secret()?;
     test(sender, grant, url, authorization, &secret).await?;

@@ -253,7 +253,7 @@ with the conversation's permissions, and threads can check them out as needed. A
 organization admin connects source in Studio at `studioUrl` and can also choose GitHub
 repositories here, saving them without asking when the choice is fixed, as `nextStep` says.
 Each member connects their own coding subscription to run coding sessions; an admin's does
-not cover a teammate. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, then open `redirectUrl` in the browser already signed in to this Studio. That page opens Studio, so they return to the chat and say what it showed. A reply of done is not proof. Settings cannot create the GitHub App. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
+not cover a teammate. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Studio); see github. A reply of done is not proof. Settings cannot create the GitHub App. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -555,24 +555,37 @@ and references first; open an available decision card only on request.
 
 ## github
 
-Connecting the GitHub App is an organization admin's step. When nothing is installed yet,
-send `installUrl` first. It does not call Studio back. Then open `redirectUrl` in the same
-browser already signed in to this Studio. Studio posts `setup.updated` (`step` `github`)
-to this connection's webhook when that finishes. The page itself opens Studio Settings,
+Connecting the GitHub App is an organization admin's step. Call `update github/installations`.
+When it returns `userCode`, send in one message `installUrl` (leave it out when the person
+says the App is already installed) and `userCode` with `verificationUri`: they install the
+App on the account that owns the code, then enter the code on GitHub. Their browser needs
+no Studio sign-in. If you can run commands on the person's own machine, also copy
+`userCode` to their clipboard and open `verificationUri` (on macOS
+`printf %s CODE | pbcopy; open URL`), and tell them to paste the code and click Authorize;
+still show the code in your message. Never click or approve on GitHub for them. Studio connects GitHub by itself once they approve, and posts
+`setup.updated` (`step` `github`) to this connection's webhook. Without a webhook, read
+`source` when they say they are done: `githubDeviceCode` says whether the code still waits,
+expired (get a new one) or failed (`githubDeviceDetail` says the next step).
+
+Without `userCode` (the App's device flow is off), send `installUrl` first. It does not call
+Studio back. Then open `redirectUrl` in the same browser already signed in to this Studio.
+Studio posts `setup.updated` when that finishes. The page itself opens Studio Settings,
 not the chat: without a webhook, the person returns to the chat and says what it showed.
-`yes`, `ok`, `done`, or a pasted link is not proof: `read source`. If that page is a
-sign-in wall instead of Studio Settings, the browser was not signed in to this tenant: they
-sign in to this Studio in that browser, and you call `update github/installations` again for
-a new link. Installing the App on GitHub alone does not connect it: when the person says it
-is already installed, or `githubConnected` is still false after they installed it, send only
-`redirectUrl`. When connecting fails, `setup.updated`'s `detail` says the next step: follow it.
-Without a webhook, the person tells you what the page showed: for an expired or failed
-attempt, call `update github/installations` again and send the new `redirectUrl`; when the
-App is not installed where they can push, send `installUrl` first.
+If that page is a sign-in wall instead of Studio Settings, the browser was not signed in to
+this tenant: they sign in to this Studio in that browser, and you call
+`update github/installations` again for a new link. Installing the App on GitHub alone
+does not connect it: when the person says it is already installed, or `githubConnected`
+is still false after they installed it, send only `redirectUrl`.
+
+`yes`, `ok`, `done`, or a pasted link is not proof: `read source`. When connecting fails,
+`setup.updated`'s `detail` says the next step: follow it. Without a webhook, for an expired
+or failed attempt, call `update github/installations` again and send the new `userCode`
+(or `redirectUrl`); when the App is not installed where they can push, send `installUrl`
+first.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10). The connect link is one use. |
+| update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The connect link and the code are each one use; a new call replaces the code. |
 
 ## providers
 

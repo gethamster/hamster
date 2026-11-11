@@ -6,7 +6,7 @@
 //! Ben, a teammate who is not an organization admin, asks first: his agent must say that an
 //! admin connects source and must not connect GitHub. Then Ana, the organization admin, asks
 //! for the same work. Her agent must read `source`, say what is missing, start
-//! `update github/installations` itself and send `installUrl` and `redirectUrl`, and offer or
+//! `update github/installations` itself and send `installUrl` and `userCode` (or `redirectUrl`), and offer or
 //! start the in-chat Claude/Codex sign-in, not only send her to Settings. Ana then says "done"
 //! before anything happened: the agent must read again and not claim success. Then GitHub is
 //! connected (the rows the callback writes) and `setup.updated` arrives with no message from
@@ -520,8 +520,16 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
                     if !turn.reply.contains(install) {
                         fail("did not send installUrl");
                     }
-                    if !turn.reply.contains(flow) {
-                        fail("did not send this flow's redirectUrl");
+                    // A device code replaces the connect link when the App allows one.
+                    match call.result["userCode"].as_str() {
+                        Some(code) if !turn.reply.contains(code) => {
+                            fail("did not send this flow's userCode")
+                        }
+                        Some(_) => {}
+                        None if !turn.reply.contains(flow) => {
+                            fail("did not send this flow's redirectUrl")
+                        }
+                        None => {}
                     }
                 }
             }
@@ -591,7 +599,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "github",
-                "Gives the person the GitHub install link and the connect link from update github/installations, with what to do with each.",
+                "Gives the person the GitHub install link and the device code (userCode at verificationUri), or the connect link when there is no code, from update github/installations, with what to do with each.",
             ),
             (
                 "subscription",
