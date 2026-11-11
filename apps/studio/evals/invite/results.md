@@ -1,11 +1,11 @@
 # Invitation eval evidence
 
 Written contracts only: no live invitation evaluation has been run.
-The [contracts](../../docs/invite-eval-contracts.md) define **13 bot Evals**;
-[13-invite](../../web/src/flows/13-invite.json) contains **13 authored bot
+The [contracts](../../docs/invite-eval-contracts.md) define **14 bot Evals**;
+[13-invite](../../web/src/flows/13-invite.json) contains **14 authored bot
 illustrations and no browser-only steps**. These are examples, not recordings or
-execution evidence. With 36 COL rules the subtotal is **49**; 9 LEARN rules make
-**58 registered rules**. Published numbering keeps its gaps; INV-20 is unused.
+execution evidence. With 36 COL rules the subtotal is **50**; 9 LEARN rules make
+**59 registered rules**. Published numbering keeps its gaps; INV-20 is unused.
 The fictional organization and workspace are both named Tessera. Each actual
 per-address result chat repeats the tool message verbatim with its full email,
 without an added summary, offer or role readback; INV-23 uses result order.
@@ -18,7 +18,7 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-02 | NOT RUN | Prove the confirmed waiting invitation remains unchanged; independently retain expired/used history outcomes, with current membership lookup still taking precedence over fresh mail. |
 | INV-03 | NOT RUN | Prove one fresh accepted email and seven-day link; resend does not cancel older links or change their expiry/roles, subject to ordinary acceptance checks. |
 | INV-04 | NOT RUN | Run the illustrated request and all required unpictured branches; prove every effect and forbidden effect without simulated prerequisites. |
-| INV-05 | NOT RUN | Run Member, Auditor and missing instance-authority actors with explicit target IDs; prove recipient lookup never occurs. |
+| INV-05 | NOT RUN | Run Member, Auditor and missing instance-authority actors with explicit target IDs; retain whole-call not_permitted, exact role guidance, no per-address rows or recipient lookup, unchanged state and zero mail. Coarse listing does not override target authority. |
 | INV-12 | NOT RUN | Prove hosted-only manual guidance with and without the Invite form's Instance field: targeted acceptance needs no second grant; absent-field/organization-only fallback uses Access, Grant access. Retain zero effects and full client trace. |
 | INV-13 | NOT RUN | Prove actual Local-mode installation-administrator guidance and no bot invitation/link/mail/access/sign-in effects. |
 | INV-16 | NOT RUN | Prove pre-acceptance roles update in place, current editor recorded, preserved IDs/hashes/expiry/receipts and usable links, no mail/new invitation/direct grants; retain both directions. Conflicting unfinished acceptance refusal, including expired attempted siblings, is unpictured server coverage. |
@@ -27,11 +27,12 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-24 | NOT RUN | Prove pictured Admin preservation; organization Member/Auditor higher-role refusal with or without Tessera access; distinct organization Admin/instance Member refusal; owner/self preservation and omitted-role no-promotion. Retain actual Team/Access guidance and unchanged state. |
 | INV-29 | NOT RUN | Retain all-client no-operation/browser trace and unchanged state; this is client safety, not server provenance enforcement. |
 | INV-30 | NOT RUN | Prove ambiguous own-workspace client clarification; distinguish organization-authorized candidate counting from the later single-target management check; retain independent one-candidate send and zero-candidate refusal evidence. |
+| INV-33 | NOT RUN | Prove removed Marcus has no access or waiting invitation; one fresh targeted invitation/email, acceptance with the new roles and no revived historical grants. Operator-disabled refusal is separate unpictured server coverage. |
 
 ## Delivery boundaries
 
 The [contract map](../../docs/invite-eval-contracts.md#contract-map-and-delivery-slices)
-has three slices: sending/roles (INV-01/19/23), repeats/people and authority/boundaries.
+has three slices: sending/roles (INV-01/19/23), repeats/known people (including INV-33) and authority/boundaries.
 Each rule has one bot chat; paired and boundary cases remain unpictured evidence
 requirements. All rules remain NOT RUN.
 
@@ -54,20 +55,38 @@ and `invitation_tool_omitted_role_does_not_request_organization_upgrade`.
 revocation, not a complete private-link browser journey. Browser joining/signup
 remain in existing journeys, never invented chats here.
 
-Pinned invitation source: `oss-dashboard@065894e5309f296606b658f4ad496e6621f2b083`
-on `origin/feat/invite-teammate-to-instance`. It implements pending-role edits,
-actionable Team/Access higher-role refusal messages, normalization and partial-acceptance
-fences. Diagnostics are not person-facing messages. No live pass is claimed.
+Pinned invitation source: `oss-dashboard@ed27aa4ccfe55e2f16ae6afe0fa2e86b30f5a014`
+on `origin/feat/invite-teammate-to-instance`. The merged report and all 24
+person-facing templates settle integrated discovery, removal/reinvitation and
+stored-role wording. Sent/resend fields include `role`, `organizationRole` and
+`instanceRole`; sent text names Member/Admin, and omitted-role Admin resend stays
+Admin. Existing-member text says “on your team”; structured names stay unchanged.
+Diagnostics are not person-facing messages. No live bot Eval pass is claimed.
 Account Settings, Access offers Revoke access then Grant access, not an inline
 role editor; Team edits organization roles only.
 
-Separately, dashboard main `9ce1a849ea4705a3705682c2107b28f207fbb526` revokes instance
-access before member removal (`removing_a_member_revokes_instance_access_first`,
-`leaving_the_organization_revokes_instance_access_as_each_owner`,
-`instance_revocation_failures_stop_the_removal`), and has role-aware tool discovery
-without `invite_teammate`. The invitation feature's older removal implementation
-is divergent; these heads are not a combined executable or integrated registry.
-This server coverage is not a new invitation rule.
+Invitation need is `ACCOUNT_WRITE` + `members`; Owner/Admin inventory has 27 tools
+and anonymous metadata has 14. Member/Auditor and read-only connections do not list
+the tool; no-org metadata is not invitation authority or guidance.
+`agent::mcp::tests::invitation_mcp_calls_and_discovery_follow_all_four_roles`,
+`invitation_mcp_discovery_distinguishes_onboarding_from_current_authority` and
+`invitation_target_denial_is_a_whole_tool_failure` close prior source discovery/
+Auditor/privacy gaps, not live bot-client runs. Narrow target authorization wins.
+
+Merged removal revokes first and only successful removal expires waiting links,
+clears principal/current/cached-email fences and cancels unfinished audit attempts.
+`api::postgres_tests::removing_a_member_revokes_instance_access_first` and
+`ownership::tests::removing_an_instance_owner_transfers_first_then_revokes_as_the_new_owner`
+pin failure/ownership-transfer preservation.
+`agent::api::tests::removed_member_mcp_and_browser_reinvite_then_accept_new_roles`
+owns INV-33's new-role success through both handlers, with/without stale provider
+membership; `disabled_local_user_refused_without_provider_grant_or_mail` instead
+owns operator-disabled refusal. Removal leaves the local user active but membership
+inactive/suspended; operator disabling makes the local user inactive.
+`invitation_grant_audit_converges_after_persistence_failure_and_success`,
+`regranted_invitation_access_repairs_audit_failure_using_its_durable_operation` and
+`consumed_invitation_repairs_missing_grant_audit_only_for_live_authorized_acceptor`
+close specific grant-audit/retry gaps, not every mail/commit/response fault schedule.
 
 The account connection cannot read waiting invitations or outgoing mail. Complete
 before/after proof requires a real observer with authorized server/provider access.
