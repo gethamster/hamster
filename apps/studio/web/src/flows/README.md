@@ -8,6 +8,17 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
+B6 and C6 stay plain because their available authored steps still contain stale consent or approval assumptions; repair those steps before linking. Repeated entry actions in the summary row and zoom strips are intentional.
+
+**Overview proof**
+
+| Cards | Mark | Retained evidence and limit |
+| --- | --- | --- |
+| A3, Connect the repo | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
+| A8 and D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+
+An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
+
 Journeys are written as Given/When/Then scenarios with a falsifier. They are not Gherkin files: nothing parses or runs them, and there is no serializer. A flow's `title` names it and its `story` says in one line who does what; then come its scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false. The scenario text stays in the flow JSON beside its screens, so a step's words, screens and recordings cannot drift apart.
 
 A flow is two layers that never share text: `{ id, title, story, done, steps, observed? }`.
@@ -18,10 +29,10 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 
 | Rule | Map language |
 | --- | --- |
-| Journey part | Colour only Getting in, Bringing the team in, Request to merged change, Ask and decide, and Operating the workspace, mapped in that order to `--chart-1` through `--chart-5` via `--map-part-1` through `--map-part-5`. Use the canonical names and `JourneyTag`. |
+| Journey part | Colour only Getting in, Bringing the team in, Request to merged change, Ask and decide, and Operating the instance, mapped in that order to `--chart-1` through `--chart-5` via `--map-part-1` through `--map-part-5`. Use the canonical names and `JourneyTag`. |
 | Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
-| Hosted blocker | Replace the visible actor with the danger-tone words Blocked on hosted now; retain the actor in accessible text or a tooltip. |
+| Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
 | Optional | Use `optional: true` for conditional actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
@@ -84,7 +95,7 @@ A browser or Studio step is never a splice. Friction, our note on the gap, shows
 
 The known gaps today: `ship` and `deliver` have no unblocked recording past their first step, so for seeing a change and shipping it the page shows our journey alone; and many `sign-up` recordings differ because of the starting state, not the product.
 
-`npm test` checks every file. After `npm run build`, `npm run test:dev-components` renders every step and every platform's ground truth in Chrome, first on the dev server and then on the production preview. Set `STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR` to an absolute output directory from `vite build --outDir` to check an isolated production build; card assets still come from the separate build under `dist/chatgpt/<version>/`.
+`npm test` checks every file. After `npm run build`, `npm run test:dev-components` renders every step and every platform's ground truth in Chrome, first on the dev server and then on the production preview. Set `STUDIO_DEV_COMPONENTS_PREVIEW_OUT_DIR` to an absolute output directory from `vite build --outDir` to check an isolated production build; build its card assets with `vite build --config vite.mcp-apps.config.ts --outDir <output>/chatgpt/<version>` so both builds share that output directory.
 
 ## Illustrated collaboration journeys
 

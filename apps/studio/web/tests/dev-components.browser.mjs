@@ -135,6 +135,9 @@ try {
       }] : [],
     };
   }));
+  assert.equal(await overview.locator('.overview-box-actor').evaluateAll(words =>
+    new Set(words.map(word => getComputedStyle(word).color)).size), 1,
+    'actor, Optional and blocker words share the same muted ink');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
   for (const box of linkedBoxes) {

@@ -55,7 +55,7 @@ function OverviewBox({ box, href, number, part }: { box: OverviewBox; href?: str
       {box.built && box.proof && <ProofScale state={box.proof} />}
     </span>
     <span className="overview-box-label">{box.label}</span>
-    <span className="overview-box-actor" data-blocked={box.blockedOnHosted || undefined} title={word ? actor.label : undefined}>
+    <span className="overview-box-actor" title={word ? actor.label : undefined}>
       {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
     </span>
   </>;
