@@ -513,7 +513,7 @@ fn not_sent_again(message: &str, mode: RunMode) -> ModelError {
 
 fn outcome_unknown_error(mode: RunMode) -> ModelError {
     not_sent_again(
-        "Hosted model call outcome is unknown, so it was not sent again.",
+        "A model call was interrupted before it finished and was not repeated, so this turn stopped. The work done before it stands. Send a message to continue.",
         mode,
     )
 }
@@ -1156,7 +1156,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert_eq!(done["is_error"], true, "{done}");
         assert_eq!(
             done["output"],
-            "Hosted model call outcome is unknown, so it was not sent again."
+            "A model call was interrupted before it finished and was not repeated, so this turn stopped. The work done before it stands. Send a message to continue."
         );
     }
     /// A provider failure reported in its own event after output started: the broker
