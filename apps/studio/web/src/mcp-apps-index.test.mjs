@@ -7,10 +7,36 @@ import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
-/** The flow files the page reads, as it reads them: every JSON file in src/flows but bots.json. */
-const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && name !== "bots.json");
+/** The journey files the page reads, excluding the bot inventory and overview artboard. */
+const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && !["bots.json", "overview.json"].includes(name));
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
+
+test("the overview has optional steps and detail strips, with unique boxes, valid proof states and journey links", () => {
+  const overview = flowFile("overview.json");
+  assert.ok(overview.entryName?.trim(), "overview entry name");
+  assert.match(overview.proofAsOf, /^\d{4}-\d{2}-\d{2}$/, "proof date in ISO format");
+  if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
+  assert.ok(Array.isArray(overview.strips), "overview strips");
+  for (const strip of overview.strips) {
+    assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
+    assert.ok(strip.boxes.length <= 7, `${strip.id}: at most seven detail boxes`);
+  }
+  const boxes = [...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
+  assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique overview box ids");
+  for (const box of boxes) {
+    assert.ok(box.id?.trim(), "box id");
+    assert.ok(box.label?.trim(), `${box.id}: label`);
+    assert.ok(["you", "bot", "system", "teammate"].includes(box.actor), `${box.id}: actor`);
+    assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
+    if (box.built) assert.ok(["hosted", "local", "unproven", "blocked"].includes(box.proof), `${box.id}: proof state`);
+    else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof mark`);
+    if (box.link) {
+      assert.ok(FILES.includes(box.link.file), `${box.id}: journey file ${box.link.file}`);
+      assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: authored step ${box.link.step}`);
+    }
+  }
+});
 /** Every platform and bot bots.json names, as a word in our words. */
 const PLATFORM_NAMES = new RegExp(`\\b(${[...new Set(BOTS.platforms.flatMap(platform => [platform.label, platform.bot]))].sort((a, b) => b.length - a.length).join("|")})\\b`);
 /** Step frictions that still name a platform: about one platform with no difference recorded there to carry its fix,

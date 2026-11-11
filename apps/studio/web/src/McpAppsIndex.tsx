@@ -18,14 +18,24 @@ import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
 import { JourneyBrand } from "./JourneyBrand";
 import { JourneyNotification } from "./JourneyNotification";
+import { JourneyOverview, type OverviewData } from "./JourneyOverview";
+import overviewData from "./flows/overview.json";
 import "./components/nav-row.css";
 import "./mcp-apps-index.css";
 import "./journey-brand.css";
 import "./component-theme.css";
 
-/** Every flow file in src/flows, in file-name order; adding a file adds a flow. */
-const FLOWS = Object.entries(import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json"], { eager: true, import: "default" }))
+const overview: OverviewData = overviewData;
+/** Numbered journey files, in file-name order; the overview is a separate entry. */
+const FLOW_FILES = import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/overview.json"], { eager: true, import: "default" });
+const FLOWS = Object.entries(FLOW_FILES)
   .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
+const OVERVIEW_LINKS = Object.fromEntries([...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)].flatMap(box => {
+  if (!("link" in box) || !box.link) return [];
+  const flow = FLOW_FILES[`./flows/${box.link.file}`];
+  return [[box.id, indexHash({ tab: "flows", sub: "web", artboard: flow.id, flow: flow.id,
+    step: flow.steps.findIndex(step => step.id === box.link!.step) + 1, platform: "", splices: false })]];
+}));
 const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: "default" })["./flows/bots.json"];
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
 const FULL_HEIGHT = 640;
@@ -414,7 +424,7 @@ export function McpAppsIndex() {
   if (!view) return null;
   const flow = FLOWS.find(item => item.id === view.flow);
   const platform = PLATFORMS.find(item => item.id === view.platform);
-  const activeArtboard = flow?.id ?? view.artboard ?? FLOWS[0].id;
+  const activeArtboard = flow?.id ?? view.artboard ?? "overview";
   const scenario = EVALS.find(item => item.id === view.eval) ?? EVALS[0];
   const matchingEvals = EVALS.filter(item => `${item.id} ${item.title}`.toLocaleLowerCase().includes(evalSearch.trim().toLocaleLowerCase()));
   const titled = FLOWS.map(item => ({ flow: item, title: heading(item, platform, view.splices).title }));
@@ -442,7 +452,10 @@ export function McpAppsIndex() {
       </nav>
       {view.tab === "flows" && <>
         <div className="journey-index-search"><SearchInput value={search} onChange={setSearch} label="Search artboards" placeholder="Search artboards" /></div>
-        <ArtboardIndex label="Artboards" items={matchingFlows.map(item => ({ id: item.flow.id, title: item.title, status: <JourneyStatus flow={item.flow} platform={platform} /> }))} selected={activeArtboard} onSelect={id => set({ artboard: id, flow: "", step: 1 })} empty="No matching artboards" />
+        <ArtboardIndex label="Artboards" items={[
+          ...(overview.entryName.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) ? [{ id: "overview", title: overview.entryName, status: undefined }] : []),
+          ...matchingFlows.map(item => ({ id: item.flow.id, title: item.title, status: <JourneyStatus flow={item.flow} platform={platform} /> })),
+        ]} selected={activeArtboard} onSelect={id => set({ artboard: id, flow: "", step: 1 })} empty="No matching artboards" />
       </>}
       {view.tab === "evals" && <>
         <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" placeholder="Search artboards" /></div>
@@ -458,7 +471,7 @@ export function McpAppsIndex() {
       {view.tab === "flows" ? flow ? <>
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={setPlatform} /><LayerSwitch flow={flow} platform={platform} splices={view.splices} set={set} /></div>
         <StepThrough view={stepView} platform={platform} set={set} />
-      </> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
+      </> : activeArtboard === "overview" ? <JourneyOverview links={OVERVIEW_LINKS} /> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
         : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
           ? [{ title: `${flow.title}: ${step.title}`, href: indexHash({ ...view, tab: "flows", flow: flow.id, step: index + 1 }) }] : []))}>
           <ol className="mcp-index-lane" aria-label={`${scenario.id} interactions`}>

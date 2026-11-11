@@ -1,0 +1,488 @@
+{
+  "entryName": "How it works",
+  "title": "How a team gets a change shipped",
+  "subtitle": "The whole path, start to end. Each chart below zooms into one part.",
+  "proofAsOf": "2026-11-11",
+  "proofDateLabel": "Proof as of Nov 11, 2026",
+  "actors": [
+    {
+      "id": "you",
+      "label": "You"
+    },
+    {
+      "id": "bot",
+      "label": "Your bot"
+    },
+    {
+      "id": "system",
+      "label": "The system"
+    },
+    {
+      "id": "teammate",
+      "label": "A teammate"
+    }
+  ],
+  "proofStates": [
+    {
+      "id": "hosted",
+      "label": "Proven on hosted",
+      "mark": "✓"
+    },
+    {
+      "id": "local",
+      "label": "Proven locally",
+      "mark": "◇"
+    },
+    {
+      "id": "unproven",
+      "label": "Not proven yet",
+      "mark": "○"
+    },
+    {
+      "id": "blocked",
+      "label": "Blocked on hosted now",
+      "mark": "!"
+    }
+  ],
+  "borderLegend": {
+    "built": "Solid: in the product today",
+    "unbuilt": "Dashed: not there yet"
+  },
+  "proofNote": "Borders show implementation, not hosted proof. Marks cover the evidenced part: hosted invited signup and one Member invitation; local merge, not deployment.",
+  "loop": {
+    "from": "A8",
+    "to": "A5",
+    "label": "What the team decides and learns guides the next change"
+  },
+  "steps": [
+    {
+      "id": "A1",
+      "label": "Sign up",
+      "actor": "you",
+      "built": true,
+      "proof": "hosted",
+      "link": {
+        "file": "2-sign-up.json",
+        "step": "create-your-account"
+      }
+    },
+    {
+      "id": "A2",
+      "label": "Connect your bot",
+      "actor": "you",
+      "built": true,
+      "proof": "hosted",
+      "link": {
+        "file": "2-sign-up.json",
+        "step": "approve-bot"
+      }
+    },
+    {
+      "id": "A3",
+      "label": "Connect the repo",
+      "actor": "you",
+      "built": true,
+      "proof": "blocked",
+      "link": {
+        "file": "2-sign-up.json",
+        "step": "connect-tesseras-github-repository"
+      }
+    },
+    {
+      "id": "A4",
+      "label": "Bring the team in",
+      "actor": "you",
+      "built": true,
+      "proof": "hosted",
+      "link": {
+        "file": "13-invite.json",
+        "step": "invite-marcus-and-priya"
+      }
+    },
+    {
+      "id": "A5",
+      "label": "Say what you want",
+      "actor": "you",
+      "built": true,
+      "proof": "local",
+      "link": {
+        "file": "6-ship.json",
+        "step": "ask-for-the-frankfurt-label"
+      }
+    },
+    {
+      "id": "A6",
+      "label": "Align with the team",
+      "actor": "bot",
+      "built": true,
+      "proof": "local",
+      "link": {
+        "file": "5-ask.json",
+        "step": "ask-marcus-about-resolve-week"
+      }
+    },
+    {
+      "id": "A7",
+      "label": "Deliver the change",
+      "actor": "system",
+      "built": true,
+      "proof": "local",
+      "link": {
+        "file": "6-ship.json",
+        "step": "delivered"
+      }
+    },
+    {
+      "id": "A8",
+      "label": "Approve and ship",
+      "actor": "you",
+      "built": true,
+      "proof": "local",
+      "link": {
+        "file": "6-ship.json",
+        "step": "lena-approves-and-merges"
+      }
+    }
+  ],
+  "strips": [
+    {
+      "id": "B",
+      "title": "Getting in",
+      "subtitle": "One person goes from nothing to a workspace their bot can work in.",
+      "zoom": "Zooms into 1 and 2",
+      "boxes": [
+        {
+          "id": "B1",
+          "label": "Tell your bot to try it",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "paste-it-into-bot"
+          }
+        },
+        {
+          "id": "B2",
+          "label": "Create account, verify email",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "create-your-account"
+          }
+        },
+        {
+          "id": "B3",
+          "label": "Approve your bot’s connection",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "approve-bot"
+          }
+        },
+        {
+          "id": "B4",
+          "label": "Add a card or partner credit",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "save-a-card-for-the-15-credit"
+          }
+        },
+        {
+          "id": "B5",
+          "label": "Bot creates organization and workspace",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven"
+        },
+        {
+          "id": "B6",
+          "label": "Connect bot to workspace, pick a project",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "sign-in-to-tessera-and-connect-bot"
+          }
+        },
+        {
+          "id": "B7",
+          "label": "Save the first team rule",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "save-tesseras-first-rule"
+          }
+        }
+      ],
+      "notes": [
+        "Your bot: the AI assistant you already use."
+      ]
+    },
+    {
+      "id": "C",
+      "title": "Bringing the team in",
+      "subtitle": "The lead asks once. Each teammate joins and works with their own bot.",
+      "zoom": "Zooms into 4",
+      "boxes": [
+        {
+          "id": "C1",
+          "label": "Ask your bot to invite teammates",
+          "actor": "you",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "13-invite.json",
+            "step": "invite-marcus-and-priya"
+          }
+        },
+        {
+          "id": "C2",
+          "label": "Bot sends the invitations",
+          "actor": "bot",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "13-invite.json",
+            "step": "invite-marcus-and-priya"
+          }
+        },
+        {
+          "id": "C3",
+          "label": "Teammate gets an email",
+          "actor": "system",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "13-invite.json",
+            "step": "explain-invitation-next-step"
+          }
+        },
+        {
+          "id": "C4",
+          "label": "Teammate accepts the invitation",
+          "actor": "teammate",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcus-creates-an-account-and-joins"
+          }
+        },
+        {
+          "id": "C5",
+          "label": "Teammate gets workspace access",
+          "actor": "system",
+          "built": true,
+          "proof": "hosted",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "add-marcus-in-studio"
+          }
+        },
+        {
+          "id": "C6",
+          "label": "Teammate connects their bot",
+          "actor": "teammate",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcus-connects-bot"
+          }
+        },
+        {
+          "id": "C7",
+          "label": "Teammate reads the team’s rules",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "marcuss-bot-already-knows-the-rules"
+          }
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "title": "From a request to a shipped change",
+      "subtitle": "Done, approved, merged and deployed are four different things.",
+      "zoom": "Zooms into 5, 7 and 8",
+      "boxes": [
+        {
+          "id": "D1",
+          "label": "Describe the outcome",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "6-ship.json",
+            "step": "ask-for-the-frankfurt-label"
+          }
+        },
+        {
+          "id": "D2",
+          "label": "Delivery thread starts",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "6-ship.json",
+            "step": "ask-for-the-frankfurt-label"
+          }
+        },
+        {
+          "id": "D3",
+          "label": "Built in a sandbox",
+          "actor": "system",
+          "built": true,
+          "proof": "local"
+        },
+        {
+          "id": "D4",
+          "label": "Preview/walkthrough if available",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "1-deliver.json",
+            "step": "her-change-is-ready-to-look-at"
+          }
+        },
+        {
+          "id": "D5",
+          "label": "Approve the reviewed change",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "6-ship.json",
+            "step": "lena-approves-and-merges"
+          }
+        },
+        {
+          "id": "D6",
+          "label": "Merge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "1-deliver.json",
+            "step": "approve-it-and-merge-on-github"
+          }
+        },
+        {
+          "id": "D7",
+          "label": "Deployment reported back",
+          "actor": "system",
+          "built": false,
+          "proof": null,
+          "link": {
+            "file": "6-ship.json",
+            "step": "deployed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "E",
+      "title": "Ask and decide without a meeting",
+      "subtitle": "The bot gets one answer from the right person, and the work carries on.",
+      "zoom": "Zooms into 6",
+      "boxes": [
+        {
+          "id": "E1",
+          "label": "A question comes up",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "ask-marcus-about-resolve-week"
+          }
+        },
+        {
+          "id": "E2",
+          "label": "Bot asks one teammate",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "marcuss-bot-hears-only-his-question"
+          }
+        },
+        {
+          "id": "E3",
+          "label": "Teammate answers",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "marcus-answers-as-himself"
+          }
+        },
+        {
+          "id": "E4",
+          "label": "Work adjusts",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "5-ask.json",
+            "step": "lenas-same-ask-carries-on-with-his-answer"
+          }
+        },
+        {
+          "id": "E5",
+          "label": "Choice saved as a team rule",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "10-collaboration-adapt.json",
+            "step": "save-what-is-already-being-acted-on"
+          }
+        },
+        {
+          "id": "E6",
+          "label": "Authorized bots can read the shared team rule",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "10-collaboration-adapt.json",
+            "step": "recover-the-same-knowledge-from-another-client"
+          }
+        }
+      ],
+      "notes": [
+        "Only the question. No private history.",
+        "Meanwhile you choose: wait, or keep building."
+      ]
+    }
+  ],
+  "catchesTitle": "Where it catches today",
+  "catches": [
+    "B: Account and workspace bot connections are separate.",
+    "B: Fresh funding, workspace setup and project access remain unproven.",
+    "B/C: After verifying email, sign in again to continue.",
+    "C: Joining gives access, not permission to approve code.",
+    "C6: A new teammate connecting their own bot remains unproven.",
+    "3: Hosted repository connection is blocked; delivery needs a coding subscription.",
+    "7: Hosted work can stall; no free build slots are available.",
+    "D/E: Previews are optional; merge is not deployment; ask approved teammates."
+  ]
+}

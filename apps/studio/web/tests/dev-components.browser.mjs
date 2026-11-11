@@ -3,14 +3,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { BROWSER, SURFACES, fillBot, flowCast, lane, seen, splice } from '../src/mcp-apps-index.mjs';
+import { BROWSER, SURFACES, fillBot, flowCast, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
-const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && name !== 'bots.json')
+const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && !['bots.json', 'overview.json'].includes(name))
   .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
+const OVERVIEW = JSON.parse(readFileSync(new URL('overview.json', flowsDir), 'utf8'));
 const INVITES = parseEvalCatalog(
   readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
@@ -43,17 +44,41 @@ try {
   await page.getByRole('heading', { name: 'User journeys', exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Journeys', exact: true }).getAttribute('aria-current'), 'page');
   const index = page.getByRole('navigation', { name: 'Artboards' });
-  const journeyRowStyle = await index.locator('.nav-row').first().evaluate(row => {
+  const overview = page.locator('[data-artboard="overview"]');
+  await overview.waitFor();
+  assert.equal(await index.locator('.nav-row').count(), FLOWS.length + 1);
+  assert.equal(await index.locator('.nav-row').first().getAttribute('aria-current'), 'page');
+  await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
+  await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
+  const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+  assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
+  const linkedBox = overviewBoxes.find(box => box.link);
+  assert.ok(linkedBox, 'overview has an authored journey link');
+  const linkedFlow = JSON.parse(readFileSync(new URL(linkedBox.link.file, flowsDir), 'utf8'));
+  const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === linkedBox.link.step);
+  const linkedStep = linkedFlow.steps[linkedStepIndex];
+  await overview.locator(`[data-overview-box="${linkedBox.id}"]`).click();
+  const linkedView = parseIndexHash(new URL(page.url()).hash);
+  assert.equal(linkedView.flow, linkedFlow.id);
+  assert.equal(linkedView.step, linkedStepIndex + 1);
+  await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true })
+    .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true }).waitFor();
+  await index.locator(`button[title="${FLOWS[0].id}"]`).click();
+  console.log(`PASS: Journeys defaults to ${OVERVIEW.entryName}, shows ${overviewBoxes.length} boxes, and opens an authored step from ${linkedBox.id}`);
+  const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
   });
   const search = page.getByRole('textbox', { name: 'Search artboards' });
+  await search.fill(OVERVIEW.entryName);
+  assert.equal(await index.locator('.nav-row').count(), 1);
+  await index.getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await search.fill('DECIDE');
   assert.equal(await index.locator('.nav-row').count(), 1);
   await search.fill('no matching journey');
   await index.getByRole('status').getByText('No matching artboards').waitFor();
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
-  assert.equal(await index.locator('.nav-row').count(), FLOWS.length);
+  assert.equal(await index.locator('.nav-row').count(), FLOWS.length + 1);
   for (const flow of FLOWS) {
     await index.locator(`button[title="${flow.id}"]`).click();
     const row = page.getByRole('region', { name: ours(flow, flow.title), exact: true });
