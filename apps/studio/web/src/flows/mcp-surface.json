@@ -6988,14 +6988,21 @@
       "steps": [
         "2-sign-up.json#tesseras-instance-is-ready"
       ],
-      "basis": "a-b.md B5: retained instance creation/readiness only; no organization-creation step"
+      "basis": "B5 confirms team name, address, size and price before create_instance; readiness polling is B11."
     },
     {
       "card": "B4",
       "steps": [
         "2-sign-up.json#save-a-card-for-the-15-credit"
       ],
-      "basis": "a-b.md B4: card funding branch only; no partner-redemption step"
+      "basis": "B4 funds credit through add_payment_method or pinned account redeem_code registration; account status is not a credit action."
+    },
+    {
+      "card": "B11",
+      "steps": [
+        "2-sign-up.json#tesseras-instance-is-ready"
+      ],
+      "basis": "B11 polls the created instance through get_instance; instance creation remains B5."
     },
     {
       "card": "B6",
@@ -7009,7 +7016,7 @@
       "steps": [
         "2-sign-up.json#connect-tesseras-github-repository"
       ],
-      "basis": "overview B8 exact link; instance source 5b50c3ca: GitHub installation handoff and Source readiness; repository selection is owned by B9"
+      "basis": "B8 preserves its exact linked repository setup step with Source readiness, installation handoff and repository read/update; B9 narrows that same concrete step to saving selections."
     },
     {
       "card": "B9",
@@ -7046,6 +7053,13 @@
       "empty": "no-evidence"
     },
     {
+      "card": "D8",
+      "steps": [
+        "6-ship.json#delivered"
+      ],
+      "basis": "6-ship delivered shows the open pull request URL; canonical read changes/<changeId> exposes the pull request URL/state via source/changes.rs change_as_member and source/changes/github.rs project."
+    },
+    {
       "card": "D4",
       "steps": [
         "1-deliver.json#her-change-is-ready-to-look-at"
@@ -7072,12 +7086,6 @@
         "13-invite.json#invite-marcus-and-priya"
       ],
       "basis": "overview C1 link; c.md C1/C2: one request-and-send interaction"
-    },
-    {
-      "card": "C3",
-      "steps": [],
-      "basis": "c.md C3: no current dedicated recipient-email step; lead-facing explanation is not receipt",
-      "empty": "no-evidence"
     },
     {
       "card": "C4",
@@ -7136,18 +7144,25 @@
       "basis": "overview E4 link; e.md E4: Discovery continuation, not delivery steering"
     },
     {
-      "card": "E5",
+      "card": "E7",
       "steps": [
-        "10-collaboration-adapt.json#save-what-is-already-being-acted-on"
+        "4-decide.json#jordan-proposes-the-frankfurt-hold"
       ],
-      "basis": "overview E5 link; e.md E5: reference publication, not accepted policy"
+      "basis": "Exact authored 4-decide destination; create a proposed decision, not accepted guidance."
     },
     {
-      "card": "E6",
+      "card": "E8",
       "steps": [
-        "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client"
+        "4-decide.json#marcus-accepts-it-on-the-card"
       ],
-      "basis": "overview E6 link; e.md E6: current reference readback"
+      "basis": "Exact authored 4-decide destination; accept the reviewed proposal through its decision update."
+    },
+    {
+      "card": "E9",
+      "steps": [
+        "4-decide.json#anyone-can-find-what-was-decided"
+      ],
+      "basis": "Exact authored 4-decide destination; search accepted knowledge without creating a Discovery ask."
     }
   ],
   "chartWires": [
@@ -7168,20 +7183,6 @@
         {
           "step": "2-sign-up.json#tesseras-instance-is-ready",
           "operation": "account:create_instance"
-        },
-        {
-          "step": "2-sign-up.json#tesseras-instance-is-ready",
-          "operation": "account:get_instance"
-        }
-      ]
-    },
-    {
-      "card": "B4",
-      "group": "account-and-organizations",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#save-a-card-for-the-15-credit",
-          "operation": "account:status"
         }
       ]
     },
@@ -7192,6 +7193,25 @@
         {
           "step": "2-sign-up.json#save-a-card-for-the-15-credit",
           "operation": "account:add_payment_method"
+        },
+        {
+          "operation": "account:redeem_code",
+          "source": {
+            "server": "account",
+            "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+            "path": "cmd/dashboard/src/agent/mcp.rs",
+            "symbol": "tools"
+          }
+        }
+      ]
+    },
+    {
+      "card": "B11",
+      "group": "instances-and-size",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#tesseras-instance-is-ready",
+          "operation": "account:get_instance"
         }
       ]
     },
@@ -7216,6 +7236,14 @@
         {
           "step": "2-sign-up.json#connect-tesseras-github-repository",
           "operation": "instance:update github/installations"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:read source/repositories"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:update source/repositories"
         }
       ]
     },
@@ -7294,6 +7322,16 @@
         {
           "step": "6-ship.json#ask-for-the-frankfurt-label",
           "operation": "instance:create discovery?key=<key>"
+        }
+      ]
+    },
+    {
+      "card": "D8",
+      "group": "changes-and-merge",
+      "evidence": [
+        {
+          "step": "6-ship.json#delivered",
+          "operation": "instance:read changes/<changeId>"
         }
       ]
     },
@@ -7426,34 +7464,32 @@
       ]
     },
     {
-      "card": "E5",
+      "card": "E7",
       "group": "knowledge-and-decisions",
       "evidence": [
         {
-          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
-        {
-          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
-        },
-        {
-          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+          "step": "4-decide.json#jordan-proposes-the-frankfurt-hold",
           "operation": "instance:create knowledge/<document path>?key=<key>"
         }
       ]
     },
     {
-      "card": "E6",
+      "card": "E8",
       "group": "knowledge-and-decisions",
       "evidence": [
         {
-          "step": "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
+          "step": "4-decide.json#marcus-accepts-it-on-the-card",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        }
+      ]
+    },
+    {
+      "card": "E9",
+      "group": "knowledge-and-decisions",
+      "evidence": [
         {
-          "step": "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+          "step": "4-decide.json#anyone-can-find-what-was-decided",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
         }
       ]
     }
@@ -7472,6 +7508,10 @@
       "evidence": [
         {
           "step": "1-deliver.json#paste-the-prompt-and-say-what-to-build",
+          "operation": "account:status"
+        },
+        {
+          "step": "2-sign-up.json#save-a-card-for-the-15-credit",
           "operation": "account:status"
         },
         {
@@ -7746,18 +7786,10 @@
       "part": "request-to-merged-change",
       "group": "discovery-and-threads",
       "evidence": [
-      {
-        "step": "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
-        "operation": "instance:message threads/<threadId>?key=<key>"
-      },
-      {
-        "step": "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread",
-        "operation": "instance:message threads/<threadId>?key=<key>"
-      },
-      {
-        "step": "6-ship.json#delivered",
-        "operation": "instance:read threads/<threadId>"
-      },
+        {
+          "step": "6-ship.json#delivered",
+          "operation": "instance:read threads/<threadId>"
+        },
         {
           "step": "7-collaboration-start.json#ask-for-judgment-make-routine-choices",
           "operation": "instance:read threads/<threadId>"
@@ -7844,6 +7876,14 @@
         },
         {
           "step": "9-collaboration-choices.json#explicitly-ask-the-active-delivery-to-assess-it",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread",
           "operation": "instance:message threads/<threadId>?key=<key>"
         },
         {
@@ -8329,10 +8369,6 @@
       "group": "knowledge-and-decisions",
       "evidence": [
         {
-          "step": "4-decide.json#anyone-can-find-what-was-decided",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
-        {
           "step": "7-collaboration-start.json#a-fresh-client-gets-oriented",
           "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
         },
@@ -8357,7 +8393,15 @@
           "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
         },
         {
+          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
           "step": "10-collaboration-adapt.json#reconcile-the-provisional-notes",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
           "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
         },
         {
@@ -8401,7 +8445,15 @@
           "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
         },
         {
+          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
           "step": "10-collaboration-adapt.json#reconcile-the-provisional-notes",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
           "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
         },
         {
@@ -8575,10 +8627,6 @@
           "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
         },
         {
-          "step": "4-decide.json#marcus-accepts-it-on-the-card",
-          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
-        },
-        {
           "step": "9-collaboration-choices.json#resolve-a-choice-waiting-on-someone-else",
           "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
         },
@@ -8667,10 +8715,6 @@
           "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
         },
         {
-          "step": "4-decide.json#jordan-proposes-the-frankfurt-hold",
-          "operation": "instance:create knowledge/<document path>?key=<key>"
-        },
-        {
           "step": "7-collaboration-start.json#ask-for-judgment-make-routine-choices",
           "operation": "instance:create knowledge/<document path>?key=<key>"
         },
@@ -8696,6 +8740,10 @@
         },
         {
           "step": "9-collaboration-choices.json#explicitly-ask-the-active-delivery-to-assess-it",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
           "operation": "instance:create knowledge/<document path>?key=<key>"
         },
         {
@@ -8794,10 +8842,6 @@
       "part": "request-to-merged-change",
       "group": "changes-and-merge",
       "evidence": [
-      {
-        "step": "6-ship.json#delivered",
-        "operation": "instance:read changes/<changeId>"
-      },
         {
           "step": "1-deliver.json#approve-it-and-merge-on-github",
           "operation": "instance:read changes/<changeId>"

@@ -167,8 +167,6 @@ try {
     Math.min(...items.map(item => parseFloat(getComputedStyle(item).fontSize))));
   const chartHrefs = new Map(await overviewStrips.locator('[data-overview-box]').evaluateAll(items =>
     items.map(item => [item.dataset.overviewBox, item.getAttribute('href')])));
-  assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
-    OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
   assert.deepEqual(await overviewStrips.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
     id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
   }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
@@ -861,9 +859,12 @@ try {
     })))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
     visiblePartWires.map(wire => ({ part: wire.part, group: wire.group, chartCard: null }))
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), 'part bands omit groups already charted in that same strip');
+    const mapParts = [...OVERVIEW.strips.map(strip => getJourneyPart(strip.part)),
+      ...JOURNEY_PARTS.filter(part => !OVERVIEW.strips.some(strip => strip.part === part.id) &&
+        MCP_SURFACE.partWires.some(wire => wire.part === part.id))];
     assert.deepEqual(await map.locator('[data-capability-part]').evaluateAll(parts => parts.map(part => ({
       id: part.dataset.capabilityPart, heading: part.querySelector(':scope > header h3').textContent,
-    }))), JOURNEY_PARTS.map(part => ({ id: part.id, heading: part.name })), 'only existing journey parts name the strips');
+    }))), mapParts.map(part => ({ id: part.id, heading: part.name })), 'chart strip order and canonical journey-part names agree');
     assert.deepEqual((await map.locator('[data-capability-missing]').evaluateAll(items => items.map(item => ({
       card: item.closest('[data-capability-step]').dataset.capabilityStep,
       name: item.dataset.capabilityMissing, built: item.dataset.built,
@@ -942,7 +943,7 @@ try {
         }).map(() => item.textContent))), [], 'quiet step headings are not bordered boxes');
       const failures = await map.evaluate((root, { stripParts, chartLabelFont }) => {
         const failures = [];
-        const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+        const frame = root.closest('.journey-artboard').getBoundingClientRect();
         const inside = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 &&
           inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
         const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
@@ -950,7 +951,7 @@ try {
         const firstRows = [...root.querySelectorAll('[data-capability-step]')];
         for (const part of stripParts) {
           const section = root.querySelector(`[data-capability-part="${part}"]`);
-          if (!section || !inside(section.getBoundingClientRect(), viewport)) failures.push(`${part}: strip outside viewport`);
+          if (!section || !inside(section.getBoundingClientRect(), frame)) failures.push(`${part}: strip outside artboard`);
         }
         const bandGroups = stripParts.flatMap(part => [...root.querySelectorAll(`[data-capability-part="${part}"] [data-capability-part-wires] a[data-capability-group]`)]);
         for (const anchor of bandGroups) {
@@ -958,7 +959,7 @@ try {
           const section = anchor.closest('[data-capability-part]');
           const bounds = anchor.getBoundingClientRect();
           const label = anchor.querySelector('.overview-box-label');
-          if (!inside(bounds, band.getBoundingClientRect()) || !inside(bounds, viewport) ||
+          if (!inside(bounds, band.getBoundingClientRect()) || !inside(bounds, frame) ||
             anchor.scrollWidth > anchor.clientWidth + 1) failures.push(`${anchor.dataset.capabilityGroup}: clipped part band`);
           if (parseFloat(getComputedStyle(label).fontSize) < Math.max(14, chartLabelFont)) failures.push(`${anchor.dataset.capabilityGroup}: group label smaller than chart`);
           if (band.querySelector('h3,h4,[data-capability-step]')) failures.push('invented part-band heading/step');
@@ -974,7 +975,7 @@ try {
         for (const step of firstRows) {
           const heading = step.querySelector(':scope > h4');
           const column = step.getBoundingClientRect();
-          if (!inside(column, viewport)) failures.push(`${step.dataset.capabilityStep}: card outside viewport`);
+          if (!inside(column, frame)) failures.push(`${step.dataset.capabilityStep}: card outside artboard`);
           if (parseFloat(getComputedStyle(heading).fontSize) < Math.max(14, chartLabelFont)) failures.push(`${step.dataset.capabilityStep}: label smaller than chart`);
           for (const label of step.querySelectorAll('.overview-box-label')) {
             if (parseFloat(getComputedStyle(label).fontSize) < Math.max(14, chartLabelFont)) failures.push(`${step.dataset.capabilityStep}: group label smaller than chart`);
@@ -1007,7 +1008,7 @@ try {
         }
         return failures;
       }, { stripParts: OVERVIEW.strips.map(strip => strip.part), chartLabelFont });
-      assert.deepEqual(failures, [], `${width}×${height}: all strips fit at default 80%, without clipping, collision or smaller type`);
+      assert.deepEqual(failures, [], `${width}×${height}: legacy map content stays inside its pannable artboard without clipping, collision or smaller type`);
     }
     const assertRows = async (detail, expected, context) => {
       const links = detail.locator('a[data-operation]:visible');

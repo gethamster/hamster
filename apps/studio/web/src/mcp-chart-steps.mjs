@@ -19,15 +19,27 @@ export function buildChartStepPanels({ overview, catalog, flowFiles, toolIndex, 
     let calls = { tools: [], missing: [] };
     const groupIds = new Set();
     const covered = new Set(coverage.get(card.id)?.steps ?? []);
+    const wires = catalog.chartWires.filter(wire => wire.card === card.id);
+    const seen = new Set();
     const tools = new Map();
-    for (const wire of catalog.chartWires.filter(wire => wire.card === card.id)) {
+    for (const wire of wires) {
       const group = capabilityGroups.get(wire.group);
       if (!group) throw new Error(`Unknown chart wire group: ${card.id}:${wire.group}:${wire.evidence.map(item => `${item.step}:${item.operation ?? "(group-only)"}`).join(",")}`);
       for (const evidence of wire.evidence) {
         const context = `${card.id}:${wire.group}:${evidence.step}:${evidence.operation ?? "(group-only)"}`;
-        if (!covered.has(evidence.step)) throw new Error(`Uncovered chart wire step: ${context}`);
-        const target = resolve(evidence.step);
-        if (!target) throw new Error(`Unknown chart wire step: ${context}`);
+        if (evidence.source && evidence.operation == null) throw new Error(`Missing chart wire operation: ${context}`);
+        const identity = JSON.stringify([wire.group, evidence.step ??
+          [evidence.source?.server, evidence.source?.commit, evidence.source?.path, evidence.source?.symbol], evidence.operation]);
+        if (seen.has(identity)) throw new Error(`Duplicate chart wire evidence: ${context}`);
+        seen.add(identity);
+        let target;
+        if (evidence.step != null) {
+          if (!covered.has(evidence.step)) throw new Error(`Uncovered chart wire step: ${context}`);
+          target = resolve(evidence.step);
+          if (!target) throw new Error(`Unknown chart wire step: ${context}`);
+        } else if (!evidence.source || evidence.operation == null) {
+          throw new Error(`Missing chart wire evidence: ${context}`);
+        }
         if (evidence.operation == null) {
           groupIds.add(group.id);
           continue;
@@ -35,7 +47,17 @@ export function buildChartStepPanels({ overview, catalog, flowFiles, toolIndex, 
         const operation = operations.get(evidence.operation);
         if (!operation) throw new Error(`Unknown chart wire operation: ${context}`);
         if (!group.operations.includes(evidence.operation)) throw new Error(`Mismatched chart wire group: ${context}`);
-        if (!operation.journeySteps.some(reference => reference.flow === target.flow && reference.step === target.step)) {
+        if (evidence.source) {
+          const source = evidence.source;
+          if (source.server !== operation.server ||
+              !catalog.sources.some(pin => pin.server === source.server && pin.commit === source.commit) ||
+              !/^[a-f0-9]{40}$/.test(source.commit) ||
+              typeof source.path !== "string" || !source.path.trim() || source.path.startsWith("/") || source.path.split("/").includes("..") ||
+              typeof source.symbol !== "string" || !source.symbol.trim()) {
+            throw new Error(`Invalid chart wire source: ${context}`);
+          }
+        }
+        if (target && !operation.journeySteps.some(reference => reference.flow === target.flow && reference.step === target.step)) {
           throw new Error(`Unreferenced chart wire operation: ${context}`);
         }
         if (!tools.has(evidence.operation)) tools.set(evidence.operation, operation);
@@ -57,8 +79,9 @@ export function buildChartStepPanels({ overview, catalog, flowFiles, toolIndex, 
       const target = resolve(`${card.link.file}#${card.link.step}`);
       if (!target || !links[card.id]) throw new Error(`Unknown chart journey destination: ${card.id}`);
       journey = { ...target, href: links[card.id] };
-      calls = toolIndex.byStep[`${target.flow}#${target.step}`];
-      if (!calls) throw new Error(`Unknown chart tool step: ${card.id}`);
+      const linkedCalls = toolIndex.byStep[`${target.flow}#${target.step}`];
+      if (!linkedCalls) throw new Error(`Unknown chart tool step: ${card.id}`);
+      calls = wires.length ? { ...linkedCalls, tools: calls.tools } : linkedCalls;
     }
     const keys = new Set(calls.tools.map(toolKey));
     const groups = catalog.capabilityGroups.filter(group => groupIds.has(group.id) || group.operations.some(key => keys.has(key)));

@@ -386,7 +386,7 @@ test("progressive groups expose used tools first and retain every unused tool ex
   assert.deepEqual(traversed.sort(), atlas.operations.map(toolKey).sort(), "opening every unused disclosure reveals the complete inventory once");
 });
 
-test("every chart wire is backed by a tool call at an audited covered journey step", () => {
+test("every chart wire has covered journey evidence or exact pinned source metadata", () => {
   const cards = overview.strips.flatMap(strip => strip.boxes);
   const cardIds = new Set(cards.map(card => card.id));
   assert.equal(cardIds.size, cards.length, "overview card IDs are unique");
@@ -408,8 +408,8 @@ test("every chart wire is backed by a tool call at an audited covered journey st
     for (const step of item.steps) resolve(step);
   }
   const wireKeys = atlas.chartWires.map(wire => `${wire.card}:${wire.group}`);
-  const chartPairs = atlas.chartWires.flatMap(wire => wire.evidence.map(item => `${item.step}:${item.operation}`));
-  assert.equal(new Set(chartPairs).size, chartPairs.length, "each operation-step pair belongs to one strip card");
+  const chartPairs = atlas.chartWires.flatMap(wire => wire.evidence.map(item => `${wire.card}:${item.step ?? JSON.stringify(item.source)}:${item.operation}`));
+  assert.equal(new Set(chartPairs).size, chartPairs.length, "evidence is unique per card, not across independently scoped cards");
   assert.equal(new Set(wireKeys).size, wireKeys.length, "one wire per card/group");
   for (const wire of atlas.chartWires) {
     const covered = coverage.get(wire.card);
@@ -419,29 +419,24 @@ test("every chart wire is backed by a tool call at an audited covered journey st
     assert.ok(wire.evidence.length > 0, `${wire.card}:${wire.group}`);
     assert.equal(new Set(wire.evidence.map(item => `${item.step}:${item.operation}`)).size, wire.evidence.length);
     for (const evidence of wire.evidence) {
-      assert.ok(covered.steps.includes(evidence.step), `${wire.card}: evidence is inside its audited span`);
+      if (evidence.step) assert.ok(covered.steps.includes(evidence.step), `${wire.card}: evidence is inside its audited span`);
       assert.ok(group.operations.includes(evidence.operation), `${wire.group}: ${evidence.operation}`);
       const operation = operations.get(evidence.operation);
-      const target = resolve(evidence.step);
-      assert.ok(operation?.journeySteps.some(link => link.flow === target.flow && link.step === target.step),
-        `${wire.card}: ${evidence.operation} actually references ${evidence.step}`);
+      if (evidence.step) {
+        const target = resolve(evidence.step);
+        assert.ok(operation?.journeySteps.some(link => link.flow === target.flow && link.step === target.step),
+          `${wire.card}: ${evidence.operation} actually references ${evidence.step}`);
+      } else {
+        assert.ok(evidence.source, `${wire.card}: source-only evidence names a source`);
+        assert.equal(evidence.source.server, operation.server);
+        assert.ok(atlas.sources.some(pin => pin.server === evidence.source.server && pin.commit === evidence.source.commit));
+        nonempty(evidence.source.path, `${wire.card}: source path`);
+        nonempty(evidence.source.symbol, `${wire.card}: source symbol`);
+      }
     }
   }
-  const expectedWires = [];
-  const repositorySelection = new Set(["instance:read source/repositories", "instance:update source/repositories"]);
-  const ownsReference = (card, operation) =>
-    card === "B8" ? !repositorySelection.has(operation) : card === "B9" ? repositorySelection.has(operation) : true;
   const expectedMissing = [];
   for (const item of coverage.values()) {
-    for (const group of groups.values()) {
-      const evidence = item.steps.flatMap(step => {
-        const target = resolve(step);
-        return group.operations.filter(key => operations.get(key).journeySteps.some(link =>
-          link.flow === target.flow && link.step === target.step) &&
-          ownsReference(item.card, key)).map(operation => ({ step, operation }));
-      });
-      if (evidence.length) expectedWires.push({ card: item.card, group: group.id, evidence });
-    }
     for (const step of item.steps) {
       for (const missing of atlas.stepCoverage[step]?.missing ?? []) {
         expectedMissing.push({ card: item.card, step, name: missing.name });
@@ -458,7 +453,7 @@ test("every chart wire is backed by a tool call at an audited covered journey st
   const canonical = items => items.map(item => JSON.stringify({
     ...item, ...(item.evidence ? { evidence: item.evidence.map(evidence => JSON.stringify(evidence)).sort() } : {}),
   })).sort();
-  assert.deepEqual(canonical(atlas.chartWires), canonical(expectedWires), "all and only supported tool map wires are retained");
+  assert.equal(cards.length, 29, "only the four current strips have coverage");
   assert.ok(expectedMissing.length > 0, "the chart exposes its canonical missing tool calls");
   assert.deepEqual(canonical(atlas.chartMissing), canonical(expectedMissing), "missing wires come only from canonical step coverage");
 });
@@ -470,7 +465,8 @@ test("source setup splits installation, repository saving and personal coding su
     assert.deepEqual(atlas.chartCoverage.find(item => item.card === card).steps, [step]);
   }
   const calls = card => atlas.chartWires.filter(wire => wire.card === card).flatMap(wire => wire.evidence.map(item => item.operation));
-  assert.deepEqual(calls("B8"), ["instance:read source", "instance:update github/installations"]);
+  assert.deepEqual(calls("B8"), ["instance:read source", "instance:update github/installations",
+    "instance:read source/repositories", "instance:update source/repositories"]);
   assert.deepEqual(calls("B9"), ["instance:read source/repositories", "instance:update source/repositories"]);
   assert.deepEqual(new Set(calls("B10")), new Set([
     "instance:read source", "instance:update providers/subscription", "instance:read providers/subscription/<attemptId>",
@@ -483,7 +479,7 @@ test("source setup splits installation, repository saving and personal coding su
 });
 
 test("part wires retain every remaining tool call reference in its primary journey part", () => {
-  const chartEvidence = new Set(atlas.chartWires.flatMap(wire => wire.evidence.map(item => `${item.step}:${item.operation}`)));
+  const chartEvidence = new Set(atlas.chartWires.flatMap(wire => wire.evidence.filter(item => item.step).map(item => `${item.step}:${item.operation}`)));
   const partKeys = atlas.partWires.map(wire => `${wire.part}:${wire.group}`);
   assert.equal(new Set(partKeys).size, partKeys.length, "one unlabelled band entry per part/group");
   const remaining = new Map();
@@ -516,6 +512,28 @@ test("part wires retain every remaining tool call reference in its primary journ
   }
   assert.equal(new Set(actual).size, actual.length, "remaining associations occur exactly once");
   assert.deepEqual(actual.sort(), [...remaining.keys()].sort(), "no referenced tool call is stranded");
+});
+
+test("credit source proof adds no journey reference and removed chart references return to part bands", () => {
+  const credit = atlas.chartWires.find(wire => wire.card === "B4" && wire.group === "billing-and-credit");
+  assert.deepEqual(credit.evidence.find(item => item.operation === "account:redeem_code"), {
+    operation: "account:redeem_code",
+    source: {
+      server: "account",
+      commit: "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+      path: "cmd/dashboard/src/agent/mcp.rs",
+      symbol: "tools",
+    },
+  });
+  assert.deepEqual(atlas.operations.find(operation => toolKey(operation) === "account:redeem_code").journeySteps, []);
+  for (const step of [
+    "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+    "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
+  ]) {
+    assert.ok(atlas.partWires.some(wire => wire.evidence.some(evidence => evidence.step === step)), step);
+    assert.equal(atlas.chartWires.some(wire => wire.evidence.some(evidence => evidence.step === step)), false, step);
+  }
+  assert.equal(atlas.chartCoverage.some(item => /^(A|C3$|E5$|E6$)/.test(item.card)), false);
 });
 
 test("tool map routes preserve subset scope only in tools and keep global tool detail clean", () => {

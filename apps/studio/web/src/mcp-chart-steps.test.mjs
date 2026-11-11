@@ -21,12 +21,12 @@ const options = { overview, catalog, flowFiles, toolIndex, links };
 const panels = buildChartStepPanels(options);
 
 // These are chart IDs, deliberately independent of copy and display order.
-const noTie = ["B2", "B3", "C3", "C4", "C5", "D3", "D7"];
+const noTie = ["B2", "B3", "C4", "C5", "D3", "D7"];
 
-test("all 27 strip cards retain authored identity, actor and exact journey destinations", () => {
-  assert.equal(cards.length, 27);
+test("all 29 strip cards retain authored identity, actor and exact journey destinations", () => {
+  assert.equal(cards.length, 29);
   assert.deepEqual(Object.keys(panels), cards.map(card => card.id));
-  assert.equal(cards.filter(card => card.link).length, 18);
+  assert.equal(cards.filter(card => card.link).length, 20);
   for (const card of cards) {
     const panel = panels[card.id];
     assert.equal(panel.cardId, card.id);
@@ -37,7 +37,9 @@ test("all 27 strip cards retain authored identity, actor and exact journey desti
       const flow = flowFiles[`./flows/${card.link.file}`];
       assert.deepEqual(panel.journey, { flow: flow.id, step: card.link.step,
         index: flow.steps.findIndex(step => step.id === card.link.step) + 1, href: links[card.id] });
-      assert.strictEqual(panel.calls, toolIndex.byStep[`${flow.id}#${card.link.step}`]);
+      if (!catalog.chartWires.some(wire => wire.card === card.id)) {
+        assert.strictEqual(panel.calls, toolIndex.byStep[`${flow.id}#${card.link.step}`]);
+      }
     } else {
       assert.equal(panel.journey, undefined, `${card.id}: coverage never invents navigation`);
       const expected = [...new Set(catalog.chartWires.filter(wire => wire.card === card.id).flatMap(wire => wire.evidence.map(item => item.operation)))];
@@ -67,7 +69,7 @@ test("linked person-only cards open without inventing calls; plain cards remain 
   assert.equal(panels.B3.opens, true);
   assert.equal(panels.B3.tieLevel, "none");
   assert.deepEqual(panels.B3.calls, { tools: [], missing: [] });
-  for (const id of ["B2", "C3", "C4", "C5", "D3"]) {
+  for (const id of ["B2", "C4", "C5", "D3"]) {
     assert.equal(panels[id].opens, false);
     assert.equal(panels[id].journey, undefined);
   }
@@ -82,13 +84,18 @@ test("unlinked call-only cards use canonical evidence in first-use wire order", 
   assert.strictEqual(panel.calls.tools[0], catalog.operations.find(operation => toolKey(operation) === toolKey(panel.calls.tools[0])));
 });
 
-test("linked steps use effective calls rather than chart span or inventory calls", () => {
-  const key = `${panels.B8.journey.flow}#${panels.B8.journey.step}`;
-  const effective = { tools: [catalog.operations[0]], missing: [], unresolved: ["unknown authored call"] };
+test("explicit card wires override linked calls without changing the exact destination", () => {
+  const key = `${panels.B11.journey.flow}#${panels.B11.journey.step}`;
+  const effective = { tools: [catalog.operations[0]], missing: toolIndex.byStep[`${panels.D7.journey.flow}#${panels.D7.journey.step}`].missing, unresolved: ["unknown authored call"] };
   const actual = buildChartStepPanels({ ...options, toolIndex: { ...toolIndex, byStep: { ...toolIndex.byStep, [key]: effective } } });
-  assert.strictEqual(actual.B8.calls, effective);
-  assert.equal(actual.B8.tieLevel, "calls");
-  assert.deepEqual(actual.B8.journey, panels.B8.journey);
+  assert.deepEqual(actual.B11.calls.tools.map(toolKey), ["account:get_instance"]);
+  assert.strictEqual(actual.B11.calls.missing, effective.missing);
+  assert.strictEqual(actual.B11.calls.unresolved, effective.unresolved);
+  assert.deepEqual(actual.B11.journey, panels.B11.journey);
+  const fallbackCatalog = { ...catalog, chartWires: catalog.chartWires.filter(wire => wire.card !== "B11") };
+  assert.strictEqual(buildChartStepPanels({ ...options, catalog: fallbackCatalog, toolIndex: {
+    ...toolIndex, byStep: { ...toolIndex.byStep, [key]: effective },
+  } }).B11.calls, effective);
 });
 
 test("D7 exposes the canonical missing deployment call without inventing an operation", () => {
@@ -111,7 +118,7 @@ test("genuine group-only evidence opens a group/count tie but never expands grou
   const evidence = { step: "2-sign-up.json#connect-tesseras-github-repository" };
   const changed = { ...catalog, chartWires: [
     ...catalog.chartWires.filter(wire => wire.card !== "B9"),
-    { card: "B9", group: group.id, evidence: [evidence, evidence] },
+    { card: "B9", group: group.id, evidence: [evidence] },
   ] };
   const panel = buildChartStepPanels({ ...options, catalog: changed }).B9;
   assert.equal(panel.tieLevel, "groups");
@@ -125,7 +132,7 @@ test("genuine group-only evidence opens a group/count tie but never expands grou
 test("invalid authored wire evidence throws with its card, group, step and operation context", () => {
   const step = "2-sign-up.json#connect-tesseras-github-repository";
   const cases = [
-    [{ card: "C3", group: "invitations", evidence: [{ step: "13-invite.json#invite-marcus-and-priya" }] }, /Uncovered chart wire step: C3:invitations:13-invite.json#invite-marcus-and-priya/],
+    [{ card: "C5", group: "invitations", evidence: [{ step: "13-invite.json#invite-marcus-and-priya" }] }, /Uncovered chart wire step: C5:invitations:13-invite.json#invite-marcus-and-priya/],
     [{ card: "B9", group: "unknown-group", evidence: [{ step }] }, /Unknown chart wire group: B9:unknown-group/],
     [{ card: "B9", group: "invitations", evidence: [{ step, operation: "instance:unknown" }] }, /Unknown chart wire operation: B9:invitations:.*:instance:unknown/],
     [{ card: "B9", group: "invitations", evidence: [{ step, operation: "instance:read source" }] }, /Mismatched chart wire group: B9:invitations:/],
@@ -157,4 +164,57 @@ test("invalid chart missing evidence throws even on linked cards", () => {
     chartCoverage: catalog.chartCoverage.map(item => item.card === "D7" ? { ...item, steps: [...item.steps, unknownStep] } : item),
     chartMissing: [...catalog.chartMissing, { card: "D7", step: unknownStep, name: "Report a deployment" }],
   } }), /Unknown chart missing step: D7:missing.json#missing:Report a deployment/);
+});
+
+test("the final 29-card call table preserves the narrow abstract step scopes", () => {
+  const counts = {
+    B1: 1, B2: 0, B3: 0, B5: 1, B4: 2, B11: 1, B6: 1, B8: 4, B9: 2, B10: 4, B7: 4,
+    D1: 2, D3: 0, D8: 1, D4: 2, D5: 2, D7: 0,
+    C1: 1, C4: 0, C5: 0, C6: 1, C7: 2,
+    E1: 1, E2: 2, E3: 1, E4: 2, E7: 1, E8: 1, E9: 1,
+  };
+  assert.deepEqual(Object.fromEntries(Object.entries(panels).map(([id, panel]) => [id, panel.calls.tools.length])), counts);
+  const keys = id => panels[id].calls.tools.map(toolKey);
+  assert.deepEqual(keys("B5"), ["account:create_instance"]);
+  assert.deepEqual(keys("B4"), ["account:add_payment_method", "account:redeem_code"]);
+  assert.deepEqual(keys("B11"), ["account:get_instance"]);
+  assert.deepEqual(keys("B6"), ["instance:read /"]);
+  assert.deepEqual(keys("D8"), ["instance:read changes/<changeId>"]);
+  assert.deepEqual(keys("E7"), ["instance:create knowledge/<document path>?key=<key>"]);
+  assert.deepEqual(keys("E8"), ["instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"]);
+  assert.deepEqual(keys("E9"), ["instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"]);
+});
+
+test("source-only credit evidence validates its operation, server, pin, path and symbol", () => {
+  const wire = catalog.chartWires.find(wire => wire.card === "B4" && wire.group === "billing-and-credit");
+  const sourceOnly = wire.evidence.find(evidence => evidence.source);
+  assert.equal(sourceOnly.step, undefined);
+  assert.deepEqual(panels.B4.calls.tools.find(operation => operation.name === "redeem_code").journeySteps, []);
+  const replace = evidence => ({ ...catalog, chartWires: catalog.chartWires.map(item => item === wire
+    ? { ...item, evidence: [wire.evidence[0], evidence] } : item) });
+  for (const source of [
+    { ...sourceOnly.source, server: "instance" },
+    { ...sourceOnly.source, commit: "0".repeat(40) },
+    { ...sourceOnly.source, path: "" },
+    { ...sourceOnly.source, path: "../mcp.rs" },
+    { ...sourceOnly.source, symbol: "" },
+  ]) {
+    assert.throws(() => buildChartStepPanels({ ...options, catalog: replace({ ...sourceOnly, source }) }), /Invalid chart wire source: B4:billing-and-credit/);
+  }
+  assert.throws(() => buildChartStepPanels({ ...options, catalog: replace({ source: sourceOnly.source }) }), /Missing chart wire operation/);
+  assert.throws(() => buildChartStepPanels({ ...options, catalog: replace({ operation: sourceOnly.operation }) }), /Missing chart wire evidence/);
+});
+
+test("duplicate evidence is rejected per card while independently scoped cards may share references", () => {
+  const wire = catalog.chartWires.find(wire => wire.card === "B9");
+  assert.throws(() => buildChartStepPanels({ ...options, catalog: {
+    ...catalog, chartWires: [...catalog.chartWires, wire],
+  } }), /Duplicate chart wire evidence: B9:/);
+  assert.ok(panels.B8.calls.tools.some(operation => toolKey(operation) === toolKey(panels.B9.calls.tools[0])));
+  const credit = catalog.chartWires.find(wire => wire.card === "B4" && wire.group === "billing-and-credit");
+  const sourceOnly = credit.evidence.find(evidence => evidence.source);
+  const reordered = { ...sourceOnly, source: Object.fromEntries(Object.entries(sourceOnly.source).reverse()) };
+  assert.throws(() => buildChartStepPanels({ ...options, catalog: {
+    ...catalog, chartWires: [...catalog.chartWires, { ...credit, evidence: [reordered] }],
+  } }), /Duplicate chart wire evidence: B4:/);
 });
