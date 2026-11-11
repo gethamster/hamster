@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -12,10 +13,39 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project' }, { id: 'project-2', orgId: 'org-1', name: 'Second project' }];
+const member = { id: 'member-1', name: 'Fixture member', active: true, kind: 'human' };
+const grantRequests = [];
+const grants = [];
 let session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects };
 const reads = [];
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, session));
+await page.route('**/api/v1/admin/organizations/org-1', route => reply(route, {
+  units: [], projects: session.projects, groups: [], members: [member], audit: [], actions: ['read', 'manage_access'],
+  roles: [{ id: 'reader', name: 'Reader', actions: ['read'], builtin: true }],
+  resources: session.projects.map(project => ({ id: project.id, name: project.name, kind: 'project', projectId: project.id })),
+}));
+await page.route('**/api/v1/admin/organizations/org-1/grants', route => {
+  assert.equal(route.request().method(), 'POST');
+  const body = route.request().postDataJSON();
+  grantRequests.push(body);
+  const grant = {
+    id: `grant-${grants.length + 1}`, resource_id: body.resourceId, subject_type: body.subjectType, subject_id: body.subjectId,
+    roleName: 'Reader', effect: body.effect, actions: ['read'], depth: 0, delegable: body.delegable, expires_at: body.expiresAt,
+  };
+  grants.push(grant);
+  return reply(route, grant);
+});
+await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route => {
+  const path = new URL(route.request().url()).pathname;
+  reads.push(path);
+  const project = session.projects.find(project => path.endsWith(`/resources/${project.id}/access`));
+  assert.ok(project, `Access must request a project available in the session: ${path}`);
+  return reply(route, {
+    resource: { id: project.id, name: project.name, kind: 'project', private: false },
+    grants: grants.filter(grant => grant.resource_id === project.id), effectiveActions: project.id === 'project-1' ? ['read'] : ['manage_access'],
+  });
+});
 await page.route('**/api/v1/admin/organizations/org-1/github', route => reply(route, {
   configured: true, appSlug: 'fixture', installations: [], repositories: [], projects, projectRepositories: [],
 }));
@@ -32,7 +62,7 @@ await page.route('**/api/v1/organizations/org-1/projects/*/dependency-preparatio
   return reply(route, { preparations: [], available: false, permissions: { retry: false } });
 });
 try {
-  const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html`);
+  const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=`);
   await open();
   const organization = page.getByRole('region', { name: 'Organization', exact: true });
   const instance = page.getByRole('region', { name: 'Instance settings', exact: true });
@@ -56,6 +86,58 @@ try {
   assert.equal(await project.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await project.getByRole('button', { name: 'Source', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await switcher.textContent(), 'First project');
+  // A blank workspace project still uses the selector's fallback for organization Access.
+  const access = page.getByRole('region', { name: 'Access settings', exact: true });
+  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await access.getByText('Open a project to manage its access.', { exact: true })
+    .or(access.getByRole('button', { name: 'Add access', exact: true })).first().waitFor();
+  const screenshots = process.env.SETTINGS_ACCESS_SCREENSHOTS;
+  if (screenshots) {
+    await mkdir(screenshots, { recursive: true });
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(async mode => {
+        const { setAppearance } = await import('/src/appearance.mjs');
+        setAppearance(mode, window, document);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, mode);
+      await page.screenshot({ animations: 'disabled', path: `${screenshots}/access-${mode}.png` });
+    }
+    await page.evaluate(async () => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance('light', window, document);
+    });
+  }
+  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  await access.getByText('Your permissions: View', { exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
+  assert.ok(reads.includes('/api/v1/admin/organizations/org-1/resources/project-1/access'));
+  assert.equal(await access.getByText('Open a project to manage its access.', { exact: true }).count(), 0);
+  assert.equal(await access.getByRole('combobox', { name: 'Resource', exact: true }).count(), 0);
+  // Choosing another project leaves Access; reopening must not read the original project.
+  await choose(switcher, 'Second project');
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
+  assert.equal(await switcher.textContent(), 'Second project');
+  const accessReadsBeforeSwitch = reads.length;
+  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await access.getByRole('heading', { name: 'Second project', exact: true }).waitFor();
+  await access.getByText('Your permissions: Manage access', { exact: true }).waitFor();
+  assert.deepEqual(reads.slice(accessReadsBeforeSwitch).filter(path => path.endsWith('/access')), [
+    '/api/v1/admin/organizations/org-1/resources/project-2/access',
+  ]);
+  assert.equal(await access.getByRole('heading', { name: 'First project', exact: true }).count(), 0);
+  await access.getByRole('button', { name: 'Add access', exact: true }).click();
+  await choose(access.getByRole('combobox', { name: 'Person', exact: true }), member.name);
+  await choose(access.getByRole('combobox', { name: 'Role', exact: true }), 'Reader');
+  await access.getByRole('button', { name: 'Save access', exact: true }).click();
+  await access.getByText('Fixture member · Reader', { exact: true }).waitFor();
+  assert.deepEqual(grantRequests, [{
+    resourceId: 'project-2', subjectType: 'user', subjectId: member.id, roleId: 'reader',
+    effect: 'allow', delegable: false, expiresAt: null,
+  }]);
+  await access.getByText('Allowed · Direct access', { exact: true }).waitFor();
+  assert.equal(await access.getByRole('combobox', { name: 'Person', exact: true }).count(), 0);
+  await choose(switcher, 'First project');
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
   // The project is chosen once, in the nav; no page repeats the choice.
   assert.equal(await page.locator('.settings-content').getByRole('combobox', { name: 'Project', exact: true }).count(), 0);
   // Telemetry follows the switcher too, instead of asking for the project again.
@@ -110,6 +192,11 @@ try {
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await project.count(), 0);
+  const accessReadsBeforeEmpty = reads.length;
+  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await access.getByText('No projects available', { exact: true }).waitFor();
+  assert.equal(await access.getByRole('button', { name: 'Add access', exact: true }).count(), 0);
+  assert.deepEqual(reads.slice(accessReadsBeforeEmpty).filter(path => path.endsWith('/access')), []);
   // A member who cannot manage the organization keeps the project section with only Dependencies and Telemetry.
   session = { ...session, projects, organizations: [{ ...session.organizations[0], canManageOrganization: false }] };
   await open();
@@ -156,7 +243,7 @@ try {
   await read;
   await page.getByText('No variables configured', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Project section switcher, scoped links, member and owner pages, empty state and narrow layout passed.');
+  console.log('Project section switcher, scoped links, selected-project Access, member and owner pages, empty state and narrow layout passed.');
 } finally {
   await browser.close();
   await server.close();
