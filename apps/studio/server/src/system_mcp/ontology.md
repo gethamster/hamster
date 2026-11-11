@@ -262,6 +262,12 @@ asking when the choice is fixed, as `nextStep` says.
 Each member connects their own coding subscription to run coding sessions; an admin's does
 not cover a teammate. An organization admin connects GitHub from this chat with `update github/installations`: send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Studio); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
 
+The admin connection steps in `githubNextStep`, `refreshStep`, `waiting` and
+`unreachableAccounts` use `browserAction` =
+`installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl`.
+Follow the fields returned by `update github/installations`: use `userCode` with
+`verificationUri` when returned, and `redirectUrl` only without `userCode`.
+
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `source` | none | `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |

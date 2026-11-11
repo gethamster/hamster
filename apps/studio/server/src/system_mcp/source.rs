@@ -513,6 +513,16 @@ mod tests {
             assert!(step(why).contains("update github/installations"));
             assert!(step(why).contains("userCode with verificationUri"));
             assert!(step(why).contains("otherwise redirectUrl"));
+            let recovery = waiting_step(why);
+            let admin = if recovery["actor"] == "repository_binder" {
+                &recovery["ifOrganizationAdmin"]
+            } else {
+                &recovery
+            };
+            assert_eq!(
+                admin["browserAction"],
+                "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
+            );
         }
         let binder = waiting_step(Waiting::BinderMustReconnect);
         assert_eq!(binder["actor"], "repository_binder");
@@ -541,6 +551,23 @@ mod tests {
         assert_eq!(
             result["error"]["refreshStep"]["path"],
             "github/installations"
+        );
+    }
+
+    #[test]
+    fn rejected_selection_refresh_prefers_device_code_with_redirect_fallback() {
+        let result = with_recovery(json!({
+            "error": {"status": 400, "message": ADMIN_CONNECT}
+        }));
+        assert_eq!(
+            result["error"]["refreshStep"]["browserAction"],
+            "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
+        );
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("userCode with verificationUri when returned (otherwise redirectUrl)")
         );
     }
 
@@ -576,6 +603,8 @@ mod tests {
             assert_eq!(read["githubMemberAuthorized"], false);
             assert_eq!(read["mustConnectGitHub"], true);
             assert_eq!(read["githubNextStep"]["path"], "github/installations");
+            assert!(read["connectStep"].as_str().unwrap().contains("userCode with verificationUri when returned (otherwise redirectUrl)"));
+            assert!(read["availableNote"].as_str().unwrap().contains("userCode with verificationUri when returned (otherwise redirectUrl)"));
             assert_eq!(read["repositoriesComplete"], true);
             let flows: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM github_flows WHERE user_id=$1")
@@ -595,6 +624,14 @@ mod tests {
             assert_eq!(disconnected["repositoriesComplete"], false);
             assert_eq!(disconnected["unreachableAccounts"][0]["reason"], "installation_not_connected");
             assert_eq!(disconnected["unreachableAccounts"][0]["nextStep"]["path"], "github/installations");
+            assert_eq!(
+                [
+                    read["githubNextStep"]["browserAction"].as_str(),
+                    read["refreshStep"]["browserAction"].as_str(),
+                    disconnected["unreachableAccounts"][0]["nextStep"]["browserAction"].as_str(),
+                ],
+                [Some("installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"); 3]
+            );
             holder.link(member);
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,8,'stale','Organization')")
                 .bind(org).execute(&pool).await?;

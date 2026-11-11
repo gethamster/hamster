@@ -220,7 +220,7 @@ pub(crate) fn github_connection_step(admin: bool) -> Value {
             "actor": "organization_admin",
             "tool": "update",
             "path": "github/installations",
-            "browserAction": "installUrl_if_needed_then_redirectUrl",
+            "browserAction": "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
             "readAfter": "source/repositories",
         })
     } else {
@@ -450,6 +450,12 @@ mod tests {
             });
             for_member(&mut status, admin);
             assert_eq!(status["githubNextStep"], github_connection_step(admin));
+            if admin {
+                assert_eq!(
+                    status["githubNextStep"]["browserAction"],
+                    "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
+                );
+            }
             assert!(status["nextStep"].as_str().unwrap().contains(if admin {
                 "redirectUrl"
             } else {
