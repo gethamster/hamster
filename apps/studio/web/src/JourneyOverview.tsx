@@ -28,7 +28,6 @@ export type OverviewData = {
   strips: {
     id: string;
     part: JourneyPartId;
-    title: string;
     subtitle?: string;
     optional?: boolean;
     entersAt?: string;
@@ -90,7 +89,7 @@ export function JourneyOverview({ links }: { links: Record<string, string> }) {
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}
             </header>
             <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
-              <ol className="overview-row" aria-label={strip.title}>
+              <ol className="overview-row" aria-label={getJourneyPart(strip.part).name}>
                 {strip.boxes.map(box => <OverviewBox key={box.id} box={box} href={links[box.id]} />)}
               </ol>
             </div>
