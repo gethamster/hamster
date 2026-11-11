@@ -62,9 +62,9 @@ Additional real handler coverage: **`invitation_mcp_calls_and_discovery_follow_a
 
 ### Admission/day-one coverage is separate
 
-**`postgres_private_invitation_and_hosted_roles_have_day_one_permissions`** ([identity_local_tests.rs](../server/crates/studio-identity/src/auth/identity_local_tests.rs):554–635) covers actual private invitation acceptance, synchronized hosted Member/Admin role assignments and selected real authorization gates. It does not run all corresponding handlers.
+**`postgres_private_invitation_and_hosted_roles_have_day_one_permissions`** ([identity_local_tests.rs](../server/crates/studio-identity/src/auth/identity_local_tests.rs)) covers actual private invitation acceptance, synchronized hosted Member/Admin role assignments and selected real authorization gates. It does not run all corresponding handlers.
 
-**`postgres_admitted_teammates_use_real_day_one_handlers`** ([system_mcp/tests.rs](../server/src/system_mcp/tests.rs):1862–2098) covers self-host invitation and hosted Member/Admin admission, project reads, real thread creation, proposed decision/scope publication/readback, approval allow/deny, administration/access HTTP reads, and persisted Source submission approval allow/deny. Execution and own-Chief comment are authorization checks only: no delivery retry, model runtime, sandbox execution, Chief response or released artifact is exercised. Source approval is not a forge merge. These combined admission personas do not replace the single-role 112-cell oracle or the twelve model-backed conversations.
+**`postgres_admitted_teammates_use_real_day_one_handlers`** ([system_mcp/tests.rs](../server/src/system_mcp/tests.rs)) covers self-host invitation and hosted Member/Admin admission, project reads, real thread creation, proposed decision/scope publication/readback, approval allow/deny, administration/access HTTP reads, and persisted Source submission approval allow/deny. Execution and own-Chief comment are authorization checks only: no delivery retry, model runtime, sandbox execution, Chief response or released artifact is exercised. Source approval is not a forge merge. These combined admission personas do not replace the single-role 112-cell oracle or the twelve model-backed conversations.
 
 ## Contracts
 

@@ -581,9 +581,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                     let queries = policy_queries.clone();
                     async move {
                         assert_eq!(
-                            headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok()),
+                            headers.get("authorization").and_then(|value| value.to_str().ok()),
                             Some("Bearer invitation-policy-fixture-token"),
                         );
                         queries.fetch_add(1, Ordering::SeqCst);
@@ -617,10 +615,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                 .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN")
                 .env_remove("STUDIO_IDENTITY_SETUP_TOKEN_FILE");
             if case != "no_setup" {
-                child.env(
-                    "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
-                    "/nonexistent/setup-token",
-                );
+                child.env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", "/nonexistent/setup-token");
             }
             match case {
                 "bootstrap" => {
@@ -630,10 +625,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                     child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-idp");
                 }
                 "account_env" => {
-                    child.env(
-                        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
-                        "https://accounts.example.com",
-                    );
+                    child.env("STUDIO_FEDERATION_DASHBOARD_ORIGIN", "https://accounts.example.com");
                 }
                 _ => {}
             }
@@ -647,10 +639,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
             );
             assert_eq!(
                 queries.load(Ordering::SeqCst),
-                if matches!(
-                    case,
-                    "commissioned" | "commissioned_disabled" | "local" | "local_disabled"
-                ) {
+                if matches!(case, "commissioned" | "commissioned_disabled" | "local" | "local_disabled") {
                     3
                 } else {
                     0
@@ -668,10 +657,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     if case == "account" {
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
-    let hosted = !matches!(
-        case.as_str(),
-        "commissioned" | "commissioned_disabled" | "local" | "local_disabled"
-    );
+    let hosted = !matches!(case.as_str(), "commissioned" | "commissioned_disabled" | "local" | "local_disabled");
     let grant = grant_for("claude-code");
     let read = call_as(
         state.clone(),
@@ -683,11 +669,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     .await?;
     assert_eq!(read["result"]["isError"], false, "{read}");
     let handoff = &read["result"]["structuredContent"];
-    assert_eq!(
-        handoff["mode"],
-        if hosted { "hosted" } else { "local" },
-        "{read}"
-    );
+    assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" }, "{read}");
     if hosted {
         assert_eq!(
             *handoff,
@@ -711,10 +693,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         assert!(handoff.get("accountSiteNote").is_none(), "{read}");
     } else {
         let steps = handoff["steps"].to_string();
-        assert!(
-            steps.contains(&format!("{ORIGIN}/#settings/people")),
-            "{read}"
-        );
+        assert!(steps.contains(&format!("{ORIGIN}/#settings/people")), "{read}");
         assert!(steps.contains("Create a new identity account"), "{read}");
         assert!(steps.contains("private invitation link"), "{read}");
         assert!(!steps.contains("account site"), "{read}");
@@ -762,10 +741,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     ] {
         let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
         if hosted_refusal {
-            assert_eq!(
-                reply["result"]["structuredContent"]["error"]["code"], "forbidden",
-                "{reply}"
-            );
+            assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "forbidden", "{reply}");
         } else {
             assert_eq!(reply["error"]["code"], -32603, "{reply}");
         }
@@ -787,10 +763,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     if case.ends_with("_disabled") {
         let recovery = error["recovery"].as_str().unwrap();
         assert!(recovery.contains("local authentication"), "{unsupported}");
-        assert!(
-            !recovery.contains("private invitation link"),
-            "{unsupported}"
-        );
+        assert!(!recovery.contains("private invitation link"), "{unsupported}");
     }
     Ok(())
 }
