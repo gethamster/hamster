@@ -313,6 +313,40 @@ method, target, template, or policy checks. Other HTTP errors retain their exist
 behavior. REST errors remain `{"error":{"code":"…","message":"…"}}` with their
 original HTTP status.
 
+Identity refusals emit the structured warning `sandbox_identity_refused`; `site`
+identifies the boundary, with tenant, sandbox, workspace and operation identifiers
+where already available, and `upstream_status` where an upstream answered. At
+`access_authenticate_token`, `token_too_large`, `token_payload_missing`,
+`token_payload_encoding_invalid`, `token_payload_invalid` and
+`token_principal_invalid` identify the corresponding token size, payload, encoding,
+JSON or principal validation failure; `registration_lookup_failed`,
+`registration_missing`, `registration_serialization_failed` and
+`authority_configuration_invalid` identify a failed registry read, an unenrolled
+principal, unusable registration data or invalid authority configuration;
+`verified_principal_mismatch` means verification returned a different principal.
+Both this site and Studio's `studio_principal_auth` report typed verification
+causes as `invalid_principal` (invalid identity), `invalid_trust` (unusable trust
+or credential configuration), `invalid_token` (invalid, expired, revoked or
+inconsistent token), `identity_unavailable` (identity service or local verification
+prerequisite unavailable), `identity_rejected` (identity service rejected the
+request), `identity_not_served` (issuer discovery returned not found), or
+`identity_failed` (another unusable identity response). These typed causes do not
+distinguish expiry from revocation, or issuer failure from introspection failure.
+At `authorization_refusal`, `studio_unavailable` means Studio gave no decision,
+`studio_unauthorized` means Studio rejected the caller's identity,
+`studio_http_denied` means another unsuccessful Studio status, and
+`authorization_failed` means another authorization failure; `studio_authorization`
+records `studio_server_error` with the original 5xx status. At
+`gateway_identity_lookup`, `gateway_<code>` retains the original gRPC code:
+`gateway_unauthenticated` is a gateway authentication refusal,
+`gateway_permission_denied` a gateway access refusal, and `gateway_not_found`
+an absent sandbox; other suffixes retain their standard gRPC meaning (including
+an unexpected `gateway_ok`). At `stream_renewal`, `renewal_principal_mismatch`
+means another caller's token, `studio_unauthorized` an identity refusal,
+`studio_undecided` no authorization decision, and `studio_refused` an authorization
+refusal that ends the stream. Logs contain no token, credential, header value or
+upstream error text; public responses and renewal behavior remain unchanged.
+
 System's `/internal/sandbox/authorize` endpoint requires the registered runtime
 service principal and configured deployment tenant ID. It resolves the project
 from the stored conversation, checks current Casbin permission under the

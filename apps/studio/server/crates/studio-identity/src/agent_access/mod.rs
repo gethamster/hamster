@@ -245,8 +245,30 @@ pub async fn principal_auth(
     let verified = identity
         .verify_peer(token)
         .await
-        .map_err(|_| AppError::Unauthorized)?;
+        .map_err(peer_identity_refusal)?;
     Ok(verified.principal)
+}
+
+fn peer_identity_refusal_reason(error: &system_identity::Error) -> &'static str {
+    match error {
+        system_identity::Error::InvalidPrincipal => "invalid_principal",
+        system_identity::Error::InvalidTrust => "invalid_trust",
+        system_identity::Error::InvalidToken => "invalid_token",
+        system_identity::Error::Unavailable => "identity_unavailable",
+        system_identity::Error::Rejected => "identity_rejected",
+        system_identity::Error::NotServed => "identity_not_served",
+        system_identity::Error::Failed => "identity_failed",
+    }
+}
+
+fn peer_identity_refusal(error: system_identity::Error) -> AppError {
+    tracing::warn!(
+        name: "sandbox_identity_refused",
+        site = "studio_principal_auth",
+        reason = peer_identity_refusal_reason(&error),
+        "sandbox_identity_refused"
+    );
+    AppError::Unauthorized
 }
 
 fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
@@ -530,4 +552,55 @@ pub async fn audit_operation_on(
         .bind(serde_json::Value::Object(subject))
         .execute(&state.pool).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppError, peer_identity_refusal, peer_identity_refusal_reason};
+    use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+    use system_identity::Error;
+
+    #[test]
+    fn peer_identity_refusal_reasons_match_typed_errors() {
+        for (error, reason) in [
+            (Error::InvalidPrincipal, "invalid_principal"),
+            (Error::InvalidTrust, "invalid_trust"),
+            (Error::InvalidToken, "invalid_token"),
+            (Error::Unavailable, "identity_unavailable"),
+            (Error::Rejected, "identity_rejected"),
+            (Error::NotServed, "identity_not_served"),
+            (Error::Failed, "identity_failed"),
+        ] {
+            assert_eq!(peer_identity_refusal_reason(&error), reason, "{error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_identity_refusals_preserve_unauthorized_response() {
+        let baseline = AppError::Unauthorized.into_response();
+        let expected_status = baseline.status();
+        let expected_headers = baseline.headers().clone();
+        let expected_body = to_bytes(baseline.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(expected_status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            expected_body.as_ref(),
+            br#"{"error":"Sign in to continue."}"#
+        );
+
+        for error in [
+            Error::InvalidPrincipal,
+            Error::InvalidTrust,
+            Error::InvalidToken,
+            Error::Unavailable,
+            Error::Rejected,
+            Error::NotServed,
+            Error::Failed,
+        ] {
+            let response = peer_identity_refusal(error).into_response();
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers(), &expected_headers);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body, expected_body);
+        }
+    }
 }

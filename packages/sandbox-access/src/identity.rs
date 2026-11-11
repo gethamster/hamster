@@ -75,32 +75,32 @@ impl Identity {
         store: &crate::store::Store,
         token: &str,
     ) -> Result<Presented, ApiError> {
-        use base64::Engine;
-        if token.len() > 32768 {
-            return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
-        }
-        let payload = token
-            .split('.')
-            .nth(1)
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
-        #[derive(Deserialize)]
-        struct Selection {
-            iss: String,
-            sub: String,
-        }
-        let selection: Selection = serde_json::from_slice(&bytes)
-            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
-        let principal = system_identity::Principal::new(selection.iss, selection.sub)
-            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+        let principal = token_principal(token).map_err(|reason| {
+            identity_refusal(reason, StatusCode::UNAUTHORIZED, "invalid_identity")
+        })?;
         let registration = store
             .registration_for(&principal)
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
-        let key = serde_json::to_string(&registration)
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
+            .map_err(|_| {
+                identity_refusal(
+                    "registration_lookup_failed",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "identity_unavailable",
+                )
+            })?
+            .ok_or_else(|| {
+                identity_refusal(
+                    "registration_missing",
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_identity",
+                )
+            })?;
+        let key = serde_json::to_string(&registration).map_err(|_| {
+            identity_refusal(
+                "registration_serialization_failed",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity_unavailable",
+            )
+        })?;
         let authority = {
             let mut authorities = self.authorities.lock().await;
             if authorities.len() >= 1000 {
@@ -114,7 +114,11 @@ impl Identity {
                         registration.issuer_ca_pem.as_deref().map(str::as_bytes),
                     )
                     .map_err(|_| {
-                        ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable")
+                        identity_refusal(
+                            "authority_configuration_invalid",
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "identity_unavailable",
+                        )
                     })?,
                 )
                 .clone()
@@ -122,9 +126,19 @@ impl Identity {
         let verified = authority
             .verify(token, &registration.audience, 300)
             .await
-            .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+            .map_err(|error| {
+                identity_refusal(
+                    verification_reason(&error),
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_identity",
+                )
+            })?;
         if verified.principal != principal {
-            return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"));
+            return Err(identity_refusal(
+                "verified_principal_mismatch",
+                StatusCode::UNAUTHORIZED,
+                "invalid_identity",
+            ));
         }
         let left = (std::time::UNIX_EPOCH + Duration::from_secs(verified.expires_at))
             .duration_since(std::time::SystemTime::now())
@@ -235,6 +249,48 @@ impl Identity {
         Ok(())
     }
 }
+
+fn identity_refusal(reason: &'static str, status: StatusCode, code: &'static str) -> ApiError {
+    tracing::warn!(
+        site = "access_authenticate_token",
+        reason,
+        "sandbox_identity_refused"
+    );
+    ApiError(status, code)
+}
+
+fn token_principal(token: &str) -> Result<system_identity::Principal, &'static str> {
+    use base64::Engine;
+    if token.len() > 32768 {
+        return Err("token_too_large");
+    }
+    let payload = token.split('.').nth(1).ok_or("token_payload_missing")?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| "token_payload_encoding_invalid")?;
+    #[derive(Deserialize)]
+    struct Selection {
+        iss: String,
+        sub: String,
+    }
+    let selection: Selection =
+        serde_json::from_slice(&bytes).map_err(|_| "token_payload_invalid")?;
+    system_identity::Principal::new(selection.iss, selection.sub)
+        .map_err(|_| "token_principal_invalid")
+}
+
+fn verification_reason(error: &system_identity::Error) -> &'static str {
+    use system_identity::Error;
+    match error {
+        Error::InvalidPrincipal => "invalid_principal",
+        Error::InvalidTrust => "invalid_trust",
+        Error::InvalidToken => "invalid_token",
+        Error::Unavailable => "identity_unavailable",
+        Error::Rejected => "identity_rejected",
+        Error::NotServed => "identity_not_served",
+        Error::Failed => "identity_failed",
+    }
+}
 /// Read the local provisioner token once: a regular file, not readable by group or
 /// others, holding at least 32 bytes of printable ASCII after trimming. Only a
 /// digest is kept in memory.
@@ -343,5 +399,159 @@ impl ContextClaims {
             object.insert("backend_project".into(), json!(self.project_id));
         }
         value
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+    use base64::Engine;
+
+    #[test]
+    fn token_selection_refusals_preserve_the_actual_parse_cause() {
+        let payload = |value: &str| {
+            format!(
+                "header.{}.signature",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)
+            )
+        };
+        for (token, reason) in [
+            ("x".repeat(32769), "token_too_large"),
+            ("not-a-token".into(), "token_payload_missing"),
+            (
+                "header.!.signature".into(),
+                "token_payload_encoding_invalid",
+            ),
+            (payload("not JSON"), "token_payload_invalid"),
+            (
+                payload(r#"{"iss":"","sub":"caller"}"#),
+                "token_principal_invalid",
+            ),
+        ] {
+            assert_eq!(token_principal(&token).err(), Some(reason));
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_verification_refusals_keep_identical_invalid_identity_responses() {
+        use system_identity::Error;
+        for (error, reason) in [
+            (Error::InvalidPrincipal, "invalid_principal"),
+            (Error::InvalidTrust, "invalid_trust"),
+            (Error::InvalidToken, "invalid_token"),
+            (Error::Unavailable, "identity_unavailable"),
+            (Error::Rejected, "identity_rejected"),
+            (Error::NotServed, "identity_not_served"),
+            (Error::Failed, "identity_failed"),
+        ] {
+            assert_eq!(verification_reason(&error), reason);
+            let response = identity_refusal(
+                verification_reason(&error),
+                StatusCode::UNAUTHORIZED,
+                "invalid_identity",
+            )
+            .into_response();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_unregistered_and_invalid_tokens_keep_identical_public_responses() {
+        use crate::test_fixture::{fixture, mint};
+        let f = fixture().await;
+        let payload = |value: &str| {
+            format!(
+                "header.{}.signature",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)
+            )
+        };
+        for token in [
+            "x".repeat(32769),
+            "not-a-token".into(),
+            "header.!.signature".into(),
+            payload("not JSON"),
+            payload(r#"{"iss":"","sub":"caller"}"#),
+            mint(&f.state, "unregistered"),
+            format!("{}.invalid", mint(&f.state, "tenant:tenant-a")),
+        ] {
+            let error = match f
+                .app
+                .identity
+                .authenticate_token(&f.app.store, &token)
+                .await
+            {
+                Err(error) => error,
+                Ok(_) => panic!("token must be refused"),
+            };
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod local_refusal_response_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn local_identity_causes_do_not_change_public_response_bytes() {
+        for (reason, status, code) in [
+            (
+                "registration_lookup_failed",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity_unavailable",
+            ),
+            (
+                "registration_serialization_failed",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity_unavailable",
+            ),
+            (
+                "authority_configuration_invalid",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity_unavailable",
+            ),
+            (
+                "registration_missing",
+                StatusCode::UNAUTHORIZED,
+                "invalid_identity",
+            ),
+            (
+                "verified_principal_mismatch",
+                StatusCode::UNAUTHORIZED,
+                "invalid_identity",
+            ),
+        ] {
+            let response = identity_refusal(reason, status, code).into_response();
+            assert_eq!(response.status(), status);
+            let expected: &[u8] = if status == StatusCode::UNAUTHORIZED {
+                br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#
+            } else {
+                br#"{"error":{"code":"identity_unavailable","message":"identity_unavailable"}}"#
+            };
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                expected,
+            );
+        }
     }
 }

@@ -236,7 +236,19 @@ pub async fn forward(
         .await;
     authorize(&app, &binding, &context, &operation, &token)
         .await
-        .map_err(|error| authorization_refusal(&error))?;
+        .map_err(|error| {
+            tracing::warn!(
+                site = "authorization_refusal",
+                reason = authorization_reason(&error),
+                tenant = %binding.tenant_id,
+                workspace = %binding.workspace_id,
+                sandbox = %operation.sandbox_ref,
+                operation_id = %context.operation_id,
+                upstream_status = error.downcast_ref::<Denied>().map(|denied| denied.0.as_u16()),
+                "sandbox_identity_refused"
+            );
+            authorization_refusal(&error)
+        })?;
     release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
     let runtime = select_runtime(
         &app,
@@ -614,7 +626,19 @@ async fn verify_sandbox_id(
             tonic_prost::ProstCodec::default(),
         )
         .await
-        .map_err(|status| lookup_refusal(&status))?;
+        .map_err(|status| {
+            tracing::warn!(
+                site = "gateway_identity_lookup",
+                reason = lookup_reason(status.code()),
+                tenant = %binding.tenant_id,
+                workspace = %binding.workspace_id,
+                sandbox = %operation.sandbox_ref,
+                request_id = ?operation.request_id,
+                upstream_status = status.code() as i32,
+                "sandbox_identity_refused"
+            );
+            lookup_refusal(&status)
+        })?;
     let sandbox = response.into_inner().sandbox.ok_or(ApiError(
         StatusCode::BAD_GATEWAY,
         "invalid_sandbox_identity",
@@ -683,6 +707,29 @@ fn lookup_refusal(status: &tonic::Status) -> LookupRefusal {
             StatusCode::CONFLICT,
             "sandbox_identity_unavailable",
         )),
+    }
+}
+
+fn lookup_reason(code: tonic::Code) -> &'static str {
+    use tonic::Code;
+    match code {
+        Code::Ok => "gateway_ok",
+        Code::Cancelled => "gateway_cancelled",
+        Code::Unknown => "gateway_unknown",
+        Code::InvalidArgument => "gateway_invalid_argument",
+        Code::DeadlineExceeded => "gateway_deadline_exceeded",
+        Code::NotFound => "gateway_not_found",
+        Code::AlreadyExists => "gateway_already_exists",
+        Code::PermissionDenied => "gateway_permission_denied",
+        Code::ResourceExhausted => "gateway_resource_exhausted",
+        Code::FailedPrecondition => "gateway_failed_precondition",
+        Code::Aborted => "gateway_aborted",
+        Code::OutOfRange => "gateway_out_of_range",
+        Code::Unimplemented => "gateway_unimplemented",
+        Code::Internal => "gateway_internal",
+        Code::Unavailable => "gateway_unavailable",
+        Code::DataLoss => "gateway_data_loss",
+        Code::Unauthenticated => "gateway_unauthenticated",
     }
 }
 
@@ -779,9 +826,31 @@ pub async fn authorize(
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
     if status.is_server_error() {
+        tracing::warn!(
+            site = "studio_authorization",
+            reason = "studio_server_error",
+            tenant = %binding.tenant_id,
+            sandbox = %operation.sandbox_ref,
+            operation_id = %context.operation_id,
+            upstream_status = status.as_u16(),
+            "sandbox_identity_refused"
+        );
         return Err(anyhow::anyhow!("Studio answered {status}").context(Unavailable));
     }
     if !status.is_success() {
+        tracing::warn!(
+            site = "studio_authorization",
+            reason = if status == reqwest::StatusCode::UNAUTHORIZED {
+                "studio_unauthorized"
+            } else {
+                "studio_http_denied"
+            },
+            tenant = %binding.tenant_id,
+            sandbox = %operation.sandbox_ref,
+            operation_id = %context.operation_id,
+            upstream_status = status.as_u16(),
+            "sandbox_identity_refused"
+        );
         return Err(Denied(status).into());
     }
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -829,6 +898,17 @@ fn authorization_refusal(error: &anyhow::Error) -> ApiError {
             ApiError(StatusCode::UNAUTHORIZED, "invalid_identity")
         }
         _ => ApiError(StatusCode::FORBIDDEN, "authorization_denied"),
+    }
+}
+
+fn authorization_reason(error: &anyhow::Error) -> &'static str {
+    if error.is::<Unavailable>() {
+        return "studio_unavailable";
+    }
+    match error.downcast_ref::<Denied>() {
+        Some(Denied(reqwest::StatusCode::UNAUTHORIZED)) => "studio_unauthorized",
+        Some(_) => "studio_http_denied",
+        None => "authorization_failed",
     }
 }
 
@@ -1290,5 +1370,183 @@ mod refusal_tests {
             refusal(anyhow::anyhow!("tenant no longer enrolled")),
             (403, "authorization_denied")
         );
+    }
+}
+
+#[cfg(test)]
+mod refusal_reason_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn gateway_lookup_causes_keep_their_original_public_response_bytes() {
+        use tonic::Code;
+        for (code, reason, status, public_code) in [
+            (Code::Ok, "gateway_ok", 409, "sandbox_identity_unavailable"),
+            (
+                Code::Cancelled,
+                "gateway_cancelled",
+                502,
+                "gateway_unavailable",
+            ),
+            (Code::Unknown, "gateway_unknown", 502, "gateway_unavailable"),
+            (
+                Code::InvalidArgument,
+                "gateway_invalid_argument",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::DeadlineExceeded,
+                "gateway_deadline_exceeded",
+                502,
+                "gateway_unavailable",
+            ),
+            (
+                Code::NotFound,
+                "gateway_not_found",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::AlreadyExists,
+                "gateway_already_exists",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::PermissionDenied,
+                "gateway_permission_denied",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::FailedPrecondition,
+                "gateway_failed_precondition",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (Code::Aborted, "gateway_aborted", 502, "gateway_unavailable"),
+            (
+                Code::OutOfRange,
+                "gateway_out_of_range",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::Unimplemented,
+                "gateway_unimplemented",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::Internal,
+                "gateway_internal",
+                502,
+                "gateway_unavailable",
+            ),
+            (
+                Code::Unavailable,
+                "gateway_unavailable",
+                502,
+                "gateway_unavailable",
+            ),
+            (
+                Code::DataLoss,
+                "gateway_data_loss",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::Unauthenticated,
+                "gateway_unauthenticated",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+        ] {
+            assert_eq!(lookup_reason(code), reason);
+            let LookupRefusal::Access(error) =
+                lookup_refusal(&tonic::Status::new(code, "private gateway detail"))
+            else {
+                panic!("expected access response for {code:?}");
+            };
+            let response = error.into_response();
+            assert_eq!(response.status().as_u16(), status, "{code:?}");
+            let expected =
+                format!(r#"{{"error":{{"code":"{public_code}","message":"{public_code}"}}}}"#);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                expected.as_bytes(),
+                "{code:?}",
+            );
+        }
+        assert_eq!(
+            lookup_reason(Code::ResourceExhausted),
+            "gateway_resource_exhausted"
+        );
+        let LookupRefusal::Gateway(status) =
+            lookup_refusal(&tonic::Status::resource_exhausted("private gateway detail"))
+        else {
+            panic!("rate limit must remain a gateway response");
+        };
+        let response = status.into_http::<Body>();
+        let expected =
+            tonic::Status::resource_exhausted("the gateway declined the sandbox identity lookup")
+                .into_http::<Body>();
+        assert_eq!(response.status(), expected.status());
+        assert_eq!(response.headers(), expected.headers());
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .expect("body"),
+            axum::body::to_bytes(expected.into_body(), 1024)
+                .await
+                .expect("body"),
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_authorization_causes_keep_their_original_public_response_bytes() {
+        for (error, reason, status, public_code) in [
+            (
+                anyhow::anyhow!("private transport detail").context(Unavailable),
+                "studio_unavailable",
+                503,
+                "authorization_unavailable",
+            ),
+            (
+                Denied(reqwest::StatusCode::UNAUTHORIZED).into(),
+                "studio_unauthorized",
+                401,
+                "invalid_identity",
+            ),
+            (
+                Denied(reqwest::StatusCode::FORBIDDEN).into(),
+                "studio_http_denied",
+                403,
+                "authorization_denied",
+            ),
+            (
+                anyhow::anyhow!("private enrollment detail"),
+                "authorization_failed",
+                403,
+                "authorization_denied",
+            ),
+        ] {
+            assert_eq!(authorization_reason(&error), reason);
+            let response = authorization_refusal(&error).into_response();
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                format!(r#"{{"error":{{"code":"{public_code}","message":"{public_code}"}}}}"#)
+                    .as_bytes(),
+            );
+        }
     }
 }

@@ -156,6 +156,14 @@ impl Renewal {
             .await
             .map_err(|error| Declined::Dropped(format!("it did not verify ({})", error.1)))?;
         if presented.principal != self.principal {
+            tracing::warn!(
+                site = "stream_renewal",
+                reason = "renewal_principal_mismatch",
+                tenant = %self.binding.tenant_id,
+                sandbox = %self.operation.sandbox_ref,
+                operation_id = %self.context.operation_id,
+                "sandbox_identity_refused"
+            );
             return Err(dropped("it belongs to another caller"));
         }
         let answer = ask(
@@ -166,6 +174,18 @@ impl Renewal {
             offered,
         )
         .await;
+        if let Some(reason) = renewal_reason(&answer) {
+            tracing::warn!(
+                site = "stream_renewal",
+                reason,
+                tenant = %self.binding.tenant_id,
+                sandbox = %self.operation.sandbox_ref,
+                operation_id = %self.context.operation_id,
+                upstream_status = matches!(&answer, Answer::Refused { expired: true, .. })
+                    .then_some(401u16),
+                "sandbox_identity_refused"
+            );
+        }
         match answer {
             Answer::Authorized => Ok(presented.expires),
             // A 401 is about the offered token alone, and no decision is about nothing.
@@ -182,10 +202,48 @@ impl Renewal {
     }
 }
 
+fn renewal_reason(answer: &Answer) -> Option<&'static str> {
+    match answer {
+        Answer::Authorized => None,
+        Answer::Refused { expired: true, .. } => Some("studio_unauthorized"),
+        Answer::Refused { expired: false, .. } => Some("studio_refused"),
+        Answer::Undecided { .. } => Some("studio_undecided"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use prost::Message;
+
+    #[test]
+    fn renewal_refusals_select_stable_reasons_without_studio_details() {
+        for (answer, reason) in [
+            (Answer::Authorized, None),
+            (
+                Answer::Refused {
+                    reason: "private detail".into(),
+                    expired: true,
+                },
+                Some("studio_unauthorized"),
+            ),
+            (
+                Answer::Refused {
+                    reason: "private detail".into(),
+                    expired: false,
+                },
+                Some("studio_refused"),
+            ),
+            (
+                Answer::Undecided {
+                    reason: "private detail".into(),
+                },
+                Some("studio_undecided"),
+            ),
+        ] {
+            assert_eq!(renewal_reason(&answer), reason);
+        }
+    }
 
     /// The frame as a caller encodes it: one string field with the shared number.
     fn renewal(token: &str) -> Vec<u8> {
