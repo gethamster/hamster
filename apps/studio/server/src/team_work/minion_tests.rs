@@ -1747,7 +1747,10 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         (Some("run"), Some("suspended"))
     );
     assert_eq!(wake["sandboxId"], "ws-b");
-    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await?;
+    assert!(gen2.revision.is_none(), "an owner that reports no revision");
+    // The owner reports the revision this generation boots with; Studio records it,
+    // signs for it while the binding is active and tells the owner so in `desired`.
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/","applicationRevision":"source:booted"})).await?;
     assert!(
         lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await.is_err(),
         "concurrent wake has one owner"
@@ -1761,6 +1764,38 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .await?
         .unwrap();
     assert_ne!(gen3.binding, gen2.binding);
+    assert_eq!(gen3.revision.as_deref(), Some("source:booted"));
+    // Boxed: this function's future is already large.
+    Box::pin(only_traffic_counts_as_workspace_activity(
+        &state,
+        pool,
+        project,
+        chief,
+        actor,
+        conversation,
+    ))
+    .await?;
+    Box::pin(workspace_conversations_follow_the_current_owner(
+        pool, org, project, chief, &runtime,
+    ))
+    .await?;
+    let gen3_key = crate::team_work::workspace::binding_key(SECRET, gen3.binding)?;
+    crate::identity_fixture::bind_token(pool, &chief_bearer, gen3.binding).await?;
+    Box::pin(workspace_admits_a_native_root_under_its_booted_revision(
+        &state,
+        pool,
+        headers(
+            &chief_token(&gen3_key, &chief_subject),
+            Some(gen3.binding),
+            &chief_bearer,
+        ),
+        grant,
+    ))
+    .await?;
+    assert_eq!(
+        environment(&state, project).await?.expect("serving")["applicationRevision"],
+        "source:booted"
+    );
     let woken: (Option<chrono::DateTime<chrono::Utc>>, Vec<String>) = sqlx::query_as(
         "SELECT wake_requested_at,replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1",
     )
@@ -1786,7 +1821,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         &json!({"action":"workspace_stopped","projectId":project,"generation":3}),
     )
     .await?;
-    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":4,"sandboxId":"ws-c","sandboxName":"tw-a-2","routeUrl":"http://127.0.0.1:18822/sandboxes/tw-a-2/"})).await?;
+    // A revision Studio cannot sign does not stop the workspace: it is stored as none.
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":4,"sandboxId":"ws-c","sandboxName":"tw-a-2","routeUrl":"http://127.0.0.1:18822/sandboxes/tw-a-2/","applicationRevision":"source:\u{0007}"})).await?;
+    let unsigned: Option<String> = sqlx::query_scalar("SELECT application_revision FROM team_workspace_bindings WHERE project_id=$1 AND generation=4")
+        .bind(project)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(unsigned, None);
     let replaced: Vec<String> =
         sqlx::query_scalar("SELECT replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1")
             .bind(project)
@@ -3192,5 +3233,140 @@ async fn nul_history(
         conversations::transcripts::Sync::Lost,
         "delivery replacement ends the old session without contacting the missing harness"
     );
+    Ok(())
+}
+
+/// A conversation in a serving workspace takes the organization's current owner and
+/// keeps its session, so it names no retained owner. Without a recorded revision the
+/// conversation's own revision is what Studio signs, and it is left alone.
+async fn workspace_conversations_follow_the_current_owner(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    chief: Uuid,
+    runtime: &str,
+) -> anyhow::Result<()> {
+    type Stamp = (Option<String>, Option<String>, Option<String>);
+    const STAMP: &str = "SELECT runtime_url,application_revision,harness_session_id FROM agent_conversations WHERE id=$1";
+    let current = crate::integrations::clients::organization_execution(org)?;
+    assert_eq!(current.runtime_url, runtime);
+    let before: Stamp = sqlx::query_as(STAMP).bind(chief).fetch_one(pool).await?;
+    let retained = || {
+        sqlx::query("UPDATE agent_conversations SET runtime_url='http://127.0.0.1:17316/',application_revision='source:retained',harness_session_id='kept-session' WHERE id=$1")
+            .bind(chief)
+    };
+    let recorded = |revision: Option<&'static str>| {
+        sqlx::query("UPDATE team_workspace_bindings SET application_revision=$2 WHERE project_id=$1 AND state='active'")
+            .bind(project)
+            .bind(revision)
+    };
+    let mut connection = pool.acquire().await?;
+    retained().execute(pool).await?;
+    recorded(None).execute(pool).await?;
+    let followed =
+        crate::integrations::current_owner::follow_workspaces(&mut connection, org, &current)
+            .await?;
+    assert_eq!(followed, 0, "an owner that reported no revision");
+    recorded(Some("source:booted")).execute(pool).await?;
+    let followed =
+        crate::integrations::current_owner::follow_workspaces(&mut connection, org, &current)
+            .await?;
+    assert_eq!(followed, 1);
+    let after: Stamp = sqlx::query_as(STAMP).bind(chief).fetch_one(pool).await?;
+    assert_eq!(
+        after,
+        (
+            Some(current.runtime_url.clone()),
+            Some(current.revision.clone()),
+            Some("kept-session".to_owned())
+        )
+    );
+    sqlx::query("UPDATE agent_conversations SET runtime_url=$2,application_revision=$3,harness_session_id=$4 WHERE id=$1")
+        .bind(chief)
+        .bind(before.0)
+        .bind(before.1)
+        .bind(before.2)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// A workspace generation admits a new external-agent root under the revision it
+/// booted with, not the organization's current one, and the root's conversation is
+/// stamped with it.
+async fn workspace_admits_a_native_root_under_its_booted_revision(
+    state: &AppState,
+    pool: &PgPool,
+    workspace: axum::http::HeaderMap,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let admit = |session: &str, revision: &str| {
+        crate::intelligence::external_native::admit_for_test(
+            state,
+            workspace.clone(),
+            json!({"grantId":grant,"sessionId":session,"applicationId":"system-agent",
+                "applicationRevision":revision}),
+        )
+    };
+    assert!(
+        matches!(
+            admit("native-root-current", "contract-revision").await,
+            Err(AppError::Forbidden)
+        ),
+        "the organization's revision is not this generation's"
+    );
+    admit("native-root-booted", "source:booted").await?;
+    let stamped: Option<String> = sqlx::query_scalar("SELECT c.application_revision FROM intelligence_external_native_sessions b JOIN agent_conversations c ON c.id=b.conversation_id WHERE b.root_session_id='native-root-booted'")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(stamped.as_deref(), Some("source:booted"));
+    Ok(())
+}
+
+/// What counts as activity in a workspace, which the owner reads as `quietSeconds` to
+/// move a workspace to a new agent: a message, and events a Chief session produced.
+/// Reading does not: Studio's transcript copy, or a viewer's event stream.
+async fn only_traffic_counts_as_workspace_activity(
+    state: &AppState,
+    pool: &PgPool,
+    project: Uuid,
+    chief: Uuid,
+    actor: Uuid,
+    thread_conversation: Uuid,
+) -> anyhow::Result<()> {
+    let rest = || {
+        sqlx::query("UPDATE team_workspaces SET last_activity_at=now()-interval '10 minutes' WHERE project_id=$1")
+            .bind(project)
+    };
+    let quiet = || async {
+        environment(state, project).await.map(|workspace| {
+            workspace.expect("serving")["quietSeconds"]
+                .as_i64()
+                .unwrap()
+        })
+    };
+    rest().execute(pool).await?;
+    assert!(
+        crate::team_work::workspace::route_without_activity(state, chief)
+            .await?
+            .is_some()
+    );
+    assert!(quiet().await? >= 600, "the transcript copy's read");
+    // What the stream handler loads with, as often as a browser reopens the stream.
+    // The fixture's workspace has no agent to answer, so only the route matters here.
+    let _ = conversations::load_without_activity(state, actor, chief, "read").await;
+    assert!(quiet().await? >= 600, "a viewer's event stream");
+    // A delivery thread's session is not in the team workspace.
+    conversations::transcripts::produced(state, thread_conversation).await?;
+    assert!(quiet().await? >= 600, "another sandbox's events");
+    conversations::transcripts::produced(state, chief).await?;
+    assert!(quiet().await? < 60, "events the session produced");
+    rest().execute(pool).await?;
+    assert!(
+        crate::team_work::workspace::route(state, chief)
+            .await?
+            .is_some()
+    );
+    assert!(quiet().await? < 60, "a message");
     Ok(())
 }
