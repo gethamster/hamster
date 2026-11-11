@@ -51,6 +51,7 @@ test("state and operation words are exact", () => {
     notLiveYet: "Not live yet",
     localOrSelfHostedOnly: "Local or self-hosted only",
     notReferenced: "Not referenced",
+    optional: "Optional",
   });
   assert.deepEqual(OPERATION_KINDS, {
     read: "Read", write: "Write", destructive: "Destructive", handoff: "Hand-off to a person",
@@ -114,17 +115,18 @@ test("actors, blockers, availability and operation kinds never become legend ent
   const markup = html(MapLegend, {
     present: {
       notBuilt: true,
-      actors: ["Person", "Agent", "System"],
+      actors: ["Person", "Agent", "System", MAP_STATE_NAMES.optional],
       kinds: Object.keys(OPERATION_KINDS),
       blocked: true,
       notLiveYet: true,
       localOrSelfHostedOnly: true,
       notReferenced: true,
+      optional: true,
     },
   });
   assert.equal(entryCount(markup), 1);
   assert.ok(markup.includes("Not built"));
-  for (const absent of ["Person", "Agent", "System", ...Object.values(OPERATION_KINDS), MAP_STATE_NAMES.blocked, MAP_STATE_NAMES.notLiveYet, MAP_STATE_NAMES.localOrSelfHostedOnly, MAP_STATE_NAMES.notReferenced]) {
+  for (const absent of ["Person", "Agent", "System", ...Object.values(OPERATION_KINDS), MAP_STATE_NAMES.blocked, MAP_STATE_NAMES.notLiveYet, MAP_STATE_NAMES.localOrSelfHostedOnly, MAP_STATE_NAMES.notReferenced, MAP_STATE_NAMES.optional]) {
     assert.ok(!markup.includes(absent), absent);
   }
 });

@@ -20,6 +20,7 @@ export const MAP_STATE_NAMES = {
   notLiveYet: "Not live yet",
   localOrSelfHostedOnly: "Local or self-hosted only",
   notReferenced: "Not referenced",
+  optional: "Optional",
 };
 
 export const OPERATION_KINDS = {
