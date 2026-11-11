@@ -168,7 +168,10 @@ Acceptance:
 Push the work to Our Git and submit it for review. Do not merge."""
 
 if "--prose" in sys.argv:
-    invocation, settled = ask("prose", PROSE)
+    # `--prose-request "<text>"` hands over another request written the same way: a first
+    # run in a project, against the repository it is about, is the telling one.
+    request = sys.argv[sys.argv.index("--prose-request") + 1] if "--prose-request" in sys.argv else PROSE
+    invocation, settled = ask("prose", request)
     ev.expect(settled.get("status") in ("completed", "input_required"), "COL-35: the prose handoff settles", settled)
     seen = measure(transcript(invocation))
     print(json.dumps({k: v for k, v in seen.items() if k not in ("inputs", "reads")}, indent=2))
