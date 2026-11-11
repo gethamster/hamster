@@ -49,7 +49,11 @@ pub(crate) async fn guard(
         .fetch_one(&mut **tx)
         .await?;
     if revision != ctx.policy_revision {
-        return Err(AppError::Forbidden);
+        // A retryable conflict lets an admitted message check the current rules
+        // again after an update races its access snapshot.
+        return Err(AppError::Conflict(
+            "Access rules changed. Retry the request.".into(),
+        ));
     }
     if ctx.audience.is_empty() || ctx.audience.len() > 500 {
         return Err(AppError::Forbidden);
