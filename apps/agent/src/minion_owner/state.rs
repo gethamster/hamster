@@ -117,6 +117,23 @@ pub struct Promotion {
     /// An image refresh keeps the source runtime. Older intents request Docker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<PromotionCreate>,
+}
+
+/// Original create inputs for one uncommitted physical target, without credentials.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotionCreate {
+    pub request_id: String,
+    pub target_name: String,
+    pub template: String,
+    pub authority: super::placement::Authority,
+    pub access_origin: String,
+    pub workspace: String,
+    pub policy: Vec<u8>,
+    pub providers: Vec<String>,
+    pub command: Vec<String>,
 }
 
 pub fn workspace_key(project: &str) -> String {
