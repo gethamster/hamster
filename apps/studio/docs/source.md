@@ -30,6 +30,7 @@ Git access uses Studio's normal role and project grants. In **Settings →
 Organization → Roles**, select **Read Git**, **Write Git**, or **Merge Git**
 when defining a role. Choose the project in Settings’ **Project** selector,
 then assign the role to a person or group in **Organization → Access**.
+Project access does not offer roles that include **Manage organization**.
 Organization grants inherit into projects; explicit denials, grant expiration,
 and suspended membership apply to Git as they do to other project operations.
 

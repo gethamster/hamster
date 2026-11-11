@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -44,8 +45,50 @@ try {
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
   assert.equal(await tryAgain().count(), 0, 'A permission error on the project cannot be retried');
 
+  overview = route => reply(route, {
+    ...admin,
+    members: [{ id: 'member-1', name: 'Project member', active: true, kind: 'human' }],
+    roles: [
+      ...admin.roles,
+      { id: 'mixed-admin', name: 'Custom organization manager', actions: ['read', 'manage_org'], builtin: false },
+      { id: 'reader', name: 'Reader', actions: ['read'], builtin: true },
+      { id: 'content-steward', name: 'Content steward', actions: ['read', 'edit', 'manage_access'], builtin: false },
+      { id: 'owner', name: 'Owner:project-1', actions: ['read'], builtin: true },
+    ],
+  });
+  access = route => reply(route, {
+    resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
+    grants: [], effectiveActions: ['read', 'manage_access'],
+  });
+  await open('access');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add access', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Role', exact: true }).click();
+  await page.getByRole('option', { name: 'Reader', exact: true }).waitFor();
+  await page.getByRole('option', { name: 'Content steward', exact: true }).waitFor();
+
+  const screenshots = process.env.SETTINGS_ACCESS_REACH_SCREENSHOTS;
+  if (screenshots) {
+    await mkdir(screenshots, { recursive: true });
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(async mode => {
+        const { setAppearance } = await import('/src/appearance.mjs');
+        setAppearance(mode, window, document);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, mode);
+      await page.screenshot({ animations: 'disabled', path: `${screenshots}/project-access-role-selector-${mode}.png` });
+    }
+    await page.evaluate(async () => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance('light', window, document);
+    });
+  }
+  assert.equal(await page.getByRole('option', { name: 'Organization administrator', exact: true }).count(), 0, 'Organization administration cannot be granted on a project');
+  assert.equal(await page.getByRole('option', { name: 'Custom organization manager', exact: true }).count(), 0, 'Mixed custom roles containing manage_org cannot be granted on a project');
+  assert.equal(await page.getByRole('option', { name: 'Owner:project-1', exact: true }).count(), 0, 'Owner roles are not assignable');
+
   assert.deepEqual(errors, []);
-  console.log('organization admin retry checks passed');
+  console.log('organization admin retry and project role selector checks passed');
 } finally {
   await browser.close();
   await server.close();

@@ -130,7 +130,7 @@ export function AccessView({ data, busy, base, mutate, projectId, access, loadin
         <fieldset disabled={busy} className="grid gap-4">
           <Choice label="Share with" items={[{ id: 'user', name: 'Person' }, { id: 'group', name: 'Group' }]} value={subjectType} onValueChange={value => setSubjectType(value)} disabled={busy} />
           <Choice key={subjectType} label={subjectType === 'user' ? 'Person' : 'Group'} name="subject" items={subjectType === 'user' ? data.members.filter(person => person.active).map(person => ({ id: person.id, name: personLabel(person) })) : data.groups} disabled={busy} />
-          <Choice label="Role" name="role" items={data.roles.filter(item => !item.name.startsWith('Owner:'))} value={roleId} onValueChange={value => setRoleId(value)} disabled={busy} />
+          <Choice label="Role" name="role" items={data.roles.filter(item => !item.name.startsWith('Owner:') && !item.actions.includes('manage_org'))} value={roleId} onValueChange={value => setRoleId(value)} disabled={busy} />
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
           <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
           {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
