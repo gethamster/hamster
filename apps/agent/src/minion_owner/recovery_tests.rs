@@ -85,6 +85,7 @@ struct Scripted {
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
     stop_denied_names: Mutex<std::collections::HashSet<String>>,
+    stop_unavailable_once: Mutex<std::collections::HashSet<String>>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// The gateway refuses to start a sandbox in Error until it is stopped, as
     /// after its container exited outside a failed main process.
@@ -426,6 +427,12 @@ impl Placement for Scripted {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell stop returned",
                 &tonic::Status::permission_denied("stop denied"),
+            ));
+        }
+        if self.stop_unavailable_once.lock().unwrap().remove(name) {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::unavailable("gateway restarting"),
             ));
         }
         if *self.stop_refused.lock().unwrap() {
@@ -4520,6 +4527,121 @@ async fn denied_workspace_predecessor_stop_does_not_skip_later_predecessors() {
     let record = h.owner.store.get(&key).unwrap();
     assert_eq!(record.replaced.len(), 2);
     assert!(record.sandbox_id.is_none());
+}
+
+fn retained_cleanup_key(record: &Record) -> String {
+    let bytes = serde_json::to_vec(&(
+        &record.name,
+        record.sandbox_id.as_ref().unwrap(),
+        record.authority.as_ref().unwrap(),
+    ))
+    .unwrap();
+    format!("retained:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+fn two_retained_workspace_predecessors(h: &mut Harness) -> (String, String) {
+    let key = retained_workspace_predecessor(h);
+    let first: Record =
+        serde_json::from_value(h.owner.store.get(&key).unwrap().replaced[0].clone()).unwrap();
+    let second = Record {
+        name: "tw-project1-2".into(),
+        sandbox_id: Some("predecessor-2".into()),
+        ..first.clone()
+    };
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.replaced.push(serde_json::to_value(&second).unwrap());
+            record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        second.name.clone(),
+        ("predecessor-2".into(), Phase::Ready),
+    );
+    h.placement
+        .stop_denied_names
+        .lock()
+        .unwrap()
+        .insert(first.name.clone());
+    (key, retained_cleanup_key(&second))
+}
+
+#[tokio::test]
+async fn transient_retained_predecessor_retries_after_unrelated_permission_denial() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let (key, second_check) = two_retained_workspace_predecessors(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            sandbox_id: Some("successor-4".into()),
+            ..record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-4".into(),
+        ("successor-4".into(), Phase::Ready),
+    );
+    h.placement
+        .stop_unavailable_once
+        .lock()
+        .unwrap()
+        .insert("tw-project1-2".into());
+    let mut env = active_workspace();
+    env["sandboxId"] = json!("successor-4");
+
+    for _ in 0..2 {
+        h.owner.next_retained_cleanup = Instant::now();
+        assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+        finish_retained_cleanup(&mut h, &env).await;
+    }
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "stop tw-project1-2"]
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-2"),
+        Some(&("predecessor-2".into(), Phase::Ready)),
+        "Unavailable must leave the second predecessor pending"
+    );
+    h.owner.backoff.elapse(&second_check);
+    h.owner.next_retained_cleanup = Instant::now();
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    finish_retained_cleanup(&mut h, &env).await;
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-2"),
+        Some(&("predecessor-2".into(), Phase::Stopped)),
+        "the next eligible pass must retry B independently of A"
+    );
+    assert_eq!(
+        h.placement.calls(),
+        [
+            "stop tw-project1",
+            "stop tw-project1-2",
+            "stop tw-project1-2"
+        ],
+        "B must retry successfully without retrying unrelated denied A"
+    );
+    let lookups = h.placement.sandbox_authorities.lock().unwrap();
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|(name, _)| name == "tw-project1")
+            .count(),
+        1
+    );
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|(name, _)| name == "tw-project1-2")
+            .count(),
+        2
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap().get("tw-project1-4"),
+        Some(&("successor-4".into(), Phase::Ready))
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 2);
 }
 
 #[tokio::test]
