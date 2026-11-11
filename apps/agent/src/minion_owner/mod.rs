@@ -15,6 +15,7 @@ mod delivery;
 mod drain;
 #[cfg(test)]
 mod exec_status_tests;
+mod identity_wait;
 mod ingress;
 mod model_relay;
 mod placement;
@@ -595,12 +596,18 @@ impl Owner {
     }
 
     async fn converge_forever(&mut self) -> Result<()> {
-        // Convergence must not start while the issuer is starting.
+        // Convergence must not start while the issuer is starting, or while nothing
+        // serves it at its address (a tenant whose route is not published).
+        let mut wait = identity_wait::IdentityWait::new(Instant::now());
         while let Err(error) = self.config.identity.access_token().await {
-            self.store
-                .record(json!({"event": "restore_identity_pending",
-                "error": error.to_string()}));
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = Instant::now();
+            if let Some(event) = wait.failed(&error.to_string(), now) {
+                self.store.record(event);
+            }
+            tokio::time::sleep(wait.retry_after(now)).await;
+        }
+        if let Some(event) = wait.ready(Instant::now()) {
+            self.store.record(event);
         }
         let mut next_provider_migration = Instant::now();
         loop {
