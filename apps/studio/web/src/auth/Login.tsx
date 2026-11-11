@@ -56,7 +56,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   useEffect(() => { if (screen === 'setup' || recovery) void readPasswordPolicy(); }, [screen, recovery]);
   async function reload() {
     setLoading(true); setError('');
-    try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); if (!value.signupAvailable) setScreen(current => current === 'setup' ? 'login' : current); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
+    try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); if (!value.setupAvailable && !value.signupAvailable) setScreen(current => current === 'setup' ? 'login' : current); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
     catch (e) { if (alive.current) setError(userMessage(e, 'Sign-in settings are unavailable. Refresh the page.')); }
     finally { if (alive.current) setLoading(false); }
   }
@@ -245,7 +245,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
       </>}
-      {config.configured && normalLogin && config.signupAvailable && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
+      {config.configured && normalLogin && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
       {screen === 'setup' && !flow && !recovery && <p className="text-center text-sm text-muted-foreground">Already have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('login')}>Sign in</Button></p>}
       {(flow || screen === 'recover') && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy} onClick={() => changeScreen('login')}><ArrowLeft aria-hidden="true" />{flow ? 'Restart sign-in' : 'Back to sign in'}</Button>}
     </>}

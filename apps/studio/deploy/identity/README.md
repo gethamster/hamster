@@ -43,6 +43,12 @@ an ownership marker derived from that state directory. Repeating the same comman
 retains the database, master key, service key, subjects, project and client ID.
 Conflicting ownership, callbacks, origins or provider images fail closed.
 
+For a fresh Standalone installation using `--identity-mode hosted`, the private
+`setup-token` commissions the first recovery administrator when no bootstrap
+subject is configured. Follow [first-owner setup](../../../../docs/install.md#standalone-first-owner-setup).
+Subsequent registration remains disabled. A configured bootstrap subject always
+uses the existing SSO owner path, not setup.
+
 For a System host-Docker installation, attach the identity container to that
 installation's private network with the alias `identity.system.svc.cluster.local`.
 Set the alias in the identity service's network configuration, or connect a
