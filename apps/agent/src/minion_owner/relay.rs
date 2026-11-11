@@ -61,7 +61,8 @@ pub(super) async fn credential(
 /// Anything answered is final, because waiting would not change it: Studio's 4xx (a
 /// revoked or retired binding, a refused permit), a complete Studio reply the owner
 /// cannot read, a credential that fails its own checks (stale), the identity service's
-/// 4xx (`Rejected`, such as a 401 for misconfigured client credentials), and a failed
+/// 4xx (`Rejected`, such as a 401 for misconfigured client credentials, or `NotServed`,
+/// a 404 for its discovery document), and a failed
 /// TLS handshake with either (`InvalidTrust` from the identity client): an untrusted
 /// certificate is a misconfiguration, not an outage.
 pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {

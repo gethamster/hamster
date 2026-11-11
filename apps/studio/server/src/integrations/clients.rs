@@ -189,7 +189,12 @@ impl Clients {
             tenant_id: conversation.tenant.clone(),
             project_id: conversation.backend_project.clone(),
             application_id: Some(conversation.application_id.clone()),
-            application_revision: conversation.application_revision.clone(),
+            // A workspace generation accepts only the revision it booted with.
+            application_revision: conversation
+                .minion
+                .as_ref()
+                .and_then(|route| route.revision.clone())
+                .or_else(|| conversation.application_revision.clone()),
         };
         // A thread minion verifies only its own generation's derived key.
         let key = conversation

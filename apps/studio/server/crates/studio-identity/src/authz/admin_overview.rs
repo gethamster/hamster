@@ -67,6 +67,60 @@ pub(super) async fn handler(
     ))
 }
 
+pub(super) async fn access_options(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let scope_actions = s
+        .authz
+        .access_actions_in_tx(&mut tx, u.user_id, org, project)
+        .await?;
+    let project_data = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',p.id,'name',p.name) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.org_id=$1 AND p.id=$2",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(crate::error::AppError::NotFound)?;
+    let members = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',u.id,'name',u.name,'active',m.active AND u.active,'kind',m.kind) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' AND authz_member_valid(m.org_id,u.id) ORDER BY u.name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let groups = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',id,'name',name) FROM authz_groups WHERE org_id=$1 ORDER BY name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let role_rows = sqlx::query_as::<_, (Value, Vec<String>)>(
+        "SELECT jsonb_build_object('id',id,'name',name,'actions',actions,'builtin',builtin),actions FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' AND NOT ('manage_org'=ANY(actions)) ORDER BY name",
+    )
+    .bind(org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut roles = Vec::with_capacity(role_rows.len());
+    for (mut role, actions) in role_rows {
+        role["canGrant"] = json!(scope_actions.can_delegate(actions.iter().map(String::as_str)));
+        roles.push(role);
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"project":project_data,"members":members,"groups":groups,"roles":roles}),
+    ))
+}
+
+#[cfg(test)]
+#[path = "admin_access_options_tests.rs"]
+mod access_options_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

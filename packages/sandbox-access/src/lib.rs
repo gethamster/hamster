@@ -15,6 +15,7 @@ mod power;
 mod preparation_targets;
 pub mod provision;
 pub mod proxy;
+mod recheck;
 pub mod runtime;
 mod snapshot;
 mod source_credentials;

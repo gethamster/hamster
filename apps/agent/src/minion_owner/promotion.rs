@@ -273,6 +273,10 @@ impl Owner {
         }
         // Save-error retries must not treat an in-memory request or ID as durable.
         self.store.update(&key, |record| record)?;
+        // A copy can fail without this loop settling its task: the owner stopped
+        // first, or the task was dropped while its workspace was not wanted. The
+        // task noted the failure; the record must hold it before reuse is decided.
+        self.adopt_failed_copy(&key)?;
         let source = self.store.get(&key)?.clone();
         let mut intent = source
             .promotion
@@ -488,6 +492,7 @@ impl Owner {
             source: source.clone(),
             intent,
             target_authority,
+            failed_copies: self.failed_copies.clone(),
         };
         self.promotions.insert(
             key,
@@ -540,53 +545,78 @@ impl Owner {
             .remove(key)
             .context("promotion task missing")?;
         let current = pending.current(work, self.store.records.get(key));
-        let result = pending.task.await.context("promotion task failed");
-        let failure = match &result {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) | Err(error) => Some(error),
+        // The task decided from the failed step's own error whether its target may
+        // take another copy. A task that ended without an answer leaves none.
+        let (result, target_usable) = match pending.task.await {
+            Ok(Ok(())) => (Ok(()), true),
+            Ok(Err(failed)) => (Err(failed.error), failed.target_usable),
+            Err(error) => (
+                Err(anyhow::Error::new(error).context("promotion task failed")),
+                false,
+            ),
         };
-        if failure.is_some_and(|error| !super::promotion_transfer::leaves_target_usable(error)) {
-            self.forbid_target_reuse(key, &pending.source);
+        if !target_usable
+            && let Some(intent) = &pending.source.promotion
+            && let Some(target_id) = &intent.target_id
+            && let Err(error) = self.forbid_target_reuse(key, &intent.target_name, target_id)
+        {
+            // The task's note stays, so the next attempt records it before it
+            // decides. If that note is missing too, the target is reused: its copy is
+            // compared with the source before it commits, so only the fresh start is
+            // lost.
+            self.store
+                .record(json!({"event":"promotion_target_reuse_not_cleared",
+                "subject":key,"error":format!("{error:#}")}));
         }
         // Keep an interrupted copy journaled for the next reconciliation. Changed
         // desired state can never activate the generation captured by this task.
         if current {
-            result??;
+            result?;
             self.commit_promotion(work, key, pending.source).await?;
         }
         Ok(true)
     }
 
-    /// A copy into the recorded target failed: the next attempt deletes that target
-    /// and copies into a new one, also after an owner restart.
-    fn forbid_target_reuse(&mut self, key: &str, attempted: &Record) {
-        let target = |record: &Record| {
-            record
-                .promotion
-                .as_ref()
-                .map(|intent| (intent.target_name.clone(), intent.target_id.clone()))
+    /// Records a failed copy that its transfer task noted and this loop did not settle.
+    fn adopt_failed_copy(&mut self, key: &str) -> Result<()> {
+        let Some((target_name, Some(target_id))) = self
+            .store
+            .get(key)?
+            .promotion
+            .as_ref()
+            .map(|intent| (intent.target_name.clone(), intent.target_id.clone()))
+        else {
+            return Ok(());
         };
-        let attempted = target(attempted);
-        if attempted.is_none() || self.store.records.get(key).and_then(target) != attempted {
-            return;
+        if !self.failed_copies.noted(&target_name, &target_id) {
+            return Ok(());
         }
-        let saved = self.store.update(key, |record| Record {
-            promotion: record.promotion.map(|intent| Promotion {
-                create: intent.create.map(|create| PromotionCreate {
-                    reusable: false,
-                    ..create
-                }),
-                ..intent
-            }),
-            ..record
+        self.forbid_target_reuse(key, &target_name, &target_id)
+    }
+
+    /// A copy into this target failed: the next attempt deletes the target and
+    /// copies into a new one, also after an owner restart. Does nothing when the
+    /// record plans another target by now.
+    fn forbid_target_reuse(&mut self, key: &str, target_name: &str, target_id: &str) -> Result<()> {
+        let planned = self.store.records.get(key).is_some_and(|record| {
+            record.promotion.as_ref().is_some_and(|intent| {
+                intent.target_name == target_name && intent.target_id.as_deref() == Some(target_id)
+            })
         });
-        if let Err(error) = saved {
-            // The copy is compared with its source before it commits, so a reused
-            // target cannot commit wrong files. Only the fresh start is lost.
-            self.store
-                .record(json!({"event":"promotion_target_reuse_not_cleared",
-                "subject":key,"error":format!("{error:#}")}));
+        if planned {
+            self.store.update(key, |record| Record {
+                promotion: record.promotion.map(|intent| Promotion {
+                    create: intent.create.map(|create| PromotionCreate {
+                        reusable: false,
+                        ..create
+                    }),
+                    ..intent
+                }),
+                ..record
+            })?;
         }
+        self.failed_copies.clear(target_name, target_id);
+        Ok(())
     }
 
     async fn commit_promotion(&mut self, work: &Value, key: &str, source: Record) -> Result<()> {

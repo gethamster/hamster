@@ -5,7 +5,7 @@ export type Session = {
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
   organizations: { id: string; name: string; canManageOrganization: boolean }[];
-  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean; archived?: boolean }[];
+  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean; canManageAccess?: boolean; archived?: boolean }[];
   canManageInstance: boolean;
 };
 export type ThreadCommand = (action: string, payload?: Record<string, unknown>) => Promise<any>;
