@@ -139,7 +139,10 @@ export function parseIndexHash(hash) {
     flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "",
     splices: params.get("splices") === "1",
     ...(params.has("artboard") ? { artboard: params.get("artboard") } : {}),
-    ...(params.has("eval") ? { eval: params.get("eval") } : {}) };
+    ...(params.has("eval") ? { eval: params.get("eval") } : {}),
+    ...(named === "tools" && params.has("tool") ? { tool: params.get("tool") } : {}),
+    ...(named === "tools" && params.has("group") ? { group: params.get("group") } : {}),
+    ...(named === "tools" && params.get("groupScope") === "unreferenced" ? { groupScope: "unreferenced" } : {}) };
 }
 
 /** The hash for a view, leaving out every default, so a shared link is as short as it can be. */
@@ -151,7 +154,12 @@ export function indexHash(view) {
     if (view.platform) params.set("platform", view.platform);
   }
   else if (view.tab === "brand") params.set("view", "brand");
-  else if (view.tab === "tools") params.set("view", "tools");
+  else if (view.tab === "tools") {
+    params.set("view", "tools");
+    if (view.tool) params.set("tool", view.tool);
+    if (view.group) params.set("group", view.group);
+    if (view.groupScope === "unreferenced") params.set("groupScope", view.groupScope);
+  }
   else if (view.tab === "components") params.set("view", view.sub);
   else {
     if (view.flow) {

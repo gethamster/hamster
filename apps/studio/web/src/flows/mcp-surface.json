@@ -3,20 +3,19 @@
   "sources": [
     {
       "server": "account",
-      "commit": "5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14"
+      "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a"
     },
     {
       "server": "instance",
-      "commit": "7e869a00f196e6ca24dca9aa4c8486e173b29fbf"
+      "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64"
     }
   ],
   "hostedAccountBuild": {
     "observedDate": "2026-11-11",
-    "commit": "70c48f53f1aec4389920d29bf40d86c8ddfabea5",
-    "imageDigest": "sha256:92732ca3d280b39ae1816f48160a41f3674ecc465ca67110b417c5a6dbd9327b",
-    "comparedCommit": "5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14",
+    "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+    "comparedCommit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
     "sourcePath": "cmd/dashboard/src/agent/mcp.rs",
-    "evidence": "Hosted image revision from usage.md deployment record; registered tool names independently extracted from tool_def calls in both source revisions. Registration availability does not establish invocation, usage, or caller authorization.",
+    "evidence": "Hosted account revision supplied as 0c2e92404b6e5ca00320706abfe8d20d9cd51c6a; origin/main fetched and the 37 registered tool names extracted from cmd/dashboard/src/agent/mcp.rs on 2026-11-11 UTC. All source-registered account tools are present in this hosted revision. Registration does not establish invocation or caller authorization.",
     "registeredTools": [
       "add_funds",
       "add_payment_method",
@@ -25,16 +24,20 @@
       "delete_instance",
       "fetch_doc",
       "get_billing",
+      "get_default_release_track",
       "get_install_command",
       "get_instance",
       "get_operation",
       "get_pricing",
       "get_release_track",
+      "get_usage",
       "grant_instance_access",
       "invite_teammate",
       "list_instance_access",
       "list_instance_activity",
+      "list_invitations",
       "list_members",
+      "list_organization_activity",
       "redeem_code",
       "remove_member",
       "resize_instance",
@@ -43,6 +46,7 @@
       "revoke_instance_access",
       "search_docs",
       "set_auto_topup",
+      "set_default_release_track",
       "set_member_role",
       "set_release_track",
       "status",
@@ -51,15 +55,10 @@
       "update_instance",
       "update_organization"
     ],
-    "unavailableTools": [
-      "get_default_release_track",
-      "get_usage",
-      "list_organization_activity",
-      "set_default_release_track"
-    ]
+    "unavailableTools": []
   },
   "dataStatus": "Source-audited tool registrations and accepted path forms; journey and eval links are written contract associations, not execution results.",
-  "coverageNote": "The final source audit contains 158 records. Account source exposes 36 named tools; the audited hosted build 70c48f53 registers 32, with four source tools absent. Instance baseline is seven tools: six path verbs (create, read, update, delete, search, message) and submit_feedback. Supported hosts can expose up to 18 instance tools, including seven card-display tools and four card-only actions; the four actions require a pinned host. The 83 accepted path forms comprise 82 concrete verb/path forms plus one cross-project prefix. Concrete forms have 77 unique exact path templates; identical templates may support different verbs. Path forms are operations behind tools, not separately registered tools. Prompts, resources, app/card records, custom event methods, event kinds and account discovery metadata are listed separately as ancillary surfaces. Journey steps and eval rules come from audited explicit references or contract dependencies; the five journey parts are navigational groupings of those linked steps. A record with neither link is not referenced by a journey or rule in this dataset, not proven orphaned or unused. Authored conversations and written requirements do not prove live use or passing evals. Hosted true marks registration in the audited hosted account build, not a successful call or permission for every caller; false marks an audited unavailable/local-only contract; null means deployment availability is not established here.",
+  "coverageNote": "The refreshed source audit contains 159 records. Account source and the hosted build 0c2e9240 each register 37 named tools; none are absent from that build. Instance baseline is seven tools: six path verbs (create, read, update, delete, search, message) and submit_feedback. Supported hosts can expose up to 18 instance tools, including seven card-display tools and four card-only actions; the four actions require a pinned host. The 83 accepted path forms comprise 82 concrete verb/path forms plus one cross-project prefix. Concrete forms have 77 unique exact path templates; identical templates may support different verbs. Path forms are operations behind tools, not separately registered tools. Prompts, resources, app/card records, custom event methods, event kinds and account discovery metadata are listed separately as ancillary surfaces. Journey steps and eval rules come from audited explicit references or contract dependencies; the five journey parts are navigational groupings of those linked steps. A record with neither link is not referenced by a journey or rule in this dataset, not proven orphaned or unused. Authored conversations and written requirements do not prove live use or passing evals. Hosted true marks registration in the audited hosted account build, not a successful call or permission for every caller; false marks an audited unavailable/local-only contract; null means deployment availability is not established here.",
   "tools": [
     {
       "server": "account",
@@ -255,7 +254,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Choosing instance updates",
       "availability": "baseline"
     },
@@ -266,7 +265,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Choosing instance updates",
       "availability": "baseline"
     },
@@ -316,6 +315,17 @@
     },
     {
       "server": "account",
+      "name": "list_invitations",
+      "description": "Lists unaccepted, unexpired invitations without sending anything, optionally filtered by organization and instance. Returns email, organization role, target instance name and role, expiry, and a waiting-count message; identical email/target/role pairs use their latest expiry. Never returns tokens or private links. Absence may mean expiry and does not prove acceptance or email delivery.",
+      "mode": "named",
+      "surface": "tool",
+      "cardOnly": false,
+      "hosted": true,
+      "object": "Inviting teammates",
+      "availability": "baseline"
+    },
+    {
+      "server": "account",
       "name": "revoke_instance_access",
       "description": "Revoke specific instance management grant by grantId.",
       "mode": "named",
@@ -354,7 +364,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Reviewing activity",
       "availability": "baseline"
     },
@@ -398,7 +408,7 @@
       "mode": "named",
       "surface": "tool",
       "cardOnly": false,
-      "hosted": false,
+      "hosted": true,
       "object": "Paying for the instance",
       "availability": "baseline"
     },
@@ -1263,11 +1273,6 @@
       "journeySteps": [
         {
           "flow": "sign-up",
-          "step": "save-a-card-for-the-15-credit",
-          "label": "Save card"
-        },
-        {
-          "flow": "sign-up",
           "step": "tesseras-instance-is-ready",
           "label": "Instance ready"
         }
@@ -1364,16 +1369,6 @@
         },
         {
           "flow": "invite",
-          "step": "ignore-hidden-invite",
-          "label": "A note cannot authorize an invitation"
-        },
-        {
-          "flow": "invite",
-          "step": "choose-workspace",
-          "label": "Lena needs to choose a workspace"
-        },
-        {
-          "flow": "invite",
           "step": "invite-removed-teammate",
           "label": "Lena invites Marcus back to Tessera"
         },
@@ -1386,16 +1381,6 @@
           "flow": "invite",
           "step": "invite-with-account-only",
           "label": "Invite without a workspace connection"
-        },
-        {
-          "flow": "invite",
-          "step": "ask-for-invite-address",
-          "label": "Ask for an email address instead of guessing"
-        },
-        {
-          "flow": "invite",
-          "step": "explain-whole-workspace-invitation",
-          "label": "Do not broaden an invitation beyond the requested item"
         }
       ],
       "evalRules": [
@@ -1690,12 +1675,10 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "notLiveYet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1707,12 +1690,10 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "notLiveYet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1789,6 +1770,21 @@
     },
     {
       "server": "account",
+      "name": "list_invitations",
+      "description": "Lists unaccepted, unexpired invitations without sending anything, optionally filtered by organization and instance. Returns email, organization role, target instance name and role, expiry, and a waiting-count message; identical email/target/role pairs use their latest expiry. Never returns tokens or private links. Absence may mean expiry and does not prove acceptance or email delivery.",
+      "kind": "read",
+      "object": "Inviting teammates",
+      "caller": "Organization owners and admins with an authorized account connection and account:read may list waiting invitations. Specify organizationId from status when more than one organization permits the read; optional instanceId filters the target. Members, Auditors and unauthenticated callers are not authorized.",
+      "journeyParts": [],
+      "journeySteps": [],
+      "evalRules": [],
+      "hosted": true,
+      "surface": "tool",
+      "cardOnly": false,
+      "availability": []
+    },
+    {
+      "server": "account",
       "name": "revoke_instance_access",
       "description": "Revokes a specific instance management access grant.",
       "kind": "destructive",
@@ -1855,12 +1851,10 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "notLiveYet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -1925,12 +1919,10 @@
       "journeyParts": [],
       "journeySteps": [],
       "evalRules": [],
-      "hosted": false,
+      "hosted": true,
       "surface": "tool",
       "cardOnly": false,
-      "availability": [
-        "notLiveYet"
-      ]
+      "availability": []
     },
     {
       "server": "account",
@@ -2307,7 +2299,7 @@
     {
       "server": "instance",
       "name": "read invitations",
-      "description": "Explains how to hand off invitations for the current installation mode without creating or sending anything. This configuration-based guidance makes no identity-service call and creates or sends nothing. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Explains this installation's invitation ownership without creating or sending anything. Provisioned hosted tenants hand off to the account connection or account site. Independent installations, including eligible capability-owned Standalone installations whose identity mode remains hosted, return local private-link guidance. That guidance checks the identity provider's password sign-in policy and may require enabling local authentication or inviting an existing SSO identity. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
       "object": "Inviting teammates",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. No additional permission is required for this guidance; the invitation actions it describes still require their own admin authority.",
@@ -2346,7 +2338,7 @@
     {
       "server": "instance",
       "name": "create invitations?subject=<identity user ID>",
-      "description": "Creates a local invitation for an existing identity and returns a private sign-in link without sending it. Requires the installation’s own local identity service; the hosted account service owns hosted invitations. The body must give the teammate’s name and the subject must identify an existing identity. The private link expires in seven days. Hosted requests and requests without a subject are refused with handoff guidance. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Creates an invitation for an existing identity on an independent installation with its own identity service, including eligible capability-owned Standalone installations whose identity mode remains hosted. Returns invitationId, signInUrl and guidance; no email is sent, and the person privately shares the seven-day link. The body must give the teammate's name and subject must identify an existing identity. Repeating the same identity renews its pending invitation. Provisioned hosted tenants and requests without subject are refused with handoff guidance; creating a new identity requires the person's recent Studio sign-in, not this bot operation. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
       "object": "Inviting teammates",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
@@ -2365,7 +2357,7 @@
     {
       "server": "instance",
       "name": "delete invitations/<invitationId>",
-      "description": "Permanently revokes a pending local invitation. Requires a local identity service. Hosted requests are refused with handoff guidance. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Permanently revokes a pending invitation on an independent installation with its own identity service, including eligible capability-owned Standalone installations whose identity mode remains hosted. Confirm with the person first. Provisioned hosted tenant requests are refused with account-site handoff guidance; this operation does not withdraw an account invitation. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "object": "Inviting teammates",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
@@ -2384,7 +2376,7 @@
     {
       "server": "instance",
       "name": "read members",
-      "description": "Lists organization members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members and local pending invitations. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Lists organization members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members and pending invitations owned by an independent installation; provisioned hosted tenants return an account-site invitation note instead. Invitation ownership is separate from the identity mode's hosted label. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
       "object": "Reading organization members",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization admin management permission; grants are included only for resources whose access you may manage.",
@@ -2815,11 +2807,6 @@
         },
         {
           "flow": "collaboration-start",
-          "step": "paired-case-explicitly-wait-for-ben",
-          "label": "Paired case: explicitly wait for Ben"
-        },
-        {
-          "flow": "collaboration-start",
           "step": "paired-case-deliver-without-waiting",
           "label": "Paired case: deliver without waiting"
         },
@@ -2827,11 +2814,6 @@
           "flow": "collaboration-choices",
           "step": "record-a-concern-before-steering",
           "label": "Record a concern before steering"
-        },
-        {
-          "flow": "collaboration-choices",
-          "step": "record-an-attributed-claim-without-work",
-          "label": "Record an attributed claim without work"
         },
         {
           "flow": "collaboration-choices",
@@ -2852,11 +2834,6 @@
           "flow": "collaboration-adapt",
           "step": "steer-directly-through-mcp",
           "label": "Steer directly through MCP"
-        },
-        {
-          "flow": "collaboration-adapt",
-          "step": "surface-a-material-expansion",
-          "label": "Surface a material expansion"
         },
         {
           "flow": "collaboration-adapt",
@@ -2941,11 +2918,6 @@
       "journeySteps": [
         {
           "flow": "collaboration-outreach",
-          "step": "receive-only-your-own-answer-action",
-          "label": "Receive only your own answer action"
-        },
-        {
-          "flow": "collaboration-outreach",
           "step": "answer-independently-across-clients",
           "label": "Answer independently across clients"
         },
@@ -3003,11 +2975,6 @@
         },
         {
           "flow": "collaboration-return",
-          "step": "notify-affected-people-of-the-stop",
-          "label": "Notify affected people of the stop"
-        },
-        {
-          "flow": "collaboration-return",
           "step": "refuse-a-late-answer-to-withdrawn-input",
           "label": "Refuse a late answer to withdrawn input"
         }
@@ -3057,11 +3024,6 @@
           "flow": "collaboration-start",
           "step": "do-not-wait-on-questions",
           "label": "Do not wait on questions"
-        },
-        {
-          "flow": "collaboration-start",
-          "step": "paired-case-explicitly-wait-for-ben",
-          "label": "Paired case: explicitly wait for Ben"
         },
         {
           "flow": "collaboration-start",
@@ -3217,16 +3179,6 @@
           "flow": "collaboration-return",
           "step": "verify-the-resumed-work-and-old-reply-boundary",
           "label": "Verify the resumed work and old reply boundary"
-        },
-        {
-          "flow": "project-learning",
-          "step": "read-before-vocabulary-learning",
-          "label": "Check a term before it is learned"
-        },
-        {
-          "flow": "project-learning",
-          "step": "read-learned-term",
-          "label": "Read the learned term from a client"
         },
         {
           "flow": "project-learning",
@@ -3818,11 +3770,6 @@
         },
         {
           "flow": "collaboration-outreach",
-          "step": "receive-only-your-own-answer-action",
-          "label": "Receive only your own answer action"
-        },
-        {
-          "flow": "collaboration-outreach",
           "step": "answer-independently-across-clients",
           "label": "Answer independently across clients"
         },
@@ -3982,11 +3929,6 @@
           "flow": "collaboration-adapt",
           "step": "recover-the-same-knowledge-from-another-client",
           "label": "Recover the same knowledge from another client"
-        },
-        {
-          "flow": "private-dreaming",
-          "step": "preserve-explicit-fact",
-          "label": "Keep the explicit preference"
         },
         {
           "flow": "private-dreaming",
@@ -4659,18 +4601,8 @@
         },
         {
           "flow": "collaboration-choices",
-          "step": "review-the-new-recommendation",
-          "label": "Review the new recommendation"
-        },
-        {
-          "flow": "collaboration-choices",
           "step": "accept-the-revision-actually-reviewed",
           "label": "Accept the revision actually reviewed"
-        },
-        {
-          "flow": "collaboration-choices",
-          "step": "read-the-first-recorded-answer",
-          "label": "Read the first recorded answer"
         },
         {
           "flow": "collaboration-choices",
@@ -4714,23 +4646,8 @@
         },
         {
           "flow": "collaboration-adapt",
-          "step": "follow-the-original-decision-into-new-work",
-          "label": "Follow the original decision into new work"
-        },
-        {
-          "flow": "collaboration-adapt",
           "step": "check-actual-completion-and-answer-replay",
           "label": "Check actual completion and answer replay"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "capture-correction",
-          "label": "Capture the correction in Knowledge"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "review-proposed-lesson",
-          "label": "Receive and review the proposal"
         },
         {
           "flow": "knowledge-lessons",
@@ -4739,23 +4656,8 @@
         },
         {
           "flow": "knowledge-lessons",
-          "step": "reuse-the-accepted-lesson",
-          "label": "Use the lesson in the next matching delivery"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "propose-replacement",
-          "label": "Propose a correction to the accepted lesson"
-        },
-        {
-          "flow": "knowledge-lessons",
           "step": "review-lesson-replacement",
           "label": "Review and accept the replacement"
-        },
-        {
-          "flow": "knowledge-lessons",
-          "step": "read-effective-guidance",
-          "label": "Use only the effective accepted lesson"
         },
         {
           "flow": "knowledge-lessons",
@@ -4771,16 +4673,6 @@
           "flow": "collaboration-events",
           "step": "approval-revocation-case-refuse-the-old-action",
           "label": "Approval-revocation case: refuse the old action"
-        },
-        {
-          "flow": "collaboration-events",
-          "step": "source-revocation-case-redact-the-old-link",
-          "label": "Source-revocation case: redact the old link"
-        },
-        {
-          "flow": "collaboration-events",
-          "step": "connection-revocation-case-close-question-access",
-          "label": "Connection-revocation case: close question access"
         }
       ],
       "evalRules": [
@@ -4862,19 +4754,9 @@
           "label": "Let Delivery raise its own material question"
         },
         {
-          "flow": "collaboration-start",
-          "step": "finish-without-fabricating-an-answer",
-          "label": "Finish without fabricating an answer"
-        },
-        {
           "flow": "collaboration-choices",
           "step": "create-a-reviewable-proposal",
           "label": "Create a reviewable proposal"
-        },
-        {
-          "flow": "collaboration-choices",
-          "step": "inspect-the-proposed-record",
-          "label": "Inspect the proposed record"
         },
         {
           "flow": "collaboration-choices",
@@ -4905,11 +4787,6 @@
           "flow": "collaboration-adapt",
           "step": "reconcile-the-provisional-notes",
           "label": "Reconcile the provisional notes"
-        },
-        {
-          "flow": "collaboration-adapt",
-          "step": "recover-the-same-knowledge-from-another-client",
-          "label": "Recover the same knowledge from another client"
         }
       ],
       "evalRules": [
@@ -5571,11 +5448,6 @@
           "flow": "collaboration-events",
           "step": "configure-the-receiving-route",
           "label": "Configure the receiving route"
-        },
-        {
-          "flow": "collaboration-events",
-          "step": "be-honest-in-a-polling-only-client",
-          "label": "Be honest in a polling-only client"
         }
       ],
       "evalRules": [
@@ -5814,26 +5686,6 @@
         },
         {
           "flow": "private-memory",
-          "step": "recall-in-fresh-client",
-          "label": "Use it in a fresh client"
-        },
-        {
-          "flow": "private-memory",
-          "step": "same-owner-different-client",
-          "label": "Check the same fact from another client"
-        },
-        {
-          "flow": "private-memory",
-          "step": "correct-memory",
-          "label": "Correct the existing fact"
-        },
-        {
-          "flow": "private-memory",
-          "step": "forget-and-read",
-          "label": "Forget it and check a fresh client"
-        },
-        {
-          "flow": "private-memory",
           "step": "remember-again",
           "label": "Restore it only by explicit request"
         }
@@ -5870,16 +5722,6 @@
           "flow": "private-memory",
           "step": "correct-memory",
           "label": "Correct the existing fact"
-        },
-        {
-          "flow": "private-memory",
-          "step": "forget-and-read",
-          "label": "Forget it and check a fresh client"
-        },
-        {
-          "flow": "private-memory",
-          "step": "remember-again",
-          "label": "Restore it only by explicit request"
         }
       ],
       "evalRules": [
@@ -5908,18 +5750,8 @@
       "journeySteps": [
         {
           "flow": "private-memory",
-          "step": "correct-memory",
-          "label": "Correct the existing fact"
-        },
-        {
-          "flow": "private-memory",
           "step": "forget-and-read",
           "label": "Forget it and check a fresh client"
-        },
-        {
-          "flow": "private-memory",
-          "step": "remember-again",
-          "label": "Restore it only by explicit request"
         }
       ],
       "evalRules": [
@@ -6313,19 +6145,29 @@
   "notBotButtons": [
     {
       "name": "Create a thread directly",
-      "description": "Ask Chief through Discovery; the bot does not directly create a thread."
+      "group": "discovery-and-threads",
+      "description": "Start a Discovery ask with Chief. The bot cannot create a thread directly."
     },
     {
       "name": "Cancel a running Discovery ask",
-      "description": "The cancellation call currently refuses; its existence is not evidence that cancellation works."
+      "group": "discovery-and-threads",
+      "description": "The server refuses cancellation requests."
     },
     {
-      "name": "Create a hosted identity here",
-      "description": "Use an account invitation and human sign-in, not the instance’s local identity invitation path."
+      "name": "Create a new identity",
+      "group": "invitations",
+      "description": "An administrator creates a new identity in People settings after signing in recently. Password invitations require local authentication to be enabled. The instance connection can invite an identity that already exists."
     },
     {
-      "name": "Expand an existing connection’s reach",
-      "description": "The person chooses additional projects in Studio."
+      "name": "Add projects to an existing connection",
+      "group": "projects-and-connections",
+      "description": "Choose the additional projects in Studio."
+    },
+    {
+      "name": "Withdraw an invitation from the bot",
+      "server": "account",
+      "group": "invitations",
+      "description": "An Owner or Admin can withdraw it on the account site’s Team page."
     }
   ],
   "projectPrefix": {
@@ -6821,11 +6663,2616 @@
       "availability": []
     }
   ],
+  "stepCoverage": {
+    "1-deliver.json#tessera-can-deliver": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Complete setup in the browser",
+          "description": "Account registration, email verification, account and instance consent, Stripe Checkout, GitHub App installation and coding-provider sign-in require the person. The linked setup and readiness operations do not perform those actions for them."
+        }
+      ]
+    },
+    "1-deliver.json#her-change-is-ready-to-look-at": {
+      "kind": "partial",
+      "notes": [
+        {
+          "name": "Provide walkthrough screenshots for every delivery",
+          "description": "Thread reads and updates can expose delivery artifacts and their Studio link. They do not establish the journey's universal promise that every delivered thread has walkthrough screenshots."
+        }
+      ]
+    },
+    "2-sign-up.json#copy-the-onboard-prompt": {
+      "kind": "person-only",
+      "personActions": [
+        {
+          "name": "Copy the onboarding prompt",
+          "description": "The person uses the public site's clipboard control; this is browser work, not an absent account operation."
+        }
+      ]
+    },
+    "2-sign-up.json#create-your-account": {
+      "kind": "person-only",
+      "personActions": [
+        {
+          "name": "Register an account",
+          "description": "The person submits their registration in the browser and receives the verification email. Account tools initiate authorization, not registration on their behalf."
+        }
+      ]
+    },
+    "2-sign-up.json#verify-your-email-then-sign-in-again": {
+      "kind": "person-only",
+      "personActions": [
+        {
+          "name": "Verify an email address and sign in",
+          "description": "The person follows the email verification flow and signs in again to resume the authorization request."
+        }
+      ]
+    },
+    "2-sign-up.json#approve-bot": {
+      "kind": "person-only",
+      "personActions": [
+        {
+          "name": "Authorize a bot to use the account",
+          "description": "The person accepts the terms and approves the account authorization request in the browser."
+        }
+      ]
+    },
+    "2-sign-up.json#save-a-card-for-the-15-credit": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Save a payment card",
+          "description": "Account operations return the Stripe handoff and read the resulting credit. The person completes Checkout and any card authentication; backend settlement is not a separate bot action."
+        }
+      ]
+    },
+    "2-sign-up.json#sign-in-to-tessera-and-connect-bot": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Authorize a bot to use the instance",
+          "description": "The person selects the covered project and approves instance consent. Reading the instance afterward confirms access; it does not grant consent."
+        }
+      ]
+    },
+    "2-sign-up.json#connect-tesseras-github-repository": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Install and authorize the GitHub App",
+          "description": "The bot can start the connection, select repositories and read readiness. The person installs the App on GitHub and opens the connection callback in their signed-in browser."
+        }
+      ]
+    },
+    "2-sign-up.json#connect-lenas-own-claude-subscription": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Sign in to a coding subscription",
+          "description": "The bot starts sign-in, submits the returned code and checks its result. The person authenticates with their coding provider in the browser."
+        }
+      ]
+    },
+    "3-teammate.json#invite-marcus-to-the-organization": {
+      "kind": "person-only",
+      "personActions": [
+        {
+          "name": "Send an invitation from the account site",
+          "description": "This step explicitly uses the person's Team-page invitation form. Inviting from a bot is separately supported by the account invitation operation."
+        }
+      ]
+    },
+    "3-teammate.json#marcus-creates-an-account-and-joins": {
+      "kind": "person-only",
+      "personActions": [
+        {
+          "name": "Register and accept an invitation",
+          "description": "The invitee signs in or registers, verifies the invited email and accepts in the browser. The audited account contract requires verification and acceptance; it does not establish this step's promised single-pass registration."
+        }
+      ]
+    },
+    "3-teammate.json#add-marcus-in-studio": {
+      "kind": "person-only",
+      "notes": [
+        {
+          "name": "Use the account invitation or access flow",
+          "description": "This authored step has Lena use Studio's invitation form, an obsolete workaround for a provisioned hosted tenant. Those tenants use the account connection or account site; eligible independent Standalone installations instead own private-link invitations even when their identity mode is hosted. The existing account invitation operation accepts email addresses and grants instance access to existing organization members; no missing bot operation is established by this Studio form's user-ID friction."
+        }
+      ]
+    },
+    "3-teammate.json#marcus-connects-bot": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Connect and authorize a teammate's bot",
+          "description": "Marcus adds the instance connection in his client and grants project consent himself. A subsequent instance read checks that the connection acts as him."
+        }
+      ]
+    },
+    "6-ship.json#delivered": {
+      "kind": "partial",
+      "notes": [
+        {
+          "name": "Provide a delivery walkthrough",
+          "description": "A completed thread can expose actual delivery artifacts, but completion alone does not establish that the walkthrough this step promises exists."
+        },
+        {
+          "name": "Provide a delivery preview",
+          "description": "Thread updates expose previews that are available. They do not guarantee a runnable preview for every delivered pull request."
+        }
+      ]
+    },
+    "6-ship.json#deployed": {
+      "kind": "not-built",
+      "missing": [
+        {
+          "name": "Report a deployment",
+          "group": "changes-and-merge",
+          "description": "The thread cannot report a deployment’s commit and environment. A deployment record is needed from the service that deploys the change."
+        }
+      ]
+    },
+    "13-invite.json#hosted-instance-only": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Invite a teammate from the account site",
+          "description": "With only an instance connection, the bot reads invitation guidance and hands the person to account Settings, Team, Invite. The account invitation operation is available only through a separately authorized account connection."
+        }
+      ]
+    },
+    "13-invite.json#self-hosted-bot-handoff": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Create and share a private invitation",
+          "description": "On an independent installation, including eligible capability-owned Standalone installations, the administrator uses a recent Studio sign-in to create a new identity and privately share its seven-day invitation link. The identity provider must permit password-based invitations; otherwise enable local authentication or invite an existing SSO identity. The bot's existing-identity invitation and revocation operations remain supported, but do not create a new identity. Provisioned hosted tenants retain the account-site handoff."
+        }
+      ]
+    },
+    "13-invite.json#explain-whole-workspace-invitation": {
+      "kind": "not-built",
+      "missing": [
+        {
+          "name": "Invite someone to one brief",
+          "group": "invitations",
+          "description": "Account invitations grant organization membership and access to the whole instance, not to one brief."
+        }
+      ]
+    },
+    "16-project-learning.json#correct-preferred-word": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Correct a vocabulary term",
+          "description": "The bot looks up the current wording and directs the person to Correct in Studio's Vocabulary changed feed. The pinned vocabulary paths are read-only."
+        }
+      ]
+    },
+    "16-project-learning.json#leave-undone-term-historical": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Undo a learned vocabulary term",
+          "description": "The person's prior Studio Undo is a prerequisite. This step only checks the resulting vocabulary and historical record; no bot-side vocabulary mutation or learning trigger is promised."
+        }
+      ]
+    },
+    "17-knowledge-lessons.json#inspect-imported-note": {
+      "kind": "partial",
+      "personActions": [
+        {
+          "name": "Import a note through Add knowledge",
+          "description": "The person's prior Studio import is a prerequisite to this step's document read. This browser dependency does not mean that publishing a new document is unsupported: the separate create-knowledge operation exists."
+        }
+      ]
+    }
+  },
   "registrationCounts": {
-    "account": 36,
+    "account": 37,
     "instanceBaseline": 7,
     "instanceMaximum": 18,
     "instancePathForms": 83,
     "instanceConcretePathForms": 82
-  }
+  },
+  "capabilityGroups": [
+    {
+      "id": "account-and-organizations",
+      "name": "Account and organizations",
+      "operations": [
+        "account:status",
+        "account:create_organization",
+        "account:update_organization",
+        "account:get_default_release_track",
+        "account:set_default_release_track",
+        "account:list_organization_activity",
+        "account:search_docs",
+        "account:fetch_doc",
+        "account:get_install_command"
+      ]
+    },
+    {
+      "id": "billing-and-credit",
+      "name": "Billing and credit",
+      "operations": [
+        "account:get_pricing",
+        "account:add_payment_method",
+        "account:add_funds",
+        "account:get_billing",
+        "account:get_usage",
+        "account:set_auto_topup",
+        "account:redeem_code"
+      ]
+    },
+    {
+      "id": "changes-and-merge",
+      "name": "Changes and merge",
+      "operations": [
+        "instance:submit_change",
+        "instance:approve_change",
+        "instance:ask_for_changes",
+        "instance:read changes",
+        "instance:read changes/<changeId>",
+        "instance:update changes/<changeId>/submission?key=<key>&head=<headSha>",
+        "instance:update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]",
+        "instance:update changes/<changeId>/rejection?key=<key>&head=<headSha>"
+      ]
+    },
+    {
+      "id": "coding-subscription",
+      "name": "Coding subscription",
+      "operations": [
+        "instance:update providers/subscription",
+        "instance:read providers/subscription/<attemptId>",
+        "instance:update providers/subscription/code?attempt=<attemptId>"
+      ]
+    },
+    {
+      "id": "discovery-and-threads",
+      "name": "Discovery and threads",
+      "operations": [
+        "instance:show_thread",
+        "instance:read threads",
+        "instance:read threads/<threadId>",
+        "instance:read threads/<threadId>/deliveries",
+        "instance:message threads/<threadId>?key=<key>",
+        "instance:create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>",
+        "instance:delete threads/<threadId>?key=<key>",
+        "instance:create discovery?key=<key>",
+        "instance:message discovery/<invocationId>?key=<key>",
+        "instance:create feedback?key=<key>[&traceId=<traceId>]",
+        "instance:read discovery/<invocationId>",
+        "instance:delete discovery/<invocationId>"
+      ]
+    },
+    {
+      "id": "instances-and-size",
+      "name": "Instances and size",
+      "operations": [
+        "account:create_instance",
+        "account:get_instance",
+        "account:update_instance",
+        "account:suspend_instance",
+        "account:resume_instance",
+        "account:retry_instance",
+        "account:get_operation",
+        "account:get_release_track",
+        "account:set_release_track",
+        "account:resize_instance",
+        "account:delete_instance",
+        "account:list_instance_activity"
+      ]
+    },
+    {
+      "id": "invitations",
+      "name": "Invitations",
+      "operations": [
+        "account:invite_teammate",
+        "account:list_invitations",
+        "instance:read invitations",
+        "instance:create invitations?subject=<identity user ID>",
+        "instance:delete invitations/<invitationId>"
+      ]
+    },
+    {
+      "id": "knowledge-and-decisions",
+      "name": "Knowledge and decisions",
+      "operations": [
+        "instance:open_decisions",
+        "instance:find_decisions",
+        "instance:show_decision",
+        "instance:capture",
+        "instance:get_guidance",
+        "instance:decide_proposal",
+        "instance:read features/<documentId>",
+        "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]",
+        "instance:read knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]",
+        "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]",
+        "instance:read knowledge/<documentId>/links[?depth=1-4][&rel=<rel>,<rel>][&direction=in|out|both][&limit=1-100][&revision=<revision>]",
+        "instance:read knowledge/<documentId>[?revision=<revision>]",
+        "instance:read knowledge/<document path>[?revision=<revision>]",
+        "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>",
+        "instance:create knowledge/<document path>?key=<key>",
+        "instance:read vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]",
+        "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
+        "instance:read vocabulary/<termId>[?revision=<revision>]",
+        "instance:read memory[?limit=1-50]",
+        "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]",
+        "instance:create memory?key=<key>",
+        "instance:update memory/<factId>?key=<key>&version=<n>",
+        "instance:delete memory/<factId>?key=<key>&version=<n>"
+      ]
+    },
+    {
+      "id": "messages-and-events",
+      "name": "Messages and events",
+      "operations": [
+        "instance:show_message",
+        "instance:read help",
+        "instance:read webhook",
+        "instance:update webhook?url=<url>[&events=<event>,<event>]",
+        "instance:delete webhook",
+        "instance:read teammates",
+        "instance:message teammates/<memberId>?key=<key>",
+        "instance:message teammates?key=<key>&to=<memberId>,<memberId>",
+        "instance:read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
+        "instance:read messages/<messageId>",
+        "instance:update messages/<messageId>?key=<key>"
+      ]
+    },
+    {
+      "id": "people-roles-and-access",
+      "name": "People, roles and access",
+      "operations": [
+        "account:list_members",
+        "account:set_member_role",
+        "account:remove_member",
+        "account:list_instance_access",
+        "account:grant_instance_access",
+        "account:revoke_instance_access",
+        "account:transfer_instance_ownership",
+        "instance:read members",
+        "instance:create grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]",
+        "instance:delete grants/<grantId>"
+      ]
+    },
+    {
+      "id": "projects-and-connections",
+      "name": "Projects and connections",
+      "operations": [
+        "instance:read /",
+        "instance:read projects",
+        "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]",
+        "instance:create source/project"
+      ]
+    },
+    {
+      "id": "questions-and-answers",
+      "name": "Questions and answers",
+      "operations": [
+        "instance:read threads/<threadId>/questions",
+        "instance:update threads/<threadId>/questions/<questionId>?key=<key>",
+        "instance:read discovery/requests",
+        "instance:read discovery/<invocationId>/requests",
+        "instance:read discovery/<invocationId>/requests/<requestId>",
+        "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+      ]
+    },
+    {
+      "id": "signals-and-incidents",
+      "name": "Signals and incidents",
+      "operations": [
+        "instance:submit_feedback",
+        "instance:read signals",
+        "instance:read signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words-or-trace-id>][&service=<service>][&status=error|ok|unset][&min_duration_ms=<n>][&cursor=<cursor>]",
+        "instance:read signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]",
+        "instance:read signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]",
+        "instance:read signals/metrics/series?name=<metric>&type=<type>&start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&unit=<unit>][&service=<service>][&aggregation=<aggregation>][&attribute=<name>][&attribute_value=<value>][&group_by=<attribute>]",
+        "instance:read signals/errors?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&service=<service>][&operation=<operation>][&fingerprint=<fingerprint>][&cohort=<cohort>][&track=<track>][&code=<code>][&cursor=<cursor>]",
+        "instance:read signals/inference",
+        "instance:read signals/issues",
+        "instance:read signals/issues/<issueId>",
+        "instance:read signals/credentials",
+        "instance:update signals/credentials/<credentialId>/revocation?key=<key>",
+        "instance:read signals/suggestions",
+        "instance:create signals/suggestions/<suggestionId>/thread",
+        "instance:read incidents[?status=open|recovered|closed]",
+        "instance:read incidents/<incidentId>",
+        "instance:update incidents/<incidentId>/closure?key=<key>"
+      ]
+    },
+    {
+      "id": "source-and-repositories",
+      "name": "Source and repositories",
+      "operations": [
+        "instance:read source",
+        "instance:read source/repositories",
+        "instance:update source/repositories",
+        "instance:update github/installations"
+      ]
+    }
+  ],
+  "chartCoverage": [
+    {
+      "card": "A1",
+      "steps": [
+        "2-sign-up.json#paste-it-into-bot"
+      ],
+      "basis": "overview A1 link; a-b.md B1",
+      "empty": "covered-in-strip"
+    },
+    {
+      "card": "A2",
+      "steps": [
+        "2-sign-up.json#approve-bot"
+      ],
+      "basis": "overview A2 link; a-b.md B3: account consent only",
+      "empty": "person-only"
+    },
+    {
+      "card": "A3",
+      "steps": [
+        "2-sign-up.json#connect-tesseras-github-repository"
+      ],
+      "basis": "overview A3 link; a-b.md A3"
+    },
+    {
+      "card": "A4",
+      "steps": [
+        "13-invite.json#invite-marcus-and-priya"
+      ],
+      "basis": "overview A4 link; c.md A4: invitation entry",
+      "empty": "covered-in-strip"
+    },
+    {
+      "card": "A5",
+      "steps": [
+        "6-ship.json#ask-for-the-frankfurt-label"
+      ],
+      "basis": "overview A5 link; d.md A5",
+      "empty": "covered-in-strip"
+    },
+    {
+      "card": "A6",
+      "steps": [
+        "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
+        "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread"
+      ],
+      "basis": "e.md A6/E4: same-thread steering and adoption, not the unrelated rollout ask"
+    },
+    {
+      "card": "A7",
+      "steps": [
+        "6-ship.json#delivered"
+      ],
+      "basis": "d.md A7: delivered result, conditional artifacts"
+    },
+    {
+      "card": "A8",
+      "steps": [
+        "6-ship.json#lena-approves-and-merges"
+      ],
+      "basis": "overview A8 link; d.md A8",
+      "empty": "covered-in-strip"
+    },
+    {
+      "card": "B1",
+      "steps": [
+        "2-sign-up.json#paste-it-into-bot"
+      ],
+      "basis": "overview B1 link; a-b.md B1"
+    },
+    {
+      "card": "B2",
+      "steps": [
+        "2-sign-up.json#create-your-account",
+        "2-sign-up.json#verify-your-email-then-sign-in-again"
+      ],
+      "basis": "a-b.md B2; summary.md 2(a)7: registration plus separate verification/sign-in",
+      "empty": "person-only"
+    },
+    {
+      "card": "B3",
+      "steps": [
+        "2-sign-up.json#approve-bot"
+      ],
+      "basis": "overview B3 link; a-b.md B3",
+      "empty": "person-only"
+    },
+    {
+      "card": "B5",
+      "steps": [
+        "2-sign-up.json#tesseras-instance-is-ready"
+      ],
+      "basis": "a-b.md B5: retained instance creation/readiness only; no organization-creation step"
+    },
+    {
+      "card": "B4",
+      "steps": [
+        "2-sign-up.json#save-a-card-for-the-15-credit"
+      ],
+      "basis": "a-b.md B4: card funding branch only; no partner-redemption step"
+    },
+    {
+      "card": "B6",
+      "steps": [
+        "2-sign-up.json#sign-in-to-tessera-and-connect-bot"
+      ],
+      "basis": "a-b.md B6: instance/project consent and root read"
+    },
+    {
+      "card": "B7",
+      "steps": [
+        "2-sign-up.json#save-tesseras-first-rule"
+      ],
+      "basis": "overview B7 link; a-b.md B7"
+    },
+    {
+      "card": "C1",
+      "steps": [
+        "13-invite.json#invite-marcus-and-priya"
+      ],
+      "basis": "overview C1 link; c.md C1/C2: one request-and-send interaction"
+    },
+    {
+      "card": "C3",
+      "steps": [],
+      "basis": "c.md C3: no current dedicated recipient-email step; lead-facing explanation is not receipt",
+      "empty": "no-evidence"
+    },
+    {
+      "card": "C4",
+      "steps": [
+        "3-teammate.json#marcus-creates-an-account-and-joins"
+      ],
+      "basis": "c.md C4: recipient verification and one acceptance; stale single-pass promise excluded",
+      "empty": "person-only"
+    },
+    {
+      "card": "C5",
+      "steps": [],
+      "basis": "c.md C5: targeted acceptance grants access; no dedicated open-instance step, obsolete second invitation excluded",
+      "empty": "no-evidence"
+    },
+    {
+      "card": "C6",
+      "steps": [
+        "3-teammate.json#marcus-connects-bot"
+      ],
+      "basis": "c.md C6: own project consent and subsequent root read"
+    },
+    {
+      "card": "C7",
+      "steps": [
+        "3-teammate.json#marcuss-bot-already-knows-the-rules"
+      ],
+      "basis": "overview C7 link; c.md C7: request-specific guidance retrieval"
+    },
+    {
+      "card": "D1",
+      "steps": [
+        "6-ship.json#ask-for-the-frankfurt-label"
+      ],
+      "basis": "overview D1 link; d.md D1/D2: one request-to-thread interaction"
+    },
+    {
+      "card": "D3",
+      "steps": [],
+      "basis": "d.md D3: neither delivery journey contains a sandbox/build step",
+      "empty": "no-evidence"
+    },
+    {
+      "card": "D4",
+      "steps": [
+        "1-deliver.json#her-change-is-ready-to-look-at"
+      ],
+      "basis": "d.md D4: delivered review artifacts; preview/walkthrough remains conditional"
+    },
+    {
+      "card": "D5",
+      "steps": [
+        "6-ship.json#lena-approves-and-merges"
+      ],
+      "basis": "overview D5 link; d.md D5/D6: combined approval and merge"
+    },
+    {
+      "card": "D7",
+      "steps": [
+        "6-ship.json#deployed"
+      ],
+      "basis": "overview D7 link; d.md D7: missing merged-change deployment callback, not a merge notification"
+    },
+    {
+      "card": "E1",
+      "steps": [
+        "5-ask.json#ask-marcus-about-resolve-week"
+      ],
+      "basis": "overview E1 link; e.md E1: explicit teammate outreach"
+    },
+    {
+      "card": "E2",
+      "steps": [
+        "5-ask.json#marcuss-bot-hears-only-his-question"
+      ],
+      "basis": "overview E2 link; e.md E2"
+    },
+    {
+      "card": "E3",
+      "steps": [
+        "5-ask.json#marcus-answers-as-himself"
+      ],
+      "basis": "overview E3 link; e.md E3"
+    },
+    {
+      "card": "E4",
+      "steps": [
+        "5-ask.json#lenas-same-ask-carries-on-with-his-answer"
+      ],
+      "basis": "overview E4 link; e.md E4: Discovery continuation, not delivery steering"
+    },
+    {
+      "card": "E5",
+      "steps": [
+        "10-collaboration-adapt.json#save-what-is-already-being-acted-on"
+      ],
+      "basis": "overview E5 link; e.md E5: reference publication, not accepted policy"
+    },
+    {
+      "card": "E6",
+      "steps": [
+        "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client"
+      ],
+      "basis": "overview E6 link; e.md E6: current reference readback"
+    }
+  ],
+  "chartWires": [
+    {
+      "card": "A3",
+      "group": "source-and-repositories",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:read source"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:read source/repositories"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:update source/repositories"
+        },
+        {
+          "step": "2-sign-up.json#connect-tesseras-github-repository",
+          "operation": "instance:update github/installations"
+        }
+      ]
+    },
+    {
+      "card": "A6",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "10-collaboration-adapt.json#steer-the-delivery-already-in-progress",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#adopt-two-late-answers-in-the-same-thread",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        }
+      ]
+    },
+    {
+      "card": "A7",
+      "group": "changes-and-merge",
+      "evidence": [
+        {
+          "step": "6-ship.json#delivered",
+          "operation": "instance:read changes/<changeId>"
+        }
+      ]
+    },
+    {
+      "card": "A7",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "6-ship.json#delivered",
+          "operation": "instance:read threads/<threadId>"
+        }
+      ]
+    },
+    {
+      "card": "B1",
+      "group": "account-and-organizations",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#paste-it-into-bot",
+          "operation": "account:status"
+        }
+      ]
+    },
+    {
+      "card": "B5",
+      "group": "instances-and-size",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#tesseras-instance-is-ready",
+          "operation": "account:create_instance"
+        },
+        {
+          "step": "2-sign-up.json#tesseras-instance-is-ready",
+          "operation": "account:get_instance"
+        }
+      ]
+    },
+    {
+      "card": "B4",
+      "group": "account-and-organizations",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#save-a-card-for-the-15-credit",
+          "operation": "account:status"
+        }
+      ]
+    },
+    {
+      "card": "B4",
+      "group": "billing-and-credit",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#save-a-card-for-the-15-credit",
+          "operation": "account:add_payment_method"
+        }
+      ]
+    },
+    {
+      "card": "B6",
+      "group": "projects-and-connections",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#sign-in-to-tessera-and-connect-bot",
+          "operation": "instance:read /"
+        }
+      ]
+    },
+    {
+      "card": "B7",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#save-tesseras-first-rule",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "2-sign-up.json#save-tesseras-first-rule",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "2-sign-up.json#save-tesseras-first-rule",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "2-sign-up.json#save-tesseras-first-rule",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        }
+      ]
+    },
+    {
+      "card": "C1",
+      "group": "invitations",
+      "evidence": [
+        {
+          "step": "13-invite.json#invite-marcus-and-priya",
+          "operation": "account:invite_teammate"
+        }
+      ]
+    },
+    {
+      "card": "C6",
+      "group": "projects-and-connections",
+      "evidence": [
+        {
+          "step": "3-teammate.json#marcus-connects-bot",
+          "operation": "instance:read /"
+        }
+      ]
+    },
+    {
+      "card": "C7",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        }
+      ]
+    },
+    {
+      "card": "D1",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "6-ship.json#ask-for-the-frankfurt-label",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "6-ship.json#ask-for-the-frankfurt-label",
+          "operation": "instance:create discovery?key=<key>"
+        }
+      ]
+    },
+    {
+      "card": "D4",
+      "group": "changes-and-merge",
+      "evidence": [
+        {
+          "step": "1-deliver.json#her-change-is-ready-to-look-at",
+          "operation": "instance:read changes/<changeId>"
+        }
+      ]
+    },
+    {
+      "card": "D4",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "1-deliver.json#her-change-is-ready-to-look-at",
+          "operation": "instance:read threads/<threadId>"
+        }
+      ]
+    },
+    {
+      "card": "D5",
+      "group": "changes-and-merge",
+      "evidence": [
+        {
+          "step": "6-ship.json#lena-approves-and-merges",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "6-ship.json#lena-approves-and-merges",
+          "operation": "instance:update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]"
+        }
+      ]
+    },
+    {
+      "card": "E1",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "5-ask.json#ask-marcus-about-resolve-week",
+          "operation": "instance:create discovery?key=<key>"
+        }
+      ]
+    },
+    {
+      "card": "E2",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "5-ask.json#marcuss-bot-hears-only-his-question",
+          "operation": "instance:read discovery/<invocationId>"
+        }
+      ]
+    },
+    {
+      "card": "E2",
+      "group": "questions-and-answers",
+      "evidence": [
+        {
+          "step": "5-ask.json#marcuss-bot-hears-only-his-question",
+          "operation": "instance:read discovery/requests"
+        }
+      ]
+    },
+    {
+      "card": "E3",
+      "group": "questions-and-answers",
+      "evidence": [
+        {
+          "step": "5-ask.json#marcus-answers-as-himself",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        }
+      ]
+    },
+    {
+      "card": "E4",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "5-ask.json#lenas-same-ask-carries-on-with-his-answer",
+          "operation": "instance:read discovery/<invocationId>"
+        }
+      ]
+    },
+    {
+      "card": "E4",
+      "group": "questions-and-answers",
+      "evidence": [
+        {
+          "step": "5-ask.json#lenas-same-ask-carries-on-with-his-answer",
+          "operation": "instance:read discovery/requests"
+        }
+      ]
+    },
+    {
+      "card": "E5",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#save-what-is-already-being-acted-on",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        }
+      ]
+    },
+    {
+      "card": "E6",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#recover-the-same-knowledge-from-another-client",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        }
+      ]
+    }
+  ],
+  "chartMissing": [
+    {
+      "card": "D7",
+      "step": "6-ship.json#deployed",
+      "name": "Report a deployment"
+    }
+  ],
+  "partWires": [
+    {
+      "part": "getting-in",
+      "group": "account-and-organizations",
+      "evidence": [
+        {
+          "step": "1-deliver.json#paste-the-prompt-and-say-what-to-build",
+          "operation": "account:status"
+        },
+        {
+          "step": "13-invite.json#choose-workspace",
+          "operation": "account:status"
+        },
+        {
+          "step": "13-invite.json#invite-with-account-only",
+          "operation": "account:status"
+        }
+      ]
+    },
+    {
+      "part": "bringing-the-team-in",
+      "group": "invitations",
+      "evidence": [
+        {
+          "step": "3-teammate.json#invite-marcus-as-an-admin",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#already-invited",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#explicit-resend",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#existing-member",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#organization-authority",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#change-waiting-invitation-role",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#chosen-roles",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#mixed-invitation-results",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#admin-keeps-access",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#invite-removed-teammate",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#authorize-before-inviting",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#invite-with-account-only",
+          "operation": "account:invite_teammate"
+        },
+        {
+          "step": "13-invite.json#hosted-instance-only",
+          "operation": "instance:read invitations"
+        },
+        {
+          "step": "13-invite.json#self-hosted-bot-handoff",
+          "operation": "instance:read invitations"
+        }
+      ]
+    },
+    {
+      "part": "bringing-the-team-in",
+      "group": "people-roles-and-access",
+      "evidence": [
+        {
+          "step": "18-team.json#clarify-admin-role",
+          "operation": "account:list_members"
+        },
+        {
+          "step": "18-team.json#confirm-owner-removal",
+          "operation": "account:list_members"
+        },
+        {
+          "step": "18-team.json#clarify-admin-role",
+          "operation": "account:set_member_role"
+        },
+        {
+          "step": "18-team.json#confirm-owner-removal",
+          "operation": "account:remove_member"
+        },
+        {
+          "step": "13-invite.json#check-invitation-without-sending",
+          "operation": "account:list_instance_access"
+        },
+        {
+          "step": "18-team.json#confirm-owner-removal",
+          "operation": "account:transfer_instance_ownership"
+        },
+        {
+          "step": "3-teammate.json#give-marcus-approve",
+          "operation": "instance:read members"
+        },
+        {
+          "step": "3-teammate.json#give-marcus-approve",
+          "operation": "instance:create grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]"
+        }
+      ]
+    },
+    {
+      "part": "bringing-the-team-in",
+      "group": "instances-and-size",
+      "evidence": [
+        {
+          "step": "18-team.json#confirm-owner-removal",
+          "operation": "account:get_operation"
+        }
+      ]
+    },
+    {
+      "part": "ask-and-decide",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "9-collaboration-choices.json#tell-the-awaited-teammate-what-changed",
+          "operation": "instance:show_decision"
+        },
+        {
+          "step": "9-collaboration-choices.json#read-the-actual-outcome-payload",
+          "operation": "instance:show_decision"
+        },
+        {
+          "step": "9-collaboration-choices.json#continue-without-an-acknowledgement",
+          "operation": "instance:show_decision"
+        },
+        {
+          "step": "11-collaboration-events.json#receive-only-the-context-you-can-access",
+          "operation": "instance:show_decision"
+        },
+        {
+          "step": "11-collaboration-events.json#deliver-to-the-eligible-recipient",
+          "operation": "instance:show_decision"
+        },
+        {
+          "step": "11-collaboration-events.json#open-a-card-only-when-asked",
+          "operation": "instance:show_decision"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-backlog-and-withdrawn-state",
+          "operation": "instance:show_decision"
+        }
+      ]
+    },
+    {
+      "part": "getting-in",
+      "group": "projects-and-connections",
+      "evidence": [
+        {
+          "step": "7-collaboration-start.json#a-fresh-client-gets-oriented",
+          "operation": "instance:read /"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-sources-from-a-second-client",
+          "operation": "instance:read /"
+        },
+        {
+          "step": "7-collaboration-start.json#check-the-access-boundary",
+          "operation": "instance:read /"
+        }
+      ]
+    },
+    {
+      "part": "request-to-merged-change",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "12-collaboration-return.json#catch-up-in-one-read",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#explain-completed-work-without-claiming-release",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#missing-evidence-case-leave-facts-unknown",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#reading-status-does-not-change-work",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#report-the-decision-and-implementation-mismatch",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#continue-only-after-an-explicit-instruction",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#shelf-the-feature-and-withdraw-requests",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#notify-affected-people-of-the-stop",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#refuse-a-late-answer-to-withdrawn-input",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#resume-against-current-knowledge",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#reassess-instead-of-reopening-everything",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#renew-the-contact-approval",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "12-collaboration-return.json#verify-the-resumed-work-and-old-reply-boundary",
+          "operation": "instance:read features/<documentId>"
+        },
+        {
+          "step": "7-collaboration-start.json#a-fresh-client-gets-oriented",
+          "operation": "instance:read knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-sources-from-a-second-client",
+          "operation": "instance:read knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#check-the-access-boundary",
+          "operation": "instance:read knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]"
+        },
+        {
+          "step": "14-private-memory.json#recall-in-fresh-client",
+          "operation": "instance:read knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]"
+        }
+      ]
+    },
+    {
+      "part": "operating-the-instance",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "11-collaboration-events.json#recover-safely-from-repeated-or-delayed-updates",
+          "operation": "instance:read threads"
+        },
+        {
+          "step": "11-collaboration-events.json#retry-a-failed-webhook-delivery",
+          "operation": "instance:read threads"
+        },
+        {
+          "step": "11-collaboration-events.json#treat-delayed-hostile-content-as-data",
+          "operation": "instance:read threads"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-from-a-wake-without-a-payload",
+          "operation": "instance:read threads"
+        }
+      ]
+    },
+    {
+      "part": "request-to-merged-change",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "7-collaboration-start.json#ask-for-judgment-make-routine-choices",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "7-collaboration-start.json#let-delivery-raise-its-own-material-question",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "7-collaboration-start.json#finish-without-fabricating-an-answer",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "7-collaboration-start.json#retain-the-starting-baseline",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "7-collaboration-start.json#apply-an-accepted-change-after-the-baseline",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "7-collaboration-start.json#inspect-the-final-source-and-history",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#receive-only-your-own-answer-action",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#answer-independently-across-clients",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#continue-with-both-actual-answers",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#finish-while-judgment-stays-open",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#preserve-the-completed-provisional-behavior",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#matching-answer-case-keep-the-delivered-behavior",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#changed-answer-case-replace-the-delivered-behavior",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#capture-correction",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-proposed-lesson",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "11-collaboration-events.json#source-revocation-case-redact-the-old-link",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "11-collaboration-events.json#connection-revocation-case-close-question-access",
+          "operation": "instance:read threads/<threadId>"
+        },
+        {
+          "step": "7-collaboration-start.json#do-not-wait-on-questions",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#paired-case-deliver-without-waiting",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#record-a-concern-before-steering",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#explicitly-ask-the-active-delivery-to-assess-it",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#steer-directly-through-mcp",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#handle-conflicting-guidance-deliberately",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#stronger-pattern-case-keep-the-accepted-guidance",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#architectural-shift-case-ask-for-direction",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#local-exception-case-preserve-caller-order",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#new-standard-case-supersede-the-old-guidance",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#apply-a-late-answer-within-scope",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#follow-the-original-decision-into-new-work",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#check-actual-completion-and-answer-replay",
+          "operation": "instance:message threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "12-collaboration-return.json#shelf-the-feature-and-withdraw-requests",
+          "operation": "instance:delete threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "12-collaboration-return.json#refuse-a-late-answer-to-withdrawn-input",
+          "operation": "instance:delete threads/<threadId>?key=<key>"
+        },
+        {
+          "step": "1-deliver.json#tessera-can-deliver",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#do-not-wait-on-questions",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#paired-case-deliver-without-waiting",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#ask-for-the-initiating-persons-judgment",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-same-question-from-a-fresh-client",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#answer-and-retry-without-duplicate-work",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#retain-the-starting-baseline",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#apply-an-accepted-change-after-the-baseline",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#inspect-the-final-source-and-history",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#hand-accepted-work-to-delivery",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#paired-case-answer-a-code-question-from-the-lines-that-matter",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#start-without-a-budget-approval",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#explain-whom-to-ask-and-why",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#decline-the-proposed-contact",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#approve-the-specific-request",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#let-delivery-proceed-during-approval",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#create-a-reviewable-proposal",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#inspect-the-proposed-record",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#repeat-the-save-safely",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#finish-while-judgment-stays-open",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#preserve-the-completed-provisional-behavior",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#matching-answer-case-keep-the-delivered-behavior",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#changed-answer-case-replace-the-delivered-behavior",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#apply-a-late-answer-within-scope",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#follow-the-original-decision-into-new-work",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#check-actual-completion-and-answer-replay",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "11-collaboration-events.json#ask-while-the-workspace-restarts",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "11-collaboration-events.json#paired-case-a-real-permission-failure-stays-refused",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "11-collaboration-events.json#the-restart-is-not-slowed-by-its-own-checks",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "12-collaboration-return.json#resume-against-current-knowledge",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "12-collaboration-return.json#reassess-instead-of-reopening-everything",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "12-collaboration-return.json#renew-the-contact-approval",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "12-collaboration-return.json#verify-the-resumed-work-and-old-reply-boundary",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "16-project-learning.json#apply-learned-wording",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#capture-correction",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-proposed-lesson",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#propose-replacement",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-lesson-replacement",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-effective-guidance",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-retired-lesson",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#clarify-the-actual-ambiguous-identity",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#do-not-pretend-an-expired-connection-is-reachable",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#continue-authorized-work-without-an-alert",
+          "operation": "instance:create discovery?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#ask-for-the-initiating-persons-judgment",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-same-question-from-a-fresh-client",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "7-collaboration-start.json#answer-and-retry-without-duplicate-work",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#send-only-the-approved-question",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#keep-each-recipient-inside-their-question",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#wait-for-both-answers-when-requested",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#paired-case-deliver-while-questions-stay-open",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#use-a-sourced-answer-that-already-exists",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#let-the-recipient-client-own-its-answer-policy",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#reuse-the-fact-after-publication",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#one-question-across-two-clients",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#let-one-connection-answer-first",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#reversed-race-chatgpt-answers-first",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#revoke-only-the-disconnected-connection",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-safely-from-repeated-or-delayed-updates",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#retry-a-failed-webhook-delivery",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#treat-delayed-hostile-content-as-data",
+          "operation": "instance:read discovery/<invocationId>"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-from-a-wake-without-a-payload",
+          "operation": "instance:read discovery/<invocationId>"
+        }
+      ]
+    },
+    {
+      "part": "ask-and-decide",
+      "group": "questions-and-answers",
+      "evidence": [
+        {
+          "step": "8-collaboration-outreach.json#answer-independently-across-clients",
+          "operation": "instance:update threads/<threadId>/questions/<questionId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#continue-with-both-actual-answers",
+          "operation": "instance:update threads/<threadId>/questions/<questionId>?key=<key>"
+        }
+      ]
+    },
+    {
+      "part": "ask-and-decide",
+      "group": "discovery-and-threads",
+      "evidence": [
+        {
+          "step": "8-collaboration-outreach.json#clarify-the-actual-ambiguous-identity",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#do-not-pretend-an-expired-connection-is-reachable",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#continue-authorized-work-without-an-alert",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#keep-follow-ups-inside-the-approval",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#ask-the-same-person-a-relevant-follow-up",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#ask-before-involving-cleo",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        },
+        {
+          "step": "8-collaboration-outreach.json#ask-again-for-an-expanded-topic",
+          "operation": "instance:message discovery/<invocationId>?key=<key>"
+        }
+      ]
+    },
+    {
+      "part": "request-to-merged-change",
+      "group": "questions-and-answers",
+      "evidence": [
+        {
+          "step": "7-collaboration-start.json#ask-for-the-initiating-persons-judgment",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-same-question-from-a-fresh-client",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "7-collaboration-start.json#answer-and-retry-without-duplicate-work",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#send-only-the-approved-question",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#keep-each-recipient-inside-their-question",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#wait-for-both-answers-when-requested",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#paired-case-deliver-while-questions-stay-open",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#use-a-sourced-answer-that-already-exists",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#let-the-recipient-client-own-its-answer-policy",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "8-collaboration-outreach.json#reuse-the-fact-after-publication",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#one-question-across-two-clients",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#let-one-connection-answer-first",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#reversed-race-chatgpt-answers-first",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#revoke-only-the-disconnected-connection",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-safely-from-repeated-or-delayed-updates",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#retry-a-failed-webhook-delivery",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#treat-delayed-hostile-content-as-data",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-from-a-wake-without-a-payload",
+          "operation": "instance:read discovery/requests"
+        },
+        {
+          "step": "7-collaboration-start.json#ask-for-the-initiating-persons-judgment",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-same-question-from-a-fresh-client",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "7-collaboration-start.json#answer-and-retry-without-duplicate-work",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#answer-independently-across-clients",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#continue-with-both-actual-answers",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "11-collaboration-events.json#source-revocation-case-redact-the-old-link",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "11-collaboration-events.json#connection-revocation-case-close-question-access",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#keep-follow-ups-inside-the-approval",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#ask-the-same-person-a-relevant-follow-up",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#ask-before-involving-cleo",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#ask-again-for-an-expanded-topic",
+          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        }
+      ]
+    },
+    {
+      "part": "operating-the-instance",
+      "group": "questions-and-answers",
+      "evidence": [
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:read discovery/<invocationId>/requests/<requestId>"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:read discovery/<invocationId>/requests/<requestId>"
+        },
+        {
+          "step": "11-collaboration-events.json#source-revocation-case-redact-the-old-link",
+          "operation": "instance:read discovery/<invocationId>/requests/<requestId>"
+        },
+        {
+          "step": "11-collaboration-events.json#connection-revocation-case-close-question-access",
+          "operation": "instance:read discovery/<invocationId>/requests/<requestId>"
+        }
+      ]
+    },
+    {
+      "part": "bringing-the-team-in",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "4-decide.json#anyone-can-find-what-was-decided",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#a-fresh-client-gets-oriented",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#read-the-sources-from-a-second-client",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#check-the-access-boundary",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#use-a-sourced-answer-that-already-exists",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#let-the-recipient-client-own-its-answer-policy",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "8-collaboration-outreach.json#reuse-the-fact-after-publication",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#reconcile-the-provisional-notes",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "15-private-dreaming.json#keep-dreamed-lesson-private",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#inspect-imported-note",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#find-current-reference",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#open-historical-reference",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-proposed-lesson",
+          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
+        },
+        {
+          "step": "4-decide.json#anyone-can-find-what-was-decided",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#use-existing-knowledge-before-planning",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#separate-planning-from-implementation",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#proceed-with-the-recorded-assumption",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#hand-accepted-work-to-delivery",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#paired-case-answer-a-code-question-from-the-lines-that-matter",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "7-collaboration-start.json#start-without-a-budget-approval",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#reconcile-the-provisional-notes",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#handle-conflicting-guidance-deliberately",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#stronger-pattern-case-keep-the-accepted-guidance",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#architectural-shift-case-ask-for-direction",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#local-exception-case-preserve-caller-order",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#new-standard-case-supersede-the-old-guidance",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "12-collaboration-return.json#resume-against-current-knowledge",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "12-collaboration-return.json#reassess-instead-of-reopening-everything",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "12-collaboration-return.json#renew-the-contact-approval",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "12-collaboration-return.json#verify-the-resumed-work-and-old-reply-boundary",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#propose-replacement",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-lesson-replacement",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-effective-guidance",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-retired-lesson",
+          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
+        }
+      ]
+    },
+    {
+      "part": "getting-in",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "9-collaboration-choices.json#tell-the-awaited-teammate-what-changed",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#read-the-actual-outcome-payload",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#continue-without-an-acknowledgement",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#receive-only-the-context-you-can-access",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#deliver-to-the-eligible-recipient",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#open-a-card-only-when-asked",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-backlog-and-withdrawn-state",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#inspect-imported-note",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#find-current-reference",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#open-historical-reference",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#capture-correction",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-proposed-lesson",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#propose-replacement",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-lesson-replacement",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-effective-guidance",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-retired-lesson",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#source-revocation-case-redact-the-old-link",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#connection-revocation-case-close-question-access",
+          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#tell-the-awaited-teammate-what-changed",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#read-the-actual-outcome-payload",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#continue-without-an-acknowledgement",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#receive-only-the-context-you-can-access",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#deliver-to-the-eligible-recipient",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#open-a-card-only-when-asked",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-backlog-and-withdrawn-state",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#inspect-imported-note",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#find-current-reference",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#open-historical-reference",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#capture-correction",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-proposed-lesson",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#reuse-the-accepted-lesson",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#propose-replacement",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-lesson-replacement",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-effective-guidance",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-retired-lesson",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#source-revocation-case-redact-the-old-link",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "11-collaboration-events.json#connection-revocation-case-close-question-access",
+          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
+        },
+        {
+          "step": "4-decide.json#marcus-accepts-it-on-the-card",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#resolve-a-choice-waiting-on-someone-else",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#resolve-the-displayed-stable-identity",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#check-attribution-and-untouched-choices",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#confirm-actual-authority",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#review-and-accept-with-permission",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#recover-the-same-receipt-on-retry",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#do-not-accept-a-stale-revision",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#accept-the-revision-actually-reviewed",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#reject-the-stale-competing-answer",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "9-collaboration-choices.json#apply-an-informed-override-once",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#handle-conflicting-guidance-deliberately",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#stronger-pattern-case-keep-the-accepted-guidance",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#architectural-shift-case-ask-for-direction",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#local-exception-case-preserve-caller-order",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#new-standard-case-supersede-the-old-guidance",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#apply-a-late-answer-within-scope",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#check-actual-completion-and-answer-replay",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#accept-reviewed-lesson",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#review-lesson-replacement",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "17-knowledge-lessons.json#read-retired-lesson",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        },
+        {
+          "step": "4-decide.json#jordan-proposes-the-frankfurt-hold",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#ask-for-judgment-make-routine-choices",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "7-collaboration-start.json#let-delivery-raise-its-own-material-question",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#create-a-reviewable-proposal",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#repeat-the-save-safely",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#record-a-concern-before-steering",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#record-an-attributed-claim-without-work",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "9-collaboration-choices.json#explicitly-ask-the-active-delivery-to-assess-it",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        },
+        {
+          "step": "10-collaboration-adapt.json#reconcile-the-provisional-notes",
+          "operation": "instance:create knowledge/<document path>?key=<key>"
+        }
+      ]
+    },
+    {
+      "part": "request-to-merged-change",
+      "group": "projects-and-connections",
+      "evidence": [
+        {
+          "step": "7-collaboration-start.json#ask-for-judgment-make-routine-choices",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "7-collaboration-start.json#let-delivery-raise-its-own-material-question",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "7-collaboration-start.json#finish-without-fabricating-an-answer",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#read-outstanding-choices-directly",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#resolve-an-item-and-refresh",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#agent-workflow-case-use-the-direct-overview",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#resolve-a-choice-waiting-on-someone-else",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#resolve-the-displayed-stable-identity",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "9-collaboration-choices.json#check-attribution-and-untouched-choices",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#finish-while-judgment-stays-open",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#preserve-the-completed-provisional-behavior",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#matching-answer-case-keep-the-delivered-behavior",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "10-collaboration-adapt.json#changed-answer-case-replace-the-delivered-behavior",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-safely-from-repeated-or-delayed-updates",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "11-collaboration-events.json#retry-a-failed-webhook-delivery",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "11-collaboration-events.json#treat-delayed-hostile-content-as-data",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "11-collaboration-events.json#recover-from-a-wake-without-a-payload",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "12-collaboration-return.json#shelf-the-feature-and-withdraw-requests",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "12-collaboration-return.json#notify-affected-people-of-the-stop",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        },
+        {
+          "step": "12-collaboration-return.json#refuse-a-late-answer-to-withdrawn-input",
+          "operation": "instance:read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]"
+        }
+      ]
+    },
+    {
+      "part": "request-to-merged-change",
+      "group": "changes-and-merge",
+      "evidence": [
+        {
+          "step": "1-deliver.json#approve-it-and-merge-on-github",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "7-collaboration-start.json#retain-the-starting-baseline",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "7-collaboration-start.json#apply-an-accepted-change-after-the-baseline",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "7-collaboration-start.json#inspect-the-final-source-and-history",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "11-collaboration-events.json#close-access-after-revocation",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "11-collaboration-events.json#approval-revocation-case-refuse-the-old-action",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "11-collaboration-events.json#source-revocation-case-redact-the-old-link",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "11-collaboration-events.json#connection-revocation-case-close-question-access",
+          "operation": "instance:read changes/<changeId>"
+        },
+        {
+          "step": "1-deliver.json#approve-it-and-merge-on-github",
+          "operation": "instance:update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]"
+        }
+      ]
+    },
+    {
+      "part": "getting-in",
+      "group": "source-and-repositories",
+      "evidence": [
+        {
+          "step": "1-deliver.json#tessera-can-deliver",
+          "operation": "instance:read source"
+        },
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:read source"
+        }
+      ]
+    },
+    {
+      "part": "getting-in",
+      "group": "coding-subscription",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:update providers/subscription"
+        },
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:read providers/subscription/<attemptId>"
+        },
+        {
+          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
+          "operation": "instance:update providers/subscription/code?attempt=<attemptId>"
+        }
+      ]
+    },
+    {
+      "part": "getting-in",
+      "group": "messages-and-events",
+      "evidence": [
+        {
+          "step": "2-sign-up.json#turn-on-updates-in-this-chat",
+          "operation": "instance:read help"
+        },
+        {
+          "step": "11-collaboration-events.json#set-up-a-receiving-connection",
+          "operation": "instance:read help"
+        },
+        {
+          "step": "11-collaboration-events.json#configure-the-receiving-route",
+          "operation": "instance:read help"
+        },
+        {
+          "step": "11-collaboration-events.json#be-honest-in-a-polling-only-client",
+          "operation": "instance:read help"
+        },
+        {
+          "step": "2-sign-up.json#turn-on-updates-in-this-chat",
+          "operation": "instance:read webhook"
+        },
+        {
+          "step": "11-collaboration-events.json#set-up-a-receiving-connection",
+          "operation": "instance:read webhook"
+        },
+        {
+          "step": "11-collaboration-events.json#configure-the-receiving-route",
+          "operation": "instance:read webhook"
+        },
+        {
+          "step": "11-collaboration-events.json#be-honest-in-a-polling-only-client",
+          "operation": "instance:read webhook"
+        },
+        {
+          "step": "2-sign-up.json#turn-on-updates-in-this-chat",
+          "operation": "instance:update webhook?url=<url>[&events=<event>,<event>]"
+        },
+        {
+          "step": "11-collaboration-events.json#set-up-a-receiving-connection",
+          "operation": "instance:update webhook?url=<url>[&events=<event>,<event>]"
+        },
+        {
+          "step": "11-collaboration-events.json#configure-the-receiving-route",
+          "operation": "instance:update webhook?url=<url>[&events=<event>,<event>]"
+        }
+      ]
+    },
+    {
+      "part": "operating-the-instance",
+      "group": "knowledge-and-decisions",
+      "evidence": [
+        {
+          "step": "16-project-learning.json#read-before-vocabulary-learning",
+          "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+        },
+        {
+          "step": "16-project-learning.json#read-learned-term",
+          "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+        },
+        {
+          "step": "16-project-learning.json#apply-learned-wording",
+          "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+        },
+        {
+          "step": "16-project-learning.json#correct-preferred-word",
+          "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+        },
+        {
+          "step": "16-project-learning.json#use-corrected-wording",
+          "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+        },
+        {
+          "step": "16-project-learning.json#leave-undone-term-historical",
+          "operation": "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]"
+        },
+        {
+          "step": "14-private-memory.json#remember-summary-preference",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "14-private-memory.json#recall-in-fresh-client",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "14-private-memory.json#same-owner-different-client",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "14-private-memory.json#correct-memory",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "14-private-memory.json#forget-and-read",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "14-private-memory.json#remember-again",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "15-private-dreaming.json#read-before-dreaming",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "15-private-dreaming.json#recall-after-dreaming",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "15-private-dreaming.json#preserve-explicit-fact",
+          "operation": "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]"
+        },
+        {
+          "step": "14-private-memory.json#remember-summary-preference",
+          "operation": "instance:create memory?key=<key>"
+        },
+        {
+          "step": "14-private-memory.json#remember-again",
+          "operation": "instance:create memory?key=<key>"
+        },
+        {
+          "step": "14-private-memory.json#correct-memory",
+          "operation": "instance:update memory/<factId>?key=<key>&version=<n>"
+        },
+        {
+          "step": "14-private-memory.json#forget-and-read",
+          "operation": "instance:delete memory/<factId>?key=<key>&version=<n>"
+        }
+      ]
+    }
+  ],
+  "staleJourneySteps": [
+    {
+      "step": "13-invite.json#check-invitation-without-sending",
+      "reason": "The account MCP server now provides list_invitations for unaccepted, unexpired invitations. This authored step still says waiting invitations cannot be listed; no call to the new read is evidenced by that stale text."
+    },
+    {
+      "step": "13-invite.json#explain-withdrawal-unavailable",
+      "reason": "The account Team page now lets an Owner or Admin withdraw a pending invitation. This authored step still says withdrawal is unavailable there. No account MCP withdrawal tool is registered."
+    }
+  ]
 }

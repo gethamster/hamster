@@ -5,12 +5,13 @@ import { chromium } from 'playwright';
 import { createServer, preview } from 'vite';
 import { BROWSER, SURFACES, fillBot, flowCast, lane, parseIndexHash, seen, splice } from '../src/mcp-apps-index.mjs';
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
-import { JOURNEY_PARTS, getJourneyPart, MAP_STATE_NAMES, PROOF_STATES } from '../src/MapLanguage.mjs';
+import { JOURNEY_PARTS, getJourneyPart, MAP_STATE_NAMES, OPERATION_KINDS, PROOF_STATES } from '../src/MapLanguage.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
-const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && !['bots.json', 'overview.json', 'mcp-surface.json'].includes(name))
-  .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
+const FLOW_FILES = Object.fromEntries(readdirSync(flowsDir).filter(name => /^\d+-.+\.json$/.test(name))
+  .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => [name, JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8'))]));
+const FLOWS = Object.values(FLOW_FILES);
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
 const MCP_SURFACE = JSON.parse(readFileSync(new URL('mcp-surface.json', flowsDir), 'utf8'));
 const OVERVIEW = JSON.parse(readFileSync(new URL('overview.json', flowsDir), 'utf8'));
@@ -24,6 +25,78 @@ const TEAM = parseEvalCatalog(
   readFileSync(new URL('../../docs/team-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/team/results.md', import.meta.url), 'utf8'));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
+const operationKey = operation => `${operation.server}:${operation.name}`;
+const canonicalLabel = operation => operation.surface === 'path'
+  ? `${operation.verb} ${operation.path.split(/[?\[]/, 1)[0]}` : operation.name;
+const expectedException = operation => {
+  if (operation.availability[0]) return MAP_STATE_NAMES[operation.availability[0]];
+  return ['destructive', 'handoff'].includes(operation.kind) ? OPERATION_KINDS[operation.kind] : null;
+};
+const callsForStep = (flow, step) => {
+  const file = Object.keys(FLOW_FILES).find(file => FLOW_FILES[file].id === flow.id);
+  return {
+    tools: MCP_SURFACE.operations.filter(operation => operation.journeySteps.some(link => link.flow === flow.id && link.step === step.id)),
+    missing: MCP_SURFACE.stepCoverage[`${file}#${step.id}`]?.missing ?? [],
+  };
+};
+const callsForFlow = flow => {
+  const tools = new Map();
+  const missing = new Map();
+  for (const step of flow.steps) {
+    const calls = callsForStep(flow, step);
+    for (const operation of calls.tools) if (!tools.has(operationKey(operation))) tools.set(operationKey(operation), operation);
+    for (const item of calls.missing) if (!missing.has(item.name)) missing.set(item.name, item);
+  }
+  return { tools: [...tools.values()], missing: [...missing.values()] };
+};
+const assertMissingDetails = async (rows, expected, context) => {
+  assert.equal(await rows.count(), expected.length, context);
+  for (const [index, item] of expected.entries()) {
+    const row = rows.nth(index);
+    const summary = row.locator('summary');
+    assert.equal(await summary.count(), 1, `${context}: missing tool call explains its limitation`);
+    assert.equal(await row.evaluate(element => (element.matches('details') ? element : element.querySelector('details')).open),
+      false, `${context}: explanation is closed on arrival`);
+    const description = row.getByText(item.description, { exact: true });
+    assert.equal(await description.isVisible(), false, context);
+    await summary.focus();
+    await page.keyboard.press('Enter');
+    await description.waitFor();
+    assert.equal(await description.textContent(), item.description, `${context}: keyboard reveals the canonical explanation`);
+    await page.keyboard.press('Enter');
+    assert.equal(await description.isVisible(), false, `${context}: keyboard closes the explanation`);
+    await summary.evaluate(element => element.blur());
+  }
+};
+const assertToolCalls = async (scope, expected, context) => {
+  const block = scope.locator('[data-tool-calls]');
+  assert.equal(await block.count(), expected.tools.length || expected.missing.length ? 1 : 0, `${context}: Tool calls visibility`);
+  if (!expected.tools.length && !expected.missing.length) return;
+  await block.getByRole('heading', { name: 'Tool calls', exact: true }).waitFor();
+  assert.deepEqual(await block.locator('a[data-operation]').evaluateAll(items => items.map(item => ({
+    key: `${item.dataset.server}:${item.dataset.operation}`,
+    label: item.querySelector('code').textContent,
+    exception: item.querySelector('.mcp-tool-call-exception')?.textContent ?? null,
+    card: item.hasAttribute('data-tool-card'), unmapped: item.hasAttribute('data-unmapped'),
+    journeyMarks: item.querySelectorAll('.map-journey-tag, .map-proof-scale').length,
+  }))), expected.tools.map(operation => ({
+    key: operationKey(operation), label: canonicalLabel(operation), exception: expectedException(operation),
+    card: false, unmapped: false, journeyMarks: 0,
+  })), context);
+  for (const [index, operation] of expected.tools.entries()) {
+    const href = await block.locator('a[data-operation]').nth(index).getAttribute('href');
+    const view = parseIndexHash(href);
+    assert.equal(view.tab, 'tools', context);
+    assert.equal(view.tool, operationKey(operation), context);
+  }
+  assert.deepEqual(await block.locator('.mcp-tool-call-missing').evaluateAll(items => items.map(item => ({
+    name: item.querySelector('[data-missing-name]').textContent,
+    built: item.dataset.built,
+    border: getComputedStyle(item).borderTopStyle,
+    state: [...item.querySelectorAll('.mcp-tool-call-exception')].map(signal => signal.textContent).join(' · '),
+  }))), expected.missing.map(item => ({ name: item.name, built: 'false', border: 'dashed', state: MAP_STATE_NAMES.notBuilt })), context);
+  await assertMissingDetails(block.locator('.mcp-tool-call-missing'), expected.missing, context);
+};
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const previewMode = process.argv.includes('--preview');
@@ -68,6 +141,10 @@ try {
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
   const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
+  const chartLabelFont = await overview.locator('.overview-box-label').evaluateAll(items =>
+    Math.min(...items.map(item => parseFloat(getComputedStyle(item).fontSize))));
+  const chartHrefs = new Map(await overview.locator('[data-overview-box]').evaluateAll(items =>
+    items.map(item => [item.dataset.overviewBox, item.getAttribute('href')])));
   assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
     (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
   assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
@@ -141,6 +218,8 @@ try {
     'actor, Optional and blocker words share the same muted ink');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
+  const initialViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1440, height: 900 });
   for (const box of linkedBoxes) {
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
@@ -150,11 +229,53 @@ try {
     const linkedView = parseIndexHash(new URL(page.url()).hash);
     assert.equal(linkedView.flow, linkedFlow.id, `${box.id}: linked journey`);
     assert.equal(linkedView.step, linkedStepIndex + 1, `${box.id}: linked step`);
-    await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true })
-      .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true }).waitFor();
+    const article = page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true })
+      .getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true });
+    await article.waitFor();
+    const calls = callsForStep(linkedFlow, linkedStep);
+    if (calls.tools.length || calls.missing.length) {
+      await page.evaluate(() => document.fonts.ready);
+      const firstScreen = await article.locator('[data-tool-calls]').evaluate(block => {
+        const bounds = block.getBoundingClientRect();
+        let left = 0, top = 0, right = window.innerWidth, bottom = window.innerHeight;
+        for (let parent = block.parentElement; parent; parent = parent.parentElement) {
+          const style = getComputedStyle(parent);
+          const frame = parent.getBoundingClientRect();
+          if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {
+            left = Math.max(left, frame.left);
+            right = Math.min(right, frame.right);
+          }
+          if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
+            top = Math.max(top, frame.top);
+            bottom = Math.min(bottom, frame.bottom);
+          }
+        }
+        return {
+          fullyVisible: bounds.left >= left - 1 && bounds.right <= right + 1 &&
+            bounds.top >= top - 1 && bounds.bottom <= bottom + 1,
+          followsThen: block.previousElementSibling?.tagName === 'P',
+          precedesDetails: block.nextElementSibling?.matches('.journey-step-details') ?? false,
+          missingClosed: !block.querySelector('.mcp-tool-call-missing[open], .mcp-tool-call-missing details[open]'),
+        };
+      });
+      assert.deepEqual(firstScreen, { fullyVisible: true, followsThen: true, precedesDetails: true, missingClosed: true },
+        `${box.id}: the whole Tool calls block is on the first 1440×900 screen, immediately after Then and before details, without scrolling`);
+    }
+    await assertToolCalls(article.locator('.mcp-index-step-text'), calls, `${box.id}: linked step`);
     await index.locator('.nav-row').first().click();
     await overview.waitFor();
   }
+  await page.setViewportSize(initialViewport);
+  const distinctLinkedSteps = [...new Map(linkedBoxes.map(box => [`${box.link.file}#${box.link.step}`, box.link])).values()];
+  const linkedCounts = distinctLinkedSteps.reduce((counts, link) => {
+    const flow = FLOW_FILES[link.file];
+    const calls = callsForStep(flow, flow.steps.find(step => step.id === link.step));
+    counts.tools += Number(calls.tools.length > 0);
+    counts.missing += Number(calls.missing.length > 0);
+    counts.personOnly += Number(MCP_SURFACE.stepCoverage[`${link.file}#${link.step}`]?.kind === 'person-only');
+    return counts;
+  }, { tools: 0, missing: 0, personOnly: 0 });
+  console.log(`PASS: ${linkedBoxes.length} chart links open ${distinctLinkedSteps.length} distinct steps; ${linkedCounts.tools} show tool calls, ${linkedCounts.missing} show missing tool calls, ${linkedCounts.personOnly} are person-only`);
   await index.locator(`button[title="${FLOWS[0].id}"]`).click();
   console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} boxes, ${overviewBoxes.length - linkedBoxes.length} plain cards, and opens all ${linkedBoxes.length} authored links`);
   const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
@@ -192,6 +313,10 @@ try {
     });
     assert.ok(layout, `${flow.id}: each scenario is below its own screens`);
     assert.equal(await row.getByRole('list', { name: `${ours(flow, flow.title)} steps`, exact: true }).locator(':scope > li').count(), flow.steps.length, flow.title);
+    await assertToolCalls(row.locator('.journey-overall'), callsForFlow(flow), `${flow.id}: aggregate distinct first use`);
+    for (const [stepIndex, step] of flow.steps.entries()) {
+      await assertToolCalls(row.locator('.mcp-index-lane > li').nth(stepIndex), callsForStep(flow, step), `${flow.id}#${step.id}: canvas`);
+    }
   }
   assert.equal(await page.locator('.journey-artboard').count(), 1);
   await page.getByRole('button', { name: 'Reset zoom', exact: true }).click();
@@ -228,13 +353,30 @@ try {
     await index.locator(`button[title="${journey.id}"]`).click();
     assert.equal(await page.locator('.journey-artboard').count(), 1);
     await page.getByRole('button', { name: 'Reset zoom', exact: true }).getByText('80%', { exact: true }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const expectedFit = await page.locator('.journey-canvas-viewport').evaluate(viewport => {
+      const board = viewport.querySelector('.journey-artboard');
+      return Math.min(1, (viewport.clientWidth - 64) / board.offsetWidth, (viewport.clientHeight - 64) / board.offsetHeight);
+    });
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
-    await page.waitForFunction(id => {
-      const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
-      const board = [...document.querySelectorAll('.journey-artboard')].find(item => item.dataset.artboard === id).getBoundingClientRect();
-      return board.left >= viewport.left && board.right <= viewport.right && board.top >= viewport.top && board.bottom <= viewport.bottom
-        && Math.abs((board.top + board.bottom - viewport.top - viewport.bottom) / 2) < 3;
-    }, journey.id);
+    // Fit targets the client area and clamped scroll range, not the outer border
+    // box, whose scrollbar gutters need not share the same visual center.
+    await page.waitForFunction(({ id, expectedFit }) => {
+      const viewport = document.querySelector('.journey-canvas-viewport');
+      const board = viewport.querySelector(`.journey-artboard[data-artboard="${id}"]`);
+      const canvas = viewport.querySelector('.journey-canvas');
+      if (!board || Math.abs(new DOMMatrixReadOnly(getComputedStyle(canvas).transform).a - expectedFit) > 0.00001) return false;
+      const targetLeft = Math.min(viewport.scrollWidth - viewport.clientWidth,
+        Math.max(0, (board.offsetLeft + board.offsetWidth / 2) * expectedFit - viewport.clientWidth / 2));
+      const targetTop = Math.min(viewport.scrollHeight - viewport.clientHeight,
+        Math.max(0, (board.offsetTop + board.offsetHeight / 2) * expectedFit - viewport.clientHeight / 2));
+      const frame = viewport.getBoundingClientRect();
+      const bounds = board.getBoundingClientRect();
+      return Math.abs(viewport.scrollLeft - targetLeft) <= 1 && Math.abs(viewport.scrollTop - targetTop) <= 1 &&
+        bounds.left >= frame.left - 1 && bounds.right <= frame.left + viewport.clientWidth + 1 &&
+        bounds.top >= frame.top - 1 && bounds.bottom <= frame.top + viewport.clientHeight + 1;
+    }, { id: journey.id, expectedFit });
   }
   await page.reload();
   await index.locator('button[aria-current="page"]').waitFor();
@@ -272,18 +414,20 @@ try {
   // that it is ours, and it shows its friction when it has one.
   const shownLine = text => text.split('\n')[0].replace(/\*\*|`/g, '').replace(/\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g, '$1');
   const renders = async (article, screens) => {
+    const rendered = article.locator(':scope > .mcp-index-screens');
+    assert.equal(await rendered.count(), 1, 'the step has one rendered screen sequence');
     let cardIndex = 0;
     for (const screen of screens.flatMap(screen => screen.conversation?.screens ?? [screen])) {
       // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
       // paragraphs render in one block, so the first line is found within it.
-      if (screen.chat) await article.getByText(shownLine(screen.chat[0].text)).first().waitFor();
-      if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
+      if (screen.chat) await rendered.locator('.mcp-index-chat').getByText(shownLine(screen.chat[0].text)).first().waitFor();
+      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).waitFor();
       if (screen.wireframe) await (screen.wireframe.title
-        ? article.locator('strong', { hasText: screen.wireframe.title })
-        : article.getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
-      if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
+        ? rendered.locator('.mcp-index-wireframe strong', { hasText: screen.wireframe.title })
+        : rendered.locator('.mcp-index-wireframe').getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
+      if (screen.missing) await rendered.getByText(screen.missing, { exact: true }).waitFor();
       if (screen.card) {
-        const card = article.frameLocator('iframe').nth(cardIndex++);
+        const card = rendered.frameLocator('iframe').nth(cardIndex++);
         await card.locator('body[data-status="ready"] #root > *').first().waitFor();
         assert.ok((await card.locator('#root').innerText()).trim(), `${screen.card}: rendered card content`);
       }
@@ -302,6 +446,7 @@ try {
       assert.equal(await article.locator('figure').count(), frameCount(step.screens), `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
+      await assertToolCalls(article.locator('.mcp-index-step-text'), callsForStep(each, step), `${each.id}#${step.id}: step-through`);
       await article.getByText(ours(each, step.then, step), { exact: true }).first().waitFor();
       const origin = await article.locator('.mcp-index-origin-mark').getAttribute('aria-label');
       if (step.evals) assert.equal(origin, step.evals.some(id => [...INVITES, ...LEARNING, ...TEAM].find(scenario => scenario.id === id)?.status === 'NOT RUN')
@@ -423,140 +568,409 @@ try {
   console.log('PASS: Brand renders the loaded Agrandir face, UI type, spacing, and surface tokens');
 
   {
-  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).click();
-  const tools = page.locator('.journey-artboard[data-artboard="mcp-surface"]');
-  const instanceToolCount = MCP_SURFACE.tools.filter(tool => tool.server === 'instance').length;
-  const accountToolCount = MCP_SURFACE.tools.filter(tool => tool.server === 'account').length;
-  const pathCount = MCP_SURFACE.paths.length + (MCP_SURFACE.projectPrefix ? 1 : 0);
-  await tools.getByRole('heading', { name: `Instance server · ${instanceToolCount} tools (${MCP_SURFACE.registrationCounts.instanceBaseline} on every host, ${instanceToolCount - MCP_SURFACE.registrationCounts.instanceBaseline} host-dependent) · ${pathCount} paths`, exact: true }).waitFor();
-  await tools.getByRole('heading', { name: `Account server · ${accountToolCount} named tools`, exact: true }).waitFor();
-  await tools.getByRole('status').getByText(`${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
-  assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).getAttribute('aria-current'), 'page');
-  assert.match(page.url(), /view=tools$/);
-  const operationButtons = tools.locator('button[data-operation]');
-  assert.equal(await operationButtons.count(), MCP_SURFACE.operations.length);
-  const ancillaryButtons = tools.locator('button[data-ancillary]');
-  assert.equal(await ancillaryButtons.count(), MCP_SURFACE.ancillary.length);
-  assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).click();
+    const tools = page.locator('.journey-artboard[data-artboard="mcp-surface"]');
+    const map = tools.locator('[data-capability-map]');
+    await map.waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).tab, 'tools');
+    const provenance = tools.locator('.mcp-surface-provenance');
+    assert.equal(await provenance.locator('time').count(), 0);
+    const sourceText = await provenance.textContent();
+    assert.ok(sourceText.startsWith('Source · ') && !sourceText.includes('as of'));
+    for (const source of MCP_SURFACE.sources) {
+      assert.ok(sourceText.includes(source.server) && sourceText.includes(source.commit.slice(0, 8)),
+        `${source.server}: source pin remains accessible`);
+    }
+    const accountSource = MCP_SURFACE.sources.find(source => source.server === 'account');
+    const hostedPin = MCP_SURFACE.hostedAccountBuild.commit;
+    assert.ok(sourceText.includes('hosted') && sourceText.includes(hostedPin.slice(0, 8)), 'hosted build remains identified');
+    if (accountSource.commit === hostedPin) {
+      assert.ok(sourceText.includes('account and hosted build'), 'one label identifies both matching account facts');
+      assert.equal(sourceText.split(hostedPin.slice(0, 8)).length - 1, 1, 'the matching account and hosted pin is stated once');
+    }
+    assert.equal(await map.locator('a[data-operation], code, .map-legend, input, select, svg').count(), 0,
+      'Level 1 has tool call groups, not global tools, arrows, a legend or filters');
+    for (const href of await map.locator('a[href]').evaluateAll(items => items.map(item => item.getAttribute('href')))) {
+      assert.equal(parseIndexHash(href)?.tool, undefined, 'Level 1 never links directly to a global tool detail');
+    }
+    const leafText = new Set(await map.locator('*').evaluateAll(items => items.filter(item => !item.children.length).map(item => item.textContent.trim())));
+    assert.deepEqual(MCP_SURFACE.operations.map(canonicalLabel).filter(label => leafText.has(label)), [], 'tool names stay in Level 2');
+    const groups = new Map(MCP_SURFACE.capabilityGroups.map(group => [group.id, group]));
+    const operations = new Map(MCP_SURFACE.operations.map(operation => [operationKey(operation), operation]));
+    const unreferenced = operation => !operation.journeySteps.length;
+    const chartCards = [...OVERVIEW.steps, ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+    const chartPart = new Map([
+      ...OVERVIEW.steps.map(card => [card.id, card.part]),
+      ...OVERVIEW.strips.flatMap(strip => strip.boxes.map(card => [card.id, strip.part])),
+    ]);
+    const chartedGroups = new Set(MCP_SURFACE.chartWires.map(wire => `${chartPart.get(wire.card)}:${wire.group}`));
+    const visiblePartWires = MCP_SURFACE.partWires.filter(wire => !chartedGroups.has(`${wire.part}:${wire.group}`));
+    assert.deepEqual(await map.locator('[data-capability-step]').evaluateAll(items => items.map(item => ({
+      id: item.dataset.capabilityStep, label: item.querySelector(':scope > h4').textContent,
+    }))), chartCards.map(card => ({ id: card.id, label: card.label })), 'top row then four strips preserve every authored chart step and label');
+    assert.deepEqual(await map.locator('[data-capability-step]').evaluateAll(items => items.map(item => ({
+      id: item.dataset.capabilityStep,
+      href: item.querySelector(':scope > h4 a')?.getAttribute('href') ?? null,
+      links: item.querySelectorAll(':scope > h4 a').length,
+    }))), chartCards.map(card => ({
+      id: card.id, href: chartHrefs.get(card.id), links: card.link ? 1 : 0,
+    })), 'quiet step headings retain exactly the original chart routes; plain cards gain no invented links');
+    assert.deepEqual((await map.locator('[data-capability-group][data-chart-card]').evaluateAll(items => items.map(item =>
+      `${item.dataset.chartCard}:${item.closest('[data-capability-step]')?.dataset.capabilityStep}:${item.dataset.capabilityGroup}`))).sort(),
+    MCP_SURFACE.chartWires.map(wire => `${wire.card}:${wire.card}:${wire.group}`).sort(), 'all evidence-backed wires appear under their own card');
+    assert.deepEqual((await map.locator('[data-capability-part-wires] a[data-capability-group]').evaluateAll(items => items.map(item => ({
+      part: item.closest('[data-capability-part]').dataset.capabilityPart,
+      group: item.dataset.capabilityGroup,
+      chartCard: item.dataset.chartCard ?? null,
+    })))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    visiblePartWires.map(wire => ({ part: wire.part, group: wire.group, chartCard: null }))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), 'part bands omit groups already charted in that same part, including top-row cards');
+    assert.deepEqual(await map.locator('[data-capability-part]').evaluateAll(parts => parts.map(part => ({
+      id: part.dataset.capabilityPart, heading: part.querySelector(':scope > header h3').textContent,
+    }))), JOURNEY_PARTS.map(part => ({ id: part.id, heading: part.name })), 'only existing journey parts name the strips');
+    assert.deepEqual((await map.locator('[data-capability-missing]').evaluateAll(items => items.map(item => ({
+      card: item.closest('[data-capability-step]').dataset.capabilityStep,
+      name: item.dataset.capabilityMissing, built: item.dataset.built,
+    })))).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    MCP_SURFACE.chartMissing.map(item => ({ card: item.card, name: item.name, built: 'false' }))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), 'missing chart calls use canonical coverage, never inferred gaps');
+    const groupLinks = await map.locator('a[data-capability-group]').evaluateAll(items => items.map(item => ({
+      id: item.dataset.capabilityGroup, card: item.dataset.chartCard ?? null,
+      scope: item.dataset.groupScope, href: item.getAttribute('href'),
+      counts: [...item.querySelectorAll('[data-capability-count]')].map(count => count.textContent),
+      exception: item.querySelector('[data-capability-exception]')?.textContent ?? null,
+    })));
+    const counted = new Set();
+    for (const link of groupLinks) {
+      const group = groups.get(link.id);
+      assert.ok(group, link.id);
+      const target = parseIndexHash(link.href);
+      assert.equal(target.tab, 'tools');
+      assert.equal(target.group, group.id);
+      assert.equal(target.groupScope, link.scope);
+      assert.equal(target.tool, undefined);
+      if (link.scope === 'unreferenced') {
+        assert.equal(link.card, null, 'neutral tool call group is not a chart wire');
+        assert.equal(link.counts.length, 1, `${link.id}: neutral subset has its own count`);
+        assert.equal(Number(link.counts[0].match(/\d+/)?.[0]), group.operations.filter(key => unreferenced(operations.get(key))).length);
+        assert.match(link.counts[0], /^\d+ tools?$/, `${link.id}: counts name tools`);
+      } else {
+        assert.equal(link.counts.length, counted.has(link.id) ? 0 : 1, `${link.id}: full-group count appears only at first appearance`);
+        if (!counted.has(link.id)) assert.equal(Number(link.counts[0].match(/\d+/)?.[0]), group.operations.length);
+        if (link.counts.length) assert.match(link.counts[0], /^\d+ tools?$/, `${link.id}: counts name tools`);
+        counted.add(link.id);
+      }
+      const members = group.operations.map(key => operations.get(key)).filter(operation => link.scope !== 'unreferenced' || unreferenced(operation));
+      const notLiveCount = members.filter(operation => operation.availability.includes('notLiveYet')).length;
+      const handoffCount = members.filter(operation => operation.kind === 'handoff').length;
+      const groupException = notLiveCount ? `${notLiveCount} ${MAP_STATE_NAMES.notLiveYet}`
+        : handoffCount ? `${handoffCount} hand-off${handoffCount === 1 ? '' : 's'}` : null;
+      assert.equal(link.exception, link.counts.length ? groupException : null,
+        `${group.id}: Level 1 signals only not-live or hand-off counts at the counted appearance`);
+    }
+    assert.deepEqual([...new Set(groupLinks.map(link => link.id))].sort(), [...groups.keys()].sort(), 'all fourteen tool groups are reachable, including those only in the closed neutral row');
+    const neutral = groupLinks.filter(link => link.scope === 'unreferenced');
+    assert.deepEqual(neutral.map(link => link.id).sort(), [...groups.values()]
+      .filter(group => group.operations.some(key => unreferenced(operations.get(key)))).map(group => group.id).sort());
+    assert.equal(neutral.reduce((count, link) => count + Number(link.counts[0].match(/\d+/)[0]), 0),
+      MCP_SURFACE.operations.filter(unreferenced).length, 'neutral totals count only unreferenced tool calls');
+    const neutralDisclosure = map.locator('details.mcp-surface-neutral');
+    assert.equal(await neutralDisclosure.count(), 1, 'neutral groups use one native disclosure');
+    assert.equal(await neutralDisclosure.evaluate(item => item.open), false, 'neutral groups are closed on arrival');
+    assert.match(await neutralDisclosure.locator(':scope > summary').textContent(),
+      new RegExp(`\\b${MCP_SURFACE.operations.filter(unreferenced).length} operations?\\b.*\\b${neutral.length} groups?\\b`),
+      'neutral summary reports aggregate operation and group counts');
+    for (const entry of neutral) {
+      assert.equal(await map.locator(`a[data-capability-group="${entry.id}"][data-group-scope="unreferenced"]`).isVisible(), false,
+        `${entry.id}: neutral group is hidden until its disclosure opens`);
+    }
+    for (const { width, height } of [{ width: 1440, height: 900 }, { width: 1568, height: 1000 }]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=tools`);
+      await map.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
+      const arrivalBoxes = await map.locator('a[data-capability-group], [data-capability-missing]').evaluateAll(items =>
+        items.filter(item => {
+          if (!item.checkVisibility()) return false;
+          const style = getComputedStyle(item);
+          return ['Top', 'Right', 'Bottom', 'Left'].some(side =>
+            parseFloat(style[`border${side}Width`]) > 0 && !['none', 'hidden'].includes(style[`border${side}Style`]));
+        }).length);
+      console.log(`PASS: ${mode} ${width}×${height}: ${arrivalBoxes} visible bordered group/missing boxes on arrival`);
+      assert.ok(arrivalBoxes <= 36, `${width}×${height}: ${arrivalBoxes} arrival boxes exceed the approximately 35-box budget (including Not built)`);
+      assert.deepEqual(await map.locator('[data-capability-step] > h4').evaluateAll(items => items.flatMap(item =>
+        [item, ...item.querySelectorAll('a')].filter(node => {
+          const style = getComputedStyle(node);
+          return ['Top', 'Right', 'Bottom', 'Left'].some(side =>
+            parseFloat(style[`border${side}Width`]) > 0 && !['none', 'hidden'].includes(style[`border${side}Style`]));
+        }).map(() => item.textContent))), [], 'quiet step headings are not bordered boxes');
+      const failures = await map.evaluate((root, { stripParts, chartLabelFont }) => {
+        const failures = [];
+        const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+        const inside = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 &&
+          inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+        const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+        const firstRows = [...root.querySelectorAll('[data-capability-step]')];
+        for (const part of stripParts) {
+          const section = root.querySelector(`[data-capability-part="${part}"]`);
+          if (!section || !inside(section.getBoundingClientRect(), viewport)) failures.push(`${part}: strip outside viewport`);
+        }
+        const bandGroups = stripParts.flatMap(part => [...root.querySelectorAll(`[data-capability-part="${part}"] [data-capability-part-wires] a[data-capability-group]`)]);
+        for (const anchor of bandGroups) {
+          const band = anchor.closest('[data-capability-part-wires]');
+          const section = anchor.closest('[data-capability-part]');
+          const bounds = anchor.getBoundingClientRect();
+          const label = anchor.querySelector('.overview-box-label');
+          if (!inside(bounds, band.getBoundingClientRect()) || !inside(bounds, viewport) ||
+            anchor.scrollWidth > anchor.clientWidth + 1) failures.push(`${anchor.dataset.capabilityGroup}: clipped part band`);
+          if (parseFloat(getComputedStyle(label).fontSize) < Math.max(14, chartLabelFont)) failures.push(`${anchor.dataset.capabilityGroup}: group label smaller than chart`);
+          if (band.querySelector('h3,h4,[data-capability-step]')) failures.push('invented part-band heading/step');
+          const steps = [...section.querySelectorAll('[data-capability-step]')];
+          if (band.getBoundingClientRect().top <= Math.max(...steps.map(step => step.getBoundingClientRect().bottom))) failures.push('part band lacks separation from chart steps');
+          for (const child of anchor.querySelectorAll('.overview-box-label, .mcp-capability-meta')) {
+            const range = document.createRange();
+            range.selectNodeContents(child);
+            if (!inside(range.getBoundingClientRect(), bounds)) failures.push(`${anchor.dataset.capabilityGroup}: clipped band text`);
+            if (parseFloat(getComputedStyle(child).fontSize) < 12) failures.push(`${anchor.dataset.capabilityGroup}: band metadata below 12px`);
+          }
+        }
+        for (const step of firstRows) {
+          const heading = step.querySelector(':scope > h4');
+          const column = step.getBoundingClientRect();
+          if (!inside(column, viewport)) failures.push(`${step.dataset.capabilityStep}: card outside viewport`);
+          if (parseFloat(getComputedStyle(heading).fontSize) < Math.max(14, chartLabelFont)) failures.push(`${step.dataset.capabilityStep}: label smaller than chart`);
+          for (const label of step.querySelectorAll('.overview-box-label')) {
+            if (parseFloat(getComputedStyle(label).fontSize) < Math.max(14, chartLabelFont)) failures.push(`${step.dataset.capabilityStep}: group label smaller than chart`);
+          }
+          const children = [heading, ...step.querySelectorAll('[data-capability-group], [data-capability-missing]')];
+          for (const [index, child] of children.entries()) {
+            const bounds = child.getBoundingClientRect();
+            if (!inside(bounds, column) || child.scrollWidth > child.clientWidth + 1) failures.push(`${step.dataset.capabilityStep}: clipped/outside column`);
+            if (index && bounds.top < heading.getBoundingClientRect().bottom - 1) failures.push(`${step.dataset.capabilityStep}: group above step`);
+            for (const previous of children.slice(0, index)) {
+              if (overlap(bounds, previous.getBoundingClientRect())) failures.push(`${step.dataset.capabilityStep}: overlapping content`);
+            }
+            const walker = document.createTreeWalker(child, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const node = walker.currentNode;
+              if (!node.textContent.trim()) continue;
+              const parent = node.parentElement;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              if (!inside(range.getBoundingClientRect(), column)) failures.push(`${step.dataset.capabilityStep}: clipped text`);
+              if (parseFloat(getComputedStyle(parent).fontSize) < 12) failures.push(`${step.dataset.capabilityStep}: metadata below 12px`);
+            }
+          }
+        }
+        const layoutItems = [...firstRows, ...bandGroups];
+        for (const [index, item] of layoutItems.entries()) {
+          for (const previous of layoutItems.slice(0, index)) {
+            if (overlap(item.getBoundingClientRect(), previous.getBoundingClientRect())) failures.push('overlapping step columns or part groups');
+          }
+        }
+        return failures;
+      }, { stripParts: OVERVIEW.strips.map(strip => strip.part), chartLabelFont });
+      assert.deepEqual(failures, [], `${width}×${height}: top row and all four strips fit at default 80%, without clipping, collision or smaller type`);
+    }
+    const assertRows = async (detail, expected, context) => {
+      const links = detail.locator('a[data-operation]:visible');
+      assert.deepEqual(await links.evaluateAll(items => items.map(item => `${item.dataset.server}:${item.dataset.operation}`)), expected.map(operationKey), context);
+      assert.deepEqual(await links.evaluateAll(items => items.flatMap(item => {
+        const code = item.querySelector('code');
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const lines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top)));
+        const bounds = item.getBoundingClientRect();
+        const text = range.getBoundingClientRect();
+        const exception = item.querySelector('.mcp-tool-call-exception');
+        let exceptionFailure = false;
+        if (exception) {
+          const exceptionRange = document.createRange();
+          exceptionRange.selectNodeContents(exception);
+          const exceptionText = exceptionRange.getBoundingClientRect();
+          const exceptionLines = new Set([...exceptionRange.getClientRects()].map(rect => Math.round(rect.top)));
+          exceptionFailure = exceptionLines.size > 1 || exceptionText.top >= text.bottom || exceptionText.bottom <= text.top ||
+            exceptionText.left < bounds.left - 1 || exceptionText.right > bounds.right + 1;
+        }
+        return exceptionFailure || !item.classList.contains('mcp-tool-call-row') || lines.size > 1 || getComputedStyle(code).whiteSpace !== 'nowrap' ||
+          text.left < bounds.left - 1 || text.right > bounds.right + 1 || item.scrollWidth > item.clientWidth + 1 ||
+          item.querySelectorAll('.mcp-tool-call-exception').length > 1 ||
+          item.querySelectorAll('.map-journey-tag, .map-journey-bar, .map-proof-scale, [data-proof]').length
+          ? [`${item.dataset.server}:${item.dataset.operation}`] : [];
+      })), [], `${context}: shared one-line rows without extra marks or clipping`);
+      assert.deepEqual(await links.evaluateAll(items => items.map(item => ({
+        label: item.querySelector('code').textContent,
+        exception: item.querySelector('.mcp-tool-call-exception')?.textContent ?? null,
+      }))), expected.map(operation => ({ label: canonicalLabel(operation), exception: expectedException(operation) })));
+      return links;
+    };
+    const assertGroupRows = async (detail, expected, context, arrival = true) => {
+      const used = expected.filter(operation => !unreferenced(operation));
+      const unused = expected.filter(unreferenced);
+      if (arrival) await assertRows(detail, used, `${context}: used tools are visible first`);
+      const stepLinks = await detail.locator('.mcp-surface-used-call').evaluateAll(items => items.map(item => ({
+        key: `${item.querySelector('a[data-operation]').dataset.server}:${item.querySelector('a[data-operation]').dataset.operation}`,
+        href: item.querySelector('.mcp-surface-call-step')?.getAttribute('href') ?? null,
+      })));
+      assert.deepEqual(stepLinks.map(item => item.key), used.map(operationKey), `${context}: every used tool has a step link`);
+      for (const item of stepLinks) {
+        const target = parseIndexHash(item.href);
+        const flow = FLOWS.find(flow => flow.id === target?.flow);
+        const step = flow?.steps[target?.step - 1];
+        assert.ok(target?.tab === 'flows' && step && operations.get(item.key).journeySteps.some(link =>
+          link.flow === flow.id && link.step === step.id), `${context}: ${item.key} links to a real written reference`);
+      }
+      const disclosure = detail.locator('details.mcp-surface-unused-calls');
+      assert.equal(await disclosure.count(), Number(unused.length > 0), `${context}: unused tools live only in their disclosure`);
+      if (unused.length) {
+        if (arrival) {
+          assert.equal(await disclosure.evaluate(item => item.open), false, `${context}: unused tools start closed`);
+          assert.equal(await disclosure.locator('a[data-operation]:visible').count(), 0, `${context}: unused tools are hidden on arrival`);
+        }
+        if (!await disclosure.evaluate(item => item.open)) await disclosure.locator(':scope > summary').click();
+      }
+      return assertRows(detail, [...used, ...unused], `${context}: expanding unused tools reveals the complete group`);
+    };
+    const traversed = [];
+    for (const group of groups.values()) {
+      let entry = map.locator(`a[data-capability-group="${group.id}"]:not([data-group-scope])`).first();
+      if (!await entry.count()) {
+        if (!await neutralDisclosure.evaluate(item => item.open)) await neutralDisclosure.locator(':scope > summary').click();
+        entry = map.locator(`a[data-capability-group="${group.id}"][data-group-scope="unreferenced"]`).first();
+      }
+      await entry.focus();
+      await page.keyboard.press('Enter');
+      const detail = tools.locator(`[data-capability-detail="${group.id}"]`);
+      await detail.waitFor();
+      assert.equal(parseIndexHash(new URL(page.url()).hash).group, group.id);
+      const expected = group.operations.map(key => operations.get(key));
+      const links = await assertGroupRows(detail, expected, group.id);
+      traversed.push(...await links.evaluateAll(items => items.map(item => `${item.dataset.server}:${item.dataset.operation}`)));
+      const missingItems = [...new Map([...MCP_SURFACE.notBotButtons, ...Object.values(MCP_SURFACE.stepCoverage)
+        .flatMap(coverage => coverage.missing ?? [])].filter(item => item.group === group.id).map(item => [item.name, item])).values()];
+      const expectedMissing = missingItems.map(item => ({
+        name: item.name,
+        state: item.server ? `${item.server[0].toUpperCase()}${item.server.slice(1)} · ${MAP_STATE_NAMES.notBuilt}` : MAP_STATE_NAMES.notBuilt,
+      })).sort((a, b) => a.name.localeCompare(b.name));
+      assert.deepEqual((await detail.locator('.mcp-tool-call-missing').evaluateAll(items => items.map(item => ({
+        name: item.querySelector('[data-missing-name]').textContent,
+        state: [...item.querySelectorAll('.mcp-tool-call-exception')].map(signal => signal.textContent).join(' · '),
+      })))).sort((a, b) => a.name.localeCompare(b.name)), expectedMissing,
+        `${group.id}: missing tool calls retain truthful server scope at Level 2`);
+      await assertMissingDetails(detail.locator('.mcp-tool-call-missing'), missingItems, group.id);
+      await detail.getByRole('button', { name: /^Back/ }).click();
+      await map.waitFor();
+      assert.equal(parseIndexHash(new URL(page.url()).hash).group ?? '', '');
+      assert.ok(await entry.evaluate(item => item === document.activeElement), `${group.id}: Back restores group focus`);
+    }
+    assert.deepEqual(traversed.sort(), MCP_SURFACE.operations.map(operationKey).sort(),
+      `all ${groups.size} Level 2 groups partition all ${MCP_SURFACE.operations.length} tool calls exactly once`);
+    const operatingKnowledge = map.locator('[data-capability-part="operating-the-instance"] a[data-capability-group="knowledge-and-decisions"]').first();
+    assert.ok(await operatingKnowledge.count(), 'Operating retains a Knowledge and decisions reference even when charted more than once');
+    const operatingDisclosure = operatingKnowledge.locator('xpath=ancestor::details[1]');
+    if (await operatingDisclosure.count() && !await operatingDisclosure.evaluate(item => item.open)) {
+      await operatingDisclosure.locator(':scope > summary').click();
+    }
+    await operatingKnowledge.focus();
+    await page.keyboard.press('Enter');
+    const operatingDetail = tools.locator('[data-capability-detail="knowledge-and-decisions"]');
+    await operatingDetail.waitFor();
+    await operatingDetail.getByRole('button', { name: /^Back/ }).click();
+    await map.waitFor();
+    assert.ok(await operatingKnowledge.evaluate(item => item === document.activeElement),
+      'Back restores the Knowledge and decisions link in Operating, not the earlier Getting in link');
+    for (const [index, entry] of neutral.entries()) {
+      if (!await neutralDisclosure.evaluate(item => item.open)) await neutralDisclosure.locator(':scope > summary').click();
+      await map.locator(`a[data-capability-group="${entry.id}"][data-group-scope="unreferenced"]`).click();
+      const detail = tools.locator(`[data-capability-detail="${entry.id}"]`);
+      await detail.waitFor();
+      const view = parseIndexHash(new URL(page.url()).hash);
+      assert.equal(view.groupScope, 'unreferenced');
+      const expected = groups.get(entry.id).operations.map(key => operations.get(key));
+      const rows = await assertGroupRows(detail, expected.filter(unreferenced), `${entry.id}: neutral subset`);
+      if (!index) {
+        await rows.first().focus();
+        await page.keyboard.press('Enter');
+        const inspector = tools.getByRole('region', { name: 'Tool call', exact: true });
+        await inspector.waitFor();
+        const references = (await inspector.getByRole('region', { name: 'Used in', exact: true }).getByRole('link')
+          .evaluateAll(links => links.map(link => link.getAttribute('href')))).map(parseIndexHash);
+        assert.equal(references.filter(view => view.tab === 'flows').length, 0, 'no journey uses this tool call');
+        assert.deepEqual(references.filter(view => view.tab === 'evals').map(view => view.eval).sort(),
+          expected.filter(unreferenced)[0].evalRules.map(rule => rule.id).sort(), 'eval links remain independent of journey use');
+        await inspector.getByRole('button', { name: /^Back/ }).click();
+        const returned = parseIndexHash(new URL(page.url()).hash);
+        assert.equal(returned.group, entry.id);
+        assert.equal(returned.groupScope, undefined, 'detail Back from a neutral subset returns to the canonical full group');
+        await assertGroupRows(detail, expected, `${entry.id}: canonical group after neutral detail`, false);
+      }
+      await detail.getByRole('button', { name: /^Back/ }).click();
+      await map.waitFor();
+      if (index) {
+        assert.equal(await neutralDisclosure.evaluate(item => item.open), true, `${entry.id}: Back reopens the neutral disclosure`);
+        assert.ok(await map.locator(`a[data-capability-group="${entry.id}"][data-group-scope="unreferenced"]`)
+          .evaluate(item => item === document.activeElement), `${entry.id}: Back restores the originating neutral link's focus`);
+      }
+    }
+    await map.getByRole('link', { name: 'MCP metadata', exact: true }).click();
+    const appendix = tools.locator('[data-tool-metadata]');
+    await appendix.waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).group, 'metadata');
+    assert.equal(await appendix.locator('[data-ancillary]').count(), 21);
+    assert.deepEqual((await appendix.locator('[data-ancillary]').evaluateAll(items => items.map(item =>
+      `${item.dataset.server ?? item.closest('[data-server]').dataset.server}:${item.dataset.ancillary}`))).sort(),
     MCP_SURFACE.ancillary.map(item => `${item.server}:${item.name}`).sort());
-  const renderedRows = await operationButtons.evaluateAll(buttons => buttons.map(button => {
-    const panel = button.closest('.mcp-surface-object');
-    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.getAttribute('aria-label') ?? mark.textContent);
-    return {
-      server: button.closest('[data-server]').dataset.server,
-      name: button.dataset.operation,
-      marks: marks(button),
-      headingMarks: panel ? marks(panel.querySelector(':scope > h4')) : [],
-      panelNames: panel ? [...panel.querySelectorAll('button[data-operation]')].map(row => row.dataset.operation) : [],
-    };
-  }));
-  let sharedPanels = 0;
-  for (const row of renderedRows) {
-    const operation = MCP_SURFACE.operations.find(item => item.server === row.server && item.name === row.name);
-    const primary = operation.journeyParts[0];
-    const shared = row.panelNames.length > 0 && primary && row.panelNames.every(name =>
-      MCP_SURFACE.operations.find(item => item.server === row.server && item.name === name).journeyParts[0] === primary);
-    assert.ok(row.marks.length <= 1, `${row.name} has at most one journey mark`);
-    const primaryNames = primary ? [JOURNEY_PARTS.find(part => part.id === primary).name] : [];
-    assert.deepEqual(row.marks, shared ? [] : primaryNames, row.name);
-    assert.deepEqual(row.headingMarks, shared ? primaryNames : [], `${row.name} panel heading`);
-    if (shared) sharedPanels++;
-  }
-  assert.ok(sharedPanels > 0, 'shared primary journey marks appear only in panel headings');
-  const renderedAncillary = await ancillaryButtons.evaluateAll(buttons => buttons.map(button => {
-    const panel = button.closest('.mcp-surface-ancillary > section');
-    const marks = element => [...element.querySelectorAll('.map-journey-tag')].map(mark => mark.getAttribute('aria-label') ?? mark.textContent);
-    return {
-      server: button.closest('[data-server]').dataset.server,
-      name: button.dataset.ancillary,
-      marks: marks(button),
-      headingMarks: marks(panel.querySelector(':scope > h4')),
-    };
-  }));
-  for (const row of renderedAncillary) {
-    const item = MCP_SURFACE.ancillary.find(item => item.server === row.server && item.name === row.name);
-    const panelRows = MCP_SURFACE.ancillary.filter(record => record.type === item.type);
-    const primary = item.journeyParts[0];
-    const shared = primary && panelRows.every(record => record.journeyParts[0] === primary);
-    const primaryNames = primary ? [JOURNEY_PARTS.find(part => part.id === primary).name] : [];
-    assert.ok(row.marks.length <= 1, `${row.name} has at most one journey mark`);
-    assert.deepEqual(row.marks, shared ? [] : primaryNames, row.name);
-    assert.deepEqual(row.headingMarks, shared ? primaryNames : [], `${row.name} panel heading`);
-  }
-  for (const [width, height] of [[1440, 900], [1568, 1000]]) {
-    await page.setViewportSize({ width, height });
-    const failures = await tools.locator('button[data-operation], button[data-ancillary]').evaluateAll(buttons =>
-      buttons.flatMap(button => {
-        const name = button.querySelector('.mcp-surface-operation-name');
-        const line = getComputedStyle(name);
-        const signals = button.querySelectorAll('.map-journey-tag, .mcp-surface-kind');
-        return button.scrollWidth > button.clientWidth + 1 || line.whiteSpace !== 'nowrap' || signals.length > 2
-          ? [button.getAttribute('data-operation') ?? button.getAttribute('data-ancillary')] : [];
-      }));
-    assert.deepEqual(failures, [], `${width}px: names stay on one line with at most two signals`);
-  }
-  const operatingPart = JOURNEY_PARTS.at(-1);
-  const operatingOperations = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(operatingPart.id));
-  assert.ok(operatingOperations.length > 0, 'the fifth journey part has operations');
-  await tools.getByRole('button', { name: operatingPart.name, exact: true }).click();
-  assert.equal(await operationButtons.count(), operatingOperations.length);
-  assert.ok(await tools.getByRole('img', { name: operatingPart.name, exact: true }).count() > 0, 'the fifth part retains visible marks');
-  await tools.getByRole('button', { name: /^All operations/ }).click();
-  const notReferenced = item => !item.journeySteps.length && !item.evalRules.length;
-  const unreferencedOperations = MCP_SURFACE.operations.filter(notReferenced);
-  const unreferencedAncillary = MCP_SURFACE.ancillary.filter(notReferenced);
-  await tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: new RegExp(`^${MAP_STATE_NAMES.notReferenced}(?:\\s|$)`) }).click();
-  await tools.getByRole('status').getByText(`${unreferencedOperations.length}/${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
-  assert.equal(await operationButtons.count(), unreferencedOperations.length);
-  assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
-    unreferencedOperations.map(operation => `${operation.server}:${operation.name}`).sort());
-  assert.equal(await ancillaryButtons.count(), unreferencedAncillary.length);
-  assert.deepEqual((await ancillaryButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.ancillary}`))).sort(),
-    unreferencedAncillary.map(item => `${item.server}:${item.name}`).sort());
-  const part = JOURNEY_PARTS.find(part => {
-    const count = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id)).length;
-    return count > 0 && count < MCP_SURFACE.operations.length;
-  });
-  assert.ok(part, 'the atlas has a journey part that narrows the operation list');
-  const filteredOperations = MCP_SURFACE.operations.filter(operation => operation.journeyParts.includes(part.id));
-  const journeyFilter = tools.getByRole('navigation', { name: 'Filter operations by journey', exact: true }).getByRole('button', { name: part.name, exact: true });
-  assert.ok(await journeyFilter.isEnabled(), 'journey filtering is enabled');
-  await journeyFilter.click();
-  assert.equal(await journeyFilter.getAttribute('aria-pressed'), 'true');
-  await tools.getByRole('status').getByText(`${filteredOperations.length}/${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
-  assert.equal(await operationButtons.count(), filteredOperations.length);
-  assert.deepEqual((await operationButtons.evaluateAll(buttons => buttons.map(button => `${button.closest('[data-server]').dataset.server}:${button.dataset.operation}`))).sort(),
-    filteredOperations.map(operation => `${operation.server}:${operation.name}`).sort());
-  await tools.getByRole('button', { name: /^All operations/ }).click();
-  await journeyFilter.focus();
-  await page.keyboard.press('Enter');
-  await tools.getByRole('status').getByText(`${filteredOperations.length}/${MCP_SURFACE.operations.length}`, { exact: true }).waitFor();
-  const selectedOperation = filteredOperations.find(operation => operation.journeyParts.length > 1 && operation.journeySteps.some(link =>
-    FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step))));
-  assert.ok(selectedOperation, 'the filtered operations include a multi-part operation with a linked journey step');
-  const operationButton = tools.locator(`[data-server="${selectedOperation.server}"] button[data-operation="${selectedOperation.name}"]`);
-  await operationButton.focus();
-  assert.ok(await operationButton.evaluate(button => button === document.activeElement), 'an operation receives keyboard focus');
-  await page.keyboard.press('Enter');
-  const inspector = page.getByRole('region', { name: 'Selected operation', exact: true });
-  await inspector.getByText(selectedOperation.description, { exact: true }).waitFor({ state: 'visible' });
-  const journeyLabels = selectedOperation.journeyParts.map(id => JOURNEY_PARTS.find(part => part.id === id).name);
-  await inspector.getByText(journeyLabels.join(' · '), { exact: true }).waitFor({ state: 'visible' });
-  assert.ok(await inspector.evaluate(region => region.contains(document.activeElement)), 'focus enters operation details');
-  await inspector.getByRole('button', { name: 'Back to atlas', exact: true }).click();
-  assert.ok(await operationButton.evaluate(button => button === document.activeElement), 'Back restores operation-row focus');
-  await page.keyboard.press('Enter');
-  await inspector.getByText(selectedOperation.description, { exact: true }).waitFor();
-  const journeyLink = selectedOperation.journeySteps.find(link => FLOWS.some(flow => flow.id === link.flow && flow.steps.some(step => step.id === link.step)));
-  const linkedFlow = FLOWS.find(flow => flow.id === journeyLink.flow);
-  const linkedStep = linkedFlow.steps.findIndex(step => step.id === journeyLink.step);
-  const linkedStepData = linkedFlow.steps[linkedStep];
-  await inspector.getByRole('link', { name: `${ours(linkedFlow, linkedFlow.title)} · ${ours(linkedFlow, linkedStepData.title, linkedStepData)}`, exact: true }).click();
-  const linkedHash = new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
-  assert.equal(linkedHash.get('flow'), linkedFlow.id);
-  assert.equal(Number(linkedHash.get('step') ?? 1), linkedStep + 1);
-  await page.getByRole('region', { name: ours(linkedFlow, linkedFlow.title), exact: true }).waitFor();
-  console.log('PASS: Tools shows exact named-tool, path and operation counts, filters rendered operations, supports keyboard inspection and opens a linked journey step');
+    await tools.getByRole('button', { name: /^Back/ }).click();
+    await map.waitFor();
+    const selectedOperation = MCP_SURFACE.operations.find(operation => operation.journeyParts.length > 1 && operation.journeySteps.length && operation.name.includes('?'));
+    assert.ok(selectedOperation, 'a parameterized multi-part tool call exercises complete details and both directions');
+    const selectedGroup = [...groups.values()].find(group => group.operations.includes(operationKey(selectedOperation)));
+    const operationSelector = `a[data-server=${JSON.stringify(selectedOperation.server)}][data-operation=${JSON.stringify(selectedOperation.name)}]`;
+    await map.locator(`a[data-capability-group="${selectedGroup.id}"]:not([data-group-scope])`).first().click();
+    const selectedLink = tools.locator(operationSelector);
+    await selectedLink.focus();
+    await page.keyboard.press('Enter');
+    const inspector = page.getByRole('region', { name: 'Tool call', exact: true });
+    await inspector.getByText(selectedOperation.description, { exact: true }).waitFor();
+    await inspector.getByRole('heading', { name: selectedOperation.name, exact: true }).waitFor();
+    const toolView = parseIndexHash(new URL(page.url()).hash);
+    assert.equal(toolView.tool, operationKey(selectedOperation));
+    assert.equal(toolView.group, undefined, 'tool detail uses a clean global route');
+    assert.equal(toolView.groupScope, undefined);
+    assert.ok(await inspector.evaluate(region => region.contains(document.activeElement)), 'keyboard focus enters tool call details');
+    await inspector.getByText(selectedOperation.journeyParts.map(id => getJourneyPart(id).name).join(' · '), { exact: true }).waitFor();
+    await inspector.getByRole('button', { name: /^Back/ }).click();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).group, selectedGroup.id, 'detail Back returns to the tool call’s canonical group');
+    assert.ok(await selectedLink.evaluate(item => item === document.activeElement), 'detail Back restores row focus');
+    const journeyLink = selectedOperation.journeySteps[0];
+    const linkedFlow = FLOWS.find(flow => flow.id === journeyLink.flow);
+    const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === journeyLink.step);
+    const linkedStep = linkedFlow.steps[linkedStepIndex];
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${linkedFlow.id}&step=${linkedStepIndex + 1}`);
+    const stepArticle = page.getByRole('article', { name: ours(linkedFlow, linkedStep.title, linkedStep), exact: true });
+    await stepArticle.waitFor();
+    await stepArticle.locator(`[data-tool-calls] ${operationSelector}`).click();
+    await inspector.getByText(selectedOperation.description, { exact: true }).waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).tool, operationKey(selectedOperation), 'step call opens the same detail');
+    const usedInLinks = inspector.getByRole('region', { name: 'Used in', exact: true }).getByRole('link');
+    const usedInHrefs = await usedInLinks.evaluateAll(links => links.map(link => link.getAttribute('href')));
+    assert.deepEqual(usedInHrefs.map(parseIndexHash).filter(view => view.tab === 'flows').map(view => {
+      const flow = FLOWS.find(flow => flow.id === view.flow);
+      return `${flow?.id}#${flow?.steps[view.step - 1]?.id}`;
+    }).sort(), selectedOperation.journeySteps.map(link => `${link.flow}#${link.step}`).sort(), 'Used in lists every real reverse reference');
+    const returnLinkIndex = usedInHrefs.findIndex(href => {
+      const view = parseIndexHash(href);
+      return view?.tab === 'flows' && view.flow === linkedFlow.id && view.step === linkedStepIndex + 1;
+    });
+    assert.ok(returnLinkIndex >= 0, 'Used in contains the originating numbered step');
+    await usedInLinks.nth(returnLinkIndex).click();
+    const returned = parseIndexHash(new URL(page.url()).hash);
+    assert.equal(returned.flow, linkedFlow.id);
+    assert.equal(returned.step, linkedStepIndex + 1);
+    await stepArticle.waitFor();
+    console.log('PASS: the tool map fits both viewports, grouped tools and metadata remain inspectable, and journey calls link both ways');
   }
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();

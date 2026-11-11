@@ -17,11 +17,12 @@ export function JourneyScenario({ scenario }: { scenario: Scenario }) {
   </section>;
 }
 
-export function JourneyArtboard({ id, title, story, overall, status, children }: {
+export function JourneyArtboard({ id, title, story, overall, overallAfter, status, children }: {
   id: string;
   title: string;
   story?: string;
   overall?: Scenario;
+  overallAfter?: ReactNode;
   status?: ReactNode;
   children?: ReactNode;
 }) {
@@ -34,6 +35,7 @@ export function JourneyArtboard({ id, title, story, overall, status, children }:
       {overall && <aside className="journey-overall" aria-label="The whole journey">
         <h3>The whole journey</h3>
         <JourneyScenario scenario={overall} />
+        {overallAfter}
       </aside>}
       {children}
     </div>

@@ -16,7 +16,10 @@ import {
 import { JourneyArtboard, JourneyStep, JourneyFrame, JourneyScenario } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
-import { McpSurfaceArtboard } from "./McpSurfaceArtboard";
+import { McpSurfaceArtboard, MCP_SURFACE_TITLE } from "./McpSurfaceArtboard";
+import { ToolCallsBlock } from "./McpToolCalls";
+import { buildToolIndex, type ToolCatalog } from "./mcp-surface-index.mjs";
+import surface from "./flows/mcp-surface.json";
 import { JourneyBrand } from "./JourneyBrand";
 import { JourneyNotification } from "./JourneyNotification";
 import { JourneyOverview, overview } from "./JourneyOverview";
@@ -29,6 +32,7 @@ import "./component-theme.css";
 const FLOW_FILES = import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/overview.json", "!./flows/mcp-surface.json"], { eager: true, import: "default" });
 const FLOWS = Object.entries(FLOW_FILES)
   .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
+const TOOL_CALLS = buildToolIndex(surface as ToolCatalog, FLOW_FILES);
 const OVERVIEW_LINKS = Object.fromEntries([...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)].flatMap(box => {
   if (!("link" in box) || !box.link) return [];
   const flow = FLOW_FILES[`./flows/${box.link.file}`];
@@ -293,11 +297,11 @@ function FlowsCanvas({ platform, splices, artboard, set }: { platform?: Platform
   const flow = FLOWS.find(item => item.id === artboard) ?? FLOWS[0];
   const { title, story, done, ground } = heading(flow, platform, splices);
   return <ArtboardCanvas artboardId={flow.id} toolbar={<><PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} /><LayerSwitch flow={flow} platform={platform} splices={splices} set={set} /></>}>
-    <JourneyArtboard key={flow.id} id={flow.id} title={title} story={story} overall={ground ? undefined : done} status={<JourneyStatus flow={flow} platform={platform} />}>
+    <JourneyArtboard key={flow.id} id={flow.id} title={title} story={story} overall={ground ? undefined : done} overallAfter={<ToolCallsBlock calls={TOOL_CALLS.byFlow[flow.id]} />} status={<JourneyStatus flow={flow} platform={platform} />}>
       <ol className="mcp-index-lane" aria-label={`${title} steps`}>
       {lane(flow, platform?.id).map((item, index) => {
         const shown = present(item, flow, platform, splices);
-        return <JourneyStep key={index} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />} after={<Departure shown={shown} />}
+        return <JourneyStep key={index} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />} after={<><ToolCallsBlock calls={item.step ? TOOL_CALLS.byStep[`${flow.id}#${item.step.id}`] : undefined} /><Departure shown={shown} /></>}
           onOpen={{ label: `${title}, step ${index + 1}: ${shown.title}`, run: () => set({ flow: flow.id, step: index + 1 }) }}>
           <div className="journey-step-preview" inert={item.step?.evals?.length ? undefined : true}><JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} /></div>
           <StepEvidence step={item.step} />
@@ -342,20 +346,19 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
       </div>
     </div>
     <article className="mcp-index-step" aria-label={shown.title}>
-      <JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} gap={shown.gap} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} />
       <div className="mcp-index-step-text">
         <h3><span>{shown.title}</span><Marks shown={shown} /></h3>
-        {shown.scenario && <>
-          <p>{shown.scenario.then}</p>
-          <details className="journey-step-details"><summary>Scenario details</summary><dl>
+        {shown.scenario && <p>{shown.scenario.then}</p>}
+        <ToolCallsBlock calls={item.step ? TOOL_CALLS.byStep[`${flow.id}#${item.step.id}`] : undefined} />
+        {shown.scenario && <details className="journey-step-details"><summary>Scenario details</summary><dl>
             <dt>Given</dt><dd>{shown.scenario.given}</dd><dt>When</dt><dd>{shown.scenario.when}</dd><dt>Then</dt><dd>{shown.scenario.then}</dd>
             {shown.scenario.falsifier && <><dt>Falsifier</dt><dd>{shown.scenario.falsifier}</dd></>}
-          </dl><p>{shown.origin.text}</p></details>
-        </>}
+          </dl><p>{shown.origin.text}</p></details>}
         <Departure shown={shown} />
         <StepEvidence step={item.step} />
         {item.step?.friction && (item.kind === "intent" || view.splices) && <p className="mcp-index-friction"><span title="A real gap between our journey and what was recorded, and its fix">Friction</span> {item.step.friction}</p>}
       </div>
+      <JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} gap={shown.gap} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} />
     </article>
   </section>;
 }
@@ -460,7 +463,7 @@ export function McpAppsIndex() {
         <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" placeholder="Search artboards" /></div>
         <ArtboardIndex label="Evals" items={matchingEvals.map(item => ({ id: item.id, title: item.title, status: <EvalStatus status={item.status} compact /> }))} selected={scenario.id} onSelect={id => set({ eval: id })} empty="No matching evals" />
       </>}
-      {view.tab === "tools" && <ArtboardIndex label="Tools" items={[{ id: "mcp-surface", title: "MCP capability atlas" }]} selected="mcp-surface" onSelect={() => set({ tab: "tools" })} empty="No tool artboards" />}
+      {view.tab === "tools" && <ArtboardIndex label="Tools" items={[{ id: "mcp-surface", title: MCP_SURFACE_TITLE }]} selected="mcp-surface" onSelect={() => set({ tab: "tools", tool: "", group: "", groupScope: undefined })} empty="No tool artboards" />}
       {view.tab === "components" && <nav className="journey-component-sections" aria-label="Component views">
         <Button variant="ghost" className="nav-row" aria-current={view.sub === "web" ? "page" : undefined} onClick={() => set({ sub: "web" })}>Web</Button>
         <Button variant="ghost" className="nav-row" aria-current={view.sub === "mcp" ? "page" : undefined} onClick={() => set({ sub: "mcp" })}>MCP</Button>
@@ -478,13 +481,14 @@ export function McpAppsIndex() {
             {FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)).map((step, index) => {
               const shown = present({ kind: "intent", step }, flow, platform);
               return <JourneyStep key={`${flow.id}:${step.id}`} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />}
+                after={<ToolCallsBlock calls={TOOL_CALLS.byStep[`${flow.id}#${step.id}`]} />}
                 onOpen={{ label: `${scenario.id}: ${shown.title}`, run: () => set({ tab: "flows", flow: flow.id, step: flow.steps.indexOf(step) + 1 }) }}>
                 <div className="journey-step-preview"><JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} clientOverride={platform?.bot} /></div>
               </JourneyStep>;
             }))}
           </ol>
         </EvalArtboard></ArtboardCanvas>
-        : view.tab === "tools" ? <ArtboardCanvas artboardId="mcp-surface" label="Tools canvas"><McpSurfaceArtboard flows={FLOWS} evalIds={EVALS.map(item => item.id)} /></ArtboardCanvas>
+        : view.tab === "tools" ? <ArtboardCanvas artboardId="mcp-surface" label="Tools canvas"><McpSurfaceArtboard flows={FLOWS} evalIds={EVALS.map(item => item.id)} overviewLinks={OVERVIEW_LINKS} tool={view.tool} group={view.group} groupScope={view.groupScope} onGroupChange={(group, scope) => set({ group, groupScope: scope, tool: "" })} /></ArtboardCanvas>
         : view.tab === "brand" ? <JourneyBrand /> : <div className="mcp-index-components">{view.sub === "web" ? <WebCanvas /> : <McpCanvas />}</div>}
     </main>
   </div>;

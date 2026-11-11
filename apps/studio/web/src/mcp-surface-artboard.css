@@ -1,81 +1,266 @@
 .mcp-surface-atlas {
-  width: 85rem;
-  display: grid;
-  gap: var(--space-3);
-  font: 400 var(--brand-body)/var(--brand-body-leading) var(--brand-font-ui);
   color: var(--brand-ink);
+  font-size: 14px;
 }
 
-.mcp-surface-atlas p { margin: 0; }
-.mcp-surface-muted { color: var(--brand-muted); }
-.mcp-surface-filters,
-.mcp-surface-links {
+.mcp-surface-atlas:has([data-capability-map]) {
+  gap: var(--space-1);
+}
+
+.journey-canvas-workspace:has(.mcp-surface-atlas [data-capability-map]) .journey-artboard-heading {
+  margin-bottom: var(--space-2);
+}
+
+.mcp-surface-atlas [data-capability-map] .overview-strip {
+  padding-top: var(--space-1);
+}
+
+.mcp-surface-provenance {
+  color: var(--brand-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.mcp-surface-atlas [data-capability-map] {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.mcp-surface-atlas .mcp-capability-strips {
+  gap: var(--space-1);
+}
+
+.mcp-surface-atlas .overview-strip-heading {
+  margin-bottom: var(--space-0_5);
+}
+
+.mcp-surface-atlas h3 {
+  font-size: 14px;
+}
+
+.mcp-capability-steps {
+  display: grid;
+  grid-template-columns: repeat(var(--capability-columns), minmax(0, 1fr));
+  gap: var(--space-2);
+  align-items: start;
+}
+
+.mcp-capability-step {
+  min-width: 0;
+}
+
+.mcp-surface-atlas .mcp-capability-step > h4 {
+  margin: 0 0 var(--space-0_5);
+  color: var(--brand-ink);
+  font: 500 14px/1.25 var(--brand-font-ui);
+  overflow-wrap: break-word;
+}
+
+.mcp-capability-step > h4 > a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.mcp-capability-step > h4 > a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mcp-capability-step-groups {
+  display: grid;
+  gap: var(--space-0_5);
+}
+
+.mcp-surface-atlas :is(.mcp-capability-group, .mcp-capability-missing) {
+  min-height: 0;
+  padding: var(--space-1);
+  gap: var(--space-0_5);
+  font-size: 14px;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+}
+
+.mcp-surface-atlas .mcp-capability-group {
+  border-color: color-mix(in oklab, var(--map-part) 22%, var(--brand-hairline));
+  background: color-mix(in oklab, var(--map-part) 4%, var(--brand-panel));
+  color: color-mix(in oklab, var(--brand-muted) 80%, var(--brand-ink));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mcp-surface-atlas a.mcp-capability-group:hover {
+    background: color-mix(in oklab, var(--map-part) 9%, var(--brand-panel));
+  }
+}
+
+.mcp-surface-atlas .mcp-capability-missing {
+  border-style: dashed;
+}
+
+.mcp-capability-meta {
+  color: var(--brand-muted);
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.mcp-capability-group-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-2);
+  align-items: start;
+}
+
+.mcp-surface-neutral {
+  --map-part: var(--brand-muted);
+}
+
+.mcp-surface-neutral > summary {
+  cursor: pointer;
+  color: var(--brand-muted);
+}
+
+.mcp-surface-neutral > :is(.mcp-capability-group-grid, p) {
+  margin-top: var(--space-2);
+}
+
+.mcp-capability-remainder {
+  margin-top: var(--space-4);
+}
+
+.mcp-surface-metadata-link {
+  justify-self: start;
+  color: var(--brand-muted);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mcp-surface-atlas :is(h4, h5) {
+  margin: 0 0 var(--space-2);
+  font: inherit;
+  font-weight: 500;
+}
+
+.mcp-surface-muted {
+  color: var(--brand-muted);
+}
+
+.mcp-surface-atlas [data-capability-detail] {
+  font-size: var(--brand-body);
+  line-height: var(--brand-body-leading);
+}
+
+.mcp-surface-atlas [data-capability-detail] > h3 {
+  margin-block: var(--space-3);
+  font-size: var(--brand-body);
+}
+
+.mcp-capability-operation-list,
+.mcp-surface-missing-actions {
+  margin-top: var(--space-3) !important;
+}
+
+.mcp-surface-missing-actions li + li {
+  margin-top: var(--space-2);
+}
+
+.mcp-surface-objects {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-4);
 }
-.mcp-surface-filters { flex-wrap: nowrap; gap: var(--space-1); }
-.mcp-surface-filters button { font: inherit; white-space: nowrap; }
-.mcp-surface-filters button[aria-pressed="true"] { background: var(--surface-selected); }
-.mcp-surface-kind { color: var(--brand-muted); white-space: nowrap; }
-.mcp-surface-atlas .map-journey-tag { flex: none; margin: 0; vertical-align: middle; }
-.mcp-surface-atlas h4 .map-journey-tag { margin-right: var(--space-2); }
 
-.mcp-surface-atlas .journey-overall {
-  width: auto;
-  min-width: 0;
-  flex: initial;
-}
-.mcp-surface-atlas .journey-overall h3 { min-height: 0; }
-.mcp-surface-links { display: grid; padding: 0; list-style: none; margin: var(--space-3) 0 0; }
-.mcp-surface-links:empty { display: none; }
-.mcp-surface-links a { text-decoration: underline; text-underline-offset: var(--space-1); }
-.mcp-surface-servers { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
-.mcp-surface-server > h3 { border-bottom: 1px solid var(--brand-hairline); }
-.mcp-surface-objects { columns: 3; column-gap: var(--space-4); }
 .mcp-surface-object {
+  flex: 1 1 calc((100% - var(--space-4) - var(--space-4)) / 3);
   min-width: 0;
-  break-inside: avoid;
-  margin-bottom: var(--space-4);
+  max-width: 100%;
 }
-.mcp-surface-object h4 { font: inherit; color: var(--brand-ink); margin: 0 0 var(--space-2); white-space: nowrap; }
-.mcp-surface-object ul { list-style: none; padding: 0; margin: 0; }
-.mcp-surface-operation {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-1) 0;
-  border: 0;
-  border-radius: var(--brand-radius);
-  text-align: left;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
+
+.mcp-surface-object h4 {
+  overflow-wrap: anywhere;
 }
-.mcp-surface-operation:hover { background: var(--surface-hover); }
-.mcp-surface-operation[aria-pressed="true"] { background: var(--surface-selected); }
-.mcp-surface-operation-name { flex: none; white-space: nowrap; }
-.mcp-surface-operation code { white-space: nowrap; font-size: inherit; }
+
+.mcp-surface-prefix {
+  margin-top: var(--space-2) !important;
+  font-size: 12px;
+}
+
+.mcp-surface-links {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  margin-top: var(--space-3) !important;
+}
+
+.mcp-surface-links:empty {
+  display: none;
+}
+
+.mcp-surface-links ul {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.mcp-surface-links a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mcp-surface-atlas .mcp-index-step-text code {
+  overflow-wrap: anywhere;
+}
+
 .mcp-surface-atlas :is(button, a):focus-visible {
   outline: 2px solid var(--brand-ink);
-  outline-offset: var(--space-1);
+  outline-offset: 2px;
 }
-.mcp-surface-verbs ul { display: flex; flex-wrap: nowrap; gap: var(--space-1); list-style: none; padding: 0; margin: 0 0 var(--space-3); }
-.mcp-surface-verbs h4,
-.mcp-surface-operation-group > h4 { font: inherit; color: var(--brand-ink); margin: 0 0 var(--space-2); white-space: nowrap; }
-.mcp-surface-operation-group + .mcp-surface-operation-group { margin-top: var(--space-4); }
-.mcp-surface-atlas .journey-overall > h3 { padding-block: var(--space-2); margin-bottom: var(--space-3); font: inherit; color: var(--brand-muted); }
-.mcp-surface-not-buttons .mcp-index-vocabulary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
-.mcp-surface-not-buttons .mcp-index-vocabulary > div { display: block; padding: 0; border: 0; }
-.mcp-surface-not-buttons .mcp-index-vocabulary dt { font-weight: 400; }
-.mcp-surface-not-buttons .mcp-index-vocabulary dd { margin: var(--space-1) 0 0; color: var(--brand-muted); }
-.mcp-surface-flat-tools { column-span: all; }
-.mcp-surface-flat-tools ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1) var(--space-4); padding: 0; margin: 0; list-style: none; }
-.mcp-surface-ancillary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
-.mcp-surface-ancillary h4 { font: inherit; color: var(--brand-ink); margin: 0 0 var(--space-2); white-space: nowrap; }
-.mcp-surface-ancillary ul { list-style: none; padding: 0; margin: 0; }
-.mcp-surface-atlas .mcp-index-step-text code { overflow-wrap: anywhere; }
-.mcp-surface-filter { display: inline-flex; align-items: center; gap: var(--space-1); }
+
+@media (max-width: 900px) {
+  .mcp-capability-steps,
+  .mcp-capability-group-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .mcp-surface-object {
+    flex-basis: calc((100% - var(--space-4)) / 2);
+  }
+}
+
+@media (max-width: 600px) {
+  .mcp-capability-steps,
+  .mcp-capability-group-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mcp-surface-object {
+    flex-basis: 100%;
+  }
+}
+
+.mcp-surface-used-call {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.mcp-surface-used-call > .mcp-tool-call-row {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.mcp-surface-call-step {
+  color: var(--brand-muted);
+  font-size: var(--brand-label);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mcp-surface-unused-calls {
+  margin-top: var(--space-3);
+}
+
+.mcp-surface-unused-calls > summary {
+  cursor: pointer;
+  color: var(--brand-muted);
+}

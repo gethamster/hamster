@@ -5,6 +5,7 @@ import { BROWSER, SURFACES, fillBot, illustrated, indexHash, lane, parseIndexHas
 import { putOver } from "./mcp-apps-fixtures.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { JOURNEY_PARTS, PROOF_STATES } from "./MapLanguage.mjs";
+import { buildToolIndex, groupHash, toolException, toolHash, toolKey, toolLabel } from "./mcp-surface-index.mjs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
@@ -65,6 +66,108 @@ test("Flows is the default and shows every flow; a link restores a flow's step, 
   // Moving between steps keeps the platform; our journey laid over nothing is no layer at all.
   assert.equal(indexHash({ ...parseIndexHash("#dev/components?flow=decide&platform=grok"), step: 2 }), "#dev/components?flow=decide&step=2&platform=grok");
   assert.equal(indexHash(parseIndexHash("#dev/components?flow=decide&splices=1")), "#dev/components?flow=decide");
+});
+
+test("Tools detail links preserve exact operation keys and stay out of other tabs", () => {
+  const catalog = flowFile("mcp-surface.json");
+  for (const operation of catalog.operations) {
+    const hash = toolHash(operation);
+    const view = parseIndexHash(hash);
+    assert.equal(view.tab, "tools");
+    assert.equal(view.tool, toolKey(operation));
+    assert.equal(indexHash(view), hash);
+    for (const tab of ["flows", "evals", "components", "brand"]) {
+      assert.equal(new URLSearchParams(indexHash({ ...view, tab }).split("?")[1]).has("tool"), false);
+    }
+  }
+  assert.equal(toolHash(), "#dev/components?view=tools");
+  assert.equal(parseIndexHash("#dev/components?flow=ship&tool=account%3Astatus").tool, undefined);
+  assert.equal(indexHash({ ...parseIndexHash(toolHash(catalog.operations[0])), tool: "" }), toolHash());
+});
+
+test("capability group links round-trip with an optional unreferenced scope", () => {
+  for (const group of ["workspace-access", "metadata", "group:with spaces/&"]) {
+    for (const scope of [undefined, "unreferenced"]) {
+      const hash = groupHash(group, scope);
+      const view = parseIndexHash(hash);
+      assert.equal(view.tab, "tools");
+      assert.equal(view.group, group);
+      assert.equal(view.groupScope, scope);
+      assert.equal(view.tool, undefined);
+      assert.equal(indexHash(view), hash);
+    }
+  }
+  assert.equal(groupHash(""), toolHash());
+  assert.equal(groupHash("workspace-access"), "#dev/components?view=tools&group=workspace-access");
+  assert.equal(groupHash("workspace-access", "unreferenced"), "#dev/components?view=tools&group=workspace-access&groupScope=unreferenced");
+});
+
+test("group scope accepts only unreferenced and tool routes stay global", () => {
+  for (const scope of ["", "all", "referenced", "UNREFERENCED"]) {
+    const hash = `#dev/components?view=tools&group=workspace-access&groupScope=${scope}`;
+    assert.equal(parseIndexHash(hash).groupScope, undefined);
+    assert.equal(indexHash(parseIndexHash(hash)), groupHash("workspace-access"));
+  }
+  const operation = { server: "account", name: "status" };
+  const hashes = [groupHash("workspace-access", "unreferenced"), toolHash(operation), groupHash("workspace-access"), toolHash()];
+  const restored = hashes.map(hash => parseIndexHash(hash));
+  assert.deepEqual(restored.map(indexHash), hashes);
+  assert.equal(restored[1].tool, toolKey(operation));
+  assert.equal(restored[1].group, undefined);
+  assert.equal(restored[1].groupScope, undefined);
+  assert.equal(restored[3].tool, undefined);
+  const selected = { ...restored[0], tool: toolKey(operation) };
+  const back = { ...selected, group: "workspace-access", groupScope: undefined, tool: "" };
+  assert.equal(indexHash(back), groupHash("workspace-access"));
+});
+
+test("unrelated tabs discard tool, group and scope hash parameters", () => {
+  const tools = { ...parseIndexHash(groupHash("workspace-access", "unreferenced")), tool: "account:status" };
+  for (const tab of ["flows", "evals", "components", "brand"]) {
+    const hash = indexHash({ ...tools, tab });
+    const params = new URLSearchParams(hash.split("?")[1]);
+    for (const name of ["tool", "group", "groupScope"]) assert.equal(params.has(name), false);
+    const withTools = `${hash}${hash.includes("?") ? "&" : "?"}tool=account%3Astatus&group=workspace-access&groupScope=unreferenced`;
+    const parsed = parseIndexHash(withTools);
+    assert.equal(parsed.tool, undefined);
+    assert.equal(parsed.group, undefined);
+    assert.equal(parsed.groupScope, undefined);
+    assert.equal(indexHash(parsed), hash);
+  }
+});
+
+test("tool labels retain canonical paths and exceptions use the shared vocabulary", () => {
+  assert.equal(toolLabel({ surface: "tool", name: "status" }), "status");
+  assert.equal(toolLabel({ surface: "path", verb: "read", path: "knowledge/<documentId>[?revision=<revision>]" }), "read knowledge/<documentId>");
+  assert.equal(toolLabel({ surface: "path", verb: "update", path: "changes/<changeId>/approval?key=<key>&head=<headSha>" }), "update changes/<changeId>/approval");
+  assert.equal(toolException({ availability: ["notLiveYet"], kind: "destructive" }), "Not live yet");
+  assert.equal(toolException({ availability: [], kind: "destructive" }), "Destructive");
+  assert.equal(toolException({ availability: [], kind: "handoff" }), "Hand-off to a person");
+  assert.equal(toolException({ availability: [], kind: "read" }), null);
+});
+
+test("journey tool calls reverse only catalog operations and aggregate in first-use order", () => {
+  const catalog = flowFile("mcp-surface.json");
+  const files = Object.fromEntries(FILES.map(file => [`./flows/${file}`, flowFile(file)]));
+  const index = buildToolIndex(catalog, files);
+  for (const flow of FLOWS) {
+    const expectedTools = [];
+    const expectedMissing = [];
+    for (const step of flow.steps) {
+      const tools = catalog.operations.filter(operation => operation.journeySteps.some(reference => reference.flow === flow.id && reference.step === step.id));
+      const file = FILES.find(file => files[`./flows/${file}`].id === flow.id);
+      const missing = catalog.stepCoverage?.[`${file}#${step.id}`]?.missing ?? [];
+      assert.deepEqual(index.byStep[`${flow.id}#${step.id}`], { tools, missing });
+      for (const operation of tools) if (!expectedTools.some(item => toolKey(item) === toolKey(operation))) expectedTools.push(operation);
+      for (const item of missing) if (!expectedMissing.some(earlier => earlier.name === item.name)) expectedMissing.push(item);
+    }
+    assert.deepEqual(index.byFlow[flow.id], { tools: expectedTools, missing: expectedMissing });
+  }
+  assert.deepEqual(buildToolIndex(catalog, Object.fromEntries(FILES.map(file => [file, flowFile(file)]))), index);
+  const invalidReference = { ...catalog, operations: [{ ...catalog.operations[0], journeySteps: [{ flow: "unknown", step: "unknown" }] }] };
+  assert.throws(() => buildToolIndex(invalidReference, files), /Unknown tool journey step/);
+  const invalidCoverage = { ...catalog, stepCoverage: { "unknown.json#unknown": { kind: "not-built", missing: [] } } };
+  assert.throws(() => buildToolIndex(invalidCoverage, files), /Unknown tool coverage step/);
 });
 
 test("unknown values fall back instead of breaking the page", () => {

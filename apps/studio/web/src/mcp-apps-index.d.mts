@@ -94,6 +94,12 @@ export type IndexView = {
   artboard?: string;
   /** The selected BDD collaboration scenario. */
   eval?: string;
+  /** The selected operation in the Tools atlas, keyed server:name. */
+  tool?: string;
+  /** The selected capability group; metadata opens the MCP metadata catalog. */
+  group?: string;
+  /** Restrict the group to operations without journey references. */
+  groupScope?: "unreferenced";
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;

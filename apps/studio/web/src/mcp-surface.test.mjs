@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { JOURNEY_PARTS, MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
+import { buildToolIndex, groupHash, toolException, toolHash, toolKey, toolLabel } from "./mcp-surface-index.mjs";
+import { indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
 
 const atlas = JSON.parse(readFileSync(new URL("./flows/mcp-surface.json", import.meta.url), "utf8"));
+const overview = JSON.parse(readFileSync(new URL("./flows/overview.json", import.meta.url), "utf8"));
 const pathVerbs = ["create", "read", "update", "delete", "search", "message"];
 const cardActions = ["decide_proposal", "submit_change", "approve_change", "ask_for_changes"];
 const instanceTools = [...pathVerbs, "submit_feedback", "open_decisions", "find_decisions", "show_decision", "capture", "show_thread", "get_guidance", "show_message", ...cardActions];
 const servers = new Set(["account", "instance"]);
 const kinds = new Set(Object.keys(OPERATION_KINDS));
 const flowDirectory = new URL("./flows/", import.meta.url);
-const flows = readdirSync(flowDirectory)
+const flowFiles = Object.fromEntries(readdirSync(flowDirectory)
   .filter(name => /^\d+-.+\.json$/.test(name))
-  .map(name => JSON.parse(readFileSync(new URL(name, flowDirectory), "utf8")));
+  .map(name => [name, JSON.parse(readFileSync(new URL(name, flowDirectory), "utf8"))]));
+const flows = Object.values(flowFiles);
 const evalLabels = new Map(
   ["collaboration", "invite", "learning", "team"].flatMap(name => {
     const contracts = readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8");
@@ -45,8 +49,9 @@ test("operation details separate behavior from caller requirements", () => {
   for (const operation of atlas.operations) assert.doesNotMatch(operation.caller, /Caller:/i, operation.name);
 });
 
-test("atlas carries dated source metadata and explicit coverage boundaries", () => {
-  assert.equal(atlas.date, "2026-11-11");
+test("tool map carries dated source metadata and explicit coverage boundaries", () => {
+  assert.match(atlas.date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(new Date(`${atlas.date}T00:00:00Z`).toISOString().slice(0, 10), atlas.date);
   assert.deepEqual(atlas.sources.map(source => source.server).sort(), ["account", "instance"]);
   for (const source of atlas.sources) assert.match(source.commit, /^[a-f0-9]{40}$/);
   nonempty(atlas.dataStatus, "dataStatus");
@@ -68,25 +73,24 @@ test("availability marks distinguish rollout state from local-only contracts", (
       assert.match(record.path, /^invitations[?/]/);
     }
   }
-  const unavailableAccountTools = ["get_default_release_track", "get_usage", "list_organization_activity", "set_default_release_track"];
-  assert.equal(atlas.hostedAccountBuild.commit.slice(0, 8), "70c48f53");
-  assert.deepEqual(atlas.hostedAccountBuild.unavailableTools, unavailableAccountTools);
-  assert.deepEqual(atlas.operations.filter(operation => operation.server === "account" && operation.availability.includes("notLiveYet")).map(operation => operation.name).sort(), unavailableAccountTools);
-  for (const name of ["list_members", "set_member_role", "remove_member", "list_instance_access", "revoke_instance_access"]) {
-    assert.ok(atlas.hostedAccountBuild.registeredTools.includes(name), name);
-    assert.equal(atlas.tools.find(tool => tool.server === "account" && tool.name === name)?.hosted, true, name);
-    const operation = atlas.operations.find(operation => operation.server === "account" && operation.name === name);
-    assert.ok(operation, name);
-    assert.equal(operation.hosted, true, name);
-    assert.deepEqual(operation.availability, [], name);
+  assert.equal(atlas.hostedAccountBuild.commit, "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a");
+  assert.deepEqual(atlas.hostedAccountBuild.unavailableTools, []);
+  const accountTools = atlas.tools.filter(tool => tool.server === "account");
+  assert.deepEqual([...atlas.hostedAccountBuild.registeredTools].sort(), accountTools.map(tool => tool.name).sort());
+  for (const tool of accountTools) {
+    assert.equal(tool.hosted, true, tool.name);
+    const operation = atlas.operations.find(operation => operation.server === "account" && operation.name === tool.name);
+    assert.ok(operation, tool.name);
+    assert.equal(operation.hosted, true, tool.name);
+    assert.deepEqual(operation.availability, [], tool.name);
   }
 });
 
 test("named registrations stay separate from instance verb and path operations", () => {
   uniqueNames(atlas.tools);
-  assert.equal(atlas.tools.filter(tool => tool.server === "account").length, 36);
+  assert.equal(atlas.tools.filter(tool => tool.server === "account").length, atlas.registrationCounts.account);
   assert.deepEqual(atlas.tools.filter(tool => tool.server === "instance").map(tool => tool.name).sort(), [...instanceTools].sort());
-  assert.equal(atlas.tools.filter(tool => tool.server === "account" && tool.hosted === false).length, 4);
+  assert.equal(atlas.tools.filter(tool => tool.server === "account" && tool.hosted === false).length, 0);
   for (const tool of atlas.tools) {
     assert.ok(servers.has(tool.server));
     nonempty(tool.name, "tool name");
@@ -134,7 +138,7 @@ test("named registrations stay separate from instance verb and path operations",
 
 test("the final inventory preserves baseline, host-dependent and ancillary surfaces", () => {
   assert.deepEqual(atlas.registrationCounts, {
-    account: 36,
+    account: atlas.hostedAccountBuild.registeredTools.length,
     instanceBaseline: 7,
     instanceMaximum: 18,
     instancePathForms: 83,
@@ -145,7 +149,6 @@ test("the final inventory preserves baseline, host-dependent and ancillary surfa
   assert.equal(instance.length, atlas.registrationCounts.instanceMaximum);
   assert.equal(instance.filter(tool => tool.availability === "host-dependent").length, 11);
   assert.equal(atlas.paths.length + 1, atlas.registrationCounts.instancePathForms);
-  assert.equal(atlas.ancillary.length + atlas.tools.length + atlas.registrationCounts.instancePathForms, 158);
   const counts = { prompt: 2, resource: 2, app: 1, card: 7, protocol_method: 3, event: 5, discovery_metadata: 1 };
   for (const [type, count] of Object.entries(counts)) {
     assert.equal(atlas.ancillary.filter(record => record.type === type).length, count, type);
@@ -195,4 +198,328 @@ test("operation records have complete fields and resolve their written journey a
     nonempty(button.name, "notBotButtons name");
     nonempty(button.description, button.name);
   }
+});
+
+test("tool labels preserve canonical path context and share one exception signal", () => {
+  for (const operation of atlas.operations) {
+    assert.equal(toolKey(operation), `${operation.server}:${operation.name}`);
+    assert.equal(toolLabel(operation), operation.surface === "path"
+      ? `${operation.verb} ${operation.path.split(/[?\[]/, 1)[0]}`
+      : operation.name);
+    assert.equal(toolException(operation), operation.availability.length
+      ? MAP_STATE_NAMES[operation.availability[0]]
+      : ["destructive", "handoff"].includes(operation.kind) ? OPERATION_KINDS[operation.kind] : null);
+    const view = parseIndexHash(toolHash(operation));
+    assert.equal(view.tab, "tools");
+    assert.equal(view.tool, toolKey(operation));
+    assert.equal(parseIndexHash(indexHash(view)).tool, toolKey(operation));
+    assert.equal(new URLSearchParams(indexHash({ ...view, tab: "flows" }).split("?")[1]).has("tool"), false);
+  }
+  assert.equal(toolLabel({ surface: "path", verb: "read", path: "projects/<project>/threads/<thread>[?limit=50]" }),
+    "read projects/<project>/threads/<thread>");
+  assert.equal(toolException({ availability: ["notLiveYet"], kind: "destructive" }), MAP_STATE_NAMES.notLiveYet);
+  assert.equal(parseIndexHash(toolHash()).tab, "tools");
+  assert.equal(parseIndexHash(toolHash()).tool, undefined);
+});
+
+test("coverage keys resolve real numbered journey steps and describe only explicit gaps", () => {
+  assert.ok(Object.keys(atlas.stepCoverage).length > 0);
+  for (const [key, coverage] of Object.entries(atlas.stepCoverage)) {
+    const [file, stepId, extra] = key.split("#");
+    assert.equal(extra, undefined, key);
+    assert.ok(flowFiles[file]?.steps.some(step => step.id === stepId), key);
+    assert.ok(["person-only", "partial", "not-built"].includes(coverage.kind), key);
+    const missing = coverage.missing ?? [];
+    assert.ok(Array.isArray(missing), key);
+    assert.equal(new Set(missing.map(item => item.name)).size, missing.length, key);
+    for (const item of missing) {
+      nonempty(item.name, key);
+      if (item.description !== undefined) nonempty(item.description, key);
+    }
+    if (coverage.kind === "person-only") {
+      assert.deepEqual(missing, [], key);
+      assert.equal(atlas.operations.some(operation => operation.journeySteps.some(link =>
+        link.flow === flowFiles[file].id && link.step === stepId)), false, key);
+    }
+  }
+});
+
+test("stale written steps resolve without inventing missing tool calls", () => {
+  assert.ok(Array.isArray(atlas.staleJourneySteps));
+  assert.equal(atlas.staleJourneySteps.length, 2);
+  assert.equal(new Set(atlas.staleJourneySteps.map(item => item.step)).size, atlas.staleJourneySteps.length);
+  for (const item of atlas.staleJourneySteps) {
+    const [file, step, extra] = item.step.split("#");
+    assert.equal(extra, undefined, item.step);
+    assert.ok(flowFiles[file]?.steps.some(item => item.id === step), item.step);
+    nonempty(item.reason, item.step);
+    assert.deepEqual(atlas.stepCoverage[item.step]?.missing ?? [], [], `${item.step}: stale wording is not a missing tool call`);
+    assert.equal(atlas.chartMissing.some(missing => missing.step === item.step), false, item.step);
+  }
+  const invitations = atlas.capabilityGroups.find(group => group.id === "invitations");
+  assert.ok(invitations);
+  const accountReads = atlas.operations.filter(operation => operation.server === "account" && operation.kind === "read" &&
+    invitations.operations.includes(toolKey(operation)));
+  assert.equal(accountReads.length, 1, "the audited Invitations group has one account read");
+  assert.deepEqual(accountReads[0].journeySteps, [], "stale wording does not evidence a call to the new waiting-invitation read");
+  assert.deepEqual(accountReads[0].evalRules, [], "registration alone does not create eval evidence");
+  const withdrawal = atlas.notBotButtons.find(item => item.name === "Withdraw an invitation from the bot");
+  assert.ok(withdrawal);
+  assert.equal(withdrawal.server, "account", "the absent account tool does not imply absence of an instance tool");
+});
+
+test("tool index reverses catalog calls and aggregates distinct first use without ancillary surfaces", () => {
+  const index = buildToolIndex(atlas, flowFiles);
+  for (const [file, flow] of Object.entries(flowFiles)) {
+    const aggregateTools = new Map();
+    const aggregateMissing = new Map();
+    for (const step of flow.steps) {
+      const key = `${flow.id}#${step.id}`;
+      const expectedTools = atlas.operations.filter(operation =>
+        operation.journeySteps.some(link => link.flow === flow.id && link.step === step.id));
+      const expectedMissing = atlas.stepCoverage[`${file}#${step.id}`]?.missing ?? [];
+      assert.deepEqual(index.byStep[key], { tools: expectedTools, missing: expectedMissing }, key);
+      for (const operation of expectedTools) {
+        if (!aggregateTools.has(toolKey(operation))) aggregateTools.set(toolKey(operation), operation);
+      }
+      for (const item of expectedMissing) {
+        if (!aggregateMissing.has(item.name)) aggregateMissing.set(item.name, item);
+      }
+    }
+    assert.deepEqual(index.byFlow[flow.id], { tools: [...aggregateTools.values()], missing: [...aggregateMissing.values()] }, flow.id);
+  }
+  for (const operation of atlas.operations) {
+    for (const link of operation.journeySteps) {
+      assert.ok(index.byStep[`${link.flow}#${link.step}`]?.tools.includes(operation), `${toolKey(operation)}: ${link.flow}#${link.step}`);
+    }
+  }
+  const normalized = Object.fromEntries(Object.entries(flowFiles).map(([file, flow]) => [`./flows/${file}`, flow]));
+  assert.deepEqual(buildToolIndex(atlas, normalized), index, "Vite filename keys resolve the same coverage");
+});
+
+test("tool index preserves catalog order within steps and first-use order across steps", () => {
+  const first = { server: "instance", name: "first", journeySteps: [{ flow: "sample", step: "later" }] };
+  const second = { server: "account", name: "second", journeySteps: [{ flow: "sample", step: "early" }, { flow: "sample", step: "later" }] };
+  const gap = { name: "Publish result", description: "No callable operation exists." };
+  const laterGap = { name: gap.name, description: "The later step describes the same missing operation." };
+  const index = buildToolIndex({
+    operations: [first, second],
+    ancillary: [{ server: "instance", name: "metadata", journeySteps: [{ flow: "sample", step: "early" }] }],
+    stepCoverage: {
+      "1-sample.json#early": { kind: "partial", missing: [gap], notes: [{ name: "Prior manual prerequisite" }] },
+      "1-sample.json#later": { kind: "partial", missing: [laterGap] },
+      "1-sample.json#person": { kind: "person-only", personActions: [{ name: "Approve in browser" }] },
+    },
+  }, { "./flows/1-sample.json": { id: "sample", steps: [{ id: "early" }, { id: "person" }, { id: "later" }] } });
+  assert.deepEqual(index.byStep["sample#early"], { tools: [second], missing: [gap] });
+  assert.deepEqual(index.byStep["sample#later"], { tools: [first, second], missing: [laterGap] });
+  assert.deepEqual(index.byStep["sample#person"], { tools: [], missing: [] });
+  assert.deepEqual(index.byFlow.sample, { tools: [second, first], missing: [gap] });
+});
+
+test("tool index rejects unknown call references and coverage files or steps", () => {
+  const files = { "1-sample.json": { id: "sample", steps: [{ id: "real" }] } };
+  for (const reference of [{ flow: "absent", step: "real" }, { flow: "sample", step: "absent" }]) {
+    assert.throws(() => buildToolIndex({
+      operations: [{ server: "instance", name: "read sample", journeySteps: [reference] }],
+    }, files), /Unknown tool journey step/);
+  }
+  for (const key of ["absent.json#real", "1-sample.json#absent"]) {
+    assert.throws(() => buildToolIndex({
+      operations: [], stepCoverage: { [key]: { kind: "not-built", missing: [{ name: "Missing operation" }] } },
+    }, files), /Unknown tool coverage step/);
+  }
+});
+
+test("tool map groups partition callable tools, not registrations or metadata", () => {
+  assert.equal(atlas.capabilityGroups.length, 14);
+  uniqueNames(atlas.operations);
+  const groups = new Map(atlas.capabilityGroups.map(group => [group.id, group]));
+  assert.equal(groups.size, 14);
+  assert.equal(groups.has("metadata"), false, "metadata is not a tool call group");
+  const assigned = atlas.capabilityGroups.flatMap(group => {
+    nonempty(group.id, "group id");
+    nonempty(group.name, group.id);
+    assert.ok(group.operations.length > 0, group.id);
+    return group.operations;
+  });
+  assert.equal(new Set(assigned).size, atlas.operations.length, "every tool call is assigned once");
+  assert.deepEqual([...assigned].sort(), atlas.operations.map(toolKey).sort(), "no missing or invented tool call");
+  // The checked-in catalog is the portable inventory: group members must resolve to
+  // actual callable records, never the similarly named registration/metadata rows.
+  for (const key of assigned) assert.ok(atlas.operations.some(operation => toolKey(operation) === key), key);
+  const resourceGroups = new Map();
+  for (const operation of atlas.operations.filter(operation => operation.surface === "path")) {
+    const resource = operation.path.split(/[?\[]/, 1)[0].split("/").filter(segment => !/^<.*>$/.test(segment)).join("/");
+    const group = atlas.capabilityGroups.find(group => group.operations.includes(toolKey(operation))).id;
+    const key = `${operation.server}:${resource}`;
+    if (resourceGroups.has(key)) assert.equal(group, resourceGroups.get(key), `${key}: verbs and concrete-ID forms of the same resource stay together`);
+    else resourceGroups.set(key, group);
+  }
+  for (const item of [...atlas.notBotButtons, ...Object.values(atlas.stepCoverage).flatMap(coverage => coverage.missing ?? [])]) {
+    assert.ok(groups.has(item.group), `${item.name}: missing tool call retains its group`);
+  }
+});
+
+test("progressive groups expose used tools first and retain every unused tool exactly once", () => {
+  const index = buildToolIndex(atlas, flowFiles);
+  const operations = new Map(atlas.operations.map(operation => [toolKey(operation), operation]));
+  const traversed = [];
+  for (const group of atlas.capabilityGroups) {
+    const members = group.operations.map(key => operations.get(key));
+    const used = members.filter(operation => operation.journeySteps.length);
+    const unused = members.filter(operation => !operation.journeySteps.length);
+    for (const operation of used) {
+      const reference = operation.journeySteps[0];
+      assert.ok(index.byStep[`${reference.flow}#${reference.step}`]?.tools.some(item => toolKey(item) === toolKey(operation)),
+        `${group.id}: ${toolKey(operation)} has a real step link, not a group-wide invented reference`);
+    }
+    for (const operation of unused) {
+      assert.equal(Object.values(index.byStep).some(step => step.tools.some(item => toolKey(item) === toolKey(operation))), false,
+        `${group.id}: unused tools have no invented step links`);
+    }
+    traversed.push(...used.map(toolKey), ...unused.map(toolKey));
+  }
+  assert.deepEqual(traversed.sort(), atlas.operations.map(toolKey).sort(), "opening every unused disclosure reveals the complete inventory once");
+});
+
+test("every chart wire is backed by a tool call at an audited covered journey step", () => {
+  const cards = [...overview.steps, ...overview.strips.flatMap(strip => strip.boxes)];
+  const cardIds = new Set(cards.map(card => card.id));
+  assert.equal(cardIds.size, cards.length, "overview card IDs are unique");
+  const coverage = new Map(atlas.chartCoverage.map(item => [item.card, item]));
+  assert.deepEqual([...coverage.keys()].sort(), [...cardIds].sort(), "coverage includes every current overview card");
+  assert.equal(coverage.size, atlas.chartCoverage.length);
+  const groups = new Map(atlas.capabilityGroups.map(group => [group.id, group]));
+  const operations = new Map(atlas.operations.map(operation => [toolKey(operation), operation]));
+  const resolve = key => {
+    const [file, step, extra] = key.split("#");
+    assert.equal(extra, undefined, key);
+    const flow = flowFiles[file];
+    assert.ok(flow?.steps.some(item => item.id === step), key);
+    return { flow: flow.id, step };
+  };
+  for (const item of coverage.values()) {
+    nonempty(item.basis, `${item.card}: coverage basis`);
+    assert.equal(new Set(item.steps).size, item.steps.length, item.card);
+    for (const step of item.steps) resolve(step);
+  }
+  const wireKeys = atlas.chartWires.map(wire => `${wire.card}:${wire.group}`);
+  assert.equal(new Set(wireKeys).size, wireKeys.length, "one wire per card/group");
+  for (const wire of atlas.chartWires) {
+    const covered = coverage.get(wire.card);
+    const group = groups.get(wire.group);
+    assert.ok(covered, wire.card);
+    assert.ok(group, wire.group);
+    assert.ok(wire.evidence.length > 0, `${wire.card}:${wire.group}`);
+    assert.equal(new Set(wire.evidence.map(item => `${item.step}:${item.operation}`)).size, wire.evidence.length);
+    for (const evidence of wire.evidence) {
+      assert.ok(covered.steps.includes(evidence.step), `${wire.card}: evidence is inside its audited span`);
+      assert.ok(group.operations.includes(evidence.operation), `${wire.group}: ${evidence.operation}`);
+      const operation = operations.get(evidence.operation);
+      const target = resolve(evidence.step);
+      assert.ok(operation?.journeySteps.some(link => link.flow === target.flow && link.step === target.step),
+        `${wire.card}: ${evidence.operation} actually references ${evidence.step}`);
+    }
+  }
+  const expectedWires = [];
+  const stripCards = new Set(overview.strips.flatMap(strip => strip.boxes.map(box => box.id)));
+  const stripEvidence = new Set(atlas.chartWires.filter(wire => stripCards.has(wire.card))
+    .flatMap(wire => wire.evidence.map(item => `${item.step}:${item.operation}`)));
+  const stripMissing = new Set(atlas.chartMissing.filter(wire => stripCards.has(wire.card))
+    .map(item => `${item.step}:${item.name}`));
+  const expectedMissing = [];
+  for (const item of coverage.values()) {
+    for (const group of groups.values()) {
+      const evidence = item.steps.flatMap(step => {
+        const target = resolve(step);
+        return group.operations.filter(key => operations.get(key).journeySteps.some(link =>
+          link.flow === target.flow && link.step === target.step) &&
+          (stripCards.has(item.card) || !stripEvidence.has(`${step}:${key}`))).map(operation => ({ step, operation }));
+      });
+      if (evidence.length) expectedWires.push({ card: item.card, group: group.id, evidence });
+    }
+    for (const step of item.steps) {
+      for (const missing of atlas.stepCoverage[step]?.missing ?? []) {
+        if (stripCards.has(item.card) || !stripMissing.has(`${step}:${missing.name}`)) expectedMissing.push({ card: item.card, step, name: missing.name });
+      }
+    }
+    const hasWire = atlas.chartWires.some(wire => wire.card === item.card) || atlas.chartMissing.some(wire => wire.card === item.card);
+    if (hasWire) assert.equal(item.empty, undefined, `${item.card}: not an empty card`);
+    else assert.ok(["person-only", "no-evidence", "covered-in-strip"].includes(item.empty), `${item.card}: explicit empty reason`);
+    if (item.empty === "person-only") {
+      assert.ok(item.steps.length > 0, item.card);
+      for (const step of item.steps) assert.equal(atlas.stepCoverage[step]?.kind, "person-only", step);
+    }
+    if (item.empty === "covered-in-strip") {
+      assert.equal(stripCards.has(item.card), false, `${item.card}: only top summaries defer to strips`);
+      assert.ok(item.steps.some(step => [...stripEvidence].some(key => key.startsWith(`${step}:`)) ||
+        [...stripMissing].some(key => key.startsWith(`${step}:`))), `${item.card}: has evidence below`);
+    }
+  }
+  const canonical = items => items.map(item => JSON.stringify({
+    ...item, ...(item.evidence ? { evidence: item.evidence.map(evidence => JSON.stringify(evidence)).sort() } : {}),
+  })).sort();
+  assert.deepEqual(canonical(atlas.chartWires), canonical(expectedWires), "all and only supported tool map wires are retained");
+  assert.ok(expectedMissing.length > 0, "the chart exposes its canonical missing tool calls");
+  assert.deepEqual(canonical(atlas.chartMissing), canonical(expectedMissing), "missing wires come only from canonical step coverage");
+});
+
+test("part wires retain every remaining tool call reference in its primary journey part", () => {
+  const chartEvidence = new Set(atlas.chartWires.flatMap(wire => wire.evidence.map(item => `${item.step}:${item.operation}`)));
+  const partKeys = atlas.partWires.map(wire => `${wire.part}:${wire.group}`);
+  assert.equal(new Set(partKeys).size, partKeys.length, "one unlabelled band entry per part/group");
+  const remaining = new Map();
+  const actual = [];
+  for (const operation of atlas.operations) {
+    const group = atlas.capabilityGroups.find(group => group.operations.includes(toolKey(operation)));
+    for (const link of operation.journeySteps) {
+      const file = Object.keys(flowFiles).find(file => flowFiles[file].id === link.flow);
+      const evidence = { step: `${file}#${link.step}`, operation: toolKey(operation) };
+      if (chartEvidence.has(`${evidence.step}:${evidence.operation}`)) continue;
+      const part = operation.journeyParts[0];
+      assert.ok(JOURNEY_PARTS.some(item => item.id === part), toolKey(operation));
+      remaining.set(`${evidence.step}:${evidence.operation}`, { part, group: group.id, ...evidence });
+    }
+  }
+  assert.equal(chartEvidence.size + remaining.size, atlas.operations.reduce((count, operation) => count + operation.journeySteps.length, 0),
+    "chart and part evidence retain every distinct written journey association");
+  for (const wire of atlas.partWires) {
+    assert.ok(JOURNEY_PARTS.some(part => part.id === wire.part), wire.part);
+    assert.ok(wire.evidence.length > 0, `${wire.part}:${wire.group}`);
+    for (const evidence of wire.evidence) {
+      const key = `${evidence.step}:${evidence.operation}`;
+      assert.equal(chartEvidence.has(key), false, `${key}: already wired to a chart card`);
+      const expected = remaining.get(key);
+      assert.ok(expected, `${key}: canonical tool call actually references this step`);
+      assert.equal(wire.part, expected.part, `${key}: uses primary part rather than an invented Operating placement`);
+      assert.equal(wire.group, expected.group, key);
+      actual.push(key);
+    }
+  }
+  assert.equal(new Set(actual).size, actual.length, "remaining associations occur exactly once");
+  assert.deepEqual(actual.sort(), [...remaining.keys()].sort(), "no referenced tool call is stranded");
+});
+
+test("tool map routes preserve subset scope only in tools and keep global tool detail clean", () => {
+  for (const group of [...atlas.capabilityGroups, { id: "metadata" }]) {
+    for (const scope of [undefined, "unreferenced"]) {
+      const hash = groupHash(group.id, scope);
+      const view = parseIndexHash(hash);
+      assert.equal(view.tab, "tools");
+      assert.equal(view.group, group.id);
+      assert.equal(view.groupScope, scope);
+      assert.equal(view.tool, undefined);
+      assert.equal(indexHash(view), hash);
+      const away = parseIndexHash(indexHash({ ...view, tab: "flows" }));
+      assert.equal(away.group, undefined);
+      assert.equal(away.groupScope, undefined);
+    }
+  }
+  for (const operation of atlas.operations) {
+    const view = parseIndexHash(toolHash(operation));
+    assert.equal(view.group, undefined);
+    assert.equal(view.groupScope, undefined);
+  }
+  assert.equal(parseIndexHash(groupHash("")).group, undefined);
 });

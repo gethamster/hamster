@@ -6,25 +6,41 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 
 `overview.json` owns “How it works”: summaries, optional journey-step links, a top row and zoom strips. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence.
 
-`mcp-surface.json` is the source-derived capability atlas at
+`mcp-surface.json` owns “What your bot can call” at
 `#dev/components?view=tools`, not a journey. Like `bots.json`, it is excluded
 from the flow registry. Its pinned server sources, named tool registrations,
-paths, operations, ancillary surfaces, journey-step links and eval links drive
-the Tools artboard. “Not referenced” means no journey-step or eval-rule reference here,
-not evidence that an operation is unused or untested. Account availability compares
-the pinned source registrations with hosted build `70c48f53`: 32 of 36 tools are
-registered there; `get_usage`, `list_organization_activity`,
-`get_default_release_track` and `set_default_release_track` are absent. Registration
-does not prove invocation or caller authorization. Each operation uses its first
-`journeyParts` entry as its primary journey mark. When every row in an object panel
-shares that primary part, the mark appears only in the panel heading; otherwise
-each row has at most one mark. This also applies to ancillary panels. Selected
-details name all associated journey parts. The atlas imports `MapLanguage.mjs`
-and `map-language.css` directly for canonical journey IDs, journey tags,
-operation kinds and state names. Availability arrays store semantic
-`MAP_STATE_NAMES` keys; journey names and colors are not duplicated in the atlas
-data. Filter controls carry the journey names and colors. Rows show a compact
-journey mark and at most one exceptional kind or availability signal.
+paths, tool calls, MCP metadata, journey-step links and eval links drive
+the tool map. “Not referenced” means no journey-step reference here,
+not evidence that a tool call is unused or untested. Account availability compares
+the pinned source registrations with hosted build `0c2e9240`; all 37 account tools
+are registered there. Registration
+does not prove invocation or caller authorization. The tool map places
+audited object groups under the chart’s own steps; selecting a group opens its
+tool calls. `capabilityGroups` partitions tool calls, `chartCoverage` records
+the journey steps each chart step covers, and `chartWires` keeps the tool call
+and `file#step` behind each connection. Every wire must resolve to a tool call
+that references that covered step. Strip steps take precedence over top-row
+summaries of the same call. `chartMissing` uses the same missing-tool-call
+records as the journey panels. Journey names, colors, kinds and state names
+come from `MapLanguage.mjs`; availability stores semantic `MAP_STATE_NAMES` keys.
+`partWires` retains calls at steps the chart does not show, in each tool call’s
+primary journey part. A group follows the charted steps only when it does not
+already appear in that part, including the top row. No step or caption is invented.
+Operating groups require journey evidence. Unreferenced groups start closed in
+one aggregate disclosure. An opened group shows used tools first and keeps unused
+tools behind a separate disclosure. The source line names builds, not a proof date.
+
+The step-to-tools index is derived from `operations[].journeySteps`, not copied
+into journey files. Whole-journey lists deduplicate calls in first-use order.
+A step view puts its text and tool calls before its screens, so a multi-client
+screen group cannot push the answer below the first viewport.
+`stepCoverage` is keyed by `file#step`: `missing` names unsupported operations,
+`personActions` records browser work, and `notes` retain coverage limits.
+Browser work does not produce a “Not built” item. Every key must resolve to a
+current journey step, and missing operations must be checked at the pinned sources.
+`staleJourneySteps` records authored text that contradicts the pinned product;
+it does not create a missing tool call or invent a call to a newly added tool.
+
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
 B6 and C6 stay plain because their available authored steps still contain stale consent or approval assumptions; repair those steps before linking. Repeated entry actions in the summary row and zoom strips are intentional.

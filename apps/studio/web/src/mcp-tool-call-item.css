@@ -1,0 +1,49 @@
+.mcp-tool-call-row code {
+  font-family: var(--brand-font-mono, monospace);
+  font-size: inherit;
+  white-space: nowrap;
+}
+
+.mcp-tool-call-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  padding-block: var(--space-1);
+  color: var(--brand-ink);
+  text-decoration: none;
+}
+
+.mcp-tool-call-exception {
+  color: var(--brand-muted);
+  font-size: var(--text-meta);
+}
+
+.mcp-tool-call-exception {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.mcp-tool-call-row:focus-visible {
+  outline: 2px solid var(--brand-ink);
+  outline-offset: 2px;
+}
+
+.mcp-tool-call-missing {
+  border: 1px dashed var(--brand-hairline);
+  border-radius: var(--brand-radius);
+  padding: var(--space-2);
+}
+
+.mcp-tool-call-missing.journey-step-details {
+  font-size: inherit;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  a.mcp-tool-call-row:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
