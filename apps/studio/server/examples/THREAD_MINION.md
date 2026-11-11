@@ -39,11 +39,17 @@ then withdraws it. System also asks for a generation a preview woke with no mess
 to run, and requests suspension of any thread whose runtime never asks, including
 failed or blocked threads that saved no draft, 70 minutes after its last message,
 completion and preview use or 60 minutes into a preview's hold. It also waits
-70 minutes after the generation's last code checkpoint and leaves potentially
-writing coding attempts running. System observes the finished turn from Adam
-history before allowing the stop; validation within that turn must finish too.
-The owner acknowledges, stops exactly that sandbox, confirms its stopped phase
-and records `stopped`. Admission holds every message from `suspend_requested`
+70 minutes after the generation's last code checkpoint. A live coding process
+renews its observation about once a minute through the existing supervisor watcher,
+independently of checkpoint capture. Writing observations block suspension for
+the same 70-minute quiet period; a missing terminal callback cannot block it
+forever. Failed terminal reports are retried, including attempts already ended
+when the watcher starts. System observes the finished turn from Adam history
+before allowing the stop; validation within that turn must finish too.
+The owner acknowledges, stops exactly that sandbox and records `stopped` after
+checking the adapter's sandbox identity and stopped result. The adapter can
+also report an absent sandbox as stopped; this is not exclusively a directly
+observed provider phase. Admission holds every message from `suspend_requested`
 until then. A retained stop preserves the disk, including uncommitted files;
 without a saved checkpoint it does not protect against later provider disk loss.
 Each wake activates the next System generation on the retained sandbox, without

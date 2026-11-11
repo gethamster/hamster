@@ -351,7 +351,9 @@ pub(crate) async fn record_coding(
             ));
         }
     }
-    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,updated_at=now()")
+    // Delayed observations cannot renew an older turn or resurrect a finished one.
+    // Still record their operation identity below, even when this update is ignored.
+    sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,updated_at=now() WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
         .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
         .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).execute(&mut **tx).await?;
     if let Some(op) = args["operationId"].as_str() {
@@ -473,14 +475,12 @@ pub(super) fn preview_held() -> String {
 fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
-/// When environment `e`'s generation last checkpointed its code. While a supervised
-/// coding session runs, its runtime checkpoints about once a minute, unchanged work
-/// included, so this is how Studio sees a session that outlives its turn.
+/// When environment `e`'s generation last checkpointed its code. This protects
+/// recent saved work independently of the supervisor's coding observations.
 const CHECKPOINTED_AT: &str = "(SELECT max(c.created_at) FROM team_code_checkpoints c WHERE c.thread_id=e.thread_id AND c.generation=e.generation)";
 /// Environment `e` (with its work `w`) its backstop may suspend: no code checkpoint
-/// (`CHECKPOINTED_AT`) within a `backstop_period`, since the runtime refuses its own
-/// suspension while a coding session runs; and no preview use (`last_preview_at`),
-/// completion or delivery within one either, or a hold that reached `HOLD_CEILING`. A
+/// (`CHECKPOINTED_AT`), preview use (`last_preview_at`), completion or delivery within
+/// a `backstop_period`, or a hold that reached `HOLD_CEILING`. A
 /// delivery stamps the environment's `updated_at` (`delivered`), as does its activation.
 fn past_hold() -> String {
     format!(
@@ -489,11 +489,13 @@ fn past_hold() -> String {
         period = backstop_period()
     )
 }
-/// Current-generation coding that may still write, even without a recent checkpoint.
+/// Current-generation coding observed or checkpointed within the backstop window.
+/// A lost terminal callback cannot hold a running slot forever.
 fn writing() -> String {
     format!(
-        "EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state IN {})",
-        super::recovery::WRITING
+        "EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state IN {} AND GREATEST(c.updated_at,{CHECKPOINTED_AT})>now()-{})",
+        super::recovery::WRITING,
+        backstop_period()
     )
 }
 
@@ -1004,6 +1006,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     "No suspension was requested for this generation.".into(),
                 ));
             }
+            // Only the physical-stop receipt ends unresolved coding history. Lease
+            // expiration alone is permission to stop, not evidence that it stopped.
+            sqlx::query(&format!("UPDATE team_coding_attempts SET state='interrupted',updated_at=now() WHERE thread_id=$1 AND generation=$2 AND state IN {}", super::recovery::WRITING))
+                .bind(thread).bind(generation).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
             // The owner, not the stopped workload, records the final provider phase.

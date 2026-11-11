@@ -194,25 +194,83 @@ pub(super) async fn coding_safety(
         "exited_unobserved",
         "cancel_failed",
     ] {
-        for (generation, checkpointed) in [(2_i64, false), (2, true), (1, false)] {
+        for (generation, checkpoint, expired) in [
+            (2_i64, None, false),
+            (2, Some(false), false),
+            (2, Some(true), true),
+            (2, None, true),
+            (2, Some(false), true),
+            (1, None, false),
+        ] {
             let (thread, _) = placed(pool, scope, "failed").await?;
             sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'idle-writing','claude',1,$2,$3,$4)")
                 .bind(thread).bind(writing).bind(generation).bind(scope.2).execute(pool).await?;
-            if checkpointed {
-                sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,2,$4,'[]',now()-interval '2 hours')")
-                    .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).bind(thread.to_string()).execute(pool).await?;
+            if expired {
+                sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours' WHERE thread_id=$1")
+                    .bind(thread).execute(pool).await?;
+            }
+            if let Some(recent) = checkpoint {
+                sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,2,$4,'[]',CASE WHEN $5 THEN now() ELSE now()-interval '2 hours' END)")
+                    .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).bind(thread.to_string()).bind(recent).execute(pool).await?;
             }
             while idle_one(state).await? {}
             assert_eq!(
                 desired_of(state, thread).await?,
-                if generation == 2 {
+                if (generation == 2 && !expired) || checkpoint == Some(true) {
                     wants("run", "active")
                 } else {
                     wants("run", "suspend_requested")
                 },
-                "current {writing} blocks suspension even with old/no code checkpoint; an old generation does not"
+                "{writing}: fresh current-generation coding or checkpoint protects; expired or old-generation coding alone does not"
             );
         }
+    }
+
+    // Out-of-order callbacks cannot renew an expired observation after a terminal
+    // state, but their operation IDs still acquire immutable attempt identities.
+    let (thread, binding) = placed(pool, scope, "failed").await?;
+    let (live, _) = active(state, binding).await?;
+    for terminal in ["idle", "failed", "cancelled", "interrupted"] {
+        let mut tx = pool.begin().await?;
+        record_coding(
+            &mut tx,
+            &live,
+            &json!({"attemptId":terminal,"harness":"claude","turn":2,"state":terminal,"generation":2}),
+        )
+        .await?;
+        tx.commit().await?;
+        sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours' WHERE thread_id=$1 AND attempt_id=$2")
+            .bind(thread).bind(terminal).execute(pool).await?;
+        for (turn, observation) in [
+            (2, "running"),
+            (2, "uncertain_launch"),
+            (2, "exited_unobserved"),
+            (2, "cancel_failed"),
+            (1, "failed"),
+        ] {
+            let mut tx = pool.begin().await?;
+            record_coding(
+                &mut tx,
+                &live,
+                &json!({"attemptId":terminal,"harness":"claude","turn":turn,"state":observation,"generation":2,"operationId":format!("delayed-{terminal}-{observation}")}),
+            )
+            .await?;
+            tx.commit().await?;
+        }
+        let observed: (i32, String, bool, i64) = sqlx::query_as("SELECT turn,state,updated_at<now()-interval '70 minutes',(SELECT count(*) FROM team_coding_operations o WHERE o.thread_id=c.thread_id AND o.attempt_id=c.attempt_id) FROM team_coding_attempts c WHERE thread_id=$1 AND attempt_id=$2")
+            .bind(thread).bind(terminal).fetch_one(pool).await?;
+        assert_eq!(observed, (2, terminal.into(), true, 5));
+        let mut tx = pool.begin().await?;
+        record_coding(
+            &mut tx,
+            &live,
+            &json!({"attemptId":terminal,"harness":"claude","turn":3,"state":"running","generation":2}),
+        )
+        .await?;
+        tx.commit().await?;
+        let observed: (i32, String, bool) = sqlx::query_as("SELECT turn,state,updated_at>now()-interval '70 minutes' FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id=$2")
+            .bind(thread).bind(terminal).fetch_one(pool).await?;
+        assert_eq!(observed, (3, "running".into(), true));
     }
 
     // Coding that appears after the idle decision still prevents acknowledgement.
@@ -222,8 +280,15 @@ pub(super) async fn coding_safety(
         .bind(thread)
         .execute(pool)
         .await?;
-    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'ack-writing','claude',1,'running',2,$2)")
-        .bind(thread).bind(scope.2).execute(pool).await?;
+    let (live, _) = active(state, binding).await?;
+    let mut tx = pool.begin().await?;
+    record_coding(
+        &mut tx,
+        &live,
+        &json!({"attemptId":"ack-writing","harness":"claude","turn":1,"state":"running","generation":2}),
+    )
+    .await?;
+    tx.commit().await?;
     let ack = json!({"action":"acknowledge","threadId":thread,"generation":2});
     assert!(matches!(
         lifecycle_action(state, &ack).await,
@@ -233,12 +298,50 @@ pub(super) async fn coding_safety(
         active(state, binding).await.is_ok(),
         "racing coding cannot lose its binding"
     );
-    sqlx::query("UPDATE team_coding_attempts SET state='interrupted' WHERE thread_id=$1")
-        .bind(thread)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours' WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(pool)
+    .await?;
+    // A checkpoint racing the idle decision independently renews the protection
+    // for an unresolved attempt, even if its last coding observation is old.
+    sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,1,1,2,$4,'[]')")
+        .bind(Uuid::new_v4()).bind(thread).bind("e".repeat(64)).bind(thread.to_string()).execute(pool).await?;
+    assert!(matches!(
+        lifecycle_action(state, &ack).await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(
+        active(state, binding).await.is_ok(),
+        "a recent checkpoint cannot lose its binding"
+    );
+    sqlx::query(
+        "UPDATE team_code_checkpoints SET created_at=now()-interval '2 hours' WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(pool)
+    .await?;
     lifecycle_action(state, &ack).await?;
+    let coding: String =
+        sqlx::query_scalar("SELECT state FROM team_coding_attempts WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        coding, "running",
+        "expired lease is not a terminal observation"
+    );
     lifecycle_action(state, &json!({"action":"stopped","threadId":thread,"generation":2,"sandboxId":thread.to_string()})).await?;
+    let coding: String =
+        sqlx::query_scalar("SELECT state FROM team_coding_attempts WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        coding, "interrupted",
+        "confirmed stop closes unresolved coding"
+    );
     Ok(())
 }
 
