@@ -260,19 +260,19 @@ with the conversation's permissions, and threads can check them out as needed. A
 organization admin connects GitHub and chooses repositories here, saving them without
 asking when the choice is fixed, as `nextStep` says.
 Each member connects their own coding subscription to run coding sessions; an admin's does
-not cover a teammate. An organization admin connects GitHub from this chat with `update github/installations`: send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Studio); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
+not cover a teammate. An organization admin connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Studio); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
 
-The admin connection steps in `githubNextStep`, `refreshStep`, `waiting` and
-`unreachableAccounts` use `browserAction` =
-`installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl`.
-Follow the fields returned by `update github/installations`: use `userCode` with
-`verificationUri` when returned, and `redirectUrl` only without `userCode`.
+Follow the returned `githubNextStep`, `connectStep`, `refreshStep` and per-repository or
+per-account `nextStep`, including their actor and action. A pending authorization must
+finish with its original `userCode` and `verificationUri`; do not call
+`update github/installations` to replace it. Start or restart authorization only when the
+returned guidance calls for it. Use `redirectUrl` only when no `userCode` is returned.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `source` | none | `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
-| read | `source/repositories` | none | Organization admin only. `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Refresh it with `update github/installations`, then authorize using `userCode` with `verificationUri` when returned (otherwise `redirectUrl`), then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; binder recovery must be performed by that binder, or an admin deliberately removes, saves, and selects again. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before suggesting repository creation. No raw upstream errors or one-use authorization links appear on reads. |
+| read | `source/repositories` | none | Organization admin only. `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; binder recovery must be performed by that binder, or an admin deliberately removes, saves, and selects again. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before suggesting repository creation. Reads expose no raw upstream errors and never mint authorization links. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository already selected keeps the member who chose it; only its base branch may change. A newly listed one binds to you and must be one you could push to when you last connected GitHub. One left out is removed. To take over a repository, send the list without it, then send it again with it. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
 A known disconnected installation keeps its per-account recovery without blocking healthy repositories in Studio's picker.
@@ -572,7 +572,7 @@ and references first; open an available decision card only on request.
 
 ## github
 
-Connecting the GitHub App is an organization admin's step. Call `update github/installations`.
+Connecting the GitHub App is an organization admin's step. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
 When it returns `userCode`, send in one message `installUrl` (leave it out when the person
 says the App is already installed) and `userCode` with `verificationUri`: they install the
 App on the account that owns the code, then enter the code on GitHub. Their browser needs
@@ -581,8 +581,8 @@ no Studio sign-in. If you can run commands on the person's own machine, also cop
 `printf %s CODE | pbcopy; open URL`), and tell them to paste the code and click Authorize;
 still show the code in your message. Never click or approve on GitHub for them. Studio connects GitHub by itself once they approve, and posts
 `setup.updated` (`step` `github`) to this connection's webhook. Without a webhook, read
-`source` when they say they are done: `githubDeviceCode` says whether the code still waits,
-expired (get a new one) or failed (`githubDeviceDetail` says the next step).
+`source` when they say they are done. Follow `githubNextStep`: while authorization is pending,
+keep the original `userCode` and `verificationUri`; do not replace the code.
 
 Without `userCode` (the App's device flow is off), send `installUrl` first. It does not call
 Studio back. Then open `redirectUrl` in the same browser already signed in to this Studio.
@@ -590,15 +590,14 @@ Studio posts `setup.updated` when that finishes. The page itself opens Studio Se
 not the chat: without a webhook, the person returns to the chat and says what it showed.
 If that page is a sign-in wall instead of Studio Settings, the browser was not signed in to
 this tenant: they sign in to this Studio in that browser, and you call
-`update github/installations` again for a new link. Installing the App on GitHub alone
-does not connect it: when the person says it is already installed, or `githubConnected`
-is still false after they installed it, send only `redirectUrl`.
+`update github/installations` again for a new link, as the returned guidance directs.
+Installing the App on GitHub alone does not connect it. In this browser flow, when the
+person says it is already installed, send only `redirectUrl`.
 
 `yes`, `ok`, `done`, or a pasted link is not proof: `read source`. When connecting fails,
-`setup.updated`'s `detail` says the next step: follow it. Without a webhook, for an expired
-or failed attempt, call `update github/installations` again and send the new `userCode`
-(or `redirectUrl`); when the App is not installed where they can push, send `installUrl`
-first.
+read source and follow its returned `githubNextStep`, using `githubDeviceDetail` for the
+failure context. Expired and failed attempts can be restarted when that guidance calls for
+`update github/installations`; pending attempts must finish with their existing code.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

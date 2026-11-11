@@ -29,6 +29,8 @@ pub(crate) enum Progress {
 
 struct Pending {
     handle: String,
+    user_code: String,
+    verification_uri: String,
     progress: Progress,
 }
 
@@ -63,6 +65,8 @@ pub(super) async fn start(
         (org, member),
         Pending {
             handle: started.handle.clone(),
+            user_code: started.user_code.clone(),
+            verification_uri: started.verification_uri.clone(),
             progress: Progress::Waiting,
         },
     );
@@ -81,16 +85,37 @@ pub(super) async fn start(
     }))
 }
 
-/// How the member's newest device code for `org` stands, if they started one and
-/// it did not connect.
-pub(crate) fn progress(org: Uuid, member: Uuid) -> Option<Progress> {
-    devices()
-        .get(&(org, member))
-        .map(|pending| pending.progress.clone())
+/// The newest authorization's progress, original code, and verification URI,
+/// read together so they always describe the same attempt.
+pub(crate) fn authorization(org: Uuid, member: Uuid) -> Option<(Progress, String, String)> {
+    devices().get(&(org, member)).map(|pending| {
+        (
+            pending.progress.clone(),
+            pending.user_code.clone(),
+            pending.verification_uri.clone(),
+        )
+    })
 }
 
 #[cfg(test)]
 pub(crate) fn set_progress_for_test(org: Uuid, member: Uuid, progress: Option<Progress>) {
+    set_progress_with_authorization_for_test(
+        org,
+        member,
+        progress,
+        "ABCD-EFGH",
+        "https://github.com/login/device",
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn set_progress_with_authorization_for_test(
+    org: Uuid,
+    member: Uuid,
+    progress: Option<Progress>,
+    user_code: &str,
+    verification_uri: &str,
+) {
     let mut devices = devices();
     match progress {
         Some(progress) => {
@@ -98,6 +123,8 @@ pub(crate) fn set_progress_for_test(org: Uuid, member: Uuid, progress: Option<Pr
                 (org, member),
                 Pending {
                     handle: "fixture".into(),
+                    user_code: user_code.into(),
+                    verification_uri: verification_uri.into(),
                     progress,
                 },
             );

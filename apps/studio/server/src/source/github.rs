@@ -83,8 +83,7 @@ pub(crate) async fn save(
     save_with(state, &app, actor, org, project, repositories).await
 }
 
-const RECONNECT: &str =
-    "Connect your GitHub account, or reconnect it once, before choosing repositories.";
+const NOT_AUTHORIZED: &str = "Your GitHub authorization is unavailable.";
 
 /// A repository the project has now, with its binder.
 #[derive(sqlx::FromRow)]
@@ -203,7 +202,7 @@ pub(crate) async fn save_with(
                             .await
                             .map_err(|error| match error {
                                 AppError::MustLinkGitHub => {
-                                    AppError::SourceGitHubReach(RECONNECT.into())
+                                    AppError::SourceGitHubReach(NOT_AUTHORIZED.into())
                                 }
                                 error => error,
                             })?,
@@ -228,7 +227,8 @@ pub(crate) async fn save_with(
         .bind(actor)
         .fetch_optional(&state.pool)
         .await?;
-        let (id, login) = linked.ok_or_else(|| AppError::SourceGitHubReach(RECONNECT.into()))?;
+        let (id, login) =
+            linked.ok_or_else(|| AppError::SourceGitHubReach(NOT_AUTHORIZED.into()))?;
         let binder = GitHubAccount {
             github_user_id: id as u64,
             login,
@@ -259,7 +259,9 @@ pub(crate) async fn save_with(
                         "{name} is no longer in the GitHub App's installation."
                     )));
                 }
-                Outcome::NotLinked => return Err(AppError::SourceGitHubReach(RECONNECT.into())),
+                Outcome::NotLinked => {
+                    return Err(AppError::SourceGitHubReach(NOT_AUTHORIZED.into()));
+                }
             }
             if let Some(branch) = &bind.branch
                 && *branch != bind.repository.default_branch
@@ -360,7 +362,8 @@ pub(crate) async fn save_with(
     Ok(json!({"projectId": project, "repositories": names}))
 }
 
-const NOT_REACHED: &str = "That repository isn't one you could push to when you last connected GitHub. Reconnect GitHub to refresh what you can choose.";
+const NOT_REACHED: &str =
+    "That repository isn't in your last recorded GitHub push-access snapshot.";
 
 /// A selected repository as GitHub named it when it was chosen.
 fn existing(row: &Current) -> Repository {

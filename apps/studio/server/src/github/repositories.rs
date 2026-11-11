@@ -190,7 +190,7 @@ pub(crate) struct Reachable {
     pub all: Vec<(i64, String, Repository)>,
     /// Connected accounts that GitHub or the key holder didn't answer for.
     pub unreachable: Vec<UnreachableAccount>,
-    /// The member must connect GitHub, or reconnect it once, before anything is listed.
+    /// The member has no recorded GitHub authorization for listing repositories.
     pub must_link: bool,
     pub member_authorized: Option<bool>,
 }

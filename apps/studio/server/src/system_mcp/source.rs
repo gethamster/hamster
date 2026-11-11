@@ -20,29 +20,56 @@ pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
 pub const SELECT_OPERATION: &str = "source.select";
 
-/// Settle the Source result before its typed refusal cause is lost to serialization.
-pub(super) fn with_recovery(
+/// Observe the same browser and device authorization owner as Source reads.
+pub(super) async fn with_recovery(
     call: &super::tools::Call,
     outcome: AppResult<Value>,
+    pool: &sqlx::PgPool,
     member: (uuid::Uuid, uuid::Uuid),
+) -> AppResult<Result<Value, Value>> {
+    let mut progress = json!({});
+    if matches!(&outcome, Err(AppError::SourceGitHubReach(_))) {
+        let connected: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
+                .bind(member.0)
+                .fetch_one(pool)
+                .await?;
+        progress = json!({"provider": "github", "githubConnected": connected});
+        crate::source::readiness::with_connect_link(pool, member.0, member.1, &mut progress)
+            .await?;
+    }
+    Ok(settle_with_recovery(call, outcome, &progress))
+}
+
+/// Settle the Source result before its typed refusal cause is lost to serialization.
+fn settle_with_recovery(
+    call: &super::tools::Call,
+    outcome: AppResult<Value>,
+    progress: &Value,
 ) -> Result<Value, Value> {
-    let refresh = matches!(&outcome, Err(AppError::SourceGitHubReach(_)));
+    let reach_reason = match &outcome {
+        Err(AppError::SourceGitHubReach(reason)) => Some(reason.clone()),
+        _ => None,
+    };
     super::tools::settle(call, outcome).map_err(|mut refused| {
         if refused["error"]["status"] == 400 {
             refused["error"]["nextStep"] = json!({
                 "actor": "bot", "tool": "read", "path": "source/repositories",
             });
-            if refresh {
-                let mut progress = json!({});
-                crate::source::readiness::with_device_progress(member.0, member.1, &mut progress);
-                refused["error"]["refreshStep"] =
-                    crate::source::readiness::github_pending_step(&progress)
-                        .unwrap_or_else(|| crate::source::readiness::github_connection_step(true));
-                if let Some(advice) = crate::source::readiness::connect_link_step(&progress) {
-                    refused["error"]["message"] = json!(advice);
-                    refused["error"]["githubDeviceCode"] = progress["githubDeviceCode"].clone();
-                    if let Some(detail) = progress.get("githubDeviceDetail") {
-                        refused["error"]["githubDeviceDetail"] = detail.clone();
+            if let Some(reason) = &reach_reason {
+                let recovery =
+                    crate::source::readiness::github_pending_step(progress, true, reason);
+                refused["error"]["refreshStep"] = recovery.step;
+                refused["error"]["message"] = json!(recovery.advice);
+                for field in [
+                    "githubConnectLink",
+                    "githubDeviceCode",
+                    "githubDeviceDetail",
+                    "userCode",
+                    "verificationUri",
+                ] {
+                    if let Some(value) = progress.get(field) {
+                        refused["error"][field] = value.clone();
                     }
                 }
             }
@@ -149,27 +176,23 @@ async fn execute_with(
             })
         })
         .collect();
-    // Why a selected repository waits, the same for whoever asks.
-    let answer = crate::github::repositories::selected(
-        &state.pool,
-        app.as_ref().ok().copied(),
-        grant.org_id,
-        Some(grant.project_id),
-    )
-    .await?;
     let mut result = readiness_as(state, grant, true, &app, Some(&reached)).await?;
     result["available"] = json!(repositories);
     // Reach is what GitHub listed for the member when they last connected.
-    let pending_step = crate::source::readiness::github_pending_step(&result);
-    let pending_advice = crate::source::readiness::connect_link_step(&result);
-    result["availableNote"] = json!(pending_advice.unwrap_or(
-        "These are the repositories the member could push to when they last authorized GitHub. To refresh them, call update github/installations, send userCode with verificationUri when returned (otherwise redirectUrl), then read source/repositories again."
-    ));
-    result["refreshStep"] =
-        pending_step.unwrap_or_else(|| crate::source::readiness::github_connection_step(true));
+    let recovery = crate::source::readiness::github_pending_step(
+        &result,
+        true,
+        if must_link {
+            "member_not_authorized"
+        } else {
+            "refresh"
+        },
+    );
+    result["availableNote"] = json!(recovery.advice);
+    result["refreshStep"] = recovery.step;
     if must_link {
         result["mustConnectGitHub"] = json!(true);
-        result["connectStep"] = json!(pending_advice.unwrap_or(ADMIN_CONNECT));
+        result["connectStep"] = result["availableNote"].clone();
     }
     result["unreachableAccounts"] = json!(
         unreachable
@@ -181,8 +204,8 @@ async fn execute_with(
                 "retryable": account.retryable,
                 "nextStep": if account.retryable {
                     json!({"actor": "bot", "tool": "read", "path": "source/repositories"})
-                } else if account.reason == "installation_not_connected" {
-                    result["refreshStep"].clone()
+                } else if account.reason == "installation_not_connected" || account.reason == "installation_gone" {
+                    crate::source::readiness::github_pending_step(&result, true, &account.reason).step
                 } else if account.reason == "sandbox_contract_mismatch" {
                     json!({"actor": "operator", "action": "check_studio_sandbox_access_compatibility", "readAfter": "source/repositories"})
                 } else {
@@ -192,41 +215,6 @@ async fn execute_with(
             .collect::<Vec<_>>()
     );
     result["repositoriesComplete"] = json!(unreachable.is_empty());
-    let waiting: Vec<_> = answer
-        .repositories
-        .iter()
-        .filter_map(|row| Some((row.full_name.as_str(), row.waiting?)))
-        .collect();
-    if result["provider"] == "github" && (answer.unavailable || !waiting.is_empty()) {
-        let mut missing: Vec<Value> = waiting
-            .iter()
-            .map(|(name, why)| json!(format!("{name} waits: {}.", step(*why))))
-            .collect();
-        if answer.unavailable {
-            // Waiting reasons are unknown until the key holder answers again.
-            result["githubUnavailable"] = json!(true);
-            missing.push(json!(
-                "GitHub could not be checked right now, so whether these repositories get GitHub access is unknown; read source again shortly."
-            ));
-        }
-        if !waiting.is_empty() {
-            result["waiting"] = json!(
-                waiting
-                    .iter()
-                    .map(|(name, why)| json!({
-                        "fullName": name,
-                        "reason": why.code(),
-                        "nextStep": waiting_step(*why),
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        result["sourceReady"] = json!(false);
-        if let Some(existing) = result["sourceMissing"].as_array_mut() {
-            existing.extend(missing);
-        }
-        crate::source::readiness::for_member(&mut result, true);
-    }
     Ok(result)
 }
 
@@ -326,6 +314,63 @@ async fn readiness_as(
         )
         .await?;
     }
+    if result["provider"] == "github" {
+        let answer = crate::github::repositories::selected(
+            &state.pool,
+            app.as_ref().ok().copied(),
+            grant.org_id,
+            Some(grant.project_id),
+        )
+        .await?;
+        // Ownership comes from the binding identity, never a mutable display name.
+        let binders: Vec<(i64, Option<uuid::Uuid>)> = sqlx::query_as(
+            "SELECT repository_id,added_by FROM project_repositories WHERE project_id=$1 AND org_id=$2",
+        )
+        .bind(grant.project_id)
+        .bind(grant.org_id)
+        .fetch_all(&state.pool)
+        .await?;
+        let mut waiting = Vec::new();
+        let mut missing = Vec::new();
+        for row in &answer.repositories {
+            if !admin
+                && !result["repositories"]
+                    .as_array()
+                    .is_some_and(|repositories| {
+                        repositories
+                            .iter()
+                            .any(|repository| repository["fullName"] == row.full_name)
+                    })
+            {
+                continue;
+            }
+            let Some(why) = row.waiting else { continue };
+            let own = binders
+                .iter()
+                .any(|(id, binder)| *id == row.repository_id && *binder == Some(grant.actor_id));
+            let recovery = waiting_recovery(why, own, &result, admin);
+            missing.push(json!(format!(
+                "{} waits: {}",
+                row.full_name, recovery.advice
+            )));
+            waiting.push(json!({
+                "fullName": row.full_name, "reason": why.code(), "nextStep": recovery.step,
+            }));
+        }
+        if answer.unavailable {
+            result["githubUnavailable"] = json!(true);
+            missing.push(json!(
+                "GitHub could not be checked right now; read source again shortly."
+            ));
+        }
+        if !missing.is_empty() {
+            result["sourceReady"] = json!(false);
+            result["waiting"] = json!(waiting);
+            if let Some(existing) = result["sourceMissing"].as_array_mut() {
+                existing.extend(missing);
+            }
+        }
+    }
     crate::source::readiness::for_member(&mut result, admin);
     Ok(result)
 }
@@ -366,51 +411,39 @@ async fn granted(
     }
 }
 
-const ADMIN_CONNECT: &str = "Call update github/installations. Send userCode with verificationUri when returned (otherwise redirectUrl) to authorize GitHub, then read source/repositories again.";
-
 /// A project's selected repository: id, base branch, full name, installation.
 type Selection = (i64, String, String, i64);
 
-/// What a person does so a waiting repository gets GitHub access again.
-fn step(why: crate::github::repositories::Waiting) -> &'static str {
+/// Repository ownership selects whose progress the authorization decision may consume.
+fn waiting_recovery(
+    why: crate::github::repositories::Waiting,
+    own_binder: bool,
+    readiness: &Value,
+    admin: bool,
+) -> crate::source::readiness::GitHubRecovery {
     use crate::github::repositories::Waiting;
+    use crate::source::readiness::{GitHubRecovery, github_pending_step};
     match why {
-        Waiting::InstallationNotConnected => {
-            "an organization admin who can push to one of its repositories calls update github/installations, sends userCode with verificationUri when returned (otherwise redirectUrl), then reads source/repositories again"
-        }
-        Waiting::InstallationGone => {
-            "GitHub no longer has the App installed there; an organization admin calls update github/installations, sends installUrl then userCode with verificationUri when returned (otherwise redirectUrl), and reads source/repositories again"
-        }
-        Waiting::BinderGone => {
-            "the member who chose it is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again"
-        }
-        Waiting::BinderNotLinked => {
-            "the member who chose it connects their own GitHub account; an organization admin can use update github/installations then userCode with verificationUri when returned (otherwise redirectUrl), while other members use personal GitHub settings"
-        }
-        Waiting::BinderMustReconnect => {
-            "the member who chose it authorizes GitHub again; an organization admin can use update github/installations then userCode with verificationUri when returned (otherwise redirectUrl), while other members use personal GitHub settings"
-        }
-    }
-}
-
-fn waiting_step(why: crate::github::repositories::Waiting) -> Value {
-    use crate::github::repositories::Waiting;
-    match why {
-        Waiting::InstallationNotConnected | Waiting::InstallationGone => {
-            crate::source::readiness::github_connection_step(true)
-        }
-        Waiting::BinderNotLinked | Waiting::BinderMustReconnect => json!({
-            "actor": "repository_binder",
-            "action": "authorize_github",
-            "ifOrganizationAdmin": crate::source::readiness::github_connection_step(true),
-            "otherwise": crate::source::readiness::github_connection_step(false),
-        }),
-        Waiting::BinderGone => json!({
-            "actor": "organization_admin_with_push_access",
-            "tool": "update",
-            "path": "source/repositories",
-            "action": "remove_save_then_select_again",
-        }),
+        Waiting::BinderGone => GitHubRecovery {
+            advice: "The member who chose it is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again.".to_owned(),
+            step: json!({
+                "actor": "organization_admin_with_push_access",
+                "tool": "update", "path": "source/repositories",
+                "action": "remove_save_then_select_again",
+            }),
+        },
+        Waiting::BinderNotLinked | Waiting::BinderMustReconnect if !own_binder => {
+            let admin = github_pending_step(&json!({}), true, why.code());
+            let member = github_pending_step(&json!({}), false, why.code());
+            GitHubRecovery {
+                advice: format!("The repository binder must act, not the member reading this response. If the binder is an organization admin: {} Otherwise: {}", admin.advice, member.advice),
+                step: json!({
+                    "actor": "repository_binder", "action": "authorize_github",
+                    "ifOrganizationAdmin": admin.step, "otherwise": member.step,
+                }),
+            }
+        },
+        _ => github_pending_step(readiness, admin, why.code()),
     }
 }
 
@@ -461,9 +494,9 @@ fn resolve(
                 .iter()
                 .find(|(_, _, repo)| repo.full_name.eq_ignore_ascii_case(name))
                 .ok_or_else(|| match must_link {
-                    true => AppError::SourceGitHubReach(ADMIN_CONNECT.into()),
+                    true => AppError::SourceGitHubReach("This member has not authorized GitHub.".into()),
                     false => AppError::SourceGitHubReach(format!(
-                        "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories. To refresh access, call update github/installations, send userCode with verificationUri when returned (otherwise redirectUrl), then read source/repositories again."
+                        "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."
                     )),
                 })?;
             Ok(Selected {
@@ -500,7 +533,56 @@ mod tests {
         ) else {
             panic!("Source selection route must exist");
         };
-        with_recovery(&call, outcome, member).unwrap_err()
+        let mut progress = json!({});
+        crate::source::readiness::with_device_progress(member.0, member.1, &mut progress);
+        settle_with_recovery(&call, outcome, &progress).unwrap_err()
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_browser_authorization_refusal_matches_source_read() -> anyhow::Result<()> {
+        use super::super::tools::{self, Resolved, Verb};
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_browser_recovery", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Browser recovery','browser-recovery')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_flows(state_hash,user_id,org_id,purpose,expires_at) VALUES($1,$2,$3,'install',now()+interval '5 minutes')")
+                .bind("a".repeat(64)).bind(member).bind(org).execute(&pool).await?;
+            let (_, api) = GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: member, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            let args = json!({"path": "source/repositories", "body": "acme/missing"});
+            let Ok(Resolved::Call(call)) = tools::route(Verb::Update, &args) else {
+                panic!("Source selection route must exist");
+            };
+            for status in ["unopened", "expired"] {
+                if status == "expired" {
+                    sqlx::query("UPDATE github_flows SET expires_at=now()-interval '1 minute' WHERE user_id=$1 AND org_id=$2")
+                        .bind(member).bind(org).execute(&pool).await?;
+                }
+                let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
+                let outcome = execute_with(&state, Ok(&app), &grant, SELECT_OPERATION, &args).await;
+                let refused = with_recovery(&call, outcome, &pool, (org, member)).await?.unwrap_err();
+                assert_eq!(read["githubConnectLink"], status);
+                assert_eq!(refused["error"]["githubConnectLink"], status);
+                assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"]);
+                if status == "unopened" {
+                    assert_eq!(read["githubNextStep"]["action"], "open_existing_connect_link");
+                    assert!(!refused.to_string().contains("github/installations"), "{refused}");
+                } else {
+                    assert_eq!(refused["error"]["refreshStep"]["path"], "github/installations");
+                }
+            }
+            Ok(())
+        }).await
     }
 
     #[test]
@@ -534,7 +616,7 @@ mod tests {
         let picks = parse("acme/web\n").unwrap();
         let refused = resolve(&picks, &[], true).err();
         assert!(
-            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == ADMIN_CONNECT),
+            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "This member has not authorized GitHub."),
             "{refused:?}"
         );
     }
@@ -548,10 +630,11 @@ mod tests {
             Waiting::BinderNotLinked,
             Waiting::BinderMustReconnect,
         ] {
-            assert!(step(why).contains("update github/installations"));
-            assert!(step(why).contains("userCode with verificationUri"));
-            assert!(step(why).contains("otherwise redirectUrl"));
-            let recovery = waiting_step(why);
+            let recovery = waiting_recovery(why, false, &json!({}), true);
+            assert!(recovery.advice.contains("update github/installations"));
+            assert!(recovery.advice.contains("userCode with verificationUri"));
+            assert!(recovery.advice.contains("otherwise redirectUrl"));
+            let recovery = recovery.step;
             let admin = if recovery["actor"] == "repository_binder" {
                 &recovery["ifOrganizationAdmin"]
             } else {
@@ -562,7 +645,7 @@ mod tests {
                 "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
             );
         }
-        let binder = waiting_step(Waiting::BinderMustReconnect);
+        let binder = waiting_recovery(Waiting::BinderMustReconnect, false, &json!({}), true).step;
         assert_eq!(binder["actor"], "repository_binder");
         assert_eq!(
             binder["ifOrganizationAdmin"]["path"],
@@ -571,9 +654,15 @@ mod tests {
         assert_eq!(binder["otherwise"]["toolAvailable"], false);
         let refused = resolve(&[("acme/missing".into(), None)], &[], false).err();
         assert!(
-            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message.contains("update github/installations") && message.contains("userCode with verificationUri") && message.contains("otherwise redirectUrl"))
+            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "acme/missing isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories.")
         );
         let result = selection_refusal(Err(refused.unwrap()));
+        let advice = result["error"]["message"].as_str().unwrap();
+        assert!(advice.contains("update github/installations"), "{advice}");
+        assert!(
+            advice.contains("userCode with verificationUri when returned (otherwise redirectUrl)"),
+            "{advice}"
+        );
         assert_eq!(result["error"]["status"], 400);
         assert_eq!(result["error"]["nextStep"]["path"], "source/repositories");
         assert_eq!(
@@ -688,6 +777,109 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_own_binder_device_recovery_is_consistent_across_source_operations()
+    -> anyhow::Result<()> {
+        use crate::github::device::{Progress, set_progress_with_authorization_for_test};
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_own_binder_device", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Own binder','own-binder')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,7,2,'acme/two','main',$3)")
+                .bind(project).bind(org).bind(member).execute(&pool).await?;
+            let (_, api) = GitHub::serve().await?;
+            let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
+            // Another member connects the installation; its actual binder has no authorization.
+            holder.link(Uuid::new_v4());
+            let app = holder.app(&api);
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: member, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            let user_code = "OWNB-1111";
+            let verification_uri = "https://github.com/login/device?own-binder=1111";
+            let detail = "The approved authorization could not connect this repository.";
+            for (progress, status) in [
+                (Progress::Waiting, "waiting"),
+                (Progress::Expired, "expired"),
+                (Progress::Failed(detail.into()), "failed"),
+            ] {
+                set_progress_with_authorization_for_test(
+                    org, member, Some(progress), user_code, verification_uri,
+                );
+                let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
+                let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
+                // Real selection resolution keeps acme/two as a candidate and refuses the
+                // unavailable addition; enrich that actual refusal, never a synthetic error.
+                let selected = execute_with(
+                    &state, Ok(&app), &grant, SELECT_OPERATION,
+                    &json!({"body": "acme/two\nacme/missing"}),
+                ).await;
+                let refused = selection_refusal_for(selected, (org, member));
+                set_progress_with_authorization_for_test(
+                    org, member, None, user_code, verification_uri,
+                );
+                let read = read?;
+                let listed = listed?;
+                let payloads = [("LIST", &listed), ("READINESS", &read), ("SELECT", &refused)];
+                // This must precede metadata assertions: the baseline regression is a
+                // contradictory restart instruction, independently of missing code metadata.
+                if status == "waiting" {
+                    for (operation, payload) in &payloads {
+                        let serialized = serde_json::to_string(payload)?;
+                        assert!(
+                            !serialized.contains("update github/installations")
+                                && !serialized.contains("\"path\":\"github/installations\""),
+                            "{operation} restarted a pending authorization: {serialized}"
+                        );
+                    }
+                }
+                assert_eq!(read["canConfigure"], true);
+                assert_eq!(read["githubMemberAuthorized"], false);
+                assert_eq!(listed["waiting"][0]["fullName"], "acme/two");
+                assert_eq!(listed["waiting"][0]["reason"], "binder_not_linked");
+                assert_eq!(listed["refreshStep"], read["githubNextStep"]);
+                assert_eq!(listed["waiting"][0]["nextStep"], read["githubNextStep"]);
+                assert_eq!(read["waiting"][0]["nextStep"], read["githubNextStep"]);
+                assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"]);
+                for (operation, payload) in &payloads {
+                    let recovery = if *operation == "SELECT" { &payload["error"] } else { *payload };
+                    assert_eq!(recovery["githubDeviceCode"], status, "{operation}: {payload}");
+                    if status == "waiting" {
+                        assert_eq!(recovery["userCode"], user_code, "{operation}: {payload}");
+                        assert_eq!(recovery["verificationUri"], verification_uri, "{operation}: {payload}");
+                    }
+                    if status == "failed" {
+                        assert_eq!(recovery["githubDeviceDetail"], detail, "{operation}: {payload}");
+                    }
+                }
+                if status == "waiting" {
+                    assert_eq!(read["githubNextStep"]["tool"], "read");
+                    assert_eq!(read["githubNextStep"]["path"], "source");
+                } else {
+                    assert_eq!(read["githubNextStep"]["tool"], "update");
+                    assert_eq!(read["githubNextStep"]["path"], "github/installations");
+                    for (operation, payload) in &payloads {
+                        let serialized = serde_json::to_string(payload)?;
+                        assert!(serialized.contains("update github/installations"), "{operation}: {serialized}");
+                    }
+                }
+                let binder: Uuid = sqlx::query_scalar("SELECT added_by FROM project_repositories WHERE project_id=$1 AND repository_id=2")
+                    .bind(project).fetch_one(&pool).await?;
+                assert_eq!(binder, member, "A refused selection must preserve the real binder");
+            }
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
     async fn postgres_connected_organization_preserves_second_admin_device_progress()
     -> anyhow::Result<()> {
         use crate::github::device::{Progress, set_progress_for_test};
@@ -731,7 +923,7 @@ mod tests {
                 assert_eq!(listed["refreshStep"], read["githubNextStep"]);
                 assert_eq!(refused["error"]["refreshStep"], read["githubNextStep"]);
                 assert_eq!(refused["error"]["githubDeviceCode"], status);
-                if status != "expired" {
+                if status == "waiting" {
                     for advice in [
                         &listed["availableNote"], &listed["connectStep"],
                         &refused["error"]["message"],
@@ -750,20 +942,28 @@ mod tests {
                     "waiting" => {
                         assert_eq!(read["githubNextStep"]["tool"], "read");
                         assert_eq!(read["githubNextStep"]["path"], "source");
-                        assert!(next.contains("githubDeviceCode is waiting"), "{next}");
-                        assert!(!next.contains("call update github/installations"), "{next}");
+                        assert!(next.contains("Wait for the existing GitHub device approval"), "{next}");
+                        for field in ["userCode", "verificationUri"] {
+                            let existing = read[field].as_str().unwrap();
+                            assert!(!existing.is_empty(), "{read}");
+                            assert!(next.contains(existing), "{next}");
+                            assert_eq!(read["githubNextStep"][field], read[field]);
+                        }
+                        assert!(!read.to_string().contains("update github/installations"), "{read}");
+                        assert!(!read.to_string().contains("\"path\":\"github/installations\""), "{read}");
                     }
                     "expired" => {
                         assert_eq!(read["githubNextStep"]["tool"], "update");
                         assert_eq!(read["githubNextStep"]["path"], "github/installations");
-                        assert!(next.contains("githubDeviceCode is expired"), "{next}");
+                        assert!(next.contains("previous device code expired"), "{next}");
+                        assert!(next.contains("update github/installations"), "{next}");
                     }
                     "failed" => {
                         assert_eq!(read["githubDeviceDetail"], "Ask an organization admin to check GitHub access.");
-                        assert_eq!(read["githubNextStep"]["action"], "follow_github_device_detail");
-                        assert_eq!(read["githubNextStep"]["detail"], read["githubDeviceDetail"]);
-                        assert!(next.contains("Follow githubDeviceDetail"), "{next}");
-                        assert!(!next.contains("call update github/installations"), "{next}");
+                        assert_eq!(read["githubNextStep"]["tool"], "update");
+                        assert_eq!(read["githubNextStep"]["path"], "github/installations");
+                        assert!(next.contains("update github/installations"), "{next}");
+                        assert!(next.contains("Ask an organization admin to check GitHub access."), "{next}");
                     }
                     _ => unreachable!(),
                 }

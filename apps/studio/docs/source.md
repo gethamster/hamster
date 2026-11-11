@@ -32,10 +32,12 @@ their own GitHub identity even when another member has already connected the
 organization's installation.
 
 `read source` and `read source/repositories` report the member's device
-authorization progress independently of that installation. While the code is
-waiting, reads and selection recovery continue the existing authorization instead
-of starting another. An expired code needs a new authorization; a failed attempt
-reports `githubDeviceDetail` with the next action.
+authorization progress independently of that installation. All authorization
+guidance comes from the same decision, including selected-repository binder
+recovery. While the member's code is waiting, reads and selection recovery return
+the existing `userCode` and `verificationUri` instead of starting another attempt.
+Expired and failed attempts need a new authorization; `githubDeviceDetail` retains
+the failure context.
 
 A rejected repository selection includes an authorization `refreshStep` only when
 the member's repository reach is missing or stale. Input errors, including more

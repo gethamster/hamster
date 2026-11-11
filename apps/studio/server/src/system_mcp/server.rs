@@ -539,8 +539,12 @@ impl SystemMcp {
                 match source::with_recovery(
                     &call,
                     self.project_repositories(&call, access).await?,
+                    &self.state.pool,
                     (access.grant.org_id, access.grant.actor_id),
-                ) {
+                )
+                .await
+                .unwrap_or_else(|error| tools::settle(&call, Err(error)))
+                {
                     Ok(body) => tools::result(body, false),
                     Err(refused) => tools::result(refused, true),
                 }

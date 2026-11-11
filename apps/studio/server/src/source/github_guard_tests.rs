@@ -52,7 +52,7 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
 
         let unlinked = save_with(&state, &app, actor, org, project, pick()).await;
         assert!(
-            matches!(&unlinked, Err(AppError::SourceGitHubReach(message)) if message.contains("Connect your GitHub account")),
+            matches!(&unlinked, Err(AppError::SourceGitHubReach(message)) if message == "Your GitHub authorization is unavailable."),
             "{unlinked:?}"
         );
         for login in ["reader", "stranger", "imposter", "nobody"] {
@@ -193,7 +193,7 @@ async fn postgres_a_member_lists_and_binds_only_what_they_reach() -> anyhow::Res
         assert_eq!(listed.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2]);
         let outside = save_with(&state, &app, actor, org, project, choose(1, &[3])).await;
         assert!(
-            matches!(&outside, Err(AppError::SourceGitHubReach(message)) if message.contains("when you last connected GitHub")),
+            matches!(&outside, Err(AppError::SourceGitHubReach(message)) if message == "That repository isn't in your last recorded GitHub push-access snapshot."),
             "{outside:?}"
         );
         // Once they unlink, nothing they reached is listed or bound.
@@ -246,7 +246,7 @@ async fn postgres_in_access_mode_only_a_member_linked_there_who_can_push_binds()
         link(&pool, actor, "two-only").await?;
         let unlinked = save_with(&state, &app, actor, org, project, choose(7, &[2])).await;
         assert!(
-            matches!(&unlinked, Err(AppError::SourceGitHubReach(message)) if message.contains("Connect your GitHub account")),
+            matches!(&unlinked, Err(AppError::SourceGitHubReach(message)) if message == "Your GitHub authorization is unavailable."),
             "{unlinked:?}"
         );
         assert_eq!(rows().await?, 0);
@@ -425,12 +425,12 @@ async fn postgres_a_member_linked_before_reach_was_recorded_reconnects_to_list_a
             .execute(&pool)
             .await?;
         bind(&pool, org, project, 2, Some(manager), None).await?;
-        // Nothing is listed until they reconnect, and a new choice says so.
+        // Without recorded authorization, nothing new is listed or chosen.
         let listed = app.authority.repositories(&pool, 1, manager).await;
         assert!(matches!(&listed, Err(AppError::MustLinkGitHub)), "{listed:?}");
         let refused = save_with(&state, &app, manager, org, project, choose(1, &[2, 3])).await;
         assert!(
-            matches!(&refused, Err(AppError::SourceGitHubReach(message)) if message.contains("reconnect it once")),
+            matches!(&refused, Err(AppError::SourceGitHubReach(message)) if message == "Your GitHub authorization is unavailable."),
             "{refused:?}"
         );
         // What they already chose keeps minting.
