@@ -121,6 +121,8 @@ atomic rename, and parent-directory synchronization.
 
 Before changing services, the updater records the prior selection, proposed selection, affected services, and operation identity in `journal.json`. Selected versions are committed only after affected services and the complete catalog pass health checks. A failed application attempts rollback only when the signed release permits backward-compatible rollback. Rollback reconstructs the previous selection from verified signed manifests and checks artifact provenance again.
 
+On Linux, affected selected and retired services stop in reverse persisted installed-catalog order, including during journal replay. That order is not always the journal's prior catalog order. Selected services start in forward destination-catalog order. Retired services outside the installed order must already be stopped before their remaining owned definitions can be removed.
+
 A failed release is held from further timer retries, and a manual rollback holds the rolled-back release. A different selected catalog can proceed; an explicit `system update` retries after operator review. The committed release generation high-water mark survives rollback to prevent signed channel replay from lowering the automatic update floor.
 
 An interrupted update leaves its journal durable and blocks competing
@@ -145,7 +147,13 @@ They carry a monotonic generation, channel, pause flag, artifact pins, optional 
 
 Application updates, OS maintenance, and replacement share `state_dir/.maintenance.lock`. Replacement writes a durable `updates/quiesced.json` marker before stopping writers. The marker survives reboot and prevents normal service startup until a matching resume operation arrives. The independent updater timer continues running.
 
-Resume restores verified persisted selections on the new boot image. For an unpaused tenant it then reconciles the desired signed channel and pins before acknowledging readiness. A paused tenant retains its prior application selection. Failed resume leaves the tenant quiesced. The dashboard clears the maintenance request after it verifies the matching instance, operation, desired generation, and readiness.
+Resume durably records `updates/resume-pending.json` with the operation ID and desired-generation floor before it removes the quiescence marker. Authorized service startup can then proceed. A retry must use the same resume operation and a generation at least as high as the recorded floor. It restores the verified persisted selection even if the marker is already absent or updates are paused.
+
+For an unpaused tenant, resume then reconciles the desired signed channel and pins before it acknowledges readiness. A paused tenant retains its prior application selection. Resume removes pending intent only after health checks and durable acknowledgement.
+
+Handled current-selection apply/resume errors and desired-release reconciliation errors restore the quiescence marker and quiesce services. Later final-health, acknowledgement, or pending-cleanup errors retain pending intent without a new quiescence action. Services can remain active. Pending intent alone does not block explicit application-journal recovery. If both a quiescence fence and an unfinished application journal remain, automatic resume stays blocked.
+
+The dashboard clears the maintenance request after it verifies the matching instance, operation, desired generation, and readiness.
 
 The guest conditionally writes only its own report:
 
