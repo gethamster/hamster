@@ -69,7 +69,7 @@ test("the overview follows account setup, delivery, invitations and separate ask
     ["D1", "Ask your bot for a change", "you"],
     ["D3", "The change is built and checked", "system"],
     ["D8", "A pull request is opened", "system"],
-    ["D4", "Web changes get a walkthrough and a preview", "system"],
+    ["D4", "Web changes get a preview", "system"],
     ["D5", "Approve and merge", "you"],
     ["D7", "Deployment reported back", "system"],
   ]);
