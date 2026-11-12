@@ -16,9 +16,10 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
+
+mod seal;
 
 /// The event a member's connection subscribes to for messages.
 pub const EVENT: &str = "message.updated";
@@ -229,12 +230,12 @@ struct Draft<'a> {
 }
 
 impl Draft<'_> {
-    fn digest(&self) -> String {
+    fn digest(&self) -> AppResult<String> {
         // A reply's recipients follow from the message it answers, so a retry after a member
         // leaves still matches.
         let recipients = self.reply_to.is_none().then_some(&self.recipients);
         let content = json!([recipients, self.body, self.reply_to]).to_string();
-        format!("{:x}", Sha256::digest(content.as_bytes()))
+        seal::digest(content.as_bytes())
     }
 }
 
@@ -263,7 +264,7 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
             "Write the message in body, 1 to {BODY_MAX} characters."
         )));
     }
-    let digest = draft.digest();
+    let digest = draft.digest()?;
     let existing: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id,digest FROM team_messages WHERE project_id=$1 AND sender_id=$2 AND operation_id=$3",
     )
@@ -301,10 +302,13 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
             "You have reached {PER_HOUR} message recipients in the last hour. Nothing was sent. Send it later."
         )));
     }
-    let id: Uuid = sqlx::query_scalar("INSERT INTO team_messages(org_id,project_id,sender_id,reply_to,body,operation_id,digest) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id")
-        .bind(grant.org_id).bind(draft.project_id).bind(grant.actor_id).bind(draft.reply_to)
-        .bind(draft.body).bind(draft.operation_id).bind(&digest)
-        .fetch_one(&mut *conn).await?;
+    // Only the sealed body is stored; `body` stays NULL.
+    let id = Uuid::new_v4();
+    let sealed = seal::seal(id, draft.body)?;
+    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(id).bind(grant.org_id).bind(draft.project_id).bind(grant.actor_id).bind(draft.reply_to)
+        .bind(&sealed).bind(seal::VERSION).bind(draft.operation_id).bind(&digest)
+        .execute(&mut *conn).await?;
     sqlx::query(
         "INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])",
     )
@@ -401,7 +405,7 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
 
 /// One message as the member reads it: who sent it to whom, its words, and each answer.
 async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.reply_to,t.created_at,p.id AS project_id,p.name AS project FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
+    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
         .bind(id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
     let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
@@ -425,7 +429,7 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         "messageId": id,
         "from": {"memberId": sender, "name": row.get::<String, _>("sender")},
         "to": to,
-        "body": row.get::<String, _>("body"),
+        "body": body(id, &row)?,
         "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
         "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
         "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project")},
@@ -437,6 +441,15 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         }
     }
     Ok(message)
+}
+
+/// A message's words: opened from `body_sealed`, or the plain `body` of a message stored
+/// before bodies were sealed.
+fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
+    match row.get::<Option<Vec<u8>>, _>("body_sealed") {
+        Some(sealed) => seal::open(row.get("key_version"), id, &sealed),
+        None => Ok(row.get::<Option<String>, _>("body").unwrap_or_default()),
+    }
 }
 
 #[derive(Deserialize)]
