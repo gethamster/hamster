@@ -486,6 +486,21 @@ mod tests {
         }
     }
 
+    fn assert_device_code_guidance_with_redirect_fallback(advice: &str) {
+        let (device, fallback) = advice
+            .split_once("Without userCode,")
+            .unwrap_or_else(|| panic!("Missing no-code fallback: {advice}"));
+        assert!(device.contains("When it returns userCode"), "{advice}");
+        assert!(
+            device.contains("enter userCode at verificationUri and click Authorize"),
+            "{advice}"
+        );
+        assert!(
+            fallback.contains("send installUrl first only if needed, then send only redirectUrl"),
+            "{advice}"
+        );
+    }
+
     fn selection_refusal(outcome: AppResult<Value>) -> Value {
         selection_refusal_for(outcome, (uuid::Uuid::nil(), uuid::Uuid::nil()))
     }
@@ -605,8 +620,7 @@ mod tests {
                 true,
             );
             assert!(recovery.advice.contains("update github/installations"));
-            assert!(recovery.advice.contains("userCode with verificationUri"));
-            assert!(recovery.advice.contains("otherwise redirectUrl"));
+            assert_device_code_guidance_with_redirect_fallback(&recovery.advice);
             let recovery = recovery.step;
             let admin = if recovery["actor"] == "repository_binder" {
                 &recovery["ifOrganizationAdmin"]
@@ -655,10 +669,7 @@ mod tests {
         let result = selection_refusal(Err(refused.unwrap()));
         let advice = result["error"]["message"].as_str().unwrap();
         assert!(advice.contains("update github/installations"), "{advice}");
-        assert!(
-            advice.contains("userCode with verificationUri when returned (otherwise redirectUrl)"),
-            "{advice}"
-        );
+        assert_device_code_guidance_with_redirect_fallback(advice);
         assert_eq!(result["error"]["status"], 400);
         assert_eq!(result["error"]["nextStep"]["path"], "source/repositories");
         assert_eq!(
@@ -680,11 +691,8 @@ mod tests {
             result["error"]["refreshStep"]["browserAction"],
             "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
         );
-        assert!(
-            result["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("userCode with verificationUri when returned (otherwise redirectUrl)")
+        assert_device_code_guidance_with_redirect_fallback(
+            result["error"]["message"].as_str().unwrap(),
         );
     }
 
@@ -928,7 +936,7 @@ mod tests {
                 }
                 if status == "waiting" {
                     assert_eq!(read["githubNextStep"]["tool"], "read");
-                    assert_eq!(read["githubNextStep"]["path"], "source");
+                    assert_eq!(read["githubNextStep"]["path"], "source?wait=github");
                 } else {
                     assert_eq!(read["githubNextStep"]["tool"], "update");
                     assert_eq!(read["githubNextStep"]["path"], "github/installations");
@@ -1008,7 +1016,7 @@ mod tests {
                 match status {
                     "waiting" => {
                         assert_eq!(read["githubNextStep"]["tool"], "read");
-                        assert_eq!(read["githubNextStep"]["path"], "source");
+                        assert_eq!(read["githubNextStep"]["path"], "source?wait=github");
                         assert!(next.contains("Wait for the existing GitHub device approval"), "{next}");
                         for field in ["userCode", "verificationUri"] {
                             let existing = read[field].as_str().unwrap();
@@ -1071,8 +1079,8 @@ mod tests {
             assert_eq!(read["githubMemberAuthorized"], false);
             assert_eq!(read["mustConnectGitHub"], true);
             assert_eq!(read["githubNextStep"]["path"], "github/installations");
-            assert!(read["connectStep"].as_str().unwrap().contains("userCode with verificationUri when returned (otherwise redirectUrl)"));
-            assert!(read["availableNote"].as_str().unwrap().contains("userCode with verificationUri when returned (otherwise redirectUrl)"));
+            assert_device_code_guidance_with_redirect_fallback(read["connectStep"].as_str().unwrap());
+            assert_device_code_guidance_with_redirect_fallback(read["availableNote"].as_str().unwrap());
             assert_eq!(read["repositoriesComplete"], true);
             let flows: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM github_flows WHERE user_id=$1")
