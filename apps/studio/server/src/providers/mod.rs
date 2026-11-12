@@ -3,6 +3,8 @@ mod credentials;
 mod migration;
 mod mutations;
 mod oauth;
+mod oauth_claude;
+mod oauth_codex;
 mod oauth_cursor;
 mod oauth_native;
 mod repository;
@@ -17,7 +19,7 @@ use crate::{
 pub(crate) use oauth::{
     rollout_hold_seconds, start_for_member, status_for_member, submit_for_member,
 };
-pub(crate) use oauth_native::codex_models;
+pub(crate) use oauth_codex::models as codex_models;
 pub(crate) use repository::can_detach;
 pub(crate) use repository::{
     authorize_credential, coding_subscriptions, selected, selected_codex_account,
