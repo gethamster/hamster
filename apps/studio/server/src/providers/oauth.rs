@@ -663,8 +663,28 @@ async fn finish_native(
 }
 
 #[cfg(test)]
-mod saving_tests {
+pub(super) mod saving_tests {
     use super::*;
+
+    pub(in crate::providers) async fn member_attempts(actor: Uuid) -> BTreeMap<Uuid, Value> {
+        attempts()
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, attempt)| attempt.user.user_id == actor)
+            .map(|(id, attempt)| {
+                (
+                    *id,
+                    json!({
+                        "userId": attempt.user.user_id,
+                        "sessionId": attempt.user.session_id,
+                        "scope": attempt.request.scope,
+                        "connectionId": attempt.request.connection_id,
+                    }),
+                )
+            })
+            .collect()
+    }
 
     fn attempt(user: Uuid, phase: Phase) -> Arc<Attempt> {
         Arc::new(Attempt {

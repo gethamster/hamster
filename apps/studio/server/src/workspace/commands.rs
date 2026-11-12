@@ -983,6 +983,42 @@ pub(crate) async fn review_in_transaction(
 #[cfg(test)]
 mod external_human_tests {
     #[test]
+    fn committed_message_permission_does_not_depend_on_delivery_marker() {
+        let error = super::committed_dispatch_error(
+            super::AppError::ThreadMessagePermission {
+                permission: "execute",
+                message_committed: false,
+            },
+            "message",
+        );
+        assert!(matches!(
+            error,
+            super::AppError::ThreadMessagePermission {
+                permission: "execute",
+                message_committed: true,
+            }
+        ));
+        let other_action = super::committed_dispatch_error(
+            super::AppError::ThreadMessagePermission {
+                permission: "execute",
+                message_committed: false,
+            },
+            "retry",
+        );
+        assert!(matches!(
+            other_action,
+            super::AppError::ThreadMessagePermission {
+                permission: "execute",
+                message_committed: false,
+            }
+        ));
+        assert!(matches!(
+            super::committed_dispatch_error(super::AppError::Forbidden, "message"),
+            super::AppError::Forbidden
+        ));
+    }
+
+    #[test]
     fn execution_commands_do_not_require_comment_permission() {
         for action in [
             "retry",

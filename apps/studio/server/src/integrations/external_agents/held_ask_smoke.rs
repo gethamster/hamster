@@ -260,7 +260,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and local harness, no model calls"]
-async fn postgres_discovery_viewer_ownership_and_cancellation_boundaries() -> anyhow::Result<()> {
+async fn postgres_discovery_completed_cancel_noop_and_active_refusals() -> anyhow::Result<()> {
     studio_db::test_util::isolated("discovery_permissions", ownership_boundaries).await
 }
 
@@ -396,7 +396,7 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
             None,
         ),
         (
-            "owner completed cancel",
+            "owner completed cancellation noop",
             viewer,
             "chief.cancel",
             json!({"invocationId":invocation}),
@@ -445,7 +445,7 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
             Some("not_found"),
         ),
         (
-            "owner waiting cancel",
+            "owner pending-input cancel",
             viewer,
             "chief.cancel",
             json!({"invocationId":running_id}),
@@ -467,6 +467,10 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 let result = result?;
                 assert_eq!(result["invocationId"], json!(invocation), "{label}");
                 assert_eq!(result["status"], "completed", "{label}");
+                assert_eq!(
+                    result, continued,
+                    "{label} changed the completed invocation"
+                );
             }
             Some(expected) => {
                 assert!(
@@ -478,11 +482,11 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
                     ),
                     "{label}: {result:?}"
                 );
-                let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
-                assert_eq!(after, before, "{label} changed stored state");
-                assert_eq!(harness.messages.lock().unwrap().len(), messages, "{label}");
             }
         }
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(after, before, "{label} changed stored state");
+        assert_eq!(harness.messages.lock().unwrap().len(), messages, "{label}");
     }
     server.abort();
     Ok(())

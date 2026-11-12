@@ -719,15 +719,24 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
     let head = "a".repeat(40);
     for (error, recovery) in [
         (
-            AppError::ThreadMessagePermission("execute"),
+            AppError::ThreadMessagePermission {
+                permission: "execute",
+                message_committed: false,
+            },
             "You need execute access on this thread.",
         ),
         (
-            AppError::ThreadMessagePermission("comment"),
+            AppError::ThreadMessagePermission {
+                permission: "comment",
+                message_committed: false,
+            },
             "You need comment access on this thread.",
         ),
         (
-            AppError::CardThreadCommentPosted,
+            AppError::ThreadMessagePermission {
+                permission: "execute",
+                message_committed: true,
+            },
             "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
         ),
     ] {

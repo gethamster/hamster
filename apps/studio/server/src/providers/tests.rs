@@ -662,8 +662,9 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(&other_csrf)
             .fetch_one(&pool)
             .await?;
-    sqlx::query("DELETE FROM authz_grants WHERE subject_type='user' AND subject_id=$1")
+    sqlx::query("DELETE FROM authz_grants WHERE subject_type='user' AND subject_id IN ($1,$2)")
         .bind(owner)
+        .bind(foreign)
         .execute(&pool)
         .await?;
     let mut member_config = (*state.config).clone();
@@ -672,10 +673,53 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(member_config),
         ..state.clone()
     };
+    let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t";
+    let before_start: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+    let mut owner_attempts = super::oauth::saving_tests::member_attempts(owner).await;
+    let mut foreign_attempts = super::oauth::saving_tests::member_attempts(foreign).await;
+    // Personal sign-in needs no role grant and binds new attempts to the authenticated actor.
     let reached = start_for_member(&member_state, owner, "claude").await?;
     assert_eq!(reached["codeEntry"], true, "{reached}");
     let member_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;
-    let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t";
+    owner_attempts.insert(
+        member_attempt,
+        json!({"userId":owner,"sessionId":Uuid::nil(),"scope":"personal","connectionId":null}),
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(owner).await,
+        owner_attempts,
+        "starting personal sign-in must bind exactly one attempt to its actor"
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(foreign).await,
+        foreign_attempts,
+        "starting personal sign-in must not create another member's attempt"
+    );
+    let reached = start_for_member(&member_state, foreign, "claude").await?;
+    assert_eq!(reached["codeEntry"], true, "{reached}");
+    let foreign_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;
+    foreign_attempts.insert(
+        foreign_attempt,
+        json!({"userId":foreign,"sessionId":Uuid::nil(),"scope":"personal","connectionId":null}),
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(foreign).await,
+        foreign_attempts
+    );
+    assert_eq!(
+        super::oauth::saving_tests::member_attempts(owner).await,
+        owner_attempts,
+        "another member's start must not replace or create the owner's attempts"
+    );
+    assert_eq!(
+        status_for_member(foreign, foreign_attempt).await?["status"],
+        "pending"
+    );
+    let after_start: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+    assert_eq!(
+        after_start, before_start,
+        "starting sign-in must not queue a provider change before a code is accepted"
+    );
     for operation in ["status", "code"] {
         let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
         let refused = match operation {
@@ -686,6 +730,16 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert!(
             matches!(refused, Err(AppError::NotFound)),
             "{operation}: {refused:?}"
+        );
+        assert_eq!(
+            super::oauth::saving_tests::member_attempts(owner).await,
+            owner_attempts,
+            "{operation}: a refused foreign request changed the owner's attempts"
+        );
+        assert_eq!(
+            super::oauth::saving_tests::member_attempts(foreign).await,
+            foreign_attempts,
+            "{operation}: a refused foreign request created another attempt"
         );
         let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
         assert_eq!(

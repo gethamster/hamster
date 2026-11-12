@@ -524,6 +524,17 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // Exercise the two independent permissions on live delivery work, through both entry points.
     let commenter = member(&pool, org, project, "Commenter", &["read", "comment"]).await?;
     let executor = member(&pool, org, project, "Executor", &["read", "execute"]).await?;
+    let marker_failure = member(
+        &pool,
+        org,
+        project,
+        "Marker failure commenter",
+        &["read", "comment"],
+    )
+    .await?;
+    sqlx::query("CREATE FUNCTION reject_card_undelivered_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture rejects delivery marker'; END; $$")
+        .execute(&pool)
+        .await?;
     sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
         .bind(thread)
         .execute(&pool)
@@ -538,17 +549,32 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let mut permission_results = Vec::new();
     // Comment access stores a comment; execute access is also needed to send it to live work.
-    for (grant, missing) in [
-        (&commenter, "execute"),
-        (&executor, "comment"),
-        (&blind, "comment"),
+    for (grant, missing, reject_marker) in [
+        (&commenter, "execute", false),
+        (&marker_failure, "execute", true),
+        (&executor, "comment", false),
+        (&blind, "comment", false),
     ] {
         let binding = approvals::ask_binding(&thread.to_string());
         let approval =
             approvals::mint(&pool, grant, ChangeAction::AskForChanges, &binding, "").await?;
         let before = delivery().await?;
         let operation = Uuid::new_v4();
-        let card = call(grant, "ask_for_changes", ask(thread, operation, &approval)).await?;
+        if reject_marker {
+            sqlx::query(&format!(
+                "CREATE TRIGGER reject_card_undelivered_marker BEFORE UPDATE ON commands FOR EACH ROW WHEN (NEW.actor_id='{}'::uuid AND NEW.state='undelivered') EXECUTE FUNCTION reject_card_undelivered_marker()",
+                grant.actor_id
+            ))
+            .execute(&pool)
+            .await?;
+        }
+        let card = call(grant, "ask_for_changes", ask(thread, operation, &approval)).await;
+        if reject_marker {
+            sqlx::query("DROP TRIGGER reject_card_undelivered_marker ON commands")
+                .execute(&pool)
+                .await?;
+        }
+        let card = card?;
         let after_card = delivery().await?;
         let stored_messages: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM workspace_messages WHERE thread_id=$1 AND author_id=$2",
@@ -560,14 +586,26 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(stored_messages, i64::from(missing == "execute"));
         assert_eq!(commands(grant.actor_id).await?, stored_messages);
         if missing == "execute" {
-            let stored: Value = sqlx::query_scalar("SELECT request FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:message' AND state='undelivered' AND result IS NULL")
+            let stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('request',request,'state',state,'result',result) FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:message'")
                 .bind(org)
                 .bind(grant.actor_id)
                 .bind(format!("{CARD_KEY_PREFIX}{operation}"))
                 .fetch_one(&pool)
                 .await?;
-            assert_eq!(stored["threadId"], thread.to_string());
-            assert_eq!(stored["payload"]["text"], "Make the button blue.");
+            assert_eq!(
+                stored["state"],
+                if reject_marker {
+                    "pending"
+                } else {
+                    "undelivered"
+                }
+            );
+            assert!(stored["result"].is_null(), "{stored}");
+            assert_eq!(stored["request"]["threadId"], thread.to_string());
+            assert_eq!(
+                stored["request"]["payload"]["text"],
+                "Make the button blue."
+            );
             let member_state = crate::member_state(&state).await?;
             let viewed =
                 crate::workspace::project_thread(&member_state, full.actor_id, thread).await?;
@@ -575,10 +613,17 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|message| message["authorId"] == commenter.actor_id.to_string())
+                .filter(|message| message["authorId"] == grant.actor_id.to_string())
                 .collect();
             assert_eq!(comments.len(), 1, "{viewed}");
-            assert_eq!(comments[0]["author"], "Commenter");
+            assert_eq!(
+                comments[0]["author"],
+                if reject_marker {
+                    "Marker failure commenter"
+                } else {
+                    "Commenter"
+                }
+            );
             assert_eq!(comments[0]["text"], "Make the button blue.");
         }
         let path = call(
@@ -588,9 +633,11 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
         .await?;
         let after_path = delivery().await?;
-        eprintln!("missing={missing}; card={card}; path={path}");
         permission_results.push((missing, card, path, before, after_card, after_path));
     }
+    sqlx::query("DROP FUNCTION reject_card_undelivered_marker()")
+        .execute(&pool)
+        .await?;
     sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
         .bind(thread)
         .execute(&pool)
@@ -747,7 +794,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let audited_asks: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='mcp_apps.ask_for_changes'")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(audited_asks, 8, "each ask is audited, refused or not");
+    assert_eq!(audited_asks, 9, "each ask is audited, refused or not");
 
     // (g) The same steps by path, which the model calls itself: no card and no approval, on
     // the member's own Git permissions. The thread's branch gets a new commit on the merged

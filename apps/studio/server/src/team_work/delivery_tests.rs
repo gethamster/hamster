@@ -705,8 +705,13 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
             .execute(&mut *tx)
             .await?;
         for granted_role in roles {
+            let resource = if *granted_role == "Organization administrator" {
+                member.org_id
+            } else {
+                member.project_id
+            };
             let granted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name=$5")
-                .bind(Uuid::new_v4()).bind(member.org_id).bind(member.project_id)
+                .bind(Uuid::new_v4()).bind(member.org_id).bind(resource)
                 .bind(member.actor_id).bind(granted_role).execute(&mut *tx).await?;
             assert_eq!(granted.rows_affected(), 1, "{granted_role} exists");
         }
@@ -752,6 +757,12 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
         sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-permission','Which region?',$3)")
             .bind(question).bind(thread).bind(member.actor_id).execute(&mut *tx).await?;
         tx.commit().await?;
+        if role == "Organization administrator" {
+            state
+                .authz
+                .check(member.actor_id, member.org_id, member.org_id, "manage_org")
+                .await?;
+        }
         let snapshot = || async {
             sqlx::query_scalar::<_, Value>(
                 "SELECT jsonb_build_object(
