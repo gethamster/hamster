@@ -165,13 +165,97 @@ pub struct OwnerImages {
     pub standard: Option<BTreeMap<String, String>>,
 }
 
+/// The lock that every change of the durable store holds.
+///
+/// Inside one process it is a mutex. Across processes it is an exclusive lock on
+/// the file `mutation.lock` in the state directory. So a new instance of this
+/// service can start and serve beside the instance it replaces: each change is
+/// still made by one of them at a time, and each reads the files again under the
+/// lock. Reads take no lock, because every file is published by a rename.
+pub struct Mutation {
+    local: Mutex<()>,
+    path: PathBuf,
+}
+
+/// Proof that the caller holds the store's mutation lock, in this process and
+/// against any other instance on the same state directory.
+pub struct MutationGuard<'a> {
+    // Released first: another instance may go on as soon as the files are settled.
+    _file: fs::File,
+    _local: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Mutation {
+    fn new(root: &Path) -> Self {
+        Self {
+            local: Mutex::new(()),
+            path: root.join("mutation.lock"),
+        }
+    }
+
+    /// Wait for the lock. The wait for another instance is a timer, not a blocked
+    /// thread, so a caller that goes away stops waiting. While the lock file cannot
+    /// be opened or locked, the state directory itself is failing: no change is
+    /// made, the failure is logged, and the caller goes on waiting.
+    pub async fn lock(&self) -> MutationGuard<'_> {
+        let local = self.local.lock().await;
+        let mut failures = 0_u32;
+        let file = loop {
+            match self.attempt() {
+                Ok(Some(file)) => break file,
+                Ok(None) => tokio::time::sleep(Self::POLL).await,
+                Err(error) => {
+                    if failures.is_multiple_of(30) {
+                        tracing::error!(%error, "the store's lock file is unavailable; changes of the store wait");
+                    }
+                    failures = failures.saturating_add(1);
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        };
+        MutationGuard {
+            _file: file,
+            _local: local,
+        }
+    }
+
+    const POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+    /// The lock file with its exclusive lock, or `None` while another instance has it.
+    fn attempt(&self) -> std::io::Result<Option<fs::File>> {
+        let file = open_lock_file(&self.path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Open the lock file and wait for its exclusive lock. Closing the file, which
+/// dropping it does, releases the lock, also when the process dies.
+fn exclusive(path: &Path) -> std::io::Result<fs::File> {
+    let file = open_lock_file(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Private durable store. Mutation serialization spans gateway enrollment as well.
 #[derive(Clone)]
 pub struct Store {
     root: Arc<PathBuf>,
     profile: crate::config::DeploymentProfile,
     instance_id: Option<String>,
-    pub mutation: Arc<Mutex<()>>,
+    pub mutation: Arc<Mutation>,
 }
 impl Store {
     fn route_path(&self, tenant: &str, sandbox: &str) -> anyhow::Result<PathBuf> {
@@ -383,8 +467,12 @@ impl Store {
             root: Arc::new(root.to_owned()),
             profile,
             instance_id: instance_id.map(str::to_owned),
-            mutation: Arc::new(Mutex::new(())),
+            mutation: Arc::new(Mutation::new(root)),
         };
+        // Another instance may serve from this directory while this one starts; the
+        // rewrite below is a change of the store like any other.
+        let _held =
+            exclusive(&store.mutation.path).context("lock the state directory (mutation.lock)")?;
         for binding in store.bindings()?.values() {
             store.validate_binding(binding)?;
         }
@@ -710,6 +798,66 @@ fn atomic_write(path: &Path, data: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two instances of the service on one state directory, as during a release
+    /// that starts the new instance beside the one it replaces.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_instance_waits_for_the_first_instances_change() {
+        let directory = tempfile::tempdir().expect("state");
+        let first = Store::open(directory.path()).expect("first instance");
+        let second = Store::open(directory.path()).expect("second instance");
+        let held = first.mutation.lock().await;
+        let waiting = tokio::spawn(async move {
+            let _held = second.mutation.lock().await;
+            std::time::Instant::now()
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !waiting.is_finished(),
+            "the second instance must not change the store while the first one does"
+        );
+        let released = std::time::Instant::now();
+        drop(held);
+        let acquired = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("the second instance goes on after the first one finished")
+            .expect("task");
+        assert!(acquired >= released);
+        // The lock is a private file of the state directory.
+        let mode = fs::metadata(directory.path().join("mutation.lock"))
+            .expect("lock file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// A starting instance rewrites `bindings.json` into its canonical form. It
+    /// must not do that in the middle of another instance's change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_instance_does_not_start_in_the_middle_of_another_instances_change() {
+        let directory = tempfile::tempdir().expect("state");
+        let first = Store::open(directory.path()).expect("first instance");
+        let held = first.mutation.lock().await;
+        let root = directory.path().to_owned();
+        let starting = tokio::task::spawn_blocking(move || Store::open(&root).map(|_| ()));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!starting.is_finished());
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(5), starting)
+            .await
+            .expect("starts after the change")
+            .expect("task")
+            .expect("opened");
+    }
+
+    #[tokio::test]
+    async fn one_instance_takes_the_lock_again_after_each_change() {
+        let directory = tempfile::tempdir().expect("state");
+        let store = Store::open(directory.path()).expect("store");
+        for _ in 0..3 {
+            let _held = store.mutation.lock().await;
+        }
+    }
 
     const ISSUER: &str = "https://issuer.example";
 
