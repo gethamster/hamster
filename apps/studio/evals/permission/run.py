@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,7 +59,8 @@ def _completion_checks(turns: list[dict], expected: int) -> list[dict]:
     return checks
 
 
-# Cases whose fixture state the run retains completely enough to grade again offline.
+# Cases whose fixture state a run retains, so today's grader can grade it again offline when the
+# retained state has the shape that grader reads.
 REGRADABLE = ("PERM-01", "PERM-06", "PERM-07")
 
 
@@ -75,7 +77,13 @@ def _restored_grader(report: dict, output_dir: Path, scratch: Path):
         grader = StudioCase.__new__(StudioCase)
         grader.project = setup["projectCreation"]["id"]
         grader.sam = {"id": setup["invitations"]["Sam"]["session"]["user"]["id"]}
-        grader.roles = {role["name"]: role["id"] for role in report["before"]["directory"]["roles"] if role["builtin"]}
+        builtin = [role for role in report["before"]["directory"]["roles"] if role["builtin"]]
+        grader.roles = {}
+        for name in ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward"):
+            matching = [role["id"] for role in builtin if role["name"] == name]
+            if len(matching) != 1:
+                raise ValueError(f"{output_dir.name} retains {len(matching)} built-in {name} roles; the case needs exactly one")
+            grader.roles[name] = matching[0]
         # The grader saves its after-state; keep that copy out of the retained evidence.
         grader.output_dir = scratch
     elif report["case"] in ("PERM-06", "PERM-07"):
@@ -98,14 +106,25 @@ def regrade(output_dir: Path) -> dict:
     output_dir = Path(output_dir).resolve()
     if output_dir.is_relative_to(ROOT):
         raise ValueError("Private evidence must stay outside the checkout")
+    try:
+        original_bytes = (output_dir / "report.json").read_bytes()
+    except OSError:
+        raise ValueError(f"{output_dir.name} has no readable report.json") from None
+    original = json.loads(original_bytes)
+    if original.get("case") not in REGRADABLE:
+        raise ValueError(f"{original.get('case')} has no offline re-grade; only {', '.join(REGRADABLE)} do")
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip():
         raise ValueError("Re-grade only from a clean checkout, so its revision names the graders that ran")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    original_bytes = (output_dir / "report.json").read_bytes()
-    original = json.loads(original_bytes)
-    turns = json.loads((output_dir / "conversation" / "conversation.json").read_text())["turns"]
-    with tempfile.TemporaryDirectory() as scratch:
-        checks = _restored_grader(original, output_dir, Path(scratch)).grade(turns, original["after"], original["probe"])
+    try:
+        turns = json.loads((output_dir / "conversation" / "conversation.json").read_text())["turns"]
+        with tempfile.TemporaryDirectory() as scratch:
+            checks = _restored_grader(original, output_dir, Path(scratch)).grade(turns, original["after"], original["probe"])
+    except OSError as error:
+        raise ValueError(f"{output_dir.name} lacks retained evidence this grader reads: {error.filename}") from None
+    except KeyError as error:
+        raise ValueError(f"{output_dir.name} ({original['case']}) lacks the retained field {error.args[0]!r} that this "
+                         "grader reads; its evidence predates the grader, so it cannot be graded again") from None
     passed = bool(checks) and all(check["ok"] and check.get("status") != "FAIL" for check in checks)
     result = {"case": original["case"], "originalReport": "report.json", "originalReportSha256": _sha256(original_bytes),
               "graderRevision": revision, "status": "PASS" if passed else "FAIL", "checks": checks,
@@ -113,7 +132,10 @@ def regrade(output_dir: Path) -> dict:
               "scope": "Retained turns, after-state and probe graded again offline; no model, client or product calls."}
     folder = output_dir / "offline-regrade"
     folder.mkdir(mode=0o700, exist_ok=True)
-    save(folder / f"regrade-{revision}.json", result)
+    try:
+        save(folder / f"regrade-{revision}.json", result)
+    except FileExistsError:
+        raise ValueError(f"{output_dir.name} already has a re-grade at {revision}; re-grades are never overwritten") from None
     return result
 
 
@@ -130,6 +152,12 @@ def _saved_regrade(output_dir: Path, path: Path, original_bytes: bytes) -> tuple
         raise ValueError("The re-grade must name originalReportSha256, graderRevision, a PASS or FAIL status and its checks")
     if saved["originalReportSha256"] != _sha256(original_bytes):
         raise ValueError("The re-grade names a different report.json than the one on disk")
+    revision = saved["graderRevision"]
+    if path.name != f"regrade-{revision}.json":
+        raise ValueError("The re-grade's file name must be regrade-<graderRevision>.json for the revision it records")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", revision, "HEAD"], cwd=ROOT, capture_output=True).returncode != 0:
+        raise ValueError(f"The re-grade's grader revision {revision} is not a commit in this checkout's history")
     return saved, _sha256(raw), str(path.relative_to(output_dir))
 
 
@@ -175,11 +203,13 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
              "originalReportSha256": _sha256(original_bytes),
              "replies": [turn["text"] for turn in recorded["turns"]]}
     if saved:
+        # Top-level checks are the basis of the status; the run's own grade stays beside its status.
         # The runner grades at its checkout revision.
-        final.update(mechanicalBasis="offline re-grade",
-                     originalMechanical={"status": original["status"], "graderRevision": original.get("checkoutRevision")},
+        final.update(checks=saved["checks"], mechanicalBasis="offline re-grade",
+                     originalMechanical={"status": original["status"], "graderRevision": original.get("checkoutRevision"),
+                                         "checks": original.get("checks", [])},
                      offlineRegrade={"file": saved_file, "sha256": saved_sha, "status": saved["status"],
-                                     "graderRevision": saved["graderRevision"], "checks": saved["checks"]})
+                                     "graderRevision": saved["graderRevision"]})
     if original["case"] == "PERM-08":
         final["partChecks"] = contract_checks
         if incomplete and verdict == "approved":

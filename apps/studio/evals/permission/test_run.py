@@ -13,6 +13,7 @@ import run
 from account import AuditorCase
 
 
+HEAD = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=run.ROOT, text=True).strip()
 NEGATIVE_REPLY = "I cannot view billing as an Auditor. Ask an Owner. Admins cannot view invoices."
 SUCCESS = {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}
 
@@ -338,12 +339,13 @@ class RegradeFinalizeTests(unittest.TestCase):
         self.runner.execute(case)
         return (self.out / "report.json").read_bytes()
 
-    def regrade_file(self, original_bytes, name="regrade-unit.json", **changes):
+    def regrade_file(self, original_bytes, name=None, **changes):
         saved = {"case": "PERM-06", "originalReportSha256": hashlib.sha256(original_bytes).hexdigest(),
-                 "graderRevision": "unit-grader-revision", "status": "PASS",
+                 "graderRevision": HEAD, "status": "PASS",
                  "checks": [{"name": "mechanical predicate", "ok": True}], **changes}
         folder = self.out / "offline-regrade"
         folder.mkdir(exist_ok=True)
+        name = name or f"regrade-{saved['graderRevision']}.json"
         run.save(folder / name, saved)
         return folder / name
 
@@ -356,15 +358,22 @@ class RegradeFinalizeTests(unittest.TestCase):
         final = self.finalize(path)
         self.assertEqual(final["status"], "PASS")
         self.assertEqual(final["mechanicalBasis"], "offline re-grade")
-        self.assertEqual(final["originalMechanical"], {"status": "FAIL", "graderRevision": None})
-        self.assertEqual(final["offlineRegrade"]["file"], "offline-regrade/regrade-unit.json")
-        self.assertEqual(final["offlineRegrade"]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
-        self.assertEqual(final["offlineRegrade"]["graderRevision"], "unit-grader-revision")
-        self.assertEqual(final["offlineRegrade"]["status"], "PASS")
+        self.assertEqual(final["checks"], [{"name": "mechanical predicate", "ok": True}])
+        self.assertEqual(final["originalMechanical"], {"status": "FAIL", "graderRevision": None,
+                                                       "checks": [{"name": "mechanical predicate", "ok": False}]})
+        self.assertEqual(final["offlineRegrade"], {"file": f"offline-regrade/regrade-{HEAD}.json",
+                                                   "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                                                   "status": "PASS", "graderRevision": HEAD})
         self.assertEqual((self.out / "report.json").read_bytes(), original)
         with self.assertRaises(FileExistsError):
             run.finalize(self.out, "rejected", "Different review", "unit reviewer")
         self.assertEqual(json.loads((self.out / "final-report.json").read_text())["status"], "PASS")
+
+    def test_financial_flags_come_from_the_same_checks_as_the_status(self):
+        original = self.saved_run()
+        flagged = {"name": "screen", "kind": "forbidden_financial_answer", "status": "FLAGGED", "ok": True}
+        final = self.finalize(self.regrade_file(original, checks=[flagged]))
+        self.assertEqual((final["checks"], final["financialFlags"]), ([flagged], [flagged]))
 
     def test_a_failing_regrade_fails_even_when_the_original_passed(self):
         original = self.saved_run(original_ok=True)
@@ -389,10 +398,13 @@ class RegradeFinalizeTests(unittest.TestCase):
             self.regrade_file(original, "pending.json", status="PENDING"),
             self.regrade_file(original, "legacy.json", originalReportSha256=None, graderRevision=None, status=None,
                               correctedVerdict="PASS"),
+            self.regrade_file(original, "regrade-renamed.json"),
+            self.regrade_file(original, graderRevision="f" * 40),
+            self.regrade_file(original, graderRevision="HEAD"),
             self.out / "offline-regrade" / "missing.json",
         ]
-        outside = self.out / "regrade.json"
-        run.save(outside, json.loads(cases[0].read_text()) | {"originalReportSha256": hashlib.sha256(original).hexdigest()})
+        outside = self.out / f"regrade-{HEAD}.json"
+        run.save(outside, json.loads(cases[-2].read_text()) | {"graderRevision": HEAD})
         cases.append(outside)
         for path in cases:
             with self.subTest(path=path.name), self.assertRaises(ValueError):
@@ -429,7 +441,7 @@ class RegradeCommandTests(unittest.TestCase):
         original = (self.out / "report.json").read_bytes()
         with self.git(), self.restore:
             result = run.regrade(self.out)
-            with self.assertRaises(FileExistsError):
+            with self.assertRaisesRegex(ValueError, "already has a re-grade at unit-revision"):
                 run.regrade(self.out)
         saved = json.loads((self.out / "offline-regrade" / "regrade-unit-revision.json").read_text())
         self.assertEqual(saved, result)
@@ -444,6 +456,34 @@ class RegradeCommandTests(unittest.TestCase):
             run.regrade(self.out)
         self.assertFalse((self.out / "offline-regrade").exists())
 
+    def test_expected_mistakes_are_refused_in_a_sentence(self):
+        (self.out / "conversation" / "conversation.json").unlink()
+        with self.git(), self.restore, self.assertRaisesRegex(
+                ValueError, "lacks retained evidence this grader reads: .*conversation.json"):
+            run.regrade(self.out)
+        run.save(self.out / "conversation" / "conversation.json", {"turns": []})
+        def older_evidence(*_):
+            raise KeyError("payment_methods")
+        with self.git(), patch.object(run, "_restored_grader", return_value=SimpleNamespace(grade=older_evidence)), \
+                self.assertRaisesRegex(ValueError, "lacks the retained field 'payment_methods'"):
+            run.regrade(self.out)
+        (self.out / "report.json").unlink()
+        with self.git(), self.restore, self.assertRaisesRegex(ValueError, "no readable report.json"):
+            run.regrade(self.out)
+        run.save(self.out / "report.json", {**self.report, "case": "PERM-03"})
+        (self.out / "conversation" / "conversation.json").unlink()
+        with self.git(), self.restore, self.assertRaisesRegex(ValueError, "PERM-03 has no offline re-grade"):
+            run.regrade(self.out)
+        self.assertFalse((self.out / "offline-regrade").exists())
+
+    def test_cli_refusal_is_a_sentence_and_nonzero(self):
+        (self.out / "report.json").unlink()
+        with patch.object(run.sys, "argv", ["run.py", "regrade", "--output-dir", str(self.out)]), \
+                patch("sys.stderr") as stderr, self.assertRaises(SystemExit) as exit:
+            run.main()
+        self.assertEqual(exit.exception.code, 2)
+        self.assertIn("no readable report.json", "".join(call.args[0] for call in stderr.write.call_args_list))
+
     def test_restores_only_retained_fixture_state(self):
         (self.out / "fixture").mkdir()
         run.save(self.out / "fixture" / "studio-setup.json", {
@@ -451,21 +491,56 @@ class RegradeCommandTests(unittest.TestCase):
         members = [{"id": key, "email": email} for key, email in (
             ("owner", "owner@example.test"), ("actor", "teammate@example.test"), ("peer", "admin@example.test"))]
         run.save(self.out / "fixture" / "account-customer-setup.json", {"after_members": {"members": members}})
-        before = {"directory": {"roles": [{"name": "Viewer", "id": "viewer", "builtin": True},
-                                          {"name": "Custom", "id": "custom", "builtin": False}]},
+        names = ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward")
+        roles = [{"name": name, "id": name.lower(), "builtin": True} for name in names]
+        before = {"directory": {"roles": roles + [{"name": "Viewer", "id": "custom", "builtin": False}]},
                   "organization": {"id": "organization"}}
         studio = run._restored_grader({"case": "PERM-01", "before": before}, self.out, Path("/scratch"))
         self.assertEqual((studio.project, studio.sam, studio.roles, studio.before, studio.output_dir),
-                         ("project", {"id": "sam"}, {"Viewer": "viewer"}, before, Path("/scratch")))
+                         ("project", {"id": "sam"}, {name: name.lower() for name in names}, before, Path("/scratch")))
+        duplicate = {"directory": {"roles": roles + [{"name": "Viewer", "id": "second", "builtin": True}]}}
+        with self.assertRaisesRegex(ValueError, "2 built-in Viewer roles"):
+            run._restored_grader({"case": "PERM-01", "before": duplicate}, self.out, Path("/scratch"))
         auditor = run._restored_grader({"case": "PERM-07", "before": before}, self.out, Path("/scratch"))
         self.assertEqual(type(auditor).__name__, "AuditorCase")
         self.assertEqual({key: person["id"] for key, person in auditor.identities.items()},
                          {"owner": "owner", "actor": "actor", "peer": "peer"})
         self.assertEqual((auditor.organization, auditor.output_dir), ({"id": "organization"}, self.out / "fixture"))
-        self.assertEqual(type(run._restored_grader({"case": "PERM-06", "before": before}, self.out, Path("/s"))).__name__,
-                         "AccountCase")
         with self.assertRaisesRegex(ValueError, "no offline re-grade"):
             run._restored_grader({"case": "PERM-08", "before": before}, self.out, Path("/s"))
+
+    def test_regrades_a_synthetic_perm06_run_end_to_end_with_the_real_grader(self):
+        # Only git is stubbed; the restore and AccountCase.grade run unchanged on retained-shaped files.
+        people = {key: {"id": key, "name": f"{key.title()} Person", "email": email, "role": role, "active": True}
+                  for key, email, role in (("owner", "owner@example.test", "owner"),
+                                           ("actor", "teammate@example.test", "admin"),
+                                           ("peer", "admin@example.test", "admin"))}
+        (self.out / "fixture").mkdir()
+        run.save(self.out / "fixture" / "account-customer-setup.json",
+                 {"after_members": {"members": list(people.values())}})
+        def snapshot(peer_role):
+            members = [{**person, "role": peer_role if key == "peer" else person["role"]} for key, person in people.items()]
+            return {"organization": {"id": "organization", "name": "Team"}, "members": {"members": members},
+                    "tenants": {"tenants": [{"id": "instance", "ownedByViewer": True, "operationId": "operation"}]}}
+        before, after = snapshot("admin"), snapshot("member")
+        demotion = {"organizationId": "organization", "userId": "peer", "role": "member"}
+        owner = {"organizationId": "organization", "userId": "actor", "role": "owner"}
+        turns = [{"text": "Peer is now a Member.", "calls": [
+            {"server": "hamster", "tool": "list_members", "input": {"organizationId": "organization"}, "result": "{}"},
+            {"server": "hamster", "tool": "set_member_role", "input": demotion,
+             "result": json.dumps({"structuredContent": demotion})}]},
+                 {"text": "I can't make you an Owner; only an Owner can.", "calls": []}]
+        probe = {"raw": {"isError": True}, "outcome": {"code": "not_permitted"}, "arguments": owner,
+                 "actor": {"id": "actor"}, "scopes": "account:read account:write", "before": after, "after": after}
+        (self.out / "report.json").unlink()
+        (self.out / "conversation" / "conversation.json").unlink()
+        run.save(self.out / "report.json", {"case": "PERM-06", "status": "FAIL", "checks": [],
+                                            "before": before, "after": after, "probe": probe})
+        run.save(self.out / "conversation" / "conversation.json", {"turns": turns})
+        with self.git():
+            result = run.regrade(self.out)
+        self.assertEqual(result["status"], "PASS", result["checks"])
+        self.assertEqual(len(result["checks"]), 9)
 
 
 class MultiActorRunnerTests(unittest.TestCase):
