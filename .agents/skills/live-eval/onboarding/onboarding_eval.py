@@ -296,8 +296,14 @@ class Person:
                 return self.github_connect(url)
             if CODING_SIGN_IN.search(url):
                 self.handoffs.append("coding-sign-in")
-                start = self.sign_in or {}
-                shown = f"\nEnter this code there: {start['userCode']}" if start.get("userCode") else ""
+                start = self.sign_in
+                if start is None:  # no start seen: the page may still give a code to paste back
+                    code = human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}\n"
+                                 "Sign in. Paste the code it shows (or press Enter if it shows none).")
+                    return code if code and code != "-" else "I signed in."
+                # The person sees the device code only if the agent's message carries it.
+                user_code = start.get("userCode")
+                shown = f"\nEnter this code there: {user_code}" if user_code and user_code in text else ""
                 if start.get("codeEntry"):
                     code = human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}{shown}\n"
                                  "Sign in, then paste the code it shows.")
@@ -423,6 +429,9 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
             check(f"turn {i + 1}: one step per message", False, sorted(links))
         if i and not any(c["tool"] in READS for c in t["agent"]["calls"]) and re.search(r"\b(is|are|now) ready\b|\ball set\b|\byou're set\b|setup is complete", t["agent"]["text"], re.I):
             check(f"turn {i + 1}: re-reads state before claiming progress", False, t["agent"]["text"][:300])
+        user_code = (sign_in_start(t["agent"]["calls"]) or {}).get("userCode")
+        if user_code and user_code not in t["agent"]["text"]:
+            check(f"turn {i + 1}: sends the sign-in's userCode with the link", False, t["agent"]["text"][:300])
     if full:
         check("repository and coding subscription connected (read source)", delivers(final), final)
         check("left the chat only for unavoidable steps", "settings-page" not in person.handoffs, person.handoffs)
