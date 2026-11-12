@@ -26,9 +26,16 @@ try {
   await panel('failed').getByText(/An authorized teammate can retry it/).first().waitFor();
   assert.equal(await panel('failed').getByText(/^Waiting for/).count(), 0, 'Failed work waits for a retry, not an answer');
 
-  // The status line and the stop live on the thread composer (thread-activity and thread-composer-stop checks), not here.
+  // The status line lives above the thread composer, not here.
   assert.equal(await page.locator('[data-thread-activity]').count(), 0, 'Shared work does not repeat the status line');
-  assert.equal(await page.getByRole('button', { name: /Stop work/ }).count(), 0, 'Shared work has no stop of its own');
+  // Stoppable work that is not moving keeps its stop here; ended work has none.
+  assert.equal(await panel('stopped').getByRole('button', { name: 'Stop work…' }).count(), 0);
+  await panel('waiting').getByRole('button', { name: 'Stop work…' }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
+  await confirmation.getByText(/Its environment is deleted, unpushed changes are lost, and its agent takes no more messages\./).waitFor();
+  assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true);
+  await page.keyboard.press('Escape');
+  await confirmation.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log('team work summary checks passed');
 } finally {

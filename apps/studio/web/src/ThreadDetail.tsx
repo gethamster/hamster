@@ -1,5 +1,5 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
-import { useTeamWorkActions, WorkStopConfirmation } from "./TeamWorkActions";
+import { useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { canStop } from "./work-summary-text.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
@@ -146,8 +146,6 @@ export function Detail({
   pinned: boolean;
   togglePin: () => void;
 }) {
-  const workActions = useTeamWorkActions(command);
-  const stoppable = canStop(thread.teamWork);
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
   const {messages:agentMessages,error:agentError}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
@@ -202,6 +200,12 @@ export function Detail({
     useThreadViewState<View>(conversation.id, defaultView);
   // Files for this conversation's next message upload to the thread as they are attached.
   const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
+  // Moving work with an empty draft turns Send into Stop (typed text still steers the agent, as Send);
+  // stoppable work that is not moving keeps its stop in Shared work.
+  const stopSurface: StopSurface | null = activity.animate
+    ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
+    : canStop(thread.teamWork) ? "summary" : null;
+  const workActions = useTeamWorkActions(command, stopSurface);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -522,7 +526,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} showStop={stopSurface === "summary"} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
@@ -534,7 +538,7 @@ export function Detail({
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy}
-              stopAction={stoppable ? {
+              stopAction={stopSurface === "composer" ? {
                 disabled: workActions.pending,
                 confirming: workActions.confirmingStop,
                 onConfirmingChange: confirming => confirming ? workActions.requestStop() : workActions.cancelStop(),

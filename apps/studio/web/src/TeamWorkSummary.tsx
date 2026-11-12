@@ -1,5 +1,7 @@
-import type { TeamWorkActions } from "./TeamWorkActions";
+import { useRef } from "react";
+import { WorkStopConfirmation, type TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
+import { ConfirmPopover, confirmButtonProps } from "./components/ConfirmPopover";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { navigateReleases } from "./release-changes";
@@ -17,15 +19,18 @@ const shownElsewhere = (waiting: WaitingFor) =>
 
 /**
  * A stored projection only: rendering this panel never asks Chief to reason. The work's status line
- * and its stop live on the thread composer; this panel shows only the rest of the shared work.
+ * lives above the thread composer; while the work moves, so does its stop. `showStop` offers stop
+ * here for stoppable work that is not moving.
  */
-export function TeamWorkSummary({ work, projectId, proposals = [], members = [], actions }: {
+export function TeamWorkSummary({ work, projectId, proposals = [], members = [], actions, showStop }: {
   projectId: string | null;
   work?: TeamWorkStatus;
   proposals?: KnowledgeProposal[];
   members?: { id: string; name: string }[];
   actions: TeamWorkActions;
+  showStop: boolean;
 }) {
+  const stopButton = useRef<HTMLButtonElement>(null);
   const { pending, decide } = actions;
   // A stop failure is shown in the open stop confirmation instead.
   const error = actions.confirmingStop ? "" : actions.error;
@@ -38,7 +43,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
   const exhausted = work?.deliveries?.filter(delivery => delivery.state === "exhausted") ?? [];
   const questions = work?.questions ?? [];
   if (!work?.state && !notice && proposals.length === 0) return null;
-  if (!notice && !workspace && !sourceChanges.length && !detail && !waiting && !work?.scopeBinding
+  if (!notice && !workspace && !sourceChanges.length && !detail && !waiting && !showStop && !work?.scopeBinding
     && !exhausted.length && !questions.length && !proposals.length && !error) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
@@ -50,6 +55,14 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
       </EvidenceDisclosure> : null}
       {detail && <MarkdownView compact content={detail} />}
       {waiting && <p>{waiting}</p>}
+      {showStop && <p>
+        <Button ref={stopButton} type="button" variant="outline" disabled={pending}
+          {...confirmButtonProps(actions.confirmingStop, actions.requestStop)}>Stop work…</Button>
+        <ConfirmPopover button={stopButton} open={actions.confirmingStop}
+          onOpenChange={open => open ? actions.requestStop() : actions.cancelStop()} label="Stop work" side="bottom" align="start">
+          <WorkStopConfirmation actions={actions} />
+        </ConfirmPopover>
+      </p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}
