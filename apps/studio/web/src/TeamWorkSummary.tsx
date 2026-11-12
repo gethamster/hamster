@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { Button } from "@/components/ui/button";
 import type { ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
@@ -18,7 +20,8 @@ const shownElsewhere = (waiting: WaitingFor) =>
   ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 
 /** A stored projection only: rendering this panel never asks Chief to reason. */
-export function TeamWorkSummary({ work, projectId, proposals = [], members = [], command }: {
+export function TeamWorkSummary({ activity, work, projectId, proposals = [], members = [], command }: {
+  activity: ThreadActivityStatus;
   projectId: string | null;
   work?: TeamWorkStatus;
   proposals?: KnowledgeProposal[];
@@ -56,8 +59,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
       {projectId && work?.sourceChanges?.length ? <EvidenceDisclosure label="Source changes">
         {work.sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{change.repository}</Button></p>)}
       </EvidenceDisclosure> : null}
-      {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
-      {work?.state && summary.headline && <MarkdownView compact content={summary.headline} />}
+      {work?.state && <ThreadActivityIndicator {...activity} surface="summary" />}
       {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {stoppable && (confirmingStop

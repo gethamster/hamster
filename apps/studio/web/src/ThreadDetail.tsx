@@ -1,4 +1,6 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
@@ -80,6 +82,7 @@ type View =
 
 export function Detail({
   thread,
+  activity,
   command,
   currentUserId,
   projects,
@@ -134,6 +137,7 @@ export function Detail({
   onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string) => void;
   thread: ThreadDetail;
+  activity: ThreadActivityStatus;
   command: ThreadCommand;
   currentUserId: string;
   projects: Session["projects"];
@@ -514,12 +518,13 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
+              <TeamWorkSummary activity={activity} projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
             {agentError && <p role="alert">{agentError}</p>}
+            <ThreadActivityIndicator {...activity} surface="conversation" />
             <ChatComposer
               onFiles={files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}

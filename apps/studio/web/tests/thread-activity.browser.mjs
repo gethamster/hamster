@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { activeLabel, createActivityFixture, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+
+const detailOnly = process.argv.includes('--detail-only');
+const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
+const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
+  || process.env.THREAD_ACTIVITY_EVIDENCE_DIR
+  || fileURLToPath(new URL('../../../../scratch/thread-activity', import.meta.url)));
+const fixture = await createActivityFixture();
+let browser;
+const errors = [];
+let version = 0;
+let generation = 0;
+const snapshot = options => threadSnapshot({ generation, version: ++version, ...options });
+
+async function until(predicate, message, timeout = 12000) {
+  const deadline = Date.now() + timeout;
+  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate(), message);
+}
+
+try {
+  browser = await chromium.launch({
+    ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
+      : process.platform === 'darwin' ? { executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' } : {}),
+    headless: true,
+  });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => errors.push(error.message));
+  const surface = name => page.locator(`[data-thread-activity="${name}"]`);
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  async function expectActivity(animate, label) {
+    for (const name of ['conversation', 'summary']) {
+      const indicator = surface(name);
+      await indicator.waitFor({ state: 'visible' });
+      await page.waitForFunction(({ name, label, animate }) => {
+        const indicator = document.querySelector(`[data-thread-activity="${name}"]`);
+        return indicator && Array.from(indicator.querySelectorAll('span')).some(element => element.textContent.trim() === label)
+          && indicator.querySelectorAll('[data-thread-activity-mark]').length === (animate ? 1 : 0);
+      }, { name, label, animate });
+      assert.equal((await indicator.getByText(label, { exact: true }).first().textContent()).trim(), label, `${name}: exact activity label`);
+      assert.equal(await indicator.locator('[data-thread-activity-mark]').count(), animate ? 1 : 0,
+        `${name}: ${animate ? 'fresh active brand mark is present' : 'static state has no moving brand mark'}`);
+    }
+  }
+
+  async function mount(options = {}) {
+    generation++;
+    fixture.set(snapshot(options));
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+    await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+  }
+
+  async function refresh(options) {
+    const before = fixture.reads.detail;
+    fixture.set(snapshot(options));
+    await until(() => fixture.reads.detail > before, 'The actual App detail poll reads the configured snapshot');
+  }
+
+  await mount();
+  // This is deliberately the first feature assertion: origin/main loads the real page but has no brand mark.
+  try {
+    await surface('conversation').locator('[data-thread-activity-mark]').waitFor({ state: 'visible', timeout: 5000 });
+  } catch (cause) {
+    throw new Error('Active brand mark missing after the real App thread page loaded', { cause });
+  }
+  await expectActivity(true, activeLabel);
+  async function expectRunningMarks() {
+    for (const name of ['conversation', 'summary']) {
+      const motion = await surface(name).locator('[data-thread-activity-mark]').evaluate(element => ({
+        name: getComputedStyle(element).animationName,
+        running: element.getAnimations().some(animation => animation.playState === 'running'),
+      }));
+      assert.notEqual(motion.name, 'none', `${name}: active mark has a CSS animation`);
+      assert.equal(motion.running, true, `${name}: active mark animation is running`);
+    }
+  }
+  await expectRunningMarks();
+  console.log('PASS detail active: real App routing and fresh HTTP observation show both brand marks.');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await settle();
+  for (const name of ['conversation', 'summary']) {
+    const mark = surface(name).locator('[data-thread-activity-mark]');
+    assert.equal(await mark.evaluate(element => getComputedStyle(element).animationName), 'none',
+      `${name}: reduced motion disables the active mark animation`);
+    assert.equal((await surface(name).getByText(activeLabel, { exact: true }).first().textContent()).trim(), activeLabel, 'Reduced motion preserves the status label');
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await settle();
+  await expectRunningMarks();
+  console.log('PASS reduced motion: both active marks are static and retain their labels.');
+  await mkdir(evidenceDirectory, { recursive: true });
+  await page.screenshot({ path: resolve(evidenceDirectory, 'active.png'), fullPage: true });
+
+  await refresh({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
+  await expectActivity(false, 'Execution complete');
+  await page.screenshot({ path: resolve(evidenceDirectory, 'completed.png'), fullPage: true });
+  console.log('PASS active -> completed: both surfaces remove their marks and say Execution complete.');
+
+  if (!detailOnly) {
+    // Even a later-dated active response cannot resurrect an execution that already ended.
+    await refresh({ kind: 'active' });
+    await expectActivity(false, 'Execution complete');
+    console.log('PASS terminal memory: a stale active snapshot for the same execution does not reanimate.');
+
+    // A viewer explicitly asks for a retry; its command response is a fresh observation of a new execution.
+    generation++;
+    fixture.command(snapshot());
+    const beforeCommand = fixture.commands.length;
+    await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await until(() => fixture.commands.length > beforeCommand, 'The retry request uses the actual App command path');
+    assert.equal(fixture.commands.at(-1).action, 'message');
+    await expectActivity(true, activeLabel);
+    console.log('PASS explicit retry: a command response with a new execution identity can animate.');
+
+    const outcomes = [
+      { name: 'failed', options: { kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' }, label: 'Execution failed' },
+      { name: 'stopped', options: { kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }, label: 'Execution stopped' },
+      { name: 'merged', options: { kind: 'terminal', reason: 'merged', state: 'completed', stage: 'Merged', progress: '' }, label: 'Merged' },
+      { name: 'waiting', options: { kind: 'waiting', reason: 'question', state: 'waiting', stage: 'Waiting for your answer', progress: '' }, label: 'Waiting for your answer' },
+      { name: 'suspended', options: { kind: 'asleep', reason: 'workspace_suspended', state: 'running', workspace: { phase: 'suspended' } }, label: 'Paused' },
+    ];
+    for (const { name, options, label } of outcomes) {
+      await mount();
+      await expectActivity(true, activeLabel);
+      await refresh(options);
+      await expectActivity(false, label);
+      console.log(`PASS active -> ${name}: correct static label and no mark in conversation + summary.`);
+    }
+
+    await mount({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
+    await expectActivity(false, 'Execution complete');
+    console.log('PASS terminal-at-mount: both surfaces are static on their first successful observation.');
+
+    await mount();
+    await expectActivity(true, activeLabel);
+    for (const status of [401, 403, 404, 500, 'network']) {
+      const before = fixture.reads.detail;
+      fixture.fail(status);
+      await until(() => fixture.reads.detail > before, `App attempts the ${status} detail refresh`);
+      await expectActivity(false, activeLabel + staleSuffix);
+      console.log(`PASS refresh failure ${status}: retained label gains stale suffix and both marks disappear.`);
+      await refresh({});
+      await expectActivity(true, activeLabel);
+      console.log(`PASS recovery after ${status}: a fresh successful read restores both active marks.`);
+    }
+
+    // Reopen the same cached detail without remounting App. A held fresh read cannot authorize animation.
+    await page.evaluate(() => { window.location.hash = ''; });
+    await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+    fixture.hold();
+    const beforeReopen = fixture.reads.detail;
+    await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    await until(() => fixture.reads.detail > beforeReopen, 'Reopening cached detail starts a fresh read');
+    await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+    await expectActivity(false, activeLabel + staleSuffix);
+    await page.waitForTimeout(150);
+    await expectActivity(false, activeLabel + staleSuffix);
+    fixture.release();
+    await expectActivity(true, activeLabel);
+    console.log('PASS cached-before-first-fresh: cached active detail stays static until the fresh HTTP response.');
+
+    fixture.hold();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expectActivity(false, activeLabel + staleSuffix);
+    const beforeWake = fixture.reads.detail;
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await until(() => fixture.reads.detail > beforeWake, 'Tab wake starts a fresh real App detail read');
+    await expectActivity(false, activeLabel + staleSuffix);
+    await page.waitForTimeout(150);
+    await expectActivity(false, activeLabel + staleSuffix);
+    fixture.release();
+    await expectActivity(true, activeLabel);
+    await page.evaluate(() => {
+      delete document.visibilityState;
+      delete document.hidden;
+    });
+    console.log('PASS tab wake: no reanimation before the post-wake successful response.');
+
+    fixture.hold();
+    await page.waitForTimeout(15500);
+    await expectActivity(false, activeLabel + staleSuffix);
+    fixture.release();
+    await expectActivity(true, activeLabel);
+    console.log('PASS freshness expiry: a pending refresh cannot keep an old active observation animated.');
+  }
+
+  assert.deepEqual(errors, [], 'No App page errors');
+  console.log(`PASS thread activity ${detailOnly ? 'detail baseline mode' : 'D1 scenarios'}; evidence: ${evidenceDirectory}`);
+} finally {
+  try { await browser?.close(); } finally { await fixture.close(); }
+}

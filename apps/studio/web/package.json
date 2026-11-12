@@ -30,6 +30,7 @@
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
     "test:thread-list": "node tests/thread-list.browser.mjs",
+    "test:thread-activity": "node tests/thread-activity.browser.mjs",
     "test:project-switcher": "node tests/project-switcher.browser.mjs",
     "test:team-work-summary": "node tests/team-work-summary.browser.mjs",
     "test:dev-components": "node tests/dev-components.browser.mjs && node tests/dev-components.browser.mjs --preview",

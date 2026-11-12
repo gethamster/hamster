@@ -19,6 +19,7 @@ import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
+import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -258,22 +259,11 @@ function WorkspaceApp() {
   useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
+  const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
+  const threadActivity = useThreadActivityStatus(activityRoute, thread);
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
-  useEffect(()=>{
-    if(!threadsActive||!openId)return;
-    const controller=new AbortController();
-    const refresh=singleFlight(async()=>{
-      try {
-        const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
-        if(!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
-      } catch(error){if(!controller.signal.aborted)setNotice(userMessage(error));}
-    });
-    void refresh();
-    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{controller.abort();window.clearInterval(timer);};
-  },[openId,threadsActive]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
@@ -319,6 +309,7 @@ function WorkspaceApp() {
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
    * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
   function applyThread(next:ThreadDetail,opening=false){
+    threadActivity.observe(next);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
@@ -331,6 +322,7 @@ function WorkspaceApp() {
       const next:ThreadDetail=await apiCommand(id,current?.version,action,payload);
       applyThread(next);return next;
     }catch(error){
+      threadActivity.fail(id,error);
       if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
       throw error;
     }
@@ -502,6 +494,11 @@ function WorkspaceApp() {
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
         {section === "Threads" && (creating || listed) && (
           <section className="detail-pane">
+          {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
+            onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
+            onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
+            onBoundary={threadActivity.invalidate}
+          />}
             {creating ? (
               <NewThreadPage
                 value={idea}
@@ -513,6 +510,7 @@ function WorkspaceApp() {
               />
             ) : thread ? (
               <Detail
+                activity={threadActivity.status}
                 key={conversation!.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
@@ -535,7 +533,10 @@ function WorkspaceApp() {
                   if (discussion) openThread(discussion.id);
                 }}
                 onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
-                onRetryMessage={async message => applyThread(await resendCommand(thread.id,message))}
+                onRetryMessage={async message => {
+                  try { applyThread(await resendCommand(thread.id,message)); }
+                  catch (error) { threadActivity.fail(thread.id,error); throw error; }
+                }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}

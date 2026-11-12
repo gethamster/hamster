@@ -13,7 +13,7 @@
   const failed = { stage: 'Execution failed', state: 'Needs you', waitingFor: { kind: 'failed', message: 'The delivery session failed. An authorized teammate can retry it.', deliveryId: null, actionRequired: true, actorId: null } };
   const command = async () => ({});
   createRoot(document.getElementById('root')).render(h('div', null,
-    h('div', { 'data-case': 'waiting' }, h(TeamWorkSummary, { work: work('waiting', asked), members, command })),
-    h('div', { 'data-case': 'stopped' }, h(TeamWorkSummary, { work: work('stopped', stopped), members, command })),
-    h('div', { 'data-case': 'failed' }, h(TeamWorkSummary, { work: work('failed', failed), members, command }))));
+    h('div', { 'data-case': 'waiting' }, h(TeamWorkSummary, { activity: { animate: false, label: asked.stage }, work: work('waiting', asked), members, command })),
+    h('div', { 'data-case': 'stopped' }, h(TeamWorkSummary, { activity: { animate: false, label: stopped.stage }, work: work('stopped', stopped), members, command })),
+    h('div', { 'data-case': 'failed' }, h(TeamWorkSummary, { activity: { animate: false, label: failed.stage }, work: work('failed', failed), members, command }))));
 </script></body></html>
