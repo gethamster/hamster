@@ -780,6 +780,28 @@ test("every primary call resolves source-backed fields from one shared schema", 
   }
 });
 
+test("root, repository and subscription projections omit fields belonging to other source branches", () => {
+  const root = deriveCallPayload(atlas.payloadSchemas, "instance:read /", { result: "success" });
+  assert.deepEqual(root.outputFields, ["uri", "ontology", "knowledgeTypes", "untrusted"]);
+  assert.equal(root.getsBack, "uri, ontology, knowledgeTypes, untrusted");
+  for (const name of ["source", "suggestion", "pendingMessages"]) {
+    assert.equal(atlas.payloadSchemas.operations["instance:read /"].resultVariants.success.fields.find(field => field.name === name).conditional, true);
+  }
+  for (const operation of ["instance:read source/repositories", "instance:update source/repositories"]) {
+    const schema = atlas.payloadSchemas.operations[operation].resultVariants.success;
+    assert.equal(schema.fields.some(field => ["mustConnectGitHub", "connectStep"].includes(field.name)), false);
+    assert.equal(schema.fields.find(field => field.name === "waiting").conditional, true);
+    const result = deriveCallPayload(atlas.payloadSchemas, operation, { result: "success" });
+    assert.equal(result.outputFields.includes("waiting"), false);
+    assert.doesNotMatch(result.getsBack, /\+\d/, "unobserved waiting state has no fixed remainder");
+  }
+  const attempt = map.actions.B10.moves.find(move => move.id === "read-attempt").call;
+  assert.equal(attempt.selection.result, "connected");
+  const connected = deriveCallPayload(atlas.payloadSchemas, attempt.operation, attempt.selection);
+  assert.deepEqual(connected.outputFields, ["status"]);
+  assert.equal(connected.getsBack, "status");
+});
+
 test("payload projections retain only mapped outcomes and the concrete Capture working shape", () => {
   const selected = new Map();
   for (const action of Object.values(map.actions)) {
@@ -867,6 +889,9 @@ test("payload mutations reject invented wire names, refusal codes, sources and o
     schemas => { schemas.operations["account:create_instance"].refusals.payment_required.code = "made_up_refusal"; },
     schemas => { schemas.tools["account:create_instance"].inputs[0].witnessRefs = ["missing:schema"]; },
     schemas => { schemas.operations["account:create_instance"].sourceRefs = ["missing-witness"]; },
+    schemas => { schemas.tools["account:create_instance"].sourceRefs = ["missing-witness"]; },
+    schemas => { schemas.tools["account:create_instance"].inputs[0].witnessRefs = ["operations:account:create_instance"]; },
+    schemas => { schemas.operations["instance:read /"].resultVariants.success.conditionalFields = ["source"]; },
     schemas => { Object.values(schemas.witnesses)[0].commit = "unpinned"; },
   ]) {
     const schemas = structuredClone(atlas.payloadSchemas);

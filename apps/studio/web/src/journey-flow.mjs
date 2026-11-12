@@ -145,36 +145,39 @@ function summarizeOutOfBot(action) {
 
 export function validatePayloadSchemas(schemas, sources) {
   if (!schemas) fail("missing payload schemas");
-  const records = { ...schemas.tools, ...schemas.operations };
   const texts = new Map();
-  for (const [key, schema] of Object.entries(records)) {
-    texts.set(key, (schema.sourceRefs ?? []).map(id => {
-      const witness = schemas.witnesses[id];
-      if (!witness || !witness.path || !witness.lines || !witness.excerpt
-        || !sources.some(source => source.server === witness.server && source.commit === witness.commit)) fail(`unknown payload source ${key}/${id}`);
-      return witness.excerpt;
-    }).join("\n"));
+  for (const [namespace, records] of [["tools", schemas.tools], ["operations", schemas.operations]]) {
+    for (const [key, schema] of Object.entries(records)) {
+      if (!schema.sourceRefs?.length) fail(`missing payload sources ${namespace}:${key}`);
+      texts.set(`${namespace}:${key}`, schema.sourceRefs.map(id => {
+        const witness = schemas.witnesses[id];
+        if (!witness || !witness.path || !witness.lines || !witness.excerpt
+          || !sources.some(source => source.server === witness.server && source.commit === witness.commit)) fail(`unknown payload source ${namespace}:${key}/${id}`);
+        return witness.excerpt;
+      }).join("\n"));
+    }
   }
-  function grounded(name, refs, context) {
-    if (!refs?.length || refs.some(ref => !texts.has(ref))) fail(`unknown payload witness ${context}`);
+  function grounded(name, refs, namespace, context) {
+    if (!refs?.length || refs.some(ref => !ref.startsWith(`${namespace}:`) || !texts.has(ref))) fail(`unknown payload witness ${context}`);
     const text = refs.map(ref => texts.get(ref)).join("\n");
     const tokens = name.match(/[A-Za-z_][A-Za-z_0-9]*/g) ?? [];
     if (!tokens.length || tokens.some(token => !new RegExp(`\\b${token}\\b`).test(text))) fail(`unsourced payload field ${context}/${name}`);
   }
   for (const [key, schema] of Object.entries(schemas.tools)) {
     if (key !== `${schema.server}:${schema.registeredToolName}`) fail(`invalid registered method ${key}`);
-    for (const field of schema.inputs) grounded(field.name, field.witnessRefs, key);
+    for (const field of schema.inputs) grounded(field.name, field.witnessRefs, "tools", key);
   }
   for (const [key, schema] of Object.entries(schemas.operations)) {
     const tool = schemas.tools[schema.toolSchema];
     if (!tool || schema.method !== tool.registeredToolName) fail(`unknown payload method ${key}`);
     for (const field of schema.routeInputs ?? []) {
-      grounded(field.name, field.witnessRefs, key);
+      grounded(field.name, field.witnessRefs, "operations", key);
       if (!tool.inputs.some(input => input.name === field.name)) fail(`unknown route input ${key}/${field.name}`);
     }
     for (const variant of [...Object.values(schema.resultVariants), ...Object.values(schema.refusals)]) {
-      for (const field of variant.fields) grounded(field.name, field.witnessRefs, key);
-      if (variant.code) grounded(variant.code, variant.witnessRefs, key);
+      if ("conditionalFields" in variant) fail(`noncanonical conditional payload fields ${key}`);
+      for (const field of variant.fields) grounded(field.name, field.witnessRefs, "operations", key);
+      if (variant.code) grounded(variant.code, variant.witnessRefs, "operations", key);
       if ((variant.preferred ?? []).some(name => !variant.fields.some(field => field.name === name))) fail(`unknown preferred payload field ${key}`);
     }
   }

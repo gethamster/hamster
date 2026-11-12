@@ -27,10 +27,10 @@ function fixture() {
   for (const operation of operations) {
     const key = toolKey(operation);
     payloadSchemas.tools[key] = { server: operation.server, registeredToolName: operation.name, inputs: [
-      { name: "thread_id", required: true, witnessRefs: [key] },
+      { name: "thread_id", required: true, witnessRefs: [`tools:${key}`] },
     ], sourceRefs: ["fixture"] };
     payloadSchemas.operations[key] = { toolSchema: key, method: operation.name, path: null, resultVariants: {
-      success: { fields: [{ name: "title", witnessRefs: [key] }], witnessRefs: [key] },
+      success: { fields: [{ name: "title", witnessRefs: [`operations:${key}`] }], witnessRefs: [`operations:${key}`] },
     }, refusals: {}, sourceRefs: ["fixture"] };
   }
   return {

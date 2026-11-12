@@ -10982,7 +10982,7 @@
                 }
               ],
               "selection": {
-                "result": "success"
+                "result": "connected"
               }
             }
           },
@@ -16423,14 +16423,14 @@
             "name": "slug",
             "required": true,
             "witnessRefs": [
-              "account:create_instance"
+              "tools:account:create_instance"
             ]
           },
           {
             "name": "name",
             "required": false,
             "witnessRefs": [
-              "account:create_instance"
+              "tools:account:create_instance"
             ]
           },
           {
@@ -16438,21 +16438,21 @@
             "required": false,
             "default": "micro",
             "witnessRefs": [
-              "account:create_instance"
+              "tools:account:create_instance"
             ]
           },
           {
             "name": "organizationId",
             "required": false,
             "witnessRefs": [
-              "account:create_instance"
+              "tools:account:create_instance"
             ]
           },
           {
             "name": "organizationName",
             "required": false,
             "witnessRefs": [
-              "account:create_instance"
+              "tools:account:create_instance"
             ]
           },
           {
@@ -16460,12 +16460,12 @@
             "required": false,
             "serverDerivedWhenOmitted": true,
             "witnessRefs": [
-              "account:create_instance"
+              "tools:account:create_instance"
             ]
           }
         ],
         "witnessRefs": [
-          "account:create_instance"
+          "tools:account:create_instance"
         ],
         "sourceRefs": [
           "w1",
@@ -16488,12 +16488,12 @@
             "name": "instanceId",
             "required": true,
             "witnessRefs": [
-              "account:get_instance"
+              "tools:account:get_instance"
             ]
           }
         ],
         "witnessRefs": [
-          "account:get_instance"
+          "tools:account:get_instance"
         ],
         "sourceRefs": [
           "w11",
@@ -16508,7 +16508,7 @@
         "registeredToolName": "get_pricing",
         "inputs": [],
         "witnessRefs": [
-          "account:get_pricing"
+          "tools:account:get_pricing"
         ],
         "sourceRefs": [
           "w13",
@@ -16523,7 +16523,7 @@
         "registeredToolName": "status",
         "inputs": [],
         "witnessRefs": [
-          "account:status"
+          "tools:account:status"
         ],
         "sourceRefs": [
           "w16",
@@ -16542,14 +16542,14 @@
             "minItems": 1,
             "maxItems": 25,
             "witnessRefs": [
-              "account:invite_teammate"
+              "tools:account:invite_teammate"
             ]
           },
           {
             "name": "teammates[].email",
             "required": true,
             "witnessRefs": [
-              "account:invite_teammate"
+              "tools:account:invite_teammate"
             ]
           },
           {
@@ -16560,7 +16560,7 @@
               "admin"
             ],
             "witnessRefs": [
-              "account:invite_teammate"
+              "tools:account:invite_teammate"
             ]
           },
           {
@@ -16568,7 +16568,7 @@
             "required": false,
             "conditionalRequired": "Unless exactly one eligible visible instance",
             "witnessRefs": [
-              "account:invite_teammate"
+              "tools:account:invite_teammate"
             ]
           },
           {
@@ -16576,12 +16576,12 @@
             "required": false,
             "default": false,
             "witnessRefs": [
-              "account:invite_teammate"
+              "tools:account:invite_teammate"
             ]
           }
         ],
         "witnessRefs": [
-          "account:invite_teammate"
+          "tools:account:invite_teammate"
         ],
         "sourceRefs": [
           "w18",
@@ -16604,7 +16604,7 @@
             "required": false,
             "type": "UUID string",
             "witnessRefs": [
-              "instance:show_thread"
+              "tools:instance:show_thread"
             ]
           },
           {
@@ -16612,12 +16612,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:show_thread"
+              "tools:instance:show_thread"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:show_thread"
+          "tools:instance:show_thread"
         ],
         "sourceRefs": [
           "w24",
@@ -16643,7 +16643,7 @@
             "minLength": 1,
             "maxLength": 8000,
             "witnessRefs": [
-              "instance:get_guidance"
+              "tools:instance:get_guidance"
             ]
           },
           {
@@ -16651,12 +16651,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:get_guidance"
+              "tools:instance:get_guidance"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:get_guidance"
+          "tools:instance:get_guidance"
         ],
         "sourceRefs": [
           "w34",
@@ -16681,7 +16681,7 @@
             "minLength": 1,
             "maxLength": 2000,
             "witnessRefs": [
-              "instance:find_decisions"
+              "tools:instance:find_decisions"
             ]
           },
           {
@@ -16689,12 +16689,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:find_decisions"
+              "tools:instance:find_decisions"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:find_decisions"
+          "tools:instance:find_decisions"
         ],
         "sourceRefs": [
           "w25",
@@ -16719,7 +16719,7 @@
               "intent"
             ],
             "witnessRefs": [
-              "instance:capture"
+              "tools:instance:capture"
             ]
           },
           {
@@ -16728,7 +16728,7 @@
             "type": "string",
             "maxLength": 200,
             "witnessRefs": [
-              "instance:capture"
+              "tools:instance:capture"
             ]
           },
           {
@@ -16737,7 +16737,7 @@
             "type": "string",
             "maxLength": 4000,
             "witnessRefs": [
-              "instance:capture"
+              "tools:instance:capture"
             ]
           },
           {
@@ -16746,7 +16746,7 @@
             "type": "string",
             "maxLength": 4000,
             "witnessRefs": [
-              "instance:capture"
+              "tools:instance:capture"
             ]
           },
           {
@@ -16755,7 +16755,7 @@
             "type": "string",
             "maxLength": 8000,
             "witnessRefs": [
-              "instance:capture"
+              "tools:instance:capture"
             ]
           },
           {
@@ -16763,12 +16763,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:capture"
+              "tools:instance:capture"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:capture"
+          "tools:instance:capture"
         ],
         "sourceRefs": [
           "w25",
@@ -16796,7 +16796,7 @@
             "required": true,
             "type": "UUID string",
             "witnessRefs": [
-              "instance:decide_proposal"
+              "tools:instance:decide_proposal"
             ]
           },
           {
@@ -16804,7 +16804,7 @@
             "required": true,
             "type": "UUID string",
             "witnessRefs": [
-              "instance:decide_proposal"
+              "tools:instance:decide_proposal"
             ]
           },
           {
@@ -16816,7 +16816,7 @@
               "reject"
             ],
             "witnessRefs": [
-              "instance:decide_proposal"
+              "tools:instance:decide_proposal"
             ]
           },
           {
@@ -16824,7 +16824,7 @@
             "required": true,
             "type": "UUID string",
             "witnessRefs": [
-              "instance:decide_proposal"
+              "tools:instance:decide_proposal"
             ]
           },
           {
@@ -16832,12 +16832,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:decide_proposal"
+              "tools:instance:decide_proposal"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:decide_proposal"
+          "tools:instance:decide_proposal"
         ],
         "sourceRefs": [
           "w51",
@@ -16860,7 +16860,7 @@
             "required": true,
             "type": "UUID string",
             "witnessRefs": [
-              "instance:show_decision"
+              "tools:instance:show_decision"
             ]
           },
           {
@@ -16868,12 +16868,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:show_decision"
+              "tools:instance:show_decision"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:show_decision"
+          "tools:instance:show_decision"
         ],
         "sourceRefs": [
           "w25",
@@ -16899,12 +16899,12 @@
             "required": true,
             "type": "string",
             "witnessRefs": [
-              "instance:read /"
+              "tools:instance:read"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:read /"
+          "tools:instance:read"
         ],
         "sourceRefs": [
           "w64",
@@ -16920,7 +16920,7 @@
             "required": true,
             "type": "string",
             "witnessRefs": [
-              "instance:read /"
+              "tools:instance:update"
             ]
           },
           {
@@ -16928,12 +16928,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:read /"
+              "tools:instance:update"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:read /"
+          "tools:instance:update"
         ],
         "sourceRefs": [
           "w64",
@@ -16949,7 +16949,7 @@
             "required": true,
             "type": "string",
             "witnessRefs": [
-              "instance:read /"
+              "tools:instance:create"
             ]
           },
           {
@@ -16957,12 +16957,12 @@
             "required": false,
             "type": "string",
             "witnessRefs": [
-              "instance:read /"
+              "tools:instance:create"
             ]
           }
         ],
         "witnessRefs": [
-          "instance:read /"
+          "tools:instance:create"
         ],
         "sourceRefs": [
           "w64",
@@ -16981,31 +16981,31 @@
               {
                 "name": "instanceId",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "organizationId",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "state",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "statusUrl",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "retryAfter",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               }
             ],
@@ -17017,7 +17017,7 @@
               "retryAfter"
             ],
             "witnessRefs": [
-              "account:create_instance"
+              "operations:account:create_instance"
             ]
           }
         },
@@ -17028,79 +17028,79 @@
               {
                 "name": "type",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "title",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "status",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "detail",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "code",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "organizationId",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action.type",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action.url",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action.sessionId",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action.expiresAt",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action.paymentEnvironment",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "next_action.mode",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               }
             ],
@@ -17111,7 +17111,7 @@
               "next_action.url"
             ],
             "witnessRefs": [
-              "account:create_instance"
+              "operations:account:create_instance"
             ]
           },
           "invalid_token": {
@@ -17120,13 +17120,13 @@
               {
                 "name": "error",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               },
               {
                 "name": "error_description",
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               }
             ],
@@ -17142,17 +17142,17 @@
                   "scope"
                 ],
                 "witnessRefs": [
-                  "account:create_instance"
+                  "operations:account:create_instance"
                 ]
               }
             ],
             "witnessRefs": [
-              "account:create_instance"
+              "operations:account:create_instance"
             ]
           }
         },
         "witnessRefs": [
-          "account:create_instance"
+          "operations:account:create_instance"
         ],
         "nestedFields": [],
         "sourceRefs": [
@@ -17178,67 +17178,67 @@
               {
                 "name": "instanceId",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "organizationId",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "slug",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "name",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "state",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "size",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "ready",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "url",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "mcpUrl",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "error",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               },
               {
                 "name": "connect",
                 "witnessRefs": [
-                  "account:get_instance"
+                  "operations:account:get_instance"
                 ]
               }
             ],
@@ -17251,13 +17251,13 @@
               "connect"
             ],
             "witnessRefs": [
-              "account:get_instance"
+              "operations:account:get_instance"
             ]
           }
         },
         "refusals": {},
         "witnessRefs": [
-          "account:get_instance"
+          "operations:account:get_instance"
         ],
         "nestedFields": [
           "connect.claudeCode",
@@ -17285,37 +17285,37 @@
               {
                 "name": "currency",
                 "witnessRefs": [
-                  "account:get_pricing"
+                  "operations:account:get_pricing"
                 ]
               },
               {
                 "name": "version",
                 "witnessRefs": [
-                  "account:get_pricing"
+                  "operations:account:get_pricing"
                 ]
               },
               {
                 "name": "sizes",
                 "witnessRefs": [
-                  "account:get_pricing"
+                  "operations:account:get_pricing"
                 ]
               },
               {
                 "name": "rates",
                 "witnessRefs": [
-                  "account:get_pricing"
+                  "operations:account:get_pricing"
                 ]
               },
               {
                 "name": "payments",
                 "witnessRefs": [
-                  "account:get_pricing"
+                  "operations:account:get_pricing"
                 ]
               },
               {
                 "name": "trial",
                 "witnessRefs": [
-                  "account:get_pricing"
+                  "operations:account:get_pricing"
                 ]
               }
             ],
@@ -17328,13 +17328,13 @@
               "trial"
             ],
             "witnessRefs": [
-              "account:get_pricing"
+              "operations:account:get_pricing"
             ]
           }
         },
         "refusals": {},
         "witnessRefs": [
-          "account:get_pricing"
+          "operations:account:get_pricing"
         ],
         "nestedFields": [
           "sizes[].id",
@@ -17370,31 +17370,31 @@
               {
                 "name": "claimed",
                 "witnessRefs": [
-                  "account:status"
+                  "operations:account:status"
                 ]
               },
               {
                 "name": "accountCreated",
                 "witnessRefs": [
-                  "account:status"
+                  "operations:account:status"
                 ]
               },
               {
                 "name": "user",
                 "witnessRefs": [
-                  "account:status"
+                  "operations:account:status"
                 ]
               },
               {
                 "name": "organizations",
                 "witnessRefs": [
-                  "account:status"
+                  "operations:account:status"
                 ]
               },
               {
                 "name": "nextStep",
                 "witnessRefs": [
-                  "account:status"
+                  "operations:account:status"
                 ]
               }
             ],
@@ -17406,13 +17406,13 @@
               "nextStep"
             ],
             "witnessRefs": [
-              "account:status"
+              "operations:account:status"
             ]
           }
         },
         "refusals": {},
         "witnessRefs": [
-          "account:status"
+          "operations:account:status"
         ],
         "nestedFields": [
           "user.name",
@@ -17455,31 +17455,31 @@
               {
                 "name": "instanceId",
                 "witnessRefs": [
-                  "account:invite_teammate"
+                  "operations:account:invite_teammate"
                 ]
               },
               {
                 "name": "organizationName",
                 "witnessRefs": [
-                  "account:invite_teammate"
+                  "operations:account:invite_teammate"
                 ]
               },
               {
                 "name": "instanceName",
                 "witnessRefs": [
-                  "account:invite_teammate"
+                  "operations:account:invite_teammate"
                 ]
               },
               {
                 "name": "results",
                 "witnessRefs": [
-                  "account:invite_teammate"
+                  "operations:account:invite_teammate"
                 ]
               },
               {
                 "name": "guidance",
                 "witnessRefs": [
-                  "account:invite_teammate"
+                  "operations:account:invite_teammate"
                 ]
               }
             ],
@@ -17491,13 +17491,13 @@
               "guidance"
             ],
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           }
         },
         "refusals": {},
         "witnessRefs": [
-          "account:invite_teammate"
+          "operations:account:invite_teammate"
         ],
         "nestedFields": [
           "results[].email",
@@ -17516,67 +17516,67 @@
           {
             "name": "results[].email",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].status",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].message",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].role",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].organizationRole",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].instanceRole",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].reason",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].code",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].warning",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].instanceId",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           },
           {
             "name": "results[].instanceUrl",
             "witnessRefs": [
-              "account:invite_teammate"
+              "operations:account:invite_teammate"
             ]
           }
         ],
@@ -17602,145 +17602,145 @@
               {
                 "name": "threadId",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "title",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "attention",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "results",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "scopeBinding",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "codingAttempts",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "validationRuns",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "recovery",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "startImages",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "previews",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "screenshots",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "deliveries",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "workspaceId",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "workspace",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "respondents",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "state",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "progress",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "pullRequest",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "pullRequests",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "questions",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "sourceChange",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "sourceChanges",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               }
             ],
@@ -17753,7 +17753,7 @@
               "deliveries"
             ],
             "witnessRefs": [
-              "instance:show_thread"
+              "operations:instance:show_thread"
             ]
           },
           "listThreads": {
@@ -17761,19 +17761,19 @@
               {
                 "name": "threads",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:show_thread"
+                  "operations:instance:show_thread"
                 ]
               }
             ],
@@ -17783,10 +17783,7 @@
               "untrusted"
             ],
             "witnessRefs": [
-              "instance:show_thread"
-            ],
-            "conditionalFields": [
-              "project"
+              "operations:instance:show_thread"
             ]
           }
         },
@@ -17804,7 +17801,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:show_thread"
+          "operations:instance:show_thread"
         ],
         "sourceRefs": [
           "w24",
@@ -17829,79 +17826,79 @@
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "request",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "applicableDecisions",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "method",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "selection",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "openProposals",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "documents",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "historical",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "openQuestions",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "relatedWork",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "guidance",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:get_guidance"
+                  "operations:instance:get_guidance"
                 ]
               }
             ],
@@ -17914,14 +17911,14 @@
               "openQuestions"
             ],
             "witnessRefs": [
-              "instance:get_guidance"
+              "operations:instance:get_guidance"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:get_guidance"
+          "operations:instance:get_guidance"
         ],
         "sourceRefs": [
           "w34",
@@ -17945,43 +17942,43 @@
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               },
               {
                 "name": "query",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               },
               {
                 "name": "decisions",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               },
               {
                 "name": "canDecide",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               },
               {
                 "name": "decisionGuidance",
                 "witnessRefs": [
-                  "instance:find_decisions"
+                  "operations:instance:find_decisions"
                 ]
               }
             ],
@@ -17994,7 +17991,7 @@
               "studioUrl"
             ],
             "witnessRefs": [
-              "instance:find_decisions"
+              "operations:instance:find_decisions"
             ]
           }
         },
@@ -18017,7 +18014,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:find_decisions"
+          "operations:instance:find_decisions"
         ],
         "sourceRefs": [
           "w25",
@@ -18039,37 +18036,37 @@
               {
                 "name": "invocationId",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "createdAt",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "progress",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "pollAfterMs",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               }
             ],
@@ -18082,7 +18079,7 @@
               "studioUrl"
             ],
             "witnessRefs": [
-              "instance:capture"
+              "operations:instance:capture"
             ]
           },
           "invocation": {
@@ -18090,66 +18087,66 @@
               {
                 "name": "invocationId",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "createdAt",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "result",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ],
                 "conditional": true
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ],
                 "conditional": true
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ]
               },
               {
                 "name": "inputRequests",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ],
                 "conditional": true
               },
               {
                 "name": "progress",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ],
                 "conditional": true
               },
               {
                 "name": "pollAfterMs",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ],
                 "conditional": true
               },
               {
                 "name": "error",
                 "witnessRefs": [
-                  "instance:capture"
+                  "operations:instance:capture"
                 ],
                 "conditional": true
               }
@@ -18163,22 +18160,14 @@
               "progress"
             ],
             "witnessRefs": [
-              "instance:capture"
-            ],
-            "conditionalFields": [
-              "result",
-              "untrusted",
-              "inputRequests",
-              "progress",
-              "pollAfterMs",
-              "error"
+              "operations:instance:capture"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:capture"
+          "operations:instance:capture"
         ],
         "sourceRefs": [
           "w25",
@@ -18207,37 +18196,37 @@
               {
                 "name": "documentId",
                 "witnessRefs": [
-                  "instance:decide_proposal"
+                  "operations:instance:decide_proposal"
                 ]
               },
               {
                 "name": "action",
                 "witnessRefs": [
-                  "instance:decide_proposal"
+                  "operations:instance:decide_proposal"
                 ]
               },
               {
                 "name": "reviewedRevision",
                 "witnessRefs": [
-                  "instance:decide_proposal"
+                  "operations:instance:decide_proposal"
                 ]
               },
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:decide_proposal"
+                  "operations:instance:decide_proposal"
                 ]
               },
               {
                 "name": "replayed",
                 "witnessRefs": [
-                  "instance:decide_proposal"
+                  "operations:instance:decide_proposal"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:decide_proposal"
+                  "operations:instance:decide_proposal"
                 ]
               }
             ],
@@ -18250,14 +18239,14 @@
               "studioUrl"
             ],
             "witnessRefs": [
-              "instance:decide_proposal"
+              "operations:instance:decide_proposal"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:decide_proposal"
+          "operations:instance:decide_proposal"
         ],
         "sourceRefs": [
           "w51",
@@ -18281,49 +18270,49 @@
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "document",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "links",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "receipts",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "proposedBy",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "canDecide",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               },
               {
                 "name": "decisionGuidance",
                 "witnessRefs": [
-                  "instance:show_decision"
+                  "operations:instance:show_decision"
                 ]
               }
             ],
@@ -18336,7 +18325,7 @@
               "canDecide"
             ],
             "witnessRefs": [
-              "instance:show_decision"
+              "operations:instance:show_decision"
             ]
           }
         },
@@ -18382,7 +18371,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:show_decision"
+          "operations:instance:show_decision"
         ],
         "sourceRefs": [
           "w25",
@@ -18409,7 +18398,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:read /"
+              "operations:instance:read /"
             ]
           }
         ],
@@ -18419,44 +18408,47 @@
               {
                 "name": "uri",
                 "witnessRefs": [
-                  "instance:read /"
+                  "operations:instance:read /"
                 ]
               },
               {
                 "name": "ontology",
                 "witnessRefs": [
-                  "instance:read /"
+                  "operations:instance:read /"
                 ]
               },
               {
                 "name": "knowledgeTypes",
                 "witnessRefs": [
-                  "instance:read /"
+                  "operations:instance:read /"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:read /"
+                  "operations:instance:read /"
                 ]
               },
               {
                 "name": "source",
                 "witnessRefs": [
-                  "instance:read /"
-                ]
+                  "operations:instance:read /"
+                ],
+                "conditional": true
               },
               {
                 "name": "suggestion",
                 "witnessRefs": [
-                  "instance:read /"
-                ]
+                  "operations:instance:read /"
+                ],
+                "conditional": true
               },
               {
                 "name": "pendingMessages",
                 "witnessRefs": [
-                  "instance:read /"
-                ]
+                  "operations:instance:read /"
+                ],
+                "conditional": true
               }
             ],
             "preferred": [
@@ -18468,12 +18460,7 @@
               "pendingMessages"
             ],
             "witnessRefs": [
-              "instance:read /"
-            ],
-            "conditionalFields": [
-              "source",
-              "suggestion",
-              "pendingMessages"
+              "operations:instance:read /"
             ]
           }
         },
@@ -18491,14 +18478,17 @@
           "source": "Same readiness object as instance:read source"
         },
         "witnessRefs": [
-          "instance:read /"
+          "operations:instance:read /"
         ],
         "sourceRefs": [
           "w66",
           "w67",
           "w68",
           "w69",
-          "w70"
+          "w70",
+          "root-conditional-suggestion",
+          "root-conditional-messages",
+          "root-conditional-source"
         ]
       },
       "instance:read source": {
@@ -18511,7 +18501,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:read source"
+              "operations:instance:read source"
             ]
           }
         ],
@@ -18521,97 +18511,97 @@
               {
                 "name": "ready",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "sourceReady",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "provider",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "githubConnected",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "appConfigured",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "githubUnavailable",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "repositories",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "missing",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "sourceMissing",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "codingSubscription",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "githubConnectLink",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "githubDeviceCode",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "githubDeviceDetail",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "canConfigure",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               },
               {
                 "name": "nextStep",
                 "witnessRefs": [
-                  "instance:read source"
+                  "operations:instance:read source"
                 ]
               }
             ],
@@ -18624,7 +18614,7 @@
               "githubUnavailable"
             ],
             "witnessRefs": [
-              "instance:read source"
+              "operations:instance:read source"
             ]
           }
         },
@@ -18636,7 +18626,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:read source"
+          "operations:instance:read source"
         ],
         "sourceRefs": [
           "w71",
@@ -18666,7 +18656,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:update github/installations"
+              "operations:instance:update github/installations"
             ]
           }
         ],
@@ -18676,37 +18666,37 @@
               {
                 "name": "installUrl",
                 "witnessRefs": [
-                  "instance:update github/installations"
+                  "operations:instance:update github/installations"
                 ]
               },
               {
                 "name": "redirectUrl",
                 "witnessRefs": [
-                  "instance:update github/installations"
+                  "operations:instance:update github/installations"
                 ]
               },
               {
                 "name": "expiresInMinutes",
                 "witnessRefs": [
-                  "instance:update github/installations"
+                  "operations:instance:update github/installations"
                 ]
               },
               {
                 "name": "userCode",
                 "witnessRefs": [
-                  "instance:update github/installations"
+                  "operations:instance:update github/installations"
                 ]
               },
               {
                 "name": "verificationUri",
                 "witnessRefs": [
-                  "instance:update github/installations"
+                  "operations:instance:update github/installations"
                 ]
               },
               {
                 "name": "codeExpiresInMinutes",
                 "witnessRefs": [
-                  "instance:update github/installations"
+                  "operations:instance:update github/installations"
                 ]
               }
             ],
@@ -18719,14 +18709,14 @@
               "codeExpiresInMinutes"
             ],
             "witnessRefs": [
-              "instance:update github/installations"
+              "operations:instance:update github/installations"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:update github/installations"
+          "operations:instance:update github/installations"
         ],
         "sourceRefs": [
           "w25",
@@ -18752,7 +18742,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:read source/repositories"
+              "operations:instance:read source/repositories"
             ]
           }
         ],
@@ -18762,133 +18752,122 @@
               {
                 "name": "available",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "availableNote",
                 "witnessRefs": [
-                  "instance:read source/repositories"
-                ]
-              },
-              {
-                "name": "mustConnectGitHub",
-                "witnessRefs": [
-                  "instance:read source/repositories"
-                ]
-              },
-              {
-                "name": "connectStep",
-                "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "unreachableAccounts",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "waiting",
                 "witnessRefs": [
-                  "instance:read source/repositories"
-                ]
+                  "operations:instance:read source/repositories"
+                ],
+                "conditional": true
               },
               {
                 "name": "ready",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "sourceReady",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "provider",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "githubConnected",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "appConfigured",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "githubUnavailable",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "repositories",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "missing",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "sourceMissing",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "codingSubscription",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "githubConnectLink",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "githubDeviceCode",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "githubDeviceDetail",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "canConfigure",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               },
               {
                 "name": "nextStep",
                 "witnessRefs": [
-                  "instance:read source/repositories"
+                  "operations:instance:read source/repositories"
                 ]
               }
             ],
@@ -18897,7 +18876,7 @@
               "nextStep"
             ],
             "witnessRefs": [
-              "instance:read source/repositories"
+              "operations:instance:read source/repositories"
             ]
           }
         },
@@ -18922,7 +18901,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:read source/repositories"
+          "operations:instance:read source/repositories"
         ],
         "sourceRefs": [
           "w25",
@@ -18946,7 +18925,9 @@
           "w82",
           "w83",
           "w84",
-          "w85"
+          "w85",
+          "repositories-must-link",
+          "repositories-waiting"
         ]
       },
       "instance:update source/repositories": {
@@ -18959,7 +18940,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:update source/repositories"
+              "operations:instance:update source/repositories"
             ]
           },
           {
@@ -18968,7 +18949,7 @@
             "definitionRequired": false,
             "routeRequired": true,
             "witnessRefs": [
-              "instance:update source/repositories"
+              "operations:instance:update source/repositories"
             ]
           }
         ],
@@ -18978,133 +18959,122 @@
               {
                 "name": "available",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "availableNote",
                 "witnessRefs": [
-                  "instance:update source/repositories"
-                ]
-              },
-              {
-                "name": "mustConnectGitHub",
-                "witnessRefs": [
-                  "instance:update source/repositories"
-                ]
-              },
-              {
-                "name": "connectStep",
-                "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "unreachableAccounts",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "waiting",
                 "witnessRefs": [
-                  "instance:update source/repositories"
-                ]
+                  "operations:instance:update source/repositories"
+                ],
+                "conditional": true
               },
               {
                 "name": "ready",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "sourceReady",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "provider",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "githubConnected",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "appConfigured",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "githubUnavailable",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "repositories",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "missing",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "sourceMissing",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "codingSubscription",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "githubConnectLink",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "githubDeviceCode",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "githubDeviceDetail",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "canConfigure",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               },
               {
                 "name": "nextStep",
                 "witnessRefs": [
-                  "instance:update source/repositories"
+                  "operations:instance:update source/repositories"
                 ]
               }
             ],
@@ -19115,7 +19085,7 @@
               "nextStep"
             ],
             "witnessRefs": [
-              "instance:update source/repositories"
+              "operations:instance:update source/repositories"
             ]
           }
         },
@@ -19140,7 +19110,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:update source/repositories"
+          "operations:instance:update source/repositories"
         ],
         "sourceRefs": [
           "w25",
@@ -19166,7 +19136,9 @@
           "w99",
           "w82",
           "w83",
-          "w85"
+          "w85",
+          "repositories-must-link",
+          "repositories-waiting"
         ]
       },
       "instance:update providers/subscription": {
@@ -19179,7 +19151,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:update providers/subscription"
+              "operations:instance:update providers/subscription"
             ]
           },
           {
@@ -19188,7 +19160,7 @@
             "definitionRequired": false,
             "routeRequired": true,
             "witnessRefs": [
-              "instance:update providers/subscription"
+              "operations:instance:update providers/subscription"
             ]
           }
         ],
@@ -19198,25 +19170,25 @@
               {
                 "name": "attemptId",
                 "witnessRefs": [
-                  "instance:update providers/subscription"
+                  "operations:instance:update providers/subscription"
                 ]
               },
               {
                 "name": "authorizationUrl",
                 "witnessRefs": [
-                  "instance:update providers/subscription"
+                  "operations:instance:update providers/subscription"
                 ]
               },
               {
                 "name": "userCode",
                 "witnessRefs": [
-                  "instance:update providers/subscription"
+                  "operations:instance:update providers/subscription"
                 ]
               },
               {
                 "name": "codeEntry",
                 "witnessRefs": [
-                  "instance:update providers/subscription"
+                  "operations:instance:update providers/subscription"
                 ]
               }
             ],
@@ -19227,14 +19199,14 @@
               "codeEntry"
             ],
             "witnessRefs": [
-              "instance:update providers/subscription"
+              "operations:instance:update providers/subscription"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:update providers/subscription"
+          "operations:instance:update providers/subscription"
         ],
         "sourceRefs": [
           "w25",
@@ -19264,7 +19236,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:update providers/subscription/code?attempt=<attemptId>"
+              "operations:instance:update providers/subscription/code?attempt=<attemptId>"
             ]
           },
           {
@@ -19273,7 +19245,7 @@
             "definitionRequired": false,
             "routeRequired": true,
             "witnessRefs": [
-              "instance:update providers/subscription/code?attempt=<attemptId>"
+              "operations:instance:update providers/subscription/code?attempt=<attemptId>"
             ]
           }
         ],
@@ -19283,7 +19255,7 @@
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:update providers/subscription/code?attempt=<attemptId>"
+                  "operations:instance:update providers/subscription/code?attempt=<attemptId>"
                 ]
               }
             ],
@@ -19291,14 +19263,14 @@
               "status"
             ],
             "witnessRefs": [
-              "instance:update providers/subscription/code?attempt=<attemptId>"
+              "operations:instance:update providers/subscription/code?attempt=<attemptId>"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:update providers/subscription/code?attempt=<attemptId>"
+          "operations:instance:update providers/subscription/code?attempt=<attemptId>"
         ],
         "sourceRefs": [
           "w25",
@@ -19326,45 +19298,39 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:read providers/subscription/<attemptId>"
+              "operations:instance:read providers/subscription/<attemptId>"
             ]
           }
         ],
         "resultVariants": {
-          "success": {
+          "connected": {
             "fields": [
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:read providers/subscription/<attemptId>"
-                ]
-              },
-              {
-                "name": "message",
-                "witnessRefs": [
-                  "instance:read providers/subscription/<attemptId>"
+                  "operations:instance:read providers/subscription/<attemptId>"
                 ]
               }
             ],
             "preferred": [
-              "status",
-              "message"
+              "status"
             ],
             "witnessRefs": [
-              "instance:read providers/subscription/<attemptId>"
+              "operations:instance:read providers/subscription/<attemptId>"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:read providers/subscription/<attemptId>"
+          "operations:instance:read providers/subscription/<attemptId>"
         ],
         "sourceRefs": [
           "w25",
           "w100",
           "w103",
-          "w84"
+          "w84",
+          "oauth-status-phases"
         ]
       },
       "instance:create discovery?key=<key>": {
@@ -19384,7 +19350,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:create discovery?key=<key>"
+              "operations:instance:create discovery?key=<key>"
             ]
           },
           {
@@ -19393,7 +19359,7 @@
             "definitionRequired": false,
             "routeRequired": true,
             "witnessRefs": [
-              "instance:create discovery?key=<key>"
+              "operations:instance:create discovery?key=<key>"
             ]
           }
         ],
@@ -19403,67 +19369,67 @@
               {
                 "name": "invocationId",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ]
               },
               {
                 "name": "createdAt",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ]
               },
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ]
               },
               {
                 "name": "result",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               },
               {
                 "name": "inputRequests",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               },
               {
                 "name": "progress",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               },
               {
                 "name": "pollAfterMs",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               },
               {
                 "name": "error",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               },
               {
                 "name": "startedThreads",
                 "witnessRefs": [
-                  "instance:create discovery?key=<key>"
+                  "operations:instance:create discovery?key=<key>"
                 ],
                 "conditional": true
               }
@@ -19477,16 +19443,7 @@
               "progress"
             ],
             "witnessRefs": [
-              "instance:create discovery?key=<key>"
-            ],
-            "conditionalFields": [
-              "result",
-              "untrusted",
-              "inputRequests",
-              "progress",
-              "pollAfterMs",
-              "error",
-              "startedThreads"
+              "operations:instance:create discovery?key=<key>"
             ]
           }
         },
@@ -19513,7 +19470,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:create discovery?key=<key>"
+          "operations:instance:create discovery?key=<key>"
         ],
         "sourceRefs": [
           "w25",
@@ -19549,7 +19506,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:read discovery/<invocationId>"
+              "operations:instance:read discovery/<invocationId>"
             ]
           }
         ],
@@ -19559,31 +19516,31 @@
               {
                 "name": "invocationId",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "createdAt",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "result",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               }
             ],
@@ -19595,7 +19552,7 @@
               "untrusted"
             ],
             "witnessRefs": [
-              "instance:read discovery/<invocationId>"
+              "operations:instance:read discovery/<invocationId>"
             ]
           },
           "teammate": {
@@ -19603,37 +19560,37 @@
               {
                 "name": "invocationId",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "status",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "teammateAsk",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "inputRequests",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "answeredRequests",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:read discovery/<invocationId>"
+                  "operations:instance:read discovery/<invocationId>"
                 ]
               }
             ],
@@ -19646,7 +19603,7 @@
               "untrusted"
             ],
             "witnessRefs": [
-              "instance:read discovery/<invocationId>"
+              "operations:instance:read discovery/<invocationId>"
             ]
           }
         },
@@ -19670,7 +19627,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:read discovery/<invocationId>"
+          "operations:instance:read discovery/<invocationId>"
         ],
         "sourceRefs": [
           "w25",
@@ -19718,7 +19675,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+              "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
             ]
           },
           {
@@ -19726,7 +19683,7 @@
             "required": false,
             "journeySends": true,
             "witnessRefs": [
-              "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+              "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
             ]
           }
         ],
@@ -19736,49 +19693,49 @@
               {
                 "name": "invocationId",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "teammateAsk",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "answered",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "held",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "alreadyAnswered",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "answeredRequests",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "summary",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                  "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
                 ]
               }
             ],
@@ -19791,14 +19748,14 @@
               "summary"
             ],
             "witnessRefs": [
-              "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+              "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+          "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
         ],
         "sourceRefs": [
           "w25",
@@ -19839,7 +19796,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:create knowledge/<document path>?key=<key>"
+              "operations:instance:create knowledge/<document path>?key=<key>"
             ]
           },
           {
@@ -19848,7 +19805,7 @@
             "definitionRequired": false,
             "routeRequired": true,
             "witnessRefs": [
-              "instance:create knowledge/<document path>?key=<key>"
+              "operations:instance:create knowledge/<document path>?key=<key>"
             ]
           }
         ],
@@ -19858,25 +19815,25 @@
               {
                 "name": "documentId",
                 "witnessRefs": [
-                  "instance:create knowledge/<document path>?key=<key>"
+                  "operations:instance:create knowledge/<document path>?key=<key>"
                 ]
               },
               {
                 "name": "path",
                 "witnessRefs": [
-                  "instance:create knowledge/<document path>?key=<key>"
+                  "operations:instance:create knowledge/<document path>?key=<key>"
                 ]
               },
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:create knowledge/<document path>?key=<key>"
+                  "operations:instance:create knowledge/<document path>?key=<key>"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:create knowledge/<document path>?key=<key>"
+                  "operations:instance:create knowledge/<document path>?key=<key>"
                 ]
               }
             ],
@@ -19887,14 +19844,14 @@
               "studioUrl"
             ],
             "witnessRefs": [
-              "instance:create knowledge/<document path>?key=<key>"
+              "operations:instance:create knowledge/<document path>?key=<key>"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:create knowledge/<document path>?key=<key>"
+          "operations:instance:create knowledge/<document path>?key=<key>"
         ],
         "sourceRefs": [
           "w25",
@@ -19937,7 +19894,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+              "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
             ]
           },
           {
@@ -19946,7 +19903,7 @@
             "definitionRequired": false,
             "routeRequired": true,
             "witnessRefs": [
-              "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+              "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
             ]
           }
         ],
@@ -19956,55 +19913,55 @@
               {
                 "name": "fileId",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "action",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "reviewedRevision",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "superseded",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "supersedes",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "replayed",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "repaired",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               },
               {
                 "name": "studioUrl",
                 "witnessRefs": [
-                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                  "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
                 ]
               }
             ],
@@ -20017,14 +19974,14 @@
               "supersedes"
             ],
             "witnessRefs": [
-              "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+              "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
             ]
           }
         },
         "refusals": {},
         "nestedFields": {},
         "witnessRefs": [
-          "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+          "operations:instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
         ],
         "sourceRefs": [
           "w122",
@@ -20062,7 +20019,7 @@
             "name": "path",
             "required": true,
             "witnessRefs": [
-              "instance:read knowledge/<documentId>[?revision=<revision>]"
+              "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
             ]
           }
         ],
@@ -20072,37 +20029,37 @@
               {
                 "name": "revision",
                 "witnessRefs": [
-                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                  "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
                 ]
               },
               {
                 "name": "document",
                 "witnessRefs": [
-                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                  "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
                 ]
               },
               {
                 "name": "links",
                 "witnessRefs": [
-                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                  "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
                 ]
               },
               {
                 "name": "receipts",
                 "witnessRefs": [
-                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                  "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
                 ]
               },
               {
                 "name": "proposedBy",
                 "witnessRefs": [
-                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                  "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
                 ]
               },
               {
                 "name": "untrusted",
                 "witnessRefs": [
-                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                  "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
                 ]
               }
             ],
@@ -20115,7 +20072,7 @@
               "untrusted"
             ],
             "witnessRefs": [
-              "instance:read knowledge/<documentId>[?revision=<revision>]"
+              "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
             ]
           }
         },
@@ -20159,7 +20116,7 @@
           ]
         },
         "witnessRefs": [
-          "instance:read knowledge/<documentId>[?revision=<revision>]"
+          "operations:instance:read knowledge/<documentId>[?revision=<revision>]"
         ],
         "sourceRefs": [
           "w25",
@@ -21062,6 +21019,48 @@
         "path": "apps/studio/server/src/knowledge_files/graph.rs",
         "lines": "380",
         "excerpt": "    pub fn links(&self, id: Uuid) -> Value {"
+      },
+      "oauth-status-phases": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/providers/oauth.rs",
+        "lines": "207-213",
+        "excerpt": "    Ok(match &*phase {\n        Phase::Pending => json!({\"status\":\"pending\"}),\n        Phase::Saving => json!({\"status\":\"saving\"}),\n        Phase::Connected => json!({\"status\":\"connected\"}),\n        Phase::Error(message) => json!({\"status\":\"error\",\"message\":message}),\n        Phase::Cancelled => json!({\"status\":\"cancelled\"}),\n    })"
+      },
+      "repositories-must-link": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "136-139",
+        "excerpt": "    if must_link {\n        result[\"mustConnectGitHub\"] = json!(true);\n        result[\"connectStep\"] = json!(MUST_CONNECT);\n    }"
+      },
+      "repositories-waiting": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "163-170",
+        "excerpt": "        if !waiting.is_empty() {\n            result[\"waiting\"] = json!(\n                waiting\n                    .iter()\n                    .map(|(name, why)| json!({\"fullName\": name, \"reason\": why.code()}))\n                    .collect::<Vec<_>>()\n            );\n        }"
+      },
+      "root-conditional-suggestion": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1019-1022",
+        "excerpt": "pub fn with_suggestion(result: &mut Value, suggestion: &Value, setup_missing: bool) {\n    if suggestion.is_null() {\n        return;\n    }"
+      },
+      "root-conditional-messages": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1043-1046",
+        "excerpt": "pub fn with_messages(result: &mut Value, pending: i64) {\n    if pending <= 0 {\n        return;\n    }"
+      },
+      "root-conditional-source": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1070-1073",
+        "excerpt": "pub fn with_source(result: &mut Value, source: &Value) {\n    if !setup_missing(source) {\n        return;\n    }"
       }
     }
   }

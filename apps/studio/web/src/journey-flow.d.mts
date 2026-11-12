@@ -13,8 +13,9 @@ export type ExitGroupId = "off-platform" | "on-platform-off-bot";
 export type ExitChip = { id: ExitGroupId; label: string; actionIds: string[]; count: number };
 export type ExitPlace = { place: string; label: string; group: ExitGroupId; pathNames: string[]; operations: ToolOperation[] };
 export type PayloadSelection = { optionalInputs?: string[] } & ({ result: string; refusal?: never } | { refusal: string; result?: never });
-export type PayloadField = { name: string; required?: boolean; conditional?: boolean; type?: string; witnessRefs: string[] };
-export type PayloadVariant = { fields: PayloadField[]; preferred?: string[]; witnessRefs: string[]; code?: string };
+export type PayloadWitnessRef = `${"tools" | "operations"}:${string}`;
+export type PayloadField = { name: string; required?: boolean; conditional?: boolean; type?: string; witnessRefs: PayloadWitnessRef[] };
+export type PayloadVariant = { fields: PayloadField[]; preferred?: string[]; witnessRefs: PayloadWitnessRef[]; code?: string };
 export type PayloadSchemas = {
   tools: Record<string, { server: string; registeredToolName: string; inputs: PayloadField[]; sourceRefs: string[] }>;
   operations: Record<string, { toolSchema: string; method: string; path: string | null; routeInputs?: PayloadField[]; resultVariants: Record<string, PayloadVariant>; refusals: Record<string, PayloadVariant>; sourceRefs: string[] }>;
