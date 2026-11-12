@@ -416,6 +416,6 @@
 .overview-matrix-mark > span { width: 9px; height: 9px; border: 1px solid currentColor; border-radius: 2px; background: currentColor; }
 .overview-matrix-mark > span[data-count="true"] { display: flex; align-items: center; justify-content: center; min-width: 16px; width: auto; height: 16px; padding-inline: 1px; background: var(--brand-muted); color: var(--brand-panel); font-size: 12px; }
 .overview-matrix-mark:has(> span[data-count="true"]) { width: auto; }
-.overview-matrix-mark[data-call-mark="potential"] > span { background: transparent; }
+.overview-matrix-mark[data-call-mark="potential"] > span { border-color: var(--brand-ink); background: transparent; }
 .overview-matrix [data-other-only="true"] .overview-matrix-mark:has(svg) { outline: 1px solid var(--brand-hairline); outline-offset: 2px; }
 .overview-matrix tfoot :is(th, td) { padding-top: 10px; border: 0; color: var(--brand-muted); font-weight: 400; }
