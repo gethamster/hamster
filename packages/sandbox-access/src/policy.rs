@@ -135,6 +135,36 @@ pub const STUDIO_SIGN_IN_METHODS: &[&str] = &[
     "ExecSandboxInteractive",
 ];
 const SIGN_IN_PREFIX: &str = "ps-";
+/// The exec start fields Studio's sign-in clients use.
+const SIGN_IN_EXEC_FIELDS: &[&str] = &[
+    "sandbox",
+    "workspace_scope",
+    "command",
+    "environment",
+    "tty",
+    "cols",
+    "rows",
+    "no_login_shell",
+    "request_id",
+];
+/// The environment Studio's sign-in clients run with.
+const SIGN_IN_ENVIRONMENT: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME", "BROWSER", "TERM"];
+
+/// Refuse a sign-in exec whose environment names any other variable.
+fn sign_in_environment(start: &DynamicMessage) -> anyhow::Result<()> {
+    match start.get_field_by_name("environment").as_deref() {
+        Some(Value::Map(entries)) => {
+            for key in entries.keys() {
+                ensure!(
+                    matches!(key, prost_reflect::MapKey::String(name) if SIGN_IN_ENVIRONMENT.contains(&name.as_str())),
+                    "unsupported sign-in environment"
+                );
+            }
+            Ok(())
+        }
+        _ => bail!("invalid sign-in environment"),
+    }
+}
 
 /// A provider sign-in sandbox Studio places: `ps-` and 12 lowercase hex digits.
 pub fn sign_in_sandbox(name: &str) -> bool {
@@ -352,6 +382,10 @@ impl Policy {
             studio_sandbox == sign_in_sandbox(&sandbox_ref),
             "sandbox name is not the caller's"
         );
+        if studio_sandbox && self.method == "ExecSandboxInteractive" {
+            closed(&target, SIGN_IN_EXEC_FIELDS)?;
+            sign_in_environment(&target)?;
+        }
         let mut providers = Vec::new();
         if self.caller == Caller::Owner
             && [
@@ -1344,6 +1378,63 @@ mod tests {
             .accept(&sign_in_create(SIGN_IN, SIGN_IN_TEMPLATE_NAME, PINNED, &[]))
             .is_err()
         );
+    }
+    #[test]
+    fn studio_sign_in_exec_takes_only_the_clients_fields_and_environment() {
+        let start = |request: ExecSandboxRequest| {
+            ExecSandboxInput {
+                payload: Some(exec_sandbox_input::Payload::Start(ExecSandboxRequest {
+                    workspace_scope: scope("mine"),
+                    sandbox: SIGN_IN.into(),
+                    command: vec!["claude".into()],
+                    ..request
+                })),
+            }
+            .encode_to_vec()
+        };
+        let accept = |bytes: Vec<u8>| {
+            studio_as("ExecSandboxInteractive", sign_in_rules())
+                .expect("test fixture succeeds")
+                .accept(&bytes)
+        };
+        let used = ExecSandboxRequest {
+            environment: [
+                ("CLAUDE_CONFIG_DIR", "/tmp/c"),
+                ("CODEX_HOME", "/tmp/x"),
+                ("BROWSER", "/bin/true"),
+                ("TERM", "xterm-256color"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+            tty: true,
+            cols: 4096,
+            rows: 100,
+            no_login_shell: true,
+            request_id: "r".into(),
+            ..Default::default()
+        };
+        assert!(accept(start(used)).is_ok());
+        for refused in [
+            ExecSandboxRequest {
+                workdir: "/sandbox".into(),
+                ..Default::default()
+            },
+            ExecSandboxRequest {
+                stdin: b"x".to_vec(),
+                ..Default::default()
+            },
+            ExecSandboxRequest {
+                environment: [("LD_PRELOAD".to_owned(), "/tmp/x.so".to_owned())].into(),
+                ..Default::default()
+            },
+            ExecSandboxRequest {
+                environment: [("HTTPS_PROXY".to_owned(), "http://x".to_owned())].into(),
+                ..Default::default()
+            },
+        ] {
+            assert!(accept(start(refused)).is_err());
+        }
     }
     #[test]
     fn studio_reads_runs_and_deletes_only_sign_in_sandboxes() {
