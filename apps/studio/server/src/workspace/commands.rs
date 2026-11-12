@@ -102,7 +102,13 @@ async fn execute_as(
     state
         .authz
         .check_in_tx(&mut tx, actor, org, id, action)
-        .await?;
+        .await
+        .map_err(|error| match error {
+            AppError::Forbidden if input.action == "message" => {
+                AppError::ThreadMessagePermission("comment")
+            }
+            error => error,
+        })?;
     if input.action == "answer_question" && origin == CommandOrigin::Agent {
         state
             .authz

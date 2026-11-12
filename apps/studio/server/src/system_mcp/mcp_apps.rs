@@ -623,6 +623,10 @@ impl ChangeAction {
             Err(error) => error,
         };
         let expired = matches!(&error, crate::error::AppError::Conflict(message) if message == approvals::EXPIRED);
+        let message_permission = match &error {
+            crate::error::AppError::ThreadMessagePermission(permission) => Some(*permission),
+            _ => None,
+        };
         let (status, message) = tools::failure(error);
         let code = tools::code(status);
         let recovery = match (self, code) {
@@ -636,7 +640,11 @@ impl ChangeAction {
             (ChangeAction::Approve, "forbidden") => {
                 "You need merge access to Git on this project to approve it."
             }
-            (ChangeAction::AskForChanges, "forbidden") => "You need comment access on this thread.",
+            (ChangeAction::AskForChanges, "forbidden") => match message_permission {
+                Some("comment") => "You need comment access on this thread.",
+                Some("execute") => "You need execute access on this thread.",
+                _ => "You do not have access to send this message.",
+            },
             (ChangeAction::AskForChanges, "conflict") => {
                 "That message conflicts with an earlier one. Try again."
             }

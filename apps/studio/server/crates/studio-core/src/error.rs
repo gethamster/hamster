@@ -46,6 +46,10 @@ pub enum AppError {
     ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
+    /// The thread composer's failed comment or execute check, for card recovery text.
+    /// Its transport status and message remain the same as `Forbidden`.
+    #[error("You do not have access to this action.")]
+    ThreadMessagePermission(&'static str),
     #[error("The requested item was not found.")]
     NotFound,
     #[error("{0}")]
@@ -87,7 +91,9 @@ impl IntoResponse for AppError {
             Self::LoginExpired => (StatusCode::CONFLICT, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::ReauthenticationRequired => (StatusCode::FORBIDDEN, self.to_string()),
-            Self::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
+            Self::Forbidden | Self::ThreadMessagePermission(_) => {
+                (StatusCode::FORBIDDEN, self.to_string())
+            }
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
