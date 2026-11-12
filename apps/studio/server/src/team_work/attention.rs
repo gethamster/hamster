@@ -24,12 +24,15 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
-    /// Failed work whose change is merged: in each Our Git repository the thread submitted
-    /// to, its latest submission is merged, and nobody retried the work after that merge.
-    /// Read only for failed work, the one state it changes. The stored submission is the
-    /// evidence, as `source::changes::our_git_change` reads it, so the thread list, a
-    /// thread's detail and its status agree without reading Git. A GitHub pull request's
-    /// merge is stored nowhere and stays unseen here.
+    /// Failed work whose change is merged, with nobody retrying the work after that merge.
+    /// Read only for failed work, the one state it changes, and from stored state alone,
+    /// so the thread list, a thread's detail and its status agree without reading Git or
+    /// GitHub. In each Our Git repository the thread submitted to, its latest submission
+    /// is merged (`source::changes::our_git_change` reads the same rows). A thread with no
+    /// submission is merged when Studio merged a GitHub pull request whose head branch is
+    /// the thread's (`team_work::delivery_branch`, stated again in `SIGNALS`); Studio
+    /// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
+    /// request merged on GitHub itself is recorded nowhere and stays unseen here.
     change_merged: bool,
 }
 
@@ -48,7 +51,9 @@ const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
- CASE WHEN w.state='failed' THEN (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l) END AS change_merged \
+ CASE WHEN w.state='failed' THEN COALESCE(\
+ (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
+ EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at))) END AS change_merged \
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \

@@ -67,7 +67,7 @@ async fn respond(
         }
         json!({"merged":true,"sha":"c".repeat(40)})
     } else if path.ends_with("/pulls/7") {
-        json!({"number":7,"title":"Fix login","head":{"sha":state.head,"ref":"fix-login"},"base":{"sha":"b".repeat(40),"ref":"main","repo":{"id":9}},"state":if state.merged {"closed"}else{"open"},"merged":state.merged,"merged_at":if state.merged{json!("2026-11-06T00:00:00Z")}else{Value::Null},"merge_commit_sha":if state.merged{json!("c".repeat(40))}else{Value::Null},"draft":false,"mergeable":true})
+        json!({"number":7,"title":"Fix login","head":{"sha":state.head,"ref":"fix-login","repo":{"id":9}},"base":{"sha":"b".repeat(40),"ref":"main","repo":{"id":9}},"state":if state.merged {"closed"}else{"open"},"merged":state.merged,"merged_at":if state.merged{json!("2026-11-06T00:00:00Z")}else{Value::Null},"merge_commit_sha":if state.merged{json!("c".repeat(40))}else{Value::Null},"draft":false,"mergeable":true})
     } else {
         json!({"allow_squash_merge":true})
     };
@@ -169,12 +169,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let merged = approve_with(context(), input(operation, &"a".repeat(40))).await?;
     assert_eq!(merged.state, "merged");
     assert_eq!(merged.merge_sha, Some("c".repeat(40)));
+    let merged_at = "SELECT updated_at FROM source_review_operations WHERE id=$1";
+    let first: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(merged_at)
+        .bind(operation)
+        .fetch_one(&pool)
+        .await?;
     assert_eq!(
         approve_with(context(), input(operation, &"a".repeat(40)))
             .await?
             .state,
         "merged"
     );
+    // A replayed approval keeps the time of the merge: a thread's attention compares it
+    // with later retries.
+    let replayed: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(merged_at)
+        .bind(operation)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(first, replayed);
     assert!(matches!(
         approve_with(context(), input(operation, &"d".repeat(40))).await,
         Err(AppError::Conflict(_))
@@ -185,6 +197,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(stored["stage"], "merged");
+    // The head branch names the pull request's delivery thread (`team_work/attention.rs`).
+    assert_eq!(stored["head_ref"], "fix-login");
     assert!(!stored.to_string().contains("fixture-token"));
     let accepted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM source_merged_revisions WHERE project_id=$1 AND commit_sha=$2",
