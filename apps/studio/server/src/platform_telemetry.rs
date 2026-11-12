@@ -26,6 +26,11 @@ pub fn resolve_source_revision() {
     capture::source_revision();
 }
 
+/// The source revision this Studio was built from, as resolved at startup.
+pub(crate) fn source_revision() -> Option<String> {
+    capture::source_revision()
+}
+
 #[derive(Default)]
 struct Capture {
     release: Option<(String, String)>,
