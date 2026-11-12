@@ -416,6 +416,13 @@ async fn store(
             .await?;
     }
     tx.commit().await?;
+    if copied > 0
+        && crate::tenant_activity::workspace_events(pool, conversation, generation, last, copied)
+            .await
+            .is_err()
+    {
+        tracing::warn!("Managed tenant workspace activity could not be recorded");
+    }
     Ok(copied)
 }
 
