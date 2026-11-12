@@ -424,7 +424,8 @@ async fn postgres_remote_slow_down_intervals_accumulate_and_survive_plain_pendin
             assert!(fixture.events.try_recv().is_err());
             if index < 3 {
                 // Exercise each response without waiting out its real six/eleven-second pace.
-                // The separate OAuth regression verifies actual elapsed request gaps.
+                // The separate OAuth regression verifies virtual protocol-time request gaps
+                // and durable PostgreSQL scheduling before advancing the holder/provider clocks.
                 sqlx::query("UPDATE github_device_codes SET next_poll_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
                     .bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
             }

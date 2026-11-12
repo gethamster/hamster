@@ -84,7 +84,7 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Optional | Use `optional: true` for skippable actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
-| Annotation limit | At most two discrete annotations per item: actor or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
+| Annotation limit | At most two discrete annotations per item on charts: actor or Optional plus proof. Journey tint groups items without another badge. |
 | Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind or availability words already printed on items. |
 
 Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained, not a report of test results.
