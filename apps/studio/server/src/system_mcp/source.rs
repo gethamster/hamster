@@ -43,7 +43,7 @@ async fn execute_with(
     let admin = is_admin(state, grant).await?;
     if operation == READINESS_OPERATION {
         if args["wait"] == "github" {
-            crate::github::device::until_settled(grant.org_id, grant.actor_id).await;
+            crate::github::device::until_settled(state, grant.org_id, grant.actor_id).await;
         }
         return readiness_as(state, grant, admin).await;
     }
