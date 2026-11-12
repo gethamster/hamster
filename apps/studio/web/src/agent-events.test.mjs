@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage } from "./agent-events.ts";
+import { readFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -242,4 +244,164 @@ test("bounded history without creation events invents no reference from prose",(
   ]);
   assert.equal(projected.threadAnchors.size,0);
   assert.equal(projected.orphanThreadAnchors.size,0);
+});
+
+const chiefSession={type:"session.started",data:{sessionId:"chief:session"}};
+const chiefTurn={type:"turn.started",data:{turnId:"turn:opaque"}};
+const chiefContact={down:false,receivedAt:1_000,accessStatus:null};
+const chiefView=(events,contact=chiefContact,now=1_000)=>chiefResponsePresentation(observeChiefResponse(events),contact,now);
+
+test("Chief work requires an identified runtime turn, not delivery or session allocation",()=>{
+  const pending=pendingMessage([],"hello");
+  assert.equal(agentResponsePending([],pending),true);
+  for(const events of [[],[chiefSession],[{type:"message.received",data:{message:"hello"}}],[chiefTurn]]){
+    assert.equal(chiefView(events).working,false);
+  }
+});
+
+test("Chief keeps working after assistant text and exposes only actual reasoning stage",()=>{
+  const events=[chiefSession,chiefTurn];
+  assert.equal(chiefView(events).label,AGENT_WORKING_LABEL);
+  events.push({type:"reasoning.appended",data:{turnId:"turn:opaque"}});
+  assert.equal(chiefView(events).label,"Thinking…");
+  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:"Hello"}});
+  assert.equal(agentResponseStage(events),"");
+  assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  events.push({type:"message.completed",data:{turnId:"turn:opaque",message:"Hello"}});
+  assert.equal(chiefView(events).working,true);
+});
+
+test("all Chief turn and session terminal facts survive late same-identity starts",()=>{
+  for(const kind of ["turn.completed","turn.failed","turn.cancelled","session.completed","session.failed","session.cancelled"]){
+    const terminal={type:kind,data:{turnId:"turn:opaque"}};
+    const ended=observeChiefResponse([chiefSession,chiefTurn,terminal]);
+    const replayed=observeChiefResponse([chiefSession,chiefTurn],ended);
+    assert.equal(chiefResponsePresentation(replayed,chiefContact,1_000).working,false,kind);
+    assert.equal(chiefResponsePresentation(replayed,{...chiefContact,down:true},30_000).reconnecting,false,kind);
+  }
+});
+
+test("Chief access refusals hide both working and stale reconnect status",()=>{
+  const observation=observeChiefResponse([chiefSession,chiefTurn]);
+  for(const accessStatus of [401,403,404]){
+    assert.deepEqual(chiefResponsePresentation(observation,{down:true,receivedAt:1_000,accessStatus},30_000),
+      {working:false,reconnecting:false,label:AGENT_WORKING_LABEL});
+  }
+  assert.equal(chiefResponsePresentation(observation,chiefContact,30_000).working,true);
+});
+
+test("Chief disconnect freshness expires at fifteen seconds, not during a healthy quiet stream",()=>{
+  const observation=observeChiefResponse([chiefSession,chiefTurn]);
+  for(const age of [14_999,15_000,15_001]){
+    const status=chiefResponsePresentation(observation,{...chiefContact,down:true},1_000+age);
+    assert.equal(status.working,age<15_000);
+    assert.equal(status.reconnecting,age>=15_000);
+    assert.equal(chiefResponsePresentation(observation,chiefContact,1_000+age).working,true);
+  }
+  assert.equal(chiefResponsePresentation(observation,{...chiefContact,down:true,receivedAt:20_000},20_001).working,true);
+  assert.equal(chiefResponsePresentation(observation,{...chiefContact,down:true,receivedAt:null},20_001).reconnecting,true);
+});
+
+test("an authoritative terminal snapshot wins retained starts and local delivery pending",()=>{
+  const streamed=observeChiefResponse([chiefSession,chiefTurn]);
+  const snapshot=[chiefSession,{type:"turn.completed",data:{turnId:"turn:opaque"}}];
+  const reconciled=observeChiefResponse(snapshot,streamed,"chief:session");
+  const retained=mergeAgentHistory([chiefSession,chiefTurn],snapshot);
+  assert.equal(agentResponsePending(retained,pendingMessage([],"not received")),true);
+  const replayed=observeChiefResponse(retained,reconciled,"chief:session");
+  assert.equal(chiefResponsePresentation(replayed,chiefContact,1_000).working,false);
+});
+
+test("a genuinely new Chief turn or session can work after terminal reconciliation",()=>{
+  const ended=observeChiefResponse([chiefSession,chiefTurn,{type:"turn.failed",data:{turnId:"turn:opaque"}}]);
+  const next=observeChiefResponse([{type:"turn.started",data:{turnId:"next:turn"}}],ended);
+  assert.equal(chiefResponsePresentation(next,chiefContact,1_000).working,true);
+  const sessionEnded=observeChiefResponse([{type:"session.cancelled"}],next);
+  assert.equal(chiefResponsePresentation(observeChiefResponse([chiefTurn],sessionEnded),chiefContact,1_000).working,false);
+  const resumed=observeChiefResponse([{type:"session.started",data:{sessionId:"new:session"}},chiefTurn],sessionEnded);
+  assert.equal(chiefResponsePresentation(resumed,chiefContact,1_000).working,true);
+  assert.equal(chiefResponsePresentation(observeChiefResponse([chiefSession,chiefTurn],resumed),chiefContact,1_000).working,false);
+});
+
+test("malformed Chief session and turn identities never manufacture work",()=>{
+  for(const turnId of [undefined,null,""," ",0,{},[]]){
+    assert.equal(chiefView([chiefSession,{type:"turn.started",data:{turnId}}]).working,false);
+  }
+  for(const sessionId of [undefined,null,""," ",0,{},[]]){
+    assert.equal(chiefView([{type:"session.started",data:{sessionId}},chiefTurn]).working,false);
+  }
+  assert.equal(chiefView([chiefSession,{type:"turn.started",data:{sessionId:42,turnId:"turn"}}]).working,false);
+});
+
+const apiSource=await readFile(new URL("./api.ts",import.meta.url),"utf8");
+const apiJavascript=stripTypeScriptTypes(apiSource.replaceAll('"./api-errors.mjs"',JSON.stringify(new URL("./api-errors.mjs",import.meta.url).href)),{mode:"transform"});
+const {consumeNdjson}=await import(`data:text/javascript;base64,${Buffer.from(apiJavascript).toString("base64")}`);
+
+test("NDJSON transport contact precedes blank, control, and duplicate event handling",async t=>{
+  const encoder=new TextEncoder();
+  const chunks=["\n",'{"$eve":"heartbeat"}\n','{"type":"turn.started","meta":{"id":"same"}}\n','{"type":"turn.started","meta":{"id":"same"}}\n'];
+  t.mock.method(globalThis,"fetch",async()=>new Response(new ReadableStream({
+    start(controller){for(const chunk of chunks)controller.enqueue(encoder.encode(chunk));controller.close();}
+  }),{status:200}));
+  const calls=[];
+  await consumeNdjson("/chief-test",event=>calls.push(event.$eve||event.meta.id),new AbortController().signal,()=>calls.push("contact"));
+  assert.deepEqual(calls,["contact","contact","contact","heartbeat","contact","same","contact","same"]);
+});
+
+test("NDJSON three-argument callers remain supported and refusals are not contacts",async t=>{
+  t.mock.method(globalThis,"fetch",async()=>new Response('{"type":"turn.started"}\n',{status:200}));
+  const events=[];
+  await consumeNdjson("/chief-test",event=>events.push(event.type),new AbortController().signal);
+  assert.deepEqual(events,["turn.started"]);
+  globalThis.fetch=async()=>new Response('{"error":"Access refused"}',{status:403});
+  let contacts=0;
+  await assert.rejects(consumeNdjson("/chief-test",()=>{},new AbortController().signal,()=>contacts++),{status:403,message:"Access refused"});
+  assert.equal(contacts,0);
+});
+
+test("a successful authorized snapshot refreshes down-state freshness without mutating prior terminal facts",()=>{
+  const previous=observeChiefResponse([chiefSession,chiefTurn]);
+  const refreshed=observeChiefResponse([chiefSession,chiefTurn],previous,"chief:session");
+  assert.equal(chiefResponsePresentation(refreshed,{down:true,receivedAt:25_000,accessStatus:null},25_001).working,true);
+  assert.equal(chiefResponsePresentation(previous,{down:true,receivedAt:1_000,accessStatus:403},25_001).working,false);
+  const terminal=observeChiefResponse([{type:"turn.completed",data:{turnId:"turn:opaque"}}],refreshed);
+  assert.equal(chiefResponsePresentation(terminal,chiefContact,1_000).working,false);
+  assert.equal(chiefResponsePresentation(previous,chiefContact,1_000).working,true);
+});
+
+test("an authorized no-session snapshot cannot revive work after stream access loss",()=>{
+  const history=[chiefSession,chiefTurn,{type:"turn.completed",data:{turnId:"turn:opaque"}},{type:"turn.started",data:{turnId:"new-turn"}}];
+  const active=observeChiefResponse(history);
+  assert.equal(chiefResponsePresentation(active,chiefContact,1_000).working,true);
+  assert.equal(chiefResponsePresentation(active,{...chiefContact,accessStatus:404},1_000).working,false);
+  const reconciled=observeChiefResponse(history,active,null);
+  assert.equal(reconciled.sessionId,undefined);
+  for(const down of [false,true]){
+    assert.deepEqual(chiefResponsePresentation(reconciled,{...chiefContact,down,receivedAt:25_000},50_000),
+      {working:false,reconnecting:false,label:AGENT_WORKING_LABEL});
+  }
+  assert.equal(reconciled.sessions.get("chief:session").completed.has("turn:opaque"),true);
+  const restored=observeChiefResponse([chiefSession,chiefTurn],reconciled);
+  assert.equal(restored.sessions.get("chief:session").active.has("turn:opaque"),false);
+  assert.equal(observeChiefResponse([],active,undefined).sessionId,"chief:session");
+});
+
+test("unidentified history prefixes cannot terminate the current identified Chief session",()=>{
+  const events=[{type:"session.completed"},chiefSession,chiefTurn];
+  const current=observeChiefResponse(events,undefined,"chief:session");
+  assert.equal(chiefResponsePresentation(current,chiefContact,1_000).working,true);
+  assert.equal(current.sessions.get("chief:session").terminal,false);
+  const prefixed=observeChiefResponse(events,current,"chief:session");
+  assert.equal(chiefResponsePresentation(prefixed,chiefContact,1_000).working,true);
+  const scoped=observeChiefResponse([{type:"session.failed",data:{sessionId:"older-session"}},...events],current,"chief:session");
+  assert.equal(scoped.sessions.get("older-session").terminal,true);
+  assert.equal(chiefResponsePresentation(scoped,chiefContact,1_000).working,true);
+});
+
+test("terminal-only bounded snapshots still latch their supplied Chief session scope",()=>{
+  const current=observeChiefResponse([chiefSession,chiefTurn]);
+  const terminal=observeChiefResponse([{type:"session.completed"}],current,"chief:session");
+  assert.equal(terminal.sessions.get("chief:session").terminal,true);
+  const replayed=observeChiefResponse([chiefSession,chiefTurn],terminal,"chief:session");
+  assert.equal(chiefResponsePresentation(replayed,chiefContact,1_000).working,false);
 });

@@ -1,3 +1,53 @@
+import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
+
+export const AGENT_WORKING_LABEL='Working on it…';
+type ChiefSession={terminal:boolean;active:Set<string>;completed:Set<string>;stage:string};
+export type ChiefResponseObservation={sessionId?:string;sessions:Map<string,ChiefSession>};
+export type ChiefResponseContact={down:boolean;receivedAt:number|null;accessStatus:number|null};
+type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown}|null};
+function runtimeId(value:unknown):value is string {
+  return typeof value==="string"&&!!value.trim();
+}
+/** Runtime identities and terminal facts, independent of local message admission. */
+export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponseObservation,sessionId?:string|null):ChiefResponseObservation {
+  const sessions=new Map(previous?.sessions);
+  const hasSessionBoundary=events.some(event=>!event.$eve&&event.type==="session.started");
+  let session=hasSessionBoundary?undefined:runtimeId(sessionId)?sessionId:previous?.sessionId;
+  for(const event of events){
+    if(event.$eve||typeof event.type!=="string")continue;
+    const data=event.data||{};
+    if(event.type==="session.started"){
+      session=runtimeId(data.sessionId)?data.sessionId:undefined;
+    }else if(runtimeId(data.sessionId))session=data.sessionId;
+    else if(data.sessionId!==undefined)continue;
+    if(!session)continue;
+    let value=sessions.get(session);
+    if(!value){value={terminal:false,active:new Set(),completed:new Set(),stage:AGENT_WORKING_LABEL};sessions.set(session,value);}
+    else if(value===previous?.sessions.get(session)){
+      value={...value,active:new Set(value.active),completed:new Set(value.completed)};sessions.set(session,value);
+    }
+    if(["session.completed","session.failed","session.cancelled"].includes(event.type)){
+      value.terminal=true;value.active.clear();continue;
+    }
+    if(!runtimeId(data.turnId))continue;
+    if(["turn.completed","turn.failed","turn.cancelled"].includes(event.type)){
+      value.completed.add(data.turnId);value.active.delete(data.turnId);continue;
+    }
+    if(value.terminal||value.completed.has(data.turnId))continue;
+    if(event.type==="turn.started"){value.active.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    if(!value.active.has(data.turnId))continue;
+    if(["reasoning.appended","reasoning.completed"].includes(event.type))value.stage="Thinking…";
+    if(["step.started","message.appended","message.completed"].includes(event.type))value.stage=AGENT_WORKING_LABEL;
+  }
+  return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
+}
+export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number):{working:boolean;reconnecting:boolean;label:string} {
+  const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
+  const working=![401,403,404].includes(contact.accessStatus??0)&&!!session&&!session.terminal&&session.active.size>0;
+  const reconnecting=working&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
+  return {working:working&&!reconnecting,reconnecting,label:session?.stage||AGENT_WORKING_LABEL};
+}
+
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */
 export type AgentModel = {provider?:string;modelId:string};
 export type AgentMessage = {id:string;role:string;author?:string;text:string;model?:AgentModel;at?:string};
@@ -38,11 +88,11 @@ export function agentResponsePending(events:any[],pending?:PendingMessage):boole
 
 /** Progress only: reasoning content stays out of the visible conversation. */
 export function agentResponseStage(events:any[],pending?:PendingMessage):string {
-  if(pending&&!receivedPendingMessage(events,pending))return 'Working on it…';
-  let stage='Working on it…';
+  if(pending&&!receivedPendingMessage(events,pending))return AGENT_WORKING_LABEL;
+  let stage=AGENT_WORKING_LABEL;
   for(const event of events){
     if(event.$eve)continue;
-    if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage='Working on it…';
+    if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage=AGENT_WORKING_LABEL;
     if(['reasoning.appended','reasoning.completed'].includes(event.type))stage='Thinking…';
     if(['message.appended','message.completed'].includes(event.type)&&(event.data?.messageDelta||event.data?.message))stage='';
   }

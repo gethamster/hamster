@@ -4,7 +4,9 @@
     import { SystemConversation } from '/src/SystemConversation.tsx';
     import { ActionFeedbackProvider } from '/src/components/ActionFeedback.tsx';
     import { setApiSession } from '/src/api.ts';
+    import { readThreadActivity } from '/src/thread-activity.mjs';
+    const unavailableActivity=()=>readThreadActivity({activity:null,response:{receivedAt:null},freshSince:0,now:Date.now()});
     setApiSession({user:{id:'recovery-user',name:'Recovery test',email:null},csrfToken:'test',organizations:[{id:'org',name:'Org'}],projects:[]});
     createRoot(document.getElementById('root')).render(React.createElement(ActionFeedbackProvider, null,
-      React.createElement(SystemConversation,{active:true,orgId:'org',projectId:'project',threads:[],onOpenThread:()=>{},onConnectAgent:()=>{}})));
+      React.createElement(SystemConversation,{active:true,orgId:'org',projectId:'project',threads:[],getThreadActivity:unavailableActivity,onThreadReferencesChange:has=>{document.body.dataset.hasThreadReferences=String(has);},onOpenThread:()=>{},onConnectAgent:()=>{}})));
   </script></body></html>

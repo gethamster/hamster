@@ -99,6 +99,7 @@ export async function createActivityFixture({ chief = false } = {}) {
           });
           if (!path.startsWith('/api/')) return next();
           if (path === '/api/v1/intelligence/presentation') return json(response, {});
+          if (path.endsWith('/outbound-connections')) return json(response, { requests: [] });
           if (chief && path === '/api/v1/conversations') {
             chiefReads.list++;
             return json(response, [chiefSnapshot]);

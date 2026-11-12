@@ -1,4 +1,4 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type PendingMessage } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useEffect,useRef,useState } from "react";
@@ -24,11 +24,12 @@ import { userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
+import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
-type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
-export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onOpenThread,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
+type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string|null;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
+export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   const storageKey=`studio:${apiSession()?.user.id}:${orgId}:${projectId}:chief`;
   const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey)||null;}catch{return null;}});
@@ -42,7 +43,10 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [responding,setResponding]=useState(false);
-  const [responseStage,setResponseStage]=useState('Working on it…');
+  const ownResponse=useRef(observeChiefResponse([]));
+  const ownContact=useRef<ChiefResponseContact>({down:true,receivedAt:null,accessStatus:null});
+  const [,setOwnRevision]=useState(0);
+  const ownExpiry=useRef<number|null>(null);
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [admissions,setAdmissions]=useState<Admission[]>([]);
   const [sessionEnded,setSessionEnded]=useState(false);
@@ -62,19 +66,52 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   });
   const refreshConnections=()=>setConnectionRevision(value=>value+1);
   function refreshPanels(){intelligence.refresh();refreshConnections();}
-  function publish(next:any[]){
+  function refreshOwnPresentation():void {
+    if(ownExpiry.current!==null){window.clearTimeout(ownExpiry.current);ownExpiry.current=null;}
+    const contact=ownContact.current;
+    const status=chiefResponsePresentation(ownResponse.current,contact,Date.now());
+    if(contact.down&&contact.accessStatus===null&&status.working&&contact.receivedAt!==null){
+      const remaining=contact.receivedAt+THREAD_ACTIVITY_FRESHNESS_MS-Date.now();
+      if(remaining>0)ownExpiry.current=window.setTimeout(()=>{ownExpiry.current=null;setOwnRevision(value=>value+1);},remaining);
+    }
+    setOwnRevision(value=>value+1);
+  }
+  function updateOwnContact(change:Partial<ChiefResponseContact>):void {
+    ownContact.current={...ownContact.current,...change};refreshOwnPresentation();
+  }
+  function denyOwnResponse(cause:unknown):boolean {
+    if(!(cause instanceof ApiError)||![401,403,404].includes(cause.status))return false;
+    updateOwnContact({accessStatus:cause.status,down:true});setResponding(false);return true;
+  }
+  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now());
+  function ownResponseWaiting():boolean {
+    if(ownContact.current.accessStatus!==null)return false;
+    const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
+    const lifecycle=ownResponse.current.sessionId?ownResponse.current.sessions.get(ownResponse.current.sessionId):undefined;
+    const hasActiveTurn=!!lifecycle&&!lifecycle.terminal&&lifecycle.active.size>0;
+    return waitingForDelivery||hasActiveTurn;
+  }
+  function publish(next:any[],runtimeEvent?:Parameters<typeof observeChiefResponse>[0][number]){
     const changed=next!==events.current;events.current=next;
-    if(changed)setProjection(projectAgentConversation(next));
+    if(changed){
+      const projected=projectAgentConversation(next);
+      setProjection(projected);
+      onThreadReferencesChange(!historyOpen&&(projected.threadAnchors.size>0||projected.orphanThreadAnchors.size>0));
+    }else if(!next.length)onThreadReferencesChange(false);
     setOutbox(current=>current&&receivedPendingMessage(next,current)?null:current);
     setAdmissions(current=>current.filter(item=>!receivedPendingMessage(next,{...item,seen:[]})));
-    const waiting=agentResponsePending(next,awaitingDelivery.current);
-    setResponseStage(agentResponseStage(next,awaitingDelivery.current));
+    if(runtimeEvent)ownResponse.current=observeChiefResponse([runtimeEvent],ownResponse.current);
+    refreshOwnPresentation();
+    const waiting=ownResponseWaiting();
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
   async function readSnapshot(id:string,signal:AbortSignal){
+    const current=generation.current;
     const conversation=await request<Conversation>(`/api/v1/conversations/${id}`,{signal});
-    if(signal.aborted)return;
+    if(signal.aborted||generation.current!==current)return;
+    ownResponse.current=observeChiefResponse(conversation.events||[],ownResponse.current,conversation.agentSessionId??null);
+    updateOwnContact({receivedAt:Date.now(),accessStatus:null});
     const cursor=conversation.streamCursor;
     if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
     const merged=mergeAgentHistory(events.current,conversation.events||[]);
@@ -131,7 +168,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         }
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
-      setError(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
+      denyOwnResponse(cause);setError(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
     }}
     finally{if(stream.current===controller){stream.current=null;controller.abort();}}
   }
@@ -143,6 +180,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       while(isCurrent()){
         let leaseEnded=false;
         let interrupted=false;
+        let opened=false;
         let nextIndex=agentStreamStart(streamCursor.current,sessionId);
         const query=new URLSearchParams({startIndex:String(nextIndex)});
         if(sessionId)query.set("sessionId",sessionId);
@@ -159,15 +197,20 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             const next=appendAgentEvent(events.current,event);
             if(next===events.current)return;
             if(retries){retries=0;setError("");}
-            publish(next);
+            publish(next,event);
             if(event.type==="input.requested"||event.type==="input.resolved")intelligence.refresh();
             let authorization=event;
             while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
             if(authorization?.type==="authorization.required"||authorization?.type==="authorization.completed")refreshConnections();
             if(event.error)setError(typeof event.error==="string"?event.error:"The agent stopped before it finished. Send your message again.");
-          },controller.signal);
+          },controller.signal,()=>{
+            if(!isCurrent())return;
+            if(!opened){opened=true;ownResponse.current=observeChiefResponse([],ownResponse.current,sessionId);}
+            updateOwnContact({down:false,receivedAt:Date.now(),accessStatus:null});
+          });
         }catch(cause){
           if(!isCurrent())return;
+          updateOwnContact({down:true});
           if(cause instanceof ApiError&&cause.code==="workspace_starting"){
             await new Promise<void>(resolve=>window.setTimeout(resolve,500));
             continue;
@@ -180,19 +223,20 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           }
           interrupted=isTransientError(cause)||cause instanceof TypeError;
           if(!interrupted||retries>0)setError(userMessage(cause));
-          if(cause instanceof ApiError&&[401,403,404].includes(cause.status))return;
+          if(denyOwnResponse(cause))return;
         }
+        if(isCurrent())updateOwnContact({down:true});
         if(!isCurrent())return;
         if(leaseEnded){
           // Renewal uses the stream cursor. A normal lease expiry needs no snapshot or panel reads.
-          if(document.hidden&&!agentResponsePending(events.current,awaitingDelivery.current))return;
+          if(document.hidden&&!ownResponseWaiting())return;
           continue;
         }
         const before=events.current;
         const latest=await readSnapshot(targetId,controller.signal);
         if(!isCurrent()||!latest)return;
         if(events.current!==before)refreshPanels();
-        const waiting=agentResponsePending(events.current,awaitingDelivery.current);
+        const waiting=ownResponseWaiting();
         const nextSession=latest.agentSessionId;
         if(!nextSession||retries>=3)return;
         if(!waiting&&nextSession===sessionId&&(!interrupted||retries>0))return;
@@ -201,12 +245,12 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         await new Promise<void>(resolve=>window.setTimeout(resolve,1000*retries));
       }
     }catch(cause){
-      if(isCurrent())setLoadError(userMessage(cause));
+      if(isCurrent()){denyOwnResponse(cause);setLoadError(userMessage(cause));}
     }finally{
-      if(stream.current===controller){stream.current=null;controller.abort();}
+      if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -233,7 +277,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       if(disposed||generation.current!==current)return;loaded(rows);
       let newSelected=false;try{newSelected=sessionStorage.getItem(storageKey)==="";}catch{}
       if((!conversationId&&!newSelected)||(conversationId&&!rows.some(item=>item.id===conversationId))){if(rows.length){select(rows[0].id);}else{select(null);}}
-    }catch(cause){if(!disposed&&generation.current===current)setCatalogError(userMessage(cause));}}
+    }catch(cause){if(!disposed&&generation.current===current){denyOwnResponse(cause);setCatalogError(userMessage(cause));}}}
     void load();return()=>{disposed=true;};
   },[active,orgId,historyOpen]);
   useEffect(()=>{
@@ -241,6 +285,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
     const load=singleFlight(async()=>{
       if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
+      const current=generation.current;
       try{
         const conversation=await readSnapshot(conversationId,abort.signal);
         if(conversation&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
@@ -249,11 +294,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           if(queued||conversation.agentSessionId&&!startFailed){
             const controller=new AbortController();stream.current=controller;
             if(queued)void observeAccepted(conversationId,queued.operationId,controller,generation.current,queued.result?.code==="workspace_start_failed");
-            else void observe(conversationId,conversation.agentSessionId,controller,generation.current);
+            else void observe(conversationId,conversation.agentSessionId??undefined,controller,generation.current);
           }
         }
       }catch(cause){
-        if(!abort.signal.aborted)setLoadError(userMessage(cause));
+        if(!abort.signal.aborted&&generation.current===current){denyOwnResponse(cause);setLoadError(userMessage(cause));}
       }
     });
     const resume=()=>{
@@ -266,6 +311,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     window.addEventListener("online",resume);
     return()=>{
       abort.abort();stream.current?.abort();
+      if(ownExpiry.current!==null){window.clearTimeout(ownExpiry.current);ownExpiry.current=null;}
       window.removeEventListener("focus",resume);
       window.removeEventListener("online",resume);
     };
@@ -280,7 +326,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     if(pending||responding||sessionEnded||!draft.trim())return;
     if(!withinTextLimit(draft,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
     setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");
-    const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
+    const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
     let observing=false;
@@ -307,7 +353,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         setAdmissions(items=>[...items.filter(item=>item.operationId!==admitted.operationId),admitted]);
         if(receipt.state==="complete")publish(events.current);
       }
-      clearDraft();if(created)remember(created);setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
+      clearDraft();if(created)remember(created);
       // Delivery is complete; observing future events may never reach EOF.
       if(viewingConversation.current){
         const observer=controller.signal.aborted?new AbortController():controller;
@@ -318,7 +364,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
       setError(userMessage(cause));
-      awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
+      awaitingDelivery.current=undefined;setOutbox(null);if(!denyOwnResponse(cause))setResponding(ownResponseWaiting());
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}
     finally{
@@ -331,7 +377,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
   const titleActions=<PanelActions size="icon" muted ariaLabel="Chief tools" items={[
-    {label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)},
+    {label:"Conversation history",icon:History,active:historyOpen,onClick:()=>{onThreadReferencesChange(historyOpen&&hasThreadReferences);setHistoryOpen(value=>!value);}},
     {label:"Connect your agent",icon:Bot,onClick:onConnectAgent},
   ]}/>;
   const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
@@ -366,7 +412,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {messages.map((message,index)=><Fragment key={message.id||index}><MessageBubble author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
-          {responding&&(pending||responseStage)&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it…':responseStage}</div>}
+          {ownStatus.working&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label} labelVisibility={ownStatus.label===AGENT_WORKING_LABEL?"sr-only":"visible"}/>}
+          {ownStatus.reconnecting&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
           {intelligence.error&&intelligence.error!==(error||catalogError||loadError)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>

@@ -93,6 +93,7 @@ try {
     const next = snapshot(options);
     fixture.set(next);
     fixture.setList([next]);
+    await page.goto('about:blank');
     await page.goto(fixture.base);
     await consumed(next);
     await expectActivity(options.kind ? false : true, options.label ?? activeLabel);
@@ -185,7 +186,7 @@ try {
       { name: 'parked-other-person', kind: 'waiting', reason: 'question', state: 'waiting', attentionState: 'Working', stage: 'Waiting for an answer', progress: '', label: 'Waiting for an answer' },
       { name: 'failed-turn-with-progress-heading', kind: 'waiting', reason: 'failed_turn', state: 'running', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files', label: 'Execution needs attention' },
       { name: 'ready-with-progress-heading', kind: 'waiting', reason: 'ready', state: 'ready', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files', label: 'Waiting for a message' },
-      { name: 'suspended', kind: 'asleep', reason: 'workspace_suspended', state: 'running', workspace: { phase: 'suspended' }, label: 'Paused' },
+      { name: 'suspended', kind: 'asleep', reason: 'suspended', state: 'running', workspace: { phase: 'suspended' }, label: 'Paused' },
     ];
     for (const outcome of outcomes) {
       await mount();

@@ -128,7 +128,7 @@ function WorkspaceApp() {
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
-  const summariesActive=threadsActive||chiefActive;
+  const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
   const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const [idea,setIdea] = useState("");
   const [createError,setCreateError] = useState("");
@@ -140,6 +140,7 @@ function WorkspaceApp() {
     ? archiveReleaseProject : projectId;
 
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
+  const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
   const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
   if (pageRoutes.current.context !== pageContext) {
     pageRoutes.current = { context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" };
@@ -189,7 +190,7 @@ function WorkspaceApp() {
     if(!orgId)setLoading(false);
   },[orgId]);
   useEffect(()=>{
-    // Pinned threads are visible in the sidebar; Threads and Chief consume live summaries.
+    // Chief consumes live summaries only while structured child references are visible.
     if(!orgId||(!summariesActive&&loadedRef.current))return;
     let controller: AbortController;
     let refresh: () => Promise<void>;
@@ -223,7 +224,7 @@ function WorkspaceApp() {
     const timer=summariesActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
     window.addEventListener("focus",wake);window.addEventListener("online",wake);document.addEventListener("visibilitychange",visibility);
     return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener("focus",wake);window.removeEventListener("online",wake);document.removeEventListener("visibilitychange",visibility);};
-  },[orgId,threadsActive,chiefActive]);
+  },[orgId,threadsActive,chiefActive,summariesActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
@@ -464,7 +465,7 @@ function WorkspaceApp() {
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
+        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel

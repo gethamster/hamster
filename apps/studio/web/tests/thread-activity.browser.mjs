@@ -53,6 +53,7 @@ try {
   async function mount(options = {}) {
     generation++;
     fixture.set(snapshot(options));
+    await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
     await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
     await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
@@ -139,7 +140,7 @@ try {
       { name: 'parked-other-person', options: { kind: 'waiting', reason: 'question', state: 'waiting', attentionState: 'Working', stage: 'Waiting for an answer', progress: '' }, label: 'Waiting for an answer' },
       { name: 'failed-turn-with-progress-heading', options: { kind: 'waiting', reason: 'failed_turn', state: 'running', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Execution needs attention' },
       { name: 'ready-with-progress-heading', options: { kind: 'waiting', reason: 'ready', state: 'ready', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Waiting for a message' },
-      { name: 'suspended', options: { kind: 'asleep', reason: 'workspace_suspended', state: 'running', workspace: { phase: 'suspended' } }, label: 'Paused' },
+      { name: 'suspended', options: { kind: 'asleep', reason: 'suspended', state: 'running', workspace: { phase: 'suspended' } }, label: 'Paused' },
     ];
     for (const { name, options, label } of outcomes) {
       await mount();
