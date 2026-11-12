@@ -192,7 +192,7 @@ fn six_tools_named_by_verb_with_honest_hints() {
         assert_eq!(
             hints["openWorldHint"],
             !reads && name != "delete",
-            "{name}: only agent work reaches past Studio"
+            "{name}: only agent work reaches past Supabuild"
         );
         // Keyed routes enforce their key (`writes_need_a_key_and_refusals_teach_it`); the rest
         // change nothing (`chief.cancel`) or key by the request and answer (`chief.update`).
@@ -449,13 +449,13 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None);
     with_suggestion(&mut result, &Value::Null, false);
     assert!(result["structuredContent"].get("suggestion").is_none());
-    let offer = json!({"ask": "Do you want Studio updates in this chat?"});
+    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer, false);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
     assert!(text.contains("## Ask the person first"), "{text}");
     assert!(
-        text.ends_with("> Do you want Studio updates in this chat?\n"),
+        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
         "{text}"
     );
     assert_eq!(result["structuredContent"]["suggestion"], offer);
@@ -464,7 +464,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 #[test]
 fn read_root_offers_updates_after_setup_while_setup_is_missing() {
     let mut result = ontology(None);
-    let offer = json!({"ask": "Do you want Studio updates in this chat?"});
+    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer, true);
     let text = result["content"][0]["text"].as_str().unwrap();
     // GitHub and the coding subscription come first; the offer waits for them.
@@ -1748,7 +1748,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
     );
     assert_eq!(
         internal["structuredContent"]["error"]["message"],
-        "Studio could not complete this request."
+        "Supabuild could not complete this request."
     );
     let missing = outcome(&list, Err(AppError::NotFound));
     assert_eq!(missing["structuredContent"]["error"]["status"], 404);
@@ -2188,20 +2188,20 @@ fn a_thread_reads_as_its_next_step_in_words() {
     for (status, line) in [
         (
             status("running", Value::Null),
-            format!("Working: Delivery in progress. Studio: {studio}"),
+            format!("Working: Delivery in progress. Supabuild: {studio}"),
         ),
         (
             json!({"state":"completed","studioUrl":studio,"sourceChange":null}),
-            format!("Delivered. Studio: {studio}"),
+            format!("Delivered. Supabuild: {studio}"),
         ),
         (
             status("completed", Value::Null),
-            format!("Delivered.{links} Studio: {studio}"),
+            format!("Delivered.{links} Supabuild: {studio}"),
         ),
         (
             status("completed", change("available", true, false)),
             format!(
-                "Delivered. The change is ready to submit for review — submit it with update changes/submission:s/submission?key=<key>&head={HEAD}, or in Studio: {review}{links}"
+                "Delivered. The change is ready to submit for review — submit it with update changes/submission:s/submission?key=<key>&head={HEAD}, or in Supabuild: {review}{links}"
             ),
         ),
         (
@@ -2213,7 +2213,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
         (
             status("completed", change("pending", true, true)),
             format!(
-                "The change is awaiting your approval — approve and merge it with update changes/submission:s/approval?key=<key>&head={HEAD}, or in Studio: {review}{links}"
+                "The change is awaiting your approval — approve and merge it with update changes/submission:s/approval?key=<key>&head={HEAD}, or in Supabuild: {review}{links}"
             ),
         ),
         (
@@ -2223,7 +2223,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                     "headSha":HEAD,"baseSha":BASE,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting your approval — approve and merge it with update changes/github:9:42/approval?key=<key>&head={HEAD}&base={BASE}, or in Studio: {review}{links}"
+                "The change is awaiting your approval — approve and merge it with update changes/github:9:42/approval?key=<key>&head={HEAD}&base={BASE}, or in Supabuild: {review}{links}"
             ),
         ),
         (
@@ -2238,7 +2238,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                 json!({"provider":"github","state":"pending","canReview":false,"canApprove":false,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting approval by someone with organization admin access in Studio: {review}{links}"
+                "The change is awaiting approval by someone with organization admin access in Supabuild: {review}{links}"
             ),
         ),
         (
@@ -2272,7 +2272,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
 fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     let shown = |source: Value| {
         let mut result =
-            json!({"content": [{"type": "text", "text": "# Studio"}], "structuredContent": {}});
+            json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
         result["content"][0]["text"]
             .as_str()
@@ -2309,5 +2309,26 @@ fn signals_routes_take_the_pages_filters() {
         taken.sort_unstable();
         accepted.sort_unstable();
         assert_eq!(taken, accepted, "{operation}");
+    }
+}
+
+#[test]
+fn a_lost_subscription_sign_in_says_to_start_again() {
+    for (verb, path, body) in [
+        (Verb::Read, format!("providers/subscription/{I}"), None),
+        (
+            Verb::Update,
+            format!("providers/subscription/code?attempt={I}"),
+            Some("paste"),
+        ),
+    ] {
+        let lost = outcome(&call(verb, &path, body), Err(AppError::NotFound));
+        let recovery = lost["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap();
+        assert!(
+            recovery.contains("call update providers/subscription again"),
+            "{path}: {recovery}"
+        );
     }
 }
