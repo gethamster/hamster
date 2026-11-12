@@ -237,6 +237,9 @@ pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError 
         Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded | Code::Aborted | Code::Cancelled) => {
             "Could not save the credentials: the sandbox gateway did not respond. Retry in a moment.".to_owned()
         }
+        Error::ProfileRefused => {
+            "Could not save the credentials: the sandbox gateway refused this provider's setup. Report this to your administrator; signing in again will not help.".to_owned()
+        }
         Error::NotConfigured | Error::Status(Code::Unauthenticated | Code::PermissionDenied) => {
             "Could not save the credentials: this installation's sandbox access is not set up. An administrator needs to check sandbox access.".to_owned()
         }
@@ -511,7 +514,8 @@ async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) 
             }
             let access = crate::sandbox_access::SandboxAccess::from_env().ok_or_else(|| {
                 AppError::Unavailable(
-                    "Supabuild cannot reach the sandbox service. Try again in a few minutes.".into(),
+                    "Supabuild cannot reach the sandbox service. Try again in a few minutes."
+                        .into(),
                 )
             })?;
             let org = match row.get::<Option<Uuid>, _>("org_id") {
