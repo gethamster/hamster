@@ -172,6 +172,31 @@ async fn ingest_signals(
     if page.items.is_empty() {
         return Ok(());
     }
+    let product = client.product_telemetry(&backend, &tenant)?;
+    let mut jobs = Vec::new();
+    for event in page.items {
+        if let Some(job) = event_job(org, project, event) {
+            if product {
+                if let Some(incident) = job.incident_id {
+                    match client
+                        .signals_read(
+                            &backend,
+                            &tenant,
+                            &["v1", "incidents", &incident.to_string()],
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(AppError::NotFound) => continue,
+                        Err(error) => return Err(error),
+                    }
+                } else if job.reference["scope"] != "product" {
+                    continue;
+                }
+            }
+            jobs.push(job);
+        }
+    }
     let mut tx = state.pool.begin().await?;
     // Compare and move the cursor in the same transaction as all of the page's jobs.
     let changed = sqlx::query(
@@ -185,10 +210,8 @@ async fn ingest_signals(
     .execute(&mut *tx)
     .await?;
     if changed.rows_affected() == 1 {
-        for event in page.items {
-            if let Some(job) = event_job(org, project, event) {
-                insert_job(&mut tx, &job).await?;
-            }
+        for job in jobs {
+            insert_job(&mut tx, &job).await?;
         }
     }
     tx.commit().await?;
@@ -438,13 +461,13 @@ async fn ingest_feedback(state: &AppState, org: Uuid, project: Uuid) -> AppResul
     Ok(())
 }
 
-async fn project_binding(
+pub(super) async fn project_binding(
     state: &AppState,
     org: Uuid,
     project: Uuid,
 ) -> AppResult<(String, String)> {
     let binding: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
+        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL",
     )
     .bind(project)
     .bind(org)
@@ -522,6 +545,12 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     .await?;
     if !enrolled {
         return Err(AppError::Forbidden);
+    }
+    if !super::job_visible(state, job).await? {
+        sqlx::query("UPDATE signals_discovery_jobs SET state='failed',analysis_input=NULL WHERE id=$1 AND state IN ('pending','thread_pending')")
+            .bind(job.id).execute(&state.pool).await?;
+        guard.commit().await?;
+        return Ok(());
     }
     let state = AppState {
         authz: Arc::new(

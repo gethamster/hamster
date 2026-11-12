@@ -10,8 +10,8 @@ export function parseEvalCatalog(contracts, results, evidenceSections = {}) {
   const remaining = results.slice(checklistStart + "## Scenario checklist\n".length);
   const checklistEnd = remaining.search(/^## /m);
   const checklist = checklistEnd < 0 ? remaining : remaining.slice(0, checklistEnd);
-  const statuses = new Map([...checklist.matchAll(/^\| ([A-Z]+-\d{2}) \| (PASS|PARTIAL|NOT RUN|FAIL|BLOCKED) \| (.+) \|$/gm)]
-    .map(([, id, status, note]) => [id, { status, note }]));
+  const statuses = new Map([...checklist.matchAll(/^\| ([A-Z]+-\d{2}) \| (PASS|PARTIAL|NOT RUN|FAIL|BLOCKED) \|(?: (.+) \|)?$/gm)]
+    .map(([, id, status, note]) => [id, { status, ...(note === undefined ? {} : { note }) }]));
   const headings = [...contracts.matchAll(/^### ([A-Z]+-\d{2}) — (.+)$/gm)];
   return headings.map((heading, index) => {
     const [, id, title] = heading;

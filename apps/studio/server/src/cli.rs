@@ -197,7 +197,7 @@ async fn serve() -> anyhow::Result<()> {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
-    let telemetry_project = crate::telemetry::start_installation_project(state.clone());
+    crate::telemetry::retire_installation_projects(&state).await?;
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
@@ -302,9 +302,6 @@ async fn serve() -> anyhow::Result<()> {
         exporter.abort();
     }
     team_dispatch.abort();
-    if let Some(task) = telemetry_project {
-        task.abort();
-    }
     chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();

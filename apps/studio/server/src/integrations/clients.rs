@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use uuid::Uuid;
 mod retained_transport;
+pub(crate) mod signals_scope;
 #[cfg(test)]
 mod tests;
 
@@ -112,6 +113,10 @@ impl Clients {
 
     pub(crate) fn uses_private_signals(&self, project: &str, tenant: &str) -> AppResult<bool> {
         Ok(self.private_signals(self.grant(project, tenant)?).is_some())
+    }
+
+    pub(crate) fn product_telemetry(&self, project: &str, tenant: &str) -> AppResult<bool> {
+        Ok(!self.uses_private_signals(project, tenant)?)
     }
 
     pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
@@ -310,17 +315,32 @@ impl Clients {
         body: &Value,
     ) -> AppResult<Value> {
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Diagnosis)?;
-        json_response(
+        let product = self.product_telemetry(project, tenant)?;
+        let mut body = body.clone();
+        if product {
+            // Older Signals rejects this field before mutation; current Signals
+            // enforces it in the same transaction as the diagnostic operation.
+            let fields = body.as_object_mut().ok_or(AppError::Forbidden)?;
+            if fields.get("scope").is_some_and(|scope| scope != "product") {
+                return Err(AppError::Forbidden);
+            }
+            fields.insert("scope".into(), Value::String("product".into()));
+        }
+        let data = json_response(
             self.http
                 .post(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .header("Idempotency-Key", operation)
-                .json(body)
+                .json(&body)
                 .send()
                 .await,
         )
-        .await
+        .await?;
+        if product && signals_scope::contains_internal_scope(&data) {
+            return Err(AppError::Forbidden);
+        }
+        Ok(data)
     }
     pub async fn signals(
         &self,
@@ -330,6 +350,12 @@ impl Clients {
         operation: &str,
         body: &Value,
     ) -> AppResult<Value> {
+        if self.product_telemetry(project, tenant)?
+            && let ["v1", "findings", id, "resolutions"] = segments
+        {
+            self.signals_read(project, tenant, &["v1", "findings", id])
+                .await?;
+        }
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
         json_response(
             self.http
@@ -380,23 +406,40 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
-        if query.iter().any(|(name, _)| *name == "project_id") {
+        if query
+            .iter()
+            .any(|(name, _)| matches!(*name, "project_id" | "tenant_id"))
+        {
             return Err(AppError::Invalid(
                 "Signals project scope comes from Studio.".into(),
             ));
         }
+        let product = self.product_telemetry(project, tenant)?;
+        if product && let ["v1", "findings", id, "resolutions"] = segments {
+            Box::pin(self.signals_read(project, tenant, &["v1", "findings", id])).await?;
+        }
+        let query = if product {
+            signals_scope::query(query)?
+        } else {
+            query.to_vec()
+        };
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
-        json_response(
+        let data = json_response(
             self.http
                 .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .query(&[("project_id", project)])
-                .query(query)
+                .query(&query)
                 .send()
                 .await,
         )
-        .await
+        .await?;
+        if product {
+            signals_scope::response(data, segments, tenant, project)
+        } else {
+            Ok(data)
+        }
     }
 }
 pub async fn json_response(
