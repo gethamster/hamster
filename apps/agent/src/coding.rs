@@ -1019,6 +1019,30 @@ struct Summary {
     last_message: Option<String>,
 }
 
+/// Characters of a session's final message kept from its start and from its end.
+const REPORT_PART: usize = 2000;
+
+/// A session's final message for the minion: whole when it fits, otherwise its start and
+/// its end. A report opens with what was found and changed and closes with the commit and
+/// the commands run, and the minion needs both.
+///
+/// Foundry, 11 November 2026: only the last 1,500 characters were kept, so a report
+/// arrived starting mid-sentence without its cause, changed files or commit, and the
+/// minion read them back with `git log` and `git diff` in its own shell.
+fn report(message: &str) -> String {
+    let characters: Vec<char> = message.chars().collect();
+    if characters.len() <= REPORT_PART * 2 {
+        return message.to_owned();
+    }
+    let omitted = characters.len() - REPORT_PART * 2;
+    let part = |part: &[char]| part.iter().collect::<String>();
+    format!(
+        "{}\n[{omitted} characters left out]\n{}",
+        part(&characters[..REPORT_PART]),
+        part(&characters[characters.len() - REPORT_PART..])
+    )
+}
+
 /// Bounded projection of harness stream events; raw output stays in the sandbox.
 fn summarize(path: &Path) -> anyhow::Result<Summary> {
     let mut summary = Summary::default();
@@ -1031,17 +1055,7 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
             continue;
         };
         summary.events += 1;
-        let text = |v: &Value| {
-            v.as_str().map(|s| {
-                s.chars()
-                    .rev()
-                    .take(1500)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<String>()
-            })
-        };
+        let text = |v: &Value| v.as_str().map(report);
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => {
                 summary.session = event["session_id"].as_str().map(Into::into)
@@ -1324,6 +1338,29 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_final_report_keeps_its_start_and_its_end() {
+        use super::{REPORT_PART, report};
+        let short = "Fixed the effect in ReleaseBuilds.tsx. Commit 38ac880c.";
+        assert_eq!(report(short), short);
+        let long = format!(
+            "CAUSE {} {} COMMIT 38ac880c",
+            "a".repeat(REPORT_PART),
+            "é".repeat(REPORT_PART * 2)
+        );
+        let kept = report(&long);
+        assert!(kept.starts_with("CAUSE aaa"), "{}", &kept[..40]);
+        assert!(kept.ends_with("COMMIT 38ac880c"));
+        let omitted = long.chars().count() - REPORT_PART * 2;
+        assert!(kept.contains(&format!("[{omitted} characters left out]")));
+        assert_eq!(
+            kept.chars().count(),
+            REPORT_PART * 2
+                + format!("\n[{omitted} characters left out]\n")
+                    .chars()
+                    .count()
+        );
+    }
     #[test]
     fn capture_watcher_reuses_the_existing_capture_bound() {
         use super::CAPTURE_TICK_SECS;
