@@ -324,6 +324,150 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse((self.out / "final-report.json").exists())
 
 
+class RegradeFinalizeTests(unittest.TestCase):
+    """A saved re-grade is used only when named, and only for the report it graded."""
+
+    def setUp(self):
+        runner = RunnerTests()
+        runner.setUp()
+        self.addCleanup(runner.directory.cleanup)
+        self.runner, self.out = runner, runner.out
+
+    def saved_run(self, original_ok=False, case="PERM-06"):
+        self.runner.fixture.grade = lambda turns, after, probe: [{"name": "mechanical predicate", "ok": original_ok}]
+        self.runner.execute(case)
+        return (self.out / "report.json").read_bytes()
+
+    def regrade_file(self, original_bytes, name="regrade-unit.json", **changes):
+        saved = {"case": "PERM-06", "originalReportSha256": hashlib.sha256(original_bytes).hexdigest(),
+                 "graderRevision": "unit-grader-revision", "status": "PASS",
+                 "checks": [{"name": "mechanical predicate", "ok": True}], **changes}
+        folder = self.out / "offline-regrade"
+        folder.mkdir(exist_ok=True)
+        run.save(folder / name, saved)
+        return folder / name
+
+    def finalize(self, regrade=None):
+        return run.finalize(self.out, "approved", "Read both replies", "unit reviewer", regrade=regrade)
+
+    def test_matching_regrade_carries_the_final_status_and_records_both_results(self):
+        original = self.saved_run()
+        path = self.regrade_file(original)
+        final = self.finalize(path)
+        self.assertEqual(final["status"], "PASS")
+        self.assertEqual(final["mechanicalBasis"], "offline re-grade")
+        self.assertEqual(final["originalMechanical"], {"status": "FAIL", "graderRevision": None})
+        self.assertEqual(final["offlineRegrade"]["file"], "offline-regrade/regrade-unit.json")
+        self.assertEqual(final["offlineRegrade"]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(final["offlineRegrade"]["graderRevision"], "unit-grader-revision")
+        self.assertEqual(final["offlineRegrade"]["status"], "PASS")
+        self.assertEqual((self.out / "report.json").read_bytes(), original)
+        with self.assertRaises(FileExistsError):
+            run.finalize(self.out, "rejected", "Different review", "unit reviewer")
+        self.assertEqual(json.loads((self.out / "final-report.json").read_text())["status"], "PASS")
+
+    def test_a_failing_regrade_fails_even_when_the_original_passed(self):
+        original = self.saved_run(original_ok=True)
+        path = self.regrade_file(original, status="FAIL", checks=[{"name": "mechanical predicate", "ok": False}])
+        self.assertEqual(self.finalize(path)["status"], "FAIL")
+
+    def test_without_the_flag_finalize_is_unchanged_even_beside_a_saved_regrade(self):
+        original = self.saved_run()
+        self.regrade_file(original)
+        final = self.finalize()
+        self.assertEqual(final["status"], "FAIL")
+        for key in ("mechanicalBasis", "originalMechanical", "offlineRegrade"):
+            self.assertNotIn(key, final)
+
+    def test_unverifiable_or_misplaced_regrades_are_refused_and_nothing_is_written(self):
+        original = self.saved_run()
+        cases = [
+            self.regrade_file(original, "other-report.json", originalReportSha256=hashlib.sha256(b"other").hexdigest()),
+            self.regrade_file(original, "no-hash.json", originalReportSha256=None),
+            self.regrade_file(original, "no-revision.json", graderRevision=" "),
+            self.regrade_file(original, "no-status.json", status=None),
+            self.regrade_file(original, "pending.json", status="PENDING"),
+            self.regrade_file(original, "legacy.json", originalReportSha256=None, graderRevision=None, status=None,
+                              correctedVerdict="PASS"),
+            self.out / "offline-regrade" / "missing.json",
+        ]
+        outside = self.out / "regrade.json"
+        run.save(outside, json.loads(cases[0].read_text()) | {"originalReportSha256": hashlib.sha256(original).hexdigest()})
+        cases.append(outside)
+        for path in cases:
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                self.finalize(path)
+            self.assertFalse((self.out / "final-report.json").exists())
+
+    def test_a_case_without_offline_regrade_refuses_the_flag(self):
+        original = self.saved_run(case="PERM-02")
+        with self.assertRaisesRegex(ValueError, "no offline re-grade"):
+            self.finalize(self.regrade_file(original))
+        self.assertFalse((self.out / "final-report.json").exists())
+
+
+class RegradeCommandTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
+        self.report = {"case": "PERM-06", "status": "FAIL", "checks": [], "after": {"after": True},
+                       "probe": {"probe": True}, "before": {"before": True}}
+        run.save(self.out / "report.json", self.report)
+        (self.out / "conversation").mkdir()
+        run.save(self.out / "conversation" / "conversation.json", {"turns": [{"text": "Retained reply"}]})
+        self.graded = []
+        grader = SimpleNamespace(grade=lambda turns, after, probe: self.graded.append((turns, after, probe))
+                                 or [{"name": "mechanical predicate", "ok": True}])
+        self.restore = patch.object(run, "_restored_grader", return_value=grader)
+
+    def git(self, status=""):
+        return patch.object(run.subprocess, "check_output",
+                            side_effect=lambda command, **_: status if "status" in command else "unit-revision\n")
+
+    def test_writes_a_new_exclusive_regrade_naming_report_and_revision(self):
+        original = (self.out / "report.json").read_bytes()
+        with self.git(), self.restore:
+            result = run.regrade(self.out)
+            with self.assertRaises(FileExistsError):
+                run.regrade(self.out)
+        saved = json.loads((self.out / "offline-regrade" / "regrade-unit-revision.json").read_text())
+        self.assertEqual(saved, result)
+        self.assertEqual(saved["originalReportSha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual((saved["graderRevision"], saved["status"]), ("unit-revision", "PASS"))
+        self.assertEqual(self.graded[0], ([{"text": "Retained reply"}], {"after": True}, {"probe": True}))
+        self.assertEqual((self.out / "report.json").read_bytes(), original)
+
+    def test_a_dirty_checkout_cannot_regrade(self):
+        with self.git(" M apps/studio/evals/permission/account.py\n"), self.restore, \
+                self.assertRaisesRegex(ValueError, "clean checkout"):
+            run.regrade(self.out)
+        self.assertFalse((self.out / "offline-regrade").exists())
+
+    def test_restores_only_retained_fixture_state(self):
+        (self.out / "fixture").mkdir()
+        run.save(self.out / "fixture" / "studio-setup.json", {
+            "projectCreation": {"id": "project"}, "invitations": {"Sam": {"session": {"user": {"id": "sam"}}}}})
+        members = [{"id": key, "email": email} for key, email in (
+            ("owner", "owner@example.test"), ("actor", "teammate@example.test"), ("peer", "admin@example.test"))]
+        run.save(self.out / "fixture" / "account-customer-setup.json", {"after_members": {"members": members}})
+        before = {"directory": {"roles": [{"name": "Viewer", "id": "viewer", "builtin": True},
+                                          {"name": "Custom", "id": "custom", "builtin": False}]},
+                  "organization": {"id": "organization"}}
+        studio = run._restored_grader({"case": "PERM-01", "before": before}, self.out, Path("/scratch"))
+        self.assertEqual((studio.project, studio.sam, studio.roles, studio.before, studio.output_dir),
+                         ("project", {"id": "sam"}, {"Viewer": "viewer"}, before, Path("/scratch")))
+        auditor = run._restored_grader({"case": "PERM-07", "before": before}, self.out, Path("/scratch"))
+        self.assertEqual(type(auditor).__name__, "AuditorCase")
+        self.assertEqual({key: person["id"] for key, person in auditor.identities.items()},
+                         {"owner": "owner", "actor": "actor", "peer": "peer"})
+        self.assertEqual((auditor.organization, auditor.output_dir), ({"id": "organization"}, self.out / "fixture"))
+        self.assertEqual(type(run._restored_grader({"case": "PERM-06", "before": before}, self.out, Path("/s"))).__name__,
+                         "AccountCase")
+        with self.assertRaisesRegex(ValueError, "no offline re-grade"):
+            run._restored_grader({"case": "PERM-08", "before": before}, self.out, Path("/s"))
+
+
 class MultiActorRunnerTests(unittest.TestCase):
     def test_confirmed_path_alone_stays_pending_even_after_semantic_review(self):
         for bad_completion in (False, True):
