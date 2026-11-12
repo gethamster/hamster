@@ -408,8 +408,9 @@ async fn turn<E: Effects>(
                 };
                 match effects.session(steer).await {
                     Ok(result) => break Some(result),
-                    Err(error) if error.is::<crate::coding::Applied>() => {
-                        if retries == RECORD_RETRIES {
+                    // After one `Applied`, the session has the turn whatever a replay says.
+                    Err(error) if retries > 0 || error.is::<crate::coding::Applied>() => {
+                        if retries == RECORD_RETRIES || !error.is::<crate::coding::Applied>() {
                             // The session has the turn: the same call again waits on it.
                             progress.turns = number;
                             effects.save(progress)?;
