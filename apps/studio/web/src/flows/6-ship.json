@@ -49,7 +49,7 @@
       ],
       "given": "the thread delivered its pull request on tesseralabs/tessera-app, and Priya does not hold manage_org",
       "when": "Priya opens the thread card",
-      "then": "the card shows the thread delivered with its walkthrough, and offers Open pull request and Open preview",
+      "then": "the card shows the thread delivered, and offers Open pull request and Open preview",
       "falsifier": "the card offers Priya Approve and merge, or links a pull request other than the thread's",
       "friction": "From the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
     },

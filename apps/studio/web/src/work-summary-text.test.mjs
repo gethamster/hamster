@@ -6,6 +6,14 @@ const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 
 test('failed work shows the server recovery hint once', () => {
   assert.deepEqual(workSummaryText(failed), { headline: 'Execution failed', detail: hint });
 });
+test('failed work whose change is merged reads Merged, with no retry hint and its last progress named', () => {
+  const merged = { state: 'failed', progress: 'Delivery execution failed: the model budget is used up.', attention: { stage: 'Merged', state: 'Done', waitingFor: null } };
+  assert.deepEqual(workSummaryText(merged), { headline: 'Merged', detail: 'Last progress: Delivery execution failed: the model budget is used up.' });
+  assert.deepEqual(workSummaryText({ ...merged, progress: '' }), { headline: 'Merged', detail: null });
+  // Failed work that waits on another decision keeps its stage and progress on one line.
+  const review = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Review needed', state: 'Needs you', waitingFor: { kind: 'knowledge_acceptance', message: '1 proposed knowledge change is awaiting acceptance or rejection.', actionRequired: true } } };
+  assert.deepEqual(workSummaryText(review), { headline: 'Review needed · Build broke.', detail: null });
+});
 test('only work that has not completed or stopped can be stopped', () => {
   for (const state of ['queued', 'running', 'waiting', 'ready', 'blocked', 'failed']) assert.equal(canStop({ state }), true, state);
   for (const state of ['completed', 'stopped']) assert.equal(canStop({ state }), false, state);
