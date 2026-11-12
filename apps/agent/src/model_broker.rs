@@ -417,18 +417,27 @@ enum Attempt {
 fn reservation_error(error: anyhow::Error) -> Attempt {
     tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
     if studio_unavailable(&error) {
-        return Attempt::Unavailable(budgets::error("Hosted model reservation is unavailable."));
+        return Attempt::Unavailable(budgets::error(RESERVATION_UNAVAILABLE));
     }
     Attempt::Failed(
         match error.downcast_ref::<crate::client::CapabilityError>() {
-            Some(denied) if denied.status.is_client_error() => budgets::error(format!(
-                "Hosted model reservation denied: {}",
-                denied.message
-            )),
-            _ => budgets::error("Hosted model reservation failed."),
+            // Studio's generic 403 says nothing the reader can act on.
+            Some(denied) if denied.status == reqwest::StatusCode::FORBIDDEN => {
+                budgets::error(RESERVATION_REFUSED)
+            }
+            // Studio's other refusals are already written for the person (budget used up,
+            // no hosted model turned on), so they reach the person unchanged.
+            Some(denied) if denied.status.is_client_error() => {
+                budgets::error(denied.message.clone())
+            }
+            _ => budgets::error(RESERVATION_FAILED),
         },
     )
 }
+const RESERVATION_UNAVAILABLE: &str =
+    "Studio did not answer, so the model call did not start. Try again in a few minutes.";
+const RESERVATION_REFUSED: &str = "Studio refused the model call for this session. Start the work again. If it fails again, ask your Supabuild administrator.";
+const RESERVATION_FAILED: &str = "Studio could not start the model call. Start the work again. If it fails again, ask your Supabuild administrator.";
 
 /// Studio's relay or proxy reported it down (502, 503, 504), or no connection was made.
 /// Studio's refusals (4xx), internal errors and local checks are not waited out; they
@@ -861,7 +870,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert!(matches!(exhausted, ModelError::Other(_)), "{exhausted:?}");
         assert_eq!(
             exhausted.to_string(),
-            "Hosted model reservation denied: The hosted model budget is exhausted."
+            "The hosted model budget is exhausted."
         );
         let Attempt::Failed(unreachable) = reservation_error(anyhow::anyhow!("connection reset"))
         else {
@@ -871,7 +880,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             matches!(unreachable, ModelError::Other(_)),
             "{unreachable:?}"
         );
-        assert_eq!(unreachable.to_string(), "Hosted model reservation failed.");
+        assert_eq!(unreachable.to_string(), RESERVATION_FAILED);
         let Attempt::Failed(internal) = reservation_error(
             crate::client::CapabilityError {
                 capability: "budget.reserve".into(),
@@ -882,7 +891,18 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         ) else {
             panic!("a failed reservation was waited out");
         };
-        assert_eq!(internal.to_string(), "Hosted model reservation failed.");
+        assert_eq!(internal.to_string(), RESERVATION_FAILED);
+        let Attempt::Failed(forbidden) = reservation_error(
+            crate::client::CapabilityError {
+                capability: "budget.reserve".into(),
+                status: reqwest::StatusCode::FORBIDDEN,
+                message: "You do not have access to this action.".into(),
+            }
+            .into(),
+        ) else {
+            panic!("a refused reservation was waited out");
+        };
+        assert_eq!(forbidden.to_string(), RESERVATION_REFUSED);
     }
     #[tokio::test]
     async fn broker_deployment_faults_never_read_as_a_missing_key() {
@@ -931,10 +951,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             let Attempt::Unavailable(error) = reservation_error(refused(status)) else {
                 panic!("relay {status} was not waited out");
             };
-            assert_eq!(
-                error.to_string(),
-                "Hosted model reservation is unavailable."
-            );
+            assert_eq!(error.to_string(), RESERVATION_UNAVAILABLE);
         }
         for status in [400, 403, 409, 500] {
             assert!(!studio_unavailable(&refused(status)), "{status}");
