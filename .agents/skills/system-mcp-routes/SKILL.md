@@ -40,6 +40,11 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
    when the same call repeats.
 4. Add the row to its section in `ontology.md`.
    `the_ontology_and_the_routes_match_both_ways` fails until the route and the row agree.
+   A new entity gets its own `## <name>` section, starting with one sentence that says
+   what it is: `read /` shows only that sentence in its index, and agents read the
+   section with `read ontology/<name>`. Put rules for one entity in its section, not in
+   `## Rules`: `read /` returns Rules in full, and
+   `read_root_is_a_short_index_and_sections_read_in_full` caps it at 16,000 characters.
 5. If agents choose the verb by its tool description, name the new path in that verb's
    `description` in `tools.rs`.
 6. If agents will likely guess another verb for the path, add that guess to `MOVED`. The

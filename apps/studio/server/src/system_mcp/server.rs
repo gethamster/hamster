@@ -33,7 +33,7 @@ use std::time::Duration;
 pub const INSTRUCTIONS: &str = concat!(
     "Supabuild is your team's workspace: Discovery asks, delivery threads, published knowledge, vocabulary and your private memory, each in one project. ",
     "Six tools act on it by path: read and search look things up; create, update, delete and message change things, with a Markdown body where the path takes one. ",
-    r#"On a new connection, first call read with path "/": it returns the ontology (also the resource system://ontology), with every path and what each verb does, and any setup the person can opt into. "#,
+    r#"On a new connection, first call read with path "/": it returns the rules, any setup still missing and an index of paths; read ontology/<section> before using a section (all: system://ontology). "#,
     "A ?key=<key> in the path makes a change apply once: every create and message, update of a thread question or fact, and delete of a thread or fact carries one, so a retry with the same path, key and body is safe. ",
     "create discovery sends a Discovery ask to Chief, your team's agent, for research, a knowledge change or new delivery; it holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working. ",
     "A path acts in this connection's home project; read projects lists the projects it covers, and projects/<project>/ before any path acts in that one. ",
@@ -445,6 +445,7 @@ impl SystemMcp {
                 }
             }
             Err(refused) => refused,
+            Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
             Ok(tools::Resolved::Ontology) => {
                 // The ontology names no document types; the team's own come from what it has
                 // published, read under the same grant. A failed read leaves the contract
@@ -839,7 +840,7 @@ impl SystemMcp {
         let call = match tools::route(translated.verb, &translated.arguments) {
             Ok(tools::Resolved::Call(call)) => call,
             Err(refused) => return Ok(refused),
-            Ok(tools::Resolved::Ontology) => {
+            Ok(tools::Resolved::Ontology | tools::Resolved::Section(_)) => {
                 return Err(ErrorData::internal_error(
                     "A card never reads the ontology.",
                     None,

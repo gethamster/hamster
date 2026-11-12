@@ -1012,6 +1012,47 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ))
         };
     }
+    if segments[0] == "ontology" {
+        let recovery = r#"Read path "/" for the list of sections, then read ontology/<section>."#;
+        if verb != Verb::Read {
+            return Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(
+                    "{} {path} is not allowed; the ontology takes read.",
+                    verb.name()
+                ),
+                recovery,
+                &[Verb::Read],
+                section("How to call"),
+            ));
+        }
+        return match segments[1..] {
+            [] => Ok(Resolved::Section(ONTOLOGY)),
+            [name] => entity_section(name).map(Resolved::Section).ok_or_else(|| {
+                let names: Vec<&str> = section_names().collect();
+                misrouted(
+                    "not_found",
+                    404,
+                    &format!(
+                        "The ontology has no section {name}. Sections: {}.",
+                        names.join(", ")
+                    ),
+                    recovery,
+                    &[Verb::Read],
+                    section("How to call"),
+                )
+            }),
+            _ => Err(misrouted(
+                "not_found",
+                404,
+                &format!("No path {path} exists."),
+                recovery,
+                &[Verb::Read],
+                section("How to call"),
+            )),
+        };
+    }
     // The query decodes like the path: `%XX` escapes only, so `+` stays a plus.
     let Some(pairs) = query
         .split('&')

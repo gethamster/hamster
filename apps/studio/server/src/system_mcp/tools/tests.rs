@@ -117,7 +117,7 @@ fn args(path: &str, body: Option<&str>) -> Value {
 fn call(verb: Verb, path: &str, body: Option<&str>) -> Call {
     match route(verb, &args(path, body)) {
         Ok(Resolved::Call(call)) => call,
-        Ok(Resolved::Ontology) => panic!("{path} is the ontology"),
+        Ok(Resolved::Ontology | Resolved::Section(_)) => panic!("{path} is the ontology"),
         Err(refused) => panic!("{} {path} refused: {refused}", verb.name()),
     }
 }
@@ -452,7 +452,10 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer, false);
     let text = result["content"][0]["text"].as_str().unwrap();
-    assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
+    assert!(
+        text.starts_with(INDEX.as_str()),
+        "the contract still comes first"
+    );
     assert!(text.contains("## Ask the person first"), "{text}");
     assert!(
         text.ends_with("> Do you want Supabuild updates in this chat?\n"),
@@ -479,6 +482,61 @@ fn read_root_offers_updates_after_setup_while_setup_is_missing() {
     ));
 }
 
+/// `read /` fits a client's tool result: Claude Code refused the whole ontology (77,807
+/// characters) as the first call. A new section adds one index line, not its text.
+#[test]
+fn read_root_is_a_short_index_and_sections_read_in_full() {
+    assert!(
+        INDEX.chars().count() <= 16_000,
+        "{} characters",
+        INDEX.chars().count()
+    );
+    for core in [
+        "## How to call",
+        "## Rules",
+        "## Sections",
+        "## Errors",
+        "## Setup still missing",
+    ] {
+        assert!(INDEX.contains(core), "the index carries {core}");
+    }
+    for name in section_names() {
+        assert!(
+            INDEX.contains(&format!("- `{name}`: ")),
+            "the index names {name}"
+        );
+        let Ok(Resolved::Section(text)) =
+            route(Verb::Read, &args(&format!("ontology/{name}"), None))
+        else {
+            panic!("read ontology/{name} is its section");
+        };
+        assert!(
+            text.starts_with(&format!("## {name}\n")) && text.contains("| Verb |"),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        route(Verb::Read, &args("ontology", None)),
+        Ok(Resolved::Section(ONTOLOGY))
+    ));
+    let missing = route(Verb::Read, &args("ontology/nowhere", None))
+        .err()
+        .unwrap();
+    let error = &missing["structuredContent"]["error"];
+    assert_eq!(error["code"], "not_found");
+    assert!(
+        error["message"].as_str().unwrap().contains("threads"),
+        "{error}"
+    );
+    let wrong = route(Verb::Update, &args("ontology/threads", None))
+        .err()
+        .unwrap();
+    assert_eq!(
+        wrong["structuredContent"]["error"]["allow"],
+        json!(["read"])
+    );
+}
+
 #[test]
 fn read_root_is_the_ontology() {
     for path in ["/", ""] {
@@ -490,7 +548,7 @@ fn read_root_is_the_ontology() {
     for knowledge in [None, Some(&json!({"revision":null,"documents":[]}))] {
         let result = ontology(knowledge);
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with(ONTOLOGY), "the contract comes first");
+        assert!(text.starts_with(INDEX.as_str()), "the contract comes first");
         assert!(text.contains("## Your team's knowledge types"));
         assert_eq!(result["structuredContent"]["uri"], ONTOLOGY_URI);
         assert_eq!(
@@ -2274,10 +2332,11 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
         let mut result =
             json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
+        // First, so a client that cuts a long result short still shows it.
         result["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("## Setup still missing")
+            .starts_with("## Setup still missing")
     };
     let next = "Connect GitHub.";
     assert!(shown(

@@ -4,10 +4,11 @@ Your team's Supabuild. Every path acts in one project: this connection's home pr
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
 You have six tools: `create`, `read`, `update`,
 `delete`, `search` and `message`. Each takes a `path` naming a thing; `create`, `update`,
-`search` and `message` also take a freeform Markdown `body` where a path says so. This file
-is the whole contract: every path that exists, what each verb does on it, and what comes
-back. The tools name operations, not kinds of documents: your team's knowledge types are its
-own. `read` with path `/` returns this file again at any time.
+`search` and `message` also take a freeform Markdown `body` where a path says so. This
+ontology is the whole contract: every path that exists, what each verb does on it, and what
+comes back. The tools name operations, not kinds of documents: your team's knowledge types
+are its own. `read` with path `/` returns these rules and an index of the sections at any
+time; `read ontology/<section>` returns one section in full.
 A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
 tools errors, misleads you or lacks what the task needs. A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
@@ -64,7 +65,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
-  `sourceReady` and `codingSubscription` both true; until then `read /` ends with
+  `sourceReady` and `codingSubscription` both true; until then `read /` starts with
   `## Setup still missing` and its `nextStep`, which you follow. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
   it connects their coding subscription, so connect that before any delivery. A thread checks

@@ -217,7 +217,9 @@ fn translated(card: Card, arguments: Value) -> Translated {
 fn routed(translated: &Translated) -> tools::Call {
     match tools::route(translated.verb, &translated.arguments) {
         Ok(tools::Resolved::Call(call)) => call,
-        Ok(tools::Resolved::Ontology) => panic!("cards never read the ontology"),
+        Ok(tools::Resolved::Ontology | tools::Resolved::Section(_)) => {
+            panic!("cards never read the ontology")
+        }
         Err(refusal) => panic!("{} did not route: {refusal}", translated.arguments),
     }
 }

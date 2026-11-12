@@ -649,6 +649,69 @@ fn section(title: &str) -> &'static str {
     ONTOLOGY[start..end].trim_end()
 }
 
+/// The ontology's own sections, which `read /` gives in full: the opening, `How to call`,
+/// `Rules` and `Errors`. Every other `## <name>` is one entity, read with
+/// `read ontology/<name>`.
+const CORE_SECTIONS: [&str; 3] = ["How to call", "Rules", "Errors"];
+
+/// The `## <name>` headings of the ontology's entity sections, in order.
+pub fn section_names() -> impl Iterator<Item = &'static str> {
+    ONTOLOGY
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .filter(|name| !CORE_SECTIONS.contains(name))
+}
+
+/// One entity section by its exact name, heading included.
+pub fn entity_section(name: &str) -> Option<&'static str> {
+    section_names()
+        .any(|known| known == name)
+        .then(|| section(name))
+}
+
+/// What `read /` returns instead of the whole ontology, which is too long for some clients'
+/// tool results: the opening, how to call and the rules in full, one line per entity section
+/// (its first sentence), and the errors. Sections are read with `read ontology/<name>`.
+pub static INDEX: LazyLock<String> = LazyLock::new(|| {
+    let opening = &ONTOLOGY[..ONTOLOGY.find("\n## ").map_or(ONTOLOGY.len(), |at| at + 1)];
+    let entries: Vec<String> = section_names()
+        .map(|name| {
+            let prose = section(name)
+                .split("\n\n")
+                .nth(1)
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let first = prose
+                .split_inclusive(". ")
+                .next()
+                .unwrap_or_default()
+                .trim_end();
+            format!("- `{name}`: {first}")
+        })
+        .collect();
+    format!(
+        "{}\n\n{}\n\n{}\n\n## Sections\n\nEach section lists its paths, what each verb does on them and what comes back. \
+         Before you call a path for the first time, read its section with `read ontology/<section>`, for example \
+         `read ontology/threads`. `read ontology` returns every section at once; it is long.\n\n{}\n\n{}\n",
+        opening.trim_end(),
+        section("How to call"),
+        section("Rules"),
+        entries.join("\n"),
+        section("Errors"),
+    )
+});
+
+/// `read ontology` or `read ontology/<section>` as a tool result: the Markdown itself.
+pub fn ontology_text(text: &str) -> Value {
+    json!({
+        "content": [{"type":"text","text":text}],
+        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": text},
+        "isError": false,
+    })
+}
+
 /// A structured content value as an MCP tool result.
 pub(super) fn result(structured: Value, error: bool) -> Value {
     json!({
@@ -705,8 +768,10 @@ impl Call {
 }
 
 pub enum Resolved {
-    /// `read /`: the ontology itself.
+    /// `read /`: the ontology's index.
     Ontology,
+    /// `read ontology` (every section) or `read ontology/<section>` (one).
+    Section(&'static str),
     Call(Call),
 }
 
@@ -798,10 +863,11 @@ pub fn ontology(knowledge: Option<&Value>) -> Value {
             )
         }
     };
-    let text = format!("{ONTOLOGY}\n## Your team's knowledge types\n\n{section}\n");
+    let index = INDEX.as_str();
+    let text = format!("{index}\n## Your team's knowledge types\n\n{section}\n");
     json!({
         "content": [{"type":"text","text":text}],
-        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": ONTOLOGY, "knowledgeTypes": listed, "untrusted": ["knowledgeTypes"]},
+        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": index, "knowledgeTypes": listed, "untrusted": ["knowledgeTypes"]},
         "isError": false,
     })
 }
@@ -1089,7 +1155,8 @@ pub fn with_source(result: &mut Value, source: &Value) {
     if let Some(next) = source["nextStep"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
-        result["content"][0]["text"] = json!(format!("{text}\n## Setup still missing\n\n{next}\n"));
+        // First, so a client that cuts a long result short still shows it.
+        result["content"][0]["text"] = json!(format!("## Setup still missing\n\n{next}\n\n{text}"));
     }
     result["structuredContent"]["source"] = source.clone();
 }
