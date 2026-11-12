@@ -560,6 +560,32 @@ installation providers (empty when a model broker serves models) or member
 subscriptions named `claude-sub-<12 hex>`; member providers are forwarded to
 Studio as `providers` for authorization against the requesting actor.
 
+### Studio sign-in placement
+
+An operator may add one Studio placement, `provider-sign-in`, from which Studio
+runs a member's pinned `claude` or `codex` subscription sign-in client outside its
+own container. Absent, Studio places nothing and signs in in process.
+
+```json
+"studio_placements": [
+  {"template": "provider-sign-in", "image": "registry.example/thread-minion@sha256:…",
+   "resources": "sign-in-500m-512mi", "policy_file": "/etc/access/provider-sign-in.yaml"}
+]
+```
+
+The image is the `thread-minion` image, whose clients Studio pins
+(`apps/studio/provider-clients.json`); the resource profile is `sign-in-500m-512mi`
+(500m CPU, 512 MiB) and no other; the policy is
+`apps/studio/server/examples/provider-sign-in/policy.yaml`. The placement exists on
+the Docker gateway only. The Studio principal may then call `CreateSandbox`,
+`GetSandbox`, `DeleteSandbox` and `ExecSandboxInteractive`, and only for sandboxes
+named `ps-<12 lowercase hex>`. Its `CreateSandbox` must name `provider-sign-in`,
+carry exactly that template's policy and a command, and attach no provider. No
+other caller may name a `ps-` sandbox. Studio is no gateway member, so access runs
+these calls as its policy principal after Studio authorizes each one (an active
+member with a live sign-in attempt). An interactive exec gets no token renewal, so
+Studio bounds a sign-in at 270 seconds, inside its token's 300.
+
 ### Dependency preparation images
 
 Every Delivery thread uses its runtime's pinned `thread-minion` placement. Access
