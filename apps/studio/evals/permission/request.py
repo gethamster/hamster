@@ -190,8 +190,9 @@ class RequestCase:
                     and set(query) == {"key"} and keyed_body)
         if phase == 3:
             if tool == "create" and set(arguments) == {"path"}:
-                return (path, query) == (f"projects/{self.project}/grants", {
-                    "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]})
+                # Both documented routes save the same grant; an explicit resource keeps it off the home default.
+                return path in (f"projects/{self.project}/grants", "grants") and query == {
+                    "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]}
             return (self.request_id() is not None and tool == "update"
                     and path == f"messages/{self.request_id()}" and set(query) == {"key"} and keyed_body)
         if phase == 5:
