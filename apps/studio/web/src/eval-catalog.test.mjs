@@ -31,23 +31,33 @@ test("historical evidence tables cannot replace the current checklist status", (
   assert.equal(parseEvalCatalog(definition, ledger)[0].status, "PARTIAL");
 });
 
-test("permission contracts register seven unrun role conversations without fabricated evidence", () => {
+test("mechanical success awaiting semantic adjudication remains PENDING", () => {
+  const definition = "### PERM-99 — Example\n\n**Given** a state.\n**When** an action happens.\n**Then** a result follows.";
+  const ledger = "## Scenario checklist\n\n| PERM-99 | PENDING | Mechanical checks passed; semantic verdict pending |\n";
+  const scenario = parseEvalCatalog(definition, ledger)[0];
+  assert.equal(scenario.status, "PENDING");
+  assert.equal(scenario.note, "Mechanical checks passed; semantic verdict pending");
+});
+
+test("permission contracts register seven role conversations with ledger-owned status and no fabricated evidence", () => {
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
   const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
   const scenarios = parseEvalCatalog(definition, ledger);
+  const evidence = JSON.parse(readFileSync(new URL("../../evals/permission/evidence.json", import.meta.url), "utf8"));
+  assert.deepEqual(scenarios.map(({ id, status }) => ({ id, status })),
+    evidence.cases.map(({ id, status }) => ({ id, status })));
   assert.deepEqual(scenarios.map(scenario => scenario.id),
     Array.from({ length: 7 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
   for (const scenario of scenarios) {
     for (const field of ["given", "when", "then"]) {
       assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
     }
-    assert.equal(scenario.status, "NOT RUN", scenario.id);
+    const status = ledger.match(new RegExp(`^\\| ${scenario.id} \\| (PASS|PARTIAL|PENDING|NOT RUN|FAIL|BLOCKED) \\|`, "m"))?.[1];
+    assert.ok(status, `${scenario.id}: owning checklist row`);
+    assert.equal(scenario.status, status, scenario.id);
     assert.equal(Object.hasOwn(scenario, "note"), false, scenario.id);
-    assert.deepEqual(scenario.records, [], scenario.id);
+    assert.deepEqual(scenario.records, [], `${scenario.id}: records require explicit source mappings, not status inference`);
   }
-  assert.match(ledger, /No model-backed runs have been performed/);
-  assert.match(ledger, /cost money/);
-  assert.match(ledger, /live stack/);
 });
 
 test("every permission entry exposes its owning contract's shared rules", () => {

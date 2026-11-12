@@ -421,10 +421,16 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                     "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.",
                     "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
                     format!(
-                        "The teammate opens {ORIGIN} and signs in through SSO. They arrive as a Viewer with read-only access. A Supabuild administrator grants working roles at {ORIGIN}/#settings/access (Settings > Access)."
+                        "The teammate opens {ORIGIN} and signs in through SSO. With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles, which a Supabuild administrator grants at {ORIGIN}/#settings/access (Settings > Access)."
                     ),
                     "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
                 ])
+            );
+            let role_step = handoff["steps"][6].as_str().unwrap();
+            assert!(
+                include_str!("ontology.md")
+                    .contains(&format!("7. {}", role_step.replace(ORIGIN, "{studioOrigin}"))),
+                "ontology hosted roles must match the invitation handoff: {role_step}"
             );
             assert_eq!(
                 handoff["agentInstruction"],
@@ -433,7 +439,10 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             assert!(text.contains(&account_origin), "{read}");
             assert!(text.contains("Settings > Team > Invite"), "{read}");
             assert!(text.contains("Access > Grant access"), "{read}");
-            assert!(text.contains("Viewer with read-only access"), "{read}");
+            assert!(
+                text.contains("With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles"),
+                "{read}"
+            );
             assert!(
                 text.contains(&format!("{ORIGIN}/#settings/access")),
                 "{read}"
