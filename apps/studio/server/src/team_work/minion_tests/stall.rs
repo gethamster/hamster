@@ -34,13 +34,23 @@ async fn phase(pool: &PgPool, thread: Uuid) -> anyhow::Result<(String, Option<St
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_silent_running_thread_is_recovered_then_handed_to_a_person() -> anyhow::Result<()>
+async fn postgres_silent_thread_is_recovered_or_stopped() -> anyhow::Result<()>
 {
     let url = std::env::var("TEST_DATABASE_URL")?;
+    let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // SAFETY: this ignored contract test runs alone in its own process invocation.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
+    }
     let scratch = studio_db::test_util::TestSchema::create("team_stall", 4).await?;
     let pool = scratch.pool();
     let result = async {
         studio_db::migrate(&pool).await?;
+        // Reading a thread's history presents the service identity.
+        let _identity = crate::identity_fixture::Fixture::start().await?;
         let state = workspace_test_state(&pool, url).await?;
         let (actor, project, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut tx = pool.begin().await?;
@@ -49,6 +59,16 @@ async fn postgres_silent_running_thread_is_recovered_then_handed_to_a_person() -
             .execute(&mut *tx)
             .await?;
         let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({org.to_string(): {"tenantId":"contract","projectId":"contract",
+                    "runtimeUrl":"http://127.0.0.1:1","applicationId":"system-agent",
+                    "revision":"contract-revision"}})
+                .to_string(),
+            );
+        }
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Stall','stall')")
             .bind(project)
             .bind(org)
@@ -59,7 +79,8 @@ async fn postgres_silent_running_thread_is_recovered_then_handed_to_a_person() -
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
             .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
         tx.commit().await?;
-        silent_turns(&state, &pool, (org, project, actor, grant)).await
+        silent_turns(&state, &pool, (org, project, actor, grant)).await?;
+        hung_turns(&state, &pool, (org, project, actor, grant)).await
     }
     .await;
     scratch.drop().await?;
@@ -164,4 +185,109 @@ async fn restarted(pool: &PgPool, thread: Uuid, reason: &str, hours: i32) -> any
             .bind(thread).bind(generation).bind(reason).bind(hours).execute(pool).await?;
     }
     Ok(())
+}
+
+/// A thread asked to suspend whose harness history reads `running` for good: its turn
+/// started and never ended. `work` is the state of its work.
+async fn asked_to_stop(
+    pool: &PgPool,
+    ids: (Uuid, Uuid, Uuid, Uuid),
+    work: &str,
+    port: u16,
+) -> anyhow::Result<Uuid> {
+    let thread = bare_thread(pool, ids, work).await?;
+    sqlx::query("UPDATE agent_conversations SET execution_tenant='contract',execution_project='contract',runtime_url='http://127.0.0.1:1/',application_revision='contract-revision' WHERE thread_id=$1")
+        .bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','suspend_requested',1,$2,'tm-hung')")
+        .bind(thread).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'tm-hung',$4)")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string())
+        .bind(format!("http://127.0.0.1:{port}/sandboxes/tm-hung/")).execute(pool).await?;
+    Ok(thread)
+}
+
+/// One quiescence look at `thread`, the only thread asked to suspend. With `silent`,
+/// every stored sign of work is first made older than the limit.
+async fn looked_at(
+    state: &AppState,
+    pool: &PgPool,
+    thread: Uuid,
+    silent: bool,
+) -> anyhow::Result<String> {
+    if silent {
+        sqlx::query("UPDATE team_delivery_bindings SET created_at=now()-interval '2 hours' WHERE thread_id=$1")
+            .bind(thread).execute(pool).await?;
+        sqlx::query("UPDATE conversation_events e SET recorded_at=now()-interval '2 hours' FROM team_work w WHERE w.conversation_id=e.conversation_id AND w.thread_id=$1")
+            .bind(thread).execute(pool).await?;
+    }
+    sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '1 minute' WHERE thread_id=$1")
+        .bind(thread).execute(pool).await?;
+    assert!(reconcile_one(state).await?, "the thread is observed");
+    Ok(phase(pool, thread).await?.0)
+}
+
+/// A stop waits for a working turn, and for the turn of running work, but not for a
+/// silent turn of work that is not running.
+async fn hung_turns(
+    state: &AppState,
+    pool: &PgPool,
+    ids: (Uuid, Uuid, Uuid, Uuid),
+) -> anyhow::Result<()> {
+    // Each thread's session has one event, `turn.started`, and then nothing more: a read
+    // from the start returns it, a read from a later index returns no new event.
+    let started = json!({"type":"turn.started","meta":{"id":"hung-1"}});
+    let harness = axum::Router::new().route(
+        "/sandboxes/tm-hung/eve/v1/session/minion-session/stream",
+        axum::routing::get(
+            move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                let from_start = query.is_none_or(|query| {
+                    !query.split('&').any(|pair| {
+                        pair.strip_prefix("startIndex=")
+                            .is_some_and(|index| index.parse::<u64>().is_ok_and(|i| i > 0))
+                    })
+                });
+                std::future::ready(if from_start {
+                    format!("{started}\n")
+                } else {
+                    String::new()
+                })
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, harness).await;
+    });
+    let result = async {
+        // Work handed to a person. Its turn reads running and its event was just
+        // copied: the turn may be working, so the stop waits.
+        let blocked = asked_to_stop(pool, ids, "blocked", port).await?;
+        assert_eq!(
+            looked_at(state, pool, blocked, false).await?,
+            "suspend_requested"
+        );
+        // The same turn with no sign of work for longer than the limit is hung.
+        assert_eq!(looked_at(state, pool, blocked, true).await?, "quiesced");
+        let work: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+            .bind(blocked)
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(work, "blocked", "the stop does not change the work");
+
+        // Running work is not stopped however silent: it is restarted to continue.
+        let running = asked_to_stop(pool, ids, "running", port).await?;
+        assert_eq!(
+            looked_at(state, pool, running, false).await?,
+            "suspend_requested"
+        );
+        assert_eq!(
+            looked_at(state, pool, running, true).await?,
+            "suspend_requested"
+        );
+        Ok(())
+    }
+    .await;
+    server.abort();
+    result
 }

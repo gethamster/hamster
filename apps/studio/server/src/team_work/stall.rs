@@ -12,8 +12,11 @@
 //! with the installed agent, keeping its files, and the thread continues from a recovery
 //! notice (`minion::replacement_continuation`). A thread that goes silent again after
 //! [`RECOVERIES`] such restarts is handed to a person instead of being restarted forever.
-//! That thread's sandbox keeps its hung turn: a stop still waits for the turn to finish
-//! (`minion::reconcile_one`), so its owner continues in a new thread.
+//!
+//! A hung turn does not hold a sandbox either. A stop waits for a turn to finish, but
+//! not for a silent turn of work that is not running ([`hung`], used by
+//! `minion::reconcile_one`): the sandbox stops when it is idle, with its files, and the
+//! next message wakes a new generation.
 
 use super::*;
 
@@ -104,6 +107,21 @@ async fn signs(
         }))
 }
 
+/// Whether a serving thread has shown no sign of work for the limit.
+pub(super) async fn silent(state: &AppState, thread: Uuid, conversation: Uuid) -> AppResult<bool> {
+    Ok(signs(state, thread, conversation)
+        .await?
+        .is_some_and(|(_, silent_seconds, _)| silent_seconds >= SILENT_LIMIT_SECONDS))
+}
+
+/// Whether a turn that still reads `running` is a hung turn that a stop need not wait
+/// for: its thread's work is not running (it ended, failed, or is blocked for a
+/// person) and the thread is silent. Running work is not stopped here; [`check`]
+/// restarts it so that it continues.
+pub(super) fn hung(lifecycle: &str, work: &str, silent: bool) -> bool {
+    lifecycle == "running" && work != "running" && silent
+}
+
 /// Checks one thread whose history says its turn is running.
 pub(super) async fn check(
     state: &AppState,
@@ -152,6 +170,22 @@ fn exhausted() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_silent_turn_of_work_that_is_not_running_is_hung() {
+        for work in ["blocked", "failed", "completed", "waiting", "queued"] {
+            assert!(hung("running", work, true), "{work}");
+            assert!(!hung("running", work, false), "{work} shows work");
+        }
+        assert!(
+            !hung("running", "running", true),
+            "running work is restarted, not stopped"
+        );
+        assert!(
+            !hung("ready", "blocked", true),
+            "a finished turn needs no exception"
+        );
+    }
 
     #[test]
     fn a_turn_inside_the_limit_is_left_to_work() {

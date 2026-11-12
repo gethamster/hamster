@@ -30,10 +30,10 @@ fn refused(arguments: Value) -> String {
 fn the_definition_says_when_to_use_it_and_what_a_report_holds() {
     let tool = serde_json::to_value(definition()).unwrap();
     assert_eq!(tool["name"], "submit_feedback");
-    assert_eq!(tool["title"], "Send feedback about Studio");
+    assert_eq!(tool["title"], "Send feedback about Supabuild");
     let description = tool["description"].as_str().unwrap();
     for rule in [
-        "Use this when a Studio tool problem blocks the task",
+        "Use this when a Supabuild tool problem blocks the task",
         "when the person asks to send feedback",
         "A report describes the tool call: what you sent, what came back and what you expected",
         "Keep the person's own conversation and any secrets out of the report",
@@ -210,8 +210,8 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
                 maintenance.org_id,
                 maintenance.project_id,
                 json!({
-                    "title":"Studio tool feedback",
-                    "summary":"A report about a Studio tool.",
+                    "title":"Supabuild tool feedback",
+                    "summary":"A report about a Supabuild tool.",
                     "evidence":{"feedbackId":first["feedbackId"],"kind":"broken","body":"The thread list failed."}
                 })
             )]

@@ -118,7 +118,7 @@ async fn execute_with(
         let current = readiness_as(state, grant, true, &app, Some(&reached)).await?;
         if current["provider"] == "our_git" {
             return Err(AppError::Conflict(format!(
-                "This project uses Our Git. Switching it to GitHub is done in Studio at {}, not here.",
+                "This project uses Our Git. Switching it to GitHub is done in Supabuild at {}, not here.",
                 current["studioUrl"].as_str().unwrap_or_default()
             )));
         }
@@ -1219,7 +1219,7 @@ mod tests {
             let admin: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
             let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
             let (unlinked, elsewhere, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            for (user, name) in [(unlinked, "Unlinked"), (elsewhere, "Linked in Studio only")] {
+            for (user, name) in [(unlinked, "Unlinked"), (elsewhere, "Linked in Supabuild only")] {
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                     .bind(user)
                     .bind(name)

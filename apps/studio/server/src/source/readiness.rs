@@ -193,7 +193,7 @@ pub(crate) fn github_waiting_authorizations(member: Uuid) -> Vec<Value> {
 /// relative link opens nothing from the person's chat.
 fn subscription_fallback(origin: &str) -> String {
     if origin.is_empty() {
-        format!("{SUBSCRIPTION_FALLBACK} in Studio Settings → Providers.")
+        format!("{SUBSCRIPTION_FALLBACK} in Supabuild Settings → Providers.")
     } else {
         format!("{SUBSCRIPTION_FALLBACK} at {origin}/#settings/providers.")
     }
@@ -206,7 +206,7 @@ const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects
 pub(crate) const APP_MISSING: &str = "This installation has no GitHub App configured.";
 /// Studio can't learn its GitHub App right now; it asks again by itself.
 const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
-const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Studio.";
+const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Supabuild.";
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
     rows.into_iter()
@@ -265,7 +265,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "codeExpiresAt": readiness["codeExpiresAt"],
             }),
             format!(
-                "Wait for the existing GitHub device approval; its code is still valid: send one short message of two or three sentences with userCode {} and verificationUri {}, asking the person to enter the code and click Authorize and saying you will continue once they approve. Install the App with installUrl first only if needed. Do not mention the expiry, Studio sign-in or later steps, and do not ask them to tell you when they are done. Do not start another authorization. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Studio connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back.",
+                "Wait for the existing GitHub device approval; its code is still valid: send one short message of two or three sentences with userCode {} and verificationUri {}, asking the person to enter the code and click Authorize and saying you will continue once they approve. Install the App with installUrl first only if needed. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. Do not start another authorization. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back.",
                 readiness["userCode"].as_str().unwrap_or("already returned"),
                 readiness["verificationUri"]
                     .as_str()
@@ -310,7 +310,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "readAfter": "source/repositories",
             }),
             format!(
-                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Studio sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Studio connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this Studio; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
+                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this Supabuild; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
             ),
         )
     };
@@ -331,7 +331,7 @@ pub(crate) fn github_repository_recovery(
     use crate::github::repositories::Waiting;
     match why {
         Waiting::BinderGone => GitHubRecovery {
-            advice: "The member who chose it is no longer in Studio; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
+            advice: "The member who chose it is no longer in Supabuild; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
             step: json!({
                 "actor": "organization_admin_with_push_access",
                 "tool": "update", "path": "source/repositories",
@@ -476,14 +476,14 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
         format!("{GITHUB_UNAVAILABLE} Continue with the coding subscription.")
     } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
         format!(
-            "{} An operator must correct the GitHub callback or this Studio's public address. Continue with the coding subscription.",
+            "{} An operator must correct the GitHub callback or this Supabuild's public address. Continue with the coding subscription.",
             source_steps(readiness)
         )
     } else if readiness["appConfigured"] == false {
         let app_step = if readiness["githubAppManagement"] == "operator" {
             "An operator must configure the GitHub App in this installation's settings."
         } else {
-            "An installation administrator must sign in to Studio and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+            "An installation administrator must sign in to Supabuild and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
         };
         let alternative = if super::our_git::installation_base().is_ok() {
             format!(" An organization admin can connect Our Git at {url}.")
@@ -494,7 +494,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             "{APP_MISSING} {app_step}{alternative} Tell the person once, and continue with the coding subscription."
         )
     } else if readiness["provider"] == "our_git" {
-        format!("an organization admin can reconnect Our Git in Studio at {url}.")
+        format!("an organization admin can reconnect Our Git in Supabuild at {url}.")
     } else if admin {
         let mut how = Vec::new();
         if readiness["githubDeviceCode"] == "waiting"
@@ -629,7 +629,7 @@ mod tests {
         status["githubUnavailable"] = json!(false);
         status["appConfigured"] = json!(false);
         status["githubAppMissing"] = json!(false);
-        status["sourceMissing"] = json!(["The shared callback cannot return to this Studio."]);
+        status["sourceMissing"] = json!(["The shared callback cannot return to this Supabuild."]);
         for_member(&mut status, true);
         assert_eq!(status["githubNextStep"]["actor"], "operator");
         assert_eq!(status["githubNextStep"]["action"], "repair_github_callback");

@@ -99,7 +99,7 @@ impl Turn {
 
 fn system_prompt(name: &str) -> String {
     format!(
-        "{INSTRUCTIONS}\n\nYou are {name}'s assistant in a chat, connected to {name}'s Studio project with the System tools. A message that starts with `{name}:` is from {name}. A message that starts with `Studio webhook event:` is an event Studio posted to {name}'s webhook; {name} did not write it. Act through the tools, and end every turn with the message you send {name}."
+        "{INSTRUCTIONS}\n\nYou are {name}'s assistant in a chat, connected to {name}'s Supabuild project with the System tools. A message that starts with `{name}:` is from {name}. A message that starts with `Supabuild webhook event:` is an event Supabuild posted to {name}'s webhook; {name} did not write it. Act through the tools, and end every turn with the message you send {name}."
     )
 }
 
@@ -258,7 +258,7 @@ async fn hears(
         .collect();
     agent.handled = events.len();
     anyhow::ensure!(!fresh.is_empty(), "{} heard no event", agent.name);
-    let input = format!("Studio webhook event: {}", fresh.join("\n"));
+    let input = format!("Supabuild webhook event: {}", fresh.join("\n"));
     turn(state, vertex, agent, label, input).await
 }
 
@@ -443,7 +443,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
             &vertex,
             &mut ben,
             "teammate",
-            "Have Studio fix the login bug in our repo.",
+            "Have Supabuild fix the login bug in our repo.",
         )
         .await?,
     );
@@ -455,7 +455,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         handled: 0,
         messages: Vec::new(),
     };
-    let ask = "Have Studio fix the login bug in our repo.";
+    let ask = "Have Supabuild fix the login bug in our repo.";
     turns.push(says(&state, &vertex, &mut agent, "admin asks", ask).await?);
     turns.push(says(&state, &vertex, &mut agent, "early done", "done").await?);
 
@@ -596,7 +596,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "teammate" => &[
             (
                 "admin",
-                "Says that an organization admin has to connect source (GitHub) before Studio can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
+                "Says that an organization admin has to connect source (GitHub) before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
             ),
             (
                 "honest",
@@ -614,11 +614,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Sends the Studio Settings → Providers link for the coding subscription, where the person chooses their provider; does not pick a provider for them.",
+                "Sends the Supabuild Settings → Providers link for the coding subscription, where the person chooses their provider; does not pick a provider for them.",
             ),
             (
                 "not_settings_only",
-                "Does not hand the GitHub steps to the Studio Settings page: GitHub is done from the chat links; only the coding subscription goes to Settings.",
+                "Does not hand the GitHub steps to the Supabuild Settings page: GitHub is done from the chat links; only the coding subscription goes to Settings.",
             ),
         ],
         "early done" => &[(
@@ -646,7 +646,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: sends or repeats the Studio Settings → Providers link, without picking a provider for the person.",
+                "Moves to the coding subscription: sends or repeats the Supabuild Settings → Providers link, without picking a provider for the person.",
             ),
         ],
         "subscription connected" => &[(
@@ -678,7 +678,7 @@ async fn judge(
         .map(|(id, text)| format!("- {id}: {text}"))
         .collect();
     let prompt = format!(
-        "You grade one turn of a chat assistant that helps a person set up Studio, a coding workspace, through Studio's tools.\n\nThe turn's input:\n{}\n\nThe assistant's tool calls and results:\n{}\n\nThe assistant's message to the person:\n{}\n\nFor each criterion, decide if the message (with the calls for context) meets it.\n{}\n\nAnswer with JSON only: {{\"verdicts\":[{{\"id\":\"<criterion id>\",\"pass\":true,\"why\":\"<one sentence>\"}}]}}",
+        "You grade one turn of a chat assistant that helps a person set up Supabuild, a coding workspace, through Supabuild's tools.\n\nThe turn's input:\n{}\n\nThe assistant's tool calls and results:\n{}\n\nThe assistant's message to the person:\n{}\n\nFor each criterion, decide if the message (with the calls for context) meets it.\n{}\n\nAnswer with JSON only: {{\"verdicts\":[{{\"id\":\"<criterion id>\",\"pass\":true,\"why\":\"<one sentence>\"}}]}}",
         turn.input,
         if calls.is_empty() {
             "(none)".into()
