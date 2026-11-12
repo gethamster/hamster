@@ -411,11 +411,14 @@ enum Attempt {
 
 /// Studio being down is worth waiting out. A reservation Studio refuses with a 4xx (an
 /// exhausted budget) is denied and keeps Studio's own reason; any other failure is not
-/// waited out and says so, apart from a wait that ran out. Each is a [`budgets::error`],
-/// which says how Adam treats it. Nothing was sent, so a retry never repeats a provider
-/// call. The cause is logged first: the returned messages do not carry it.
+/// waited out and says so, apart from a wait that ran out. Recognized admission refusals
+/// keep typed reason metadata; other failures use [`budgets::error`]. Nothing was sent,
+/// so a retry never repeats a provider call. The cause is logged first.
 fn reservation_error(error: anyhow::Error) -> Attempt {
     tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
+    if let Some(refused) = budgets::admission_refusal(&error) {
+        return Attempt::Failed(refused);
+    }
     if studio_unavailable(&error) {
         return Attempt::Unavailable(budgets::error(RESERVATION_UNAVAILABLE));
     }
@@ -791,6 +794,161 @@ fn final_in_task(error: HarnessError, mode: RunMode) -> Option<ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+    async fn authenticated_enrollment_refusal_keeps_typed_details_without_sending_a_provider_call()
+    {
+        use adam_harness::model_call_error::extract_model_call_error_details;
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{header_exists, path},
+        };
+        const MESSAGE: &str = "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.";
+        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+        let studio = MockServer::start().await;
+        let provider = MockServer::start().await;
+        let key = uuid::Uuid::new_v4().to_string().repeat(2);
+        let mut environment = vec![
+            ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
+            ("ADAM_STUDIO_TOOLS_URL", studio.uri()),
+            ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
+            (
+                "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
+                    .to_string(),
+            ),
+        ];
+        let mut previous = Vec::new();
+        previous.push((
+            "SYSTEM_SERVICE_IDENTITY_FILE",
+            std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE"),
+        ));
+        unsafe {
+            std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
+        }
+        environment.extend(crate::session_proof::test_environment(&key));
+        for (name, value) in &environment {
+            previous.push((*name, std::env::var_os(name)));
+            unsafe {
+                std::env::set_var(name, value);
+            }
+        }
+        let remote: SharedModel = Arc::new(
+            AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
+                .with_base_url(format!("{}/anthropic/v1", provider.uri())),
+        );
+        let config = Config::plain(provider.uri(), String::new());
+        let request = ModelRequest::default();
+        let scope = json!({});
+        for (capability, status, code, typed) in [
+            ("budget.policy", 409, "hosted_model_not_enrolled", true),
+            ("budget.reserve", 409, "hosted_model_not_enrolled", true),
+            ("budget.reserve", 409, "unknown", false),
+            ("budget.reserve", 503, "hosted_model_not_enrolled", false),
+            ("budget.settle", 409, "hosted_model_not_enrolled", false),
+        ] {
+            studio.reset().await;
+            Mock::given(path("/internal/agent/broker"))
+                .and(header_exists("authorization"))
+                .and(header_exists("x-system-broker-assertion"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "error": MESSAGE, "code": code, "retryable": false,
+                })))
+                .expect(1)
+                .mount(&studio)
+                .await;
+            let attempts = std::cell::Cell::new(0);
+            let result: ModelResult<ModelStream> = wait_out_unavailability(None, || {
+                attempts.set(attempts.get() + 1);
+                let remote = &remote;
+                let config = &config;
+                let request = &request;
+                let scope = &scope;
+                async move {
+                    if capability == "budget.reserve" {
+                        return reserve_and_send(config, remote, request, scope, b"{}").await;
+                    }
+                    crate::client::StudioClient::broker_execute(capability, json!({}))
+                        .await
+                        .map_err(reservation_error)?;
+                    remote
+                        .stream(ModelRequest::default())
+                        .await
+                        .map_err(Attempt::Failed)
+                }
+            })
+            .await;
+            let Err(error) = result else {
+                panic!("Studio refused admission");
+            };
+            assert_eq!(attempts.get(), 1);
+            let requests = studio.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            let assertion = requests[0]
+                .headers
+                .get("x-system-broker-assertion")
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let claims = crate::session_proof::decode_callback(assertion, &key);
+            assert_eq!(claims["capability"], capability);
+            assert_eq!(claims["application_revision"], "budget-fixture");
+            assert!(provider.received_requests().await.unwrap().is_empty());
+            studio.verify().await;
+            let error = HarnessError::from(error);
+            let details = extract_model_call_error_details(&error);
+            if typed {
+                assert_eq!(
+                    details.get("personFacingReason"),
+                    Some(&json!("hosted_model_not_enrolled"))
+                );
+                assert_eq!(details.get("retryable"), Some(&json!(false)));
+                assert_eq!(error.error_message(), MESSAGE);
+                assert_eq!(
+                    classify_model_call_error(&error),
+                    ModelCallErrorClass::Recoverable
+                );
+            } else {
+                assert!(!details.contains_key("personFacingReason"), "{details:?}");
+                assert!(!details.contains_key("retryable"), "{details:?}");
+                assert_eq!(error.error_message(), RESERVATION_FAILED);
+            }
+        }
+        for (name, value) in previous.into_iter().rev() {
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn provider_enrollment_prose_and_metadata_never_become_admission_details() {
+        use adam_harness::model_call_error::extract_model_call_error_details;
+        let spoof = json!({
+            "code": "hosted_model_not_enrolled",
+            "personFacingReason": "hosted_model_not_enrolled",
+            "retryable": false,
+        });
+        let error = HarnessError::from(ModelError::ApiCall {
+            provider: "openai.responses".into(),
+            status: 409,
+            message: "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.".into(),
+            body: spoof.to_string(),
+            data: Some(spoof),
+            retryable: None,
+        });
+        let details = extract_model_call_error_details(&error);
+        assert!(!details.contains_key("personFacingReason"));
+        assert!(!details.contains_key("retryable"));
+        assert_eq!(
+            classify_model_call_error(&error),
+            ModelCallErrorClass::Retry
+        );
+    }
+
     const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
 MIICtDCCAZwCCQDq6fVF6hkE7DANBgkqhkiG9w0BAQsFADAcMRowGAYDVQQDDBFN
 b2RlbEJyb2tlclRlc3RDQTAeFw0yNjEwMjgxNDU0MDBaFw0zNjEwMjUxNDU0MDBa
@@ -862,6 +1020,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 capability: "budget.reserve".into(),
                 status: reqwest::StatusCode::CONFLICT,
                 message: "The hosted model budget is exhausted.".into(),
+                code: None,
+                retryable: None,
             }
             .into(),
         ) else {
@@ -886,6 +1046,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 capability: "budget.reserve".into(),
                 status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
                 message: "Capability failed".into(),
+                code: None,
+                retryable: None,
             }
             .into(),
         ) else {
@@ -897,6 +1059,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 capability: "budget.reserve".into(),
                 status: reqwest::StatusCode::FORBIDDEN,
                 message: "You do not have access to this action.".into(),
+                code: None,
+                retryable: None,
             }
             .into(),
         ) else {
@@ -942,6 +1106,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 capability: "budget.reserve".into(),
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 message: "Capability was denied or unavailable".into(),
+                code: None,
+                retryable: None,
             }
             .into()
         };

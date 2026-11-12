@@ -11,6 +11,8 @@ pub struct CapabilityError {
     pub capability: String,
     pub status: reqwest::StatusCode,
     pub message: String,
+    pub code: Option<String>,
+    pub retryable: Option<bool>,
 }
 
 impl std::fmt::Display for CapabilityError {
@@ -23,6 +25,15 @@ impl std::fmt::Display for CapabilityError {
     }
 }
 impl std::error::Error for CapabilityError {}
+
+impl CapabilityError {
+    pub(crate) fn admission_reason(&self) -> Option<&str> {
+        (matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
+            && self.status == reqwest::StatusCode::CONFLICT
+            && self.code.as_deref() == Some("hosted_model_not_enrolled"))
+        .then_some("hosted_model_not_enrolled")
+    }
+}
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -419,6 +430,12 @@ impl StudioClient {
             .await?;
         let status = response.status();
         let result: Value = response.json().await?;
+        if status == reqwest::StatusCode::CONFLICT
+            && matches!(capability, "budget.policy" | "budget.reserve")
+            && result.get("code").and_then(Value::as_str) == Some("hosted_model_not_enrolled")
+        {
+            return Err(capability_error(capability, status, Some(&result)).into());
+        }
         anyhow::ensure!(
             status.is_success(),
             "Studio broker denied or unavailable ({status}); reconcile the original event identity"
@@ -683,16 +700,32 @@ fn capability_result(
     if status.is_success() {
         return Ok(serde_json::from_slice(bytes)?);
     }
-    let message = serde_json::from_slice::<Value>(bytes)
-        .ok()
+    let body = serde_json::from_slice::<Value>(bytes).ok();
+    Err(capability_error(capability, status, body.as_ref()).into())
+}
+
+fn capability_error(
+    capability: &str,
+    status: reqwest::StatusCode,
+    body: Option<&Value>,
+) -> CapabilityError {
+    let message = body
         .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
-    Err(CapabilityError {
+    let admission = matches!(capability, "budget.policy" | "budget.reserve");
+    let code = admission
+        .then(|| body?.get("code")?.as_str().map(str::to_owned))
+        .flatten();
+    let retryable = admission
+        .then(|| body?.get("retryable")?.as_bool())
+        .flatten();
+    CapabilityError {
         capability: capability.to_owned(),
         status,
         message,
+        code,
+        retryable,
     }
-    .into())
 }
 
 #[cfg(test)]
@@ -723,6 +756,110 @@ mod capability_result_tests {
         assert_eq!(error.message, "no");
         let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
         assert_eq!(ok["ok"], true);
+    }
+
+    #[test]
+    fn budget_admission_retains_optional_code_and_false_retryability() {
+        for capability in ["budget.policy", "budget.reserve"] {
+            for (body, code, retryable) in [
+                (
+                    r#"{"error":"original","code":"hosted_model_not_enrolled","retryable":false}"#,
+                    Some("hosted_model_not_enrolled"),
+                    Some(false),
+                ),
+                (r#"{"error":"original"}"#, None, None),
+                (
+                    r#"{"error":"original","code":"unknown","retryable":true}"#,
+                    Some("unknown"),
+                    Some(true),
+                ),
+            ] {
+                let error = capability_result(capability, StatusCode::CONFLICT, body.as_bytes())
+                    .unwrap_err()
+                    .downcast::<CapabilityError>()
+                    .unwrap();
+                assert_eq!(error.code.as_deref(), code);
+                assert_eq!(error.retryable, retryable);
+                assert_eq!(error.message, "original");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "Studio {capability} 409 Conflict: original. Preserve the original operation ID when reconciling."
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_admission_capabilities_cannot_supply_admission_metadata() {
+        for capability in ["budget.settle", "team.get"] {
+            let error = capability_result(
+                capability,
+                StatusCode::CONFLICT,
+                br#"{"error":"original","code":"hosted_model_not_enrolled","retryable":false}"#,
+            )
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+            assert_eq!(error.code, None);
+            assert_eq!(error.retryable, None);
+            assert_eq!(error.admission_reason(), None);
+        }
+    }
+
+    #[test]
+    fn only_known_conflict_budget_admission_maps_to_typed_refusal() {
+        use adam_harness::{HarnessError, model_call_error::extract_model_call_error_details};
+        let message = "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.";
+        for (capability, status, code, typed) in [
+            (
+                "budget.policy",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                true,
+            ),
+            (
+                "budget.reserve",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                true,
+            ),
+            ("budget.reserve", StatusCode::CONFLICT, "unknown", false),
+            (
+                "budget.reserve",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "hosted_model_not_enrolled",
+                false,
+            ),
+            (
+                "budget.settle",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                false,
+            ),
+            (
+                "team.get",
+                StatusCode::CONFLICT,
+                "hosted_model_not_enrolled",
+                false,
+            ),
+        ] {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "error": message, "code": code, "retryable": false,
+            }))
+            .unwrap();
+            let error = capability_result(capability, status, &body).unwrap_err();
+            let mapped = crate::budgets::admission_refusal(&error);
+            assert_eq!(mapped.is_some(), typed, "{capability} {status} {code}");
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped.to_string(), message);
+                let error = HarnessError::from(mapped);
+                let details = extract_model_call_error_details(&error);
+                assert_eq!(details["personFacingReason"], "hosted_model_not_enrolled");
+                assert_eq!(details["retryable"], false);
+            }
+        }
     }
 }
 

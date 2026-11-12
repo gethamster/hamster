@@ -22,7 +22,12 @@ export function agentResponseError(events) {
     const event = events[index];
     if (["turn.started", "turn.completed", "turn.cancelled", "session.completed"].includes(event.type)) return "";
     if (["turn.failed", "session.failed"].includes(event.type)) {
-      return ["MODEL_CALL_FAILED", "MODEL_SELECTION_FAILED"].includes(event.data?.code)
+      const isModelFailure = ["MODEL_CALL_FAILED", "MODEL_SELECTION_FAILED"].includes(event.data?.code);
+      if (isModelFailure &&
+          event.data?.details?.personFacingReason === "hosted_model_not_enrolled") {
+        return "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.";
+      }
+      return isModelFailure
         ? "Chief couldn’t get a response from the selected model. Try again."
         : "Chief couldn’t complete this reply. Try again.";
     }

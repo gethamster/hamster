@@ -523,6 +523,8 @@ mod tests {
                 capability: "team.source.checkout".into(),
                 status: reqwest::StatusCode::from_u16(status).unwrap(),
                 message: String::new(),
+                code: None,
+                retryable: None,
             }
             .into()
         };

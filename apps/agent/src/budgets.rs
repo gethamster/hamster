@@ -137,17 +137,19 @@ struct Policy {
     #[serde(default)]
     deadline_unix_ms: u64,
 }
-/// Adam labels `ModelError::Config` as a missing provider key, so admission, accounting
-/// and hosted broker failures use `Other`, shown as written. Adam does not retry it within
-/// the call but classifies it `Recoverable`: a conversation parks the turn for the user,
-/// and a task's durable step runs again (see `model_broker::not_sent_again` for a call
-/// that must not be sent again).
+/// Adam labels `ModelError::Config` as a missing provider key. Generic admission,
+/// accounting and hosted broker failures use `Other`; recognized Studio admission
+/// refusals use `AdmissionRefused` and carry their person-facing reason separately.
+/// Neither retries within the call; a conversation parks the turn for the user.
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
 /// Studio writes its budget refusals (4xx) for the person, so they reach the person as
 /// written. Anything else keeps its full text for the log and the harness.
 fn studio_error(value: anyhow::Error) -> ModelError {
+    if let Some(refused) = admission_refusal(&value) {
+        return refused;
+    }
     match value.downcast_ref::<crate::client::CapabilityError>() {
         Some(refused)
             if refused.status.is_client_error()
@@ -157,6 +159,15 @@ fn studio_error(value: anyhow::Error) -> ModelError {
         }
         _ => error(value),
     }
+}
+
+pub(crate) fn admission_refusal(value: &anyhow::Error) -> Option<ModelError> {
+    let refused = value.downcast_ref::<crate::client::CapabilityError>()?;
+    Some(ModelError::AdmissionRefused {
+        reason: refused.admission_reason()?.to_owned(),
+        message: refused.message.clone(),
+        retryable: false,
+    })
 }
 fn now_ms() -> u64 {
     SystemTime::now()
