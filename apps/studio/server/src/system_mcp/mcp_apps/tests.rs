@@ -761,7 +761,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
         let forbidden = match action {
             ChangeAction::Submit => "You need write access to Git on this project to submit it.",
             ChangeAction::Approve => "You need merge access to Git on this project to approve it.",
-            ChangeAction::AskForChanges => "You need comment access on this thread.",
+            ChangeAction::AskForChanges => "You do not have access to send this message.",
         };
         let conflict = match action {
             ChangeAction::AskForChanges => "That message conflicts with an earlier one. Try again.",

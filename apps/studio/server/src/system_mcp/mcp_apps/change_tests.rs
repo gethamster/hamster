@@ -521,6 +521,79 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
     let ask = |thread: Uuid, operation: Uuid, approval: &str| json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": operation, "approval": approval});
+    // Exercise the two independent permissions on live delivery work, through both entry points.
+    let commenter = member(&pool, org, project, "Commenter", &["read", "comment"]).await?;
+    let executor = member(&pool, org, project, "Executor", &["read", "execute"]).await?;
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let delivery = || async {
+        anyhow::Ok(sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('work',to_jsonb(w),'deliveries',COALESCE((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM team_deliveries d WHERE d.thread_id=w.thread_id),'[]'::jsonb)) FROM team_work w WHERE w.thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?)
+    };
+    let mut permission_results = Vec::new();
+    // Without either permission, the first (comment) gate refuses the call.
+    for (grant, missing) in [
+        (&commenter, "execute"),
+        (&executor, "comment"),
+        (&blind, "comment"),
+    ] {
+        let binding = approvals::ask_binding(&thread.to_string());
+        let approval =
+            approvals::mint(&pool, grant, ChangeAction::AskForChanges, &binding, "").await?;
+        let before = delivery().await?;
+        let card = call(
+            grant,
+            "ask_for_changes",
+            ask(thread, Uuid::new_v4(), &approval),
+        )
+        .await?;
+        let after_card = delivery().await?;
+        let path = call(
+            grant,
+            "message",
+            json!({"path": format!("threads/{thread}?key={}", Uuid::new_v4()), "body": "Make the button blue."}),
+        )
+        .await?;
+        let after_path = delivery().await?;
+        eprintln!("missing={missing}; card={card}; path={path}");
+        permission_results.push((missing, card, path, before, after_card, after_path));
+    }
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    for (missing, card, path, before, after_card, after_path) in permission_results {
+        assert_eq!(after_card, before, "card refusal missing {missing}: {card}");
+        assert_eq!(after_path, before, "path refusal missing {missing}: {path}");
+        assert_eq!(
+            path["structuredContent"]["error"],
+            json!({
+                "code": "forbidden",
+                "status": 403,
+                "message": "You do not have access to this action.",
+                "retryable": false,
+                "recovery": "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator."
+            }),
+            "path missing {missing}: {path}"
+        );
+        assert_eq!(
+            card["structuredContent"]["error"],
+            json!({
+                "code": "forbidden",
+                "status": 403,
+                "message": "You do not have access to this action.",
+                "retryable": false,
+                "recovery": format!("You need {missing} access on this thread.")
+            }),
+            "card missing {missing}: {card}"
+        );
+    }
     let ask_binding = approvals::ask_binding(&thread.to_string());
     // A finished thread's card carries the approval for asking.
     let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
@@ -643,7 +716,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let audited_asks: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='mcp_apps.ask_for_changes'")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(audited_asks, 5, "each ask is audited, refused or not");
+    assert_eq!(audited_asks, 8, "each ask is audited, refused or not");
 
     // (g) The same steps by path, which the model calls itself: no card and no approval, on
     // the member's own Git permissions. The thread's branch gets a new commit on the merged
