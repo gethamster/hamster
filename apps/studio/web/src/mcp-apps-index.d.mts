@@ -33,7 +33,7 @@ export type Bots = { capabilities: { id: string; label: string }[]; platforms: P
 export type Wireframe = { page: string; by: string; source?: string; title: string; pill?: string; elements: string[]; actions: string[] };
 /** A chat turn as the bot or person wrote it: line breaks kept, `**bold**`, `` `code` `` and `[link](…)` where the bot
  * uses them, and the labels of any choice buttons the host draws under it (Grok's A / B options).
- * Illustrated replies can show their MCP calls. */
+ * Authored MCP calls feed the step's shared Tool calls section. */
 export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[]; mcp?: string[] };
 /** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
@@ -92,6 +92,10 @@ export type IndexView = {
   splices: boolean;
   /** The artboard focused on the canvas. */
   artboard?: string;
+  /** The chart card open in the nonmodal overview inspector. */
+  overviewStep?: string;
+  /** The overview presentation; Path is the default. */
+  mapView?: "path" | "matrix";
   /** The selected BDD collaboration scenario. */
   eval?: string;
 };

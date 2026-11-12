@@ -1,0 +1,32 @@
+import type { Flow } from "./mcp-apps-index.mjs";
+import type { FlowMap, PayloadSchemas } from "./journey-flow.mjs";
+import type { MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
+
+export type ToolRecord = {
+  server: string;
+  name: string;
+  description: string;
+  kind: keyof typeof OPERATION_KINDS;
+  caller: string;
+  journeySteps: { flow: string; step: string }[];
+  surface: string;
+  cardOnly: boolean;
+  verb?: string;
+  path?: string;
+  availability: (keyof typeof MAP_STATE_NAMES)[];
+};
+export type MissingToolCall = { name: string; description?: string; group: string; server?: string };
+export type CapabilityGroup = { id: string; name: string; operations: string[] };
+export type ToolCalls = { tools: ToolRecord[]; missing: MissingToolCall[]; unresolved?: string[] };
+export type ToolCatalog = {
+  sources: { server: string; commit: string }[];
+  operations: ToolRecord[];
+  capabilityGroups: CapabilityGroup[];
+  stepCoverage?: Record<string, { missing?: MissingToolCall[] }>;
+  payloadSchemas: PayloadSchemas;
+  flowMap?: FlowMap;
+};
+export function toolKey(operation: Pick<ToolRecord, "server" | "name">): string;
+export function toolLabel(operation: Pick<ToolRecord, "name" | "surface" | "verb" | "path">): string;
+export function toolException(operation: Pick<ToolRecord, "availability" | "kind">): string | null;
+export function buildToolIndex(catalog: Pick<ToolCatalog, "operations" | "stepCoverage">, flowFiles: Record<string, Flow>, mappedByStep?: Record<string, ToolCalls>): { byStep: Record<string, ToolCalls>; byFlow: Record<string, ToolCalls> };
