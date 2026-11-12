@@ -157,7 +157,20 @@ pub async fn forward(
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_runtime"))
         })
         .transpose()?;
-    let provider_write = caller == crate::store::Caller::Studio;
+    // Studio's sign-in sandboxes are its only sandbox calls; every other Studio call
+    // writes a member provider.
+    let studio_sandbox = caller == crate::store::Caller::Studio
+        && crate::policy::STUDIO_SIGN_IN_METHODS.contains(&method.as_str());
+    let provider_write = caller == crate::store::Caller::Studio && !studio_sandbox;
+    // Sign-in sandboxes live on the original Docker gateway only.
+    let requested_runtime = if studio_sandbox {
+        if requested_runtime == Some(crate::runtime::Runtime::Standard) {
+            return Err(ApiError(StatusCode::FORBIDDEN, "runtime_denied"));
+        }
+        Some(crate::runtime::Runtime::Docker)
+    } else {
+        requested_runtime
+    };
     if provider_write && expected_id.is_some() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -267,8 +280,25 @@ pub async fn forward(
         requested_runtime,
         context.operation_id,
     )?;
+    // Studio is no gateway member: its sign-in sandbox calls, which access has
+    // just checked against the pinned template and Studio's authorization, run as
+    // access's own policy principal, as its provider writes do.
+    let gateway_token = if studio_sandbox {
+        app.identity.policy_token().await?
+    } else {
+        token.clone()
+    };
     if let Some(expected) = expected_id {
-        match verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await {
+        match verify_sandbox_id(
+            &app,
+            &binding,
+            &operation,
+            &expected,
+            &gateway_token,
+            runtime,
+        )
+        .await
+        {
             Ok(()) => {}
             Err(LookupRefusal::Access(error)) => return Err(error),
             Err(LookupRefusal::Gateway(status)) => {
@@ -322,6 +352,8 @@ pub async fn forward(
     // Member credential writes need Workspace Admin; Studio never holds that authority.
     let downstream_token = if provider_write {
         app.identity.policy_token().await?
+    } else if studio_sandbox {
+        gateway_token
     } else if method == "UpdateConfig" {
         if operation.update_profile.is_none() {
             return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));

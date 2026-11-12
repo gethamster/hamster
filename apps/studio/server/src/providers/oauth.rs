@@ -280,6 +280,47 @@ fn forced_hosted() -> bool {
     std::env::var(SIGNIN_SETTING).is_ok_and(|value| value == "hosted")
 }
 
+/// Whether the public origin is this host's loopback, where the member's browser
+/// reaches a local listener.
+fn local_origin(state: &AppState) -> bool {
+    url::Url::parse(&state.config.public_origin).is_ok_and(|origin| {
+        origin.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+    })
+}
+
+/// The Codex model catalog, read by the client in a sign-in sandbox where sign-in
+/// runs there, and in Studio otherwise.
+///
+/// A sandbox's catalog is kept for this process: it depends only on the template's
+/// pinned client, which changes with a release. One read at a time places a
+/// sandbox, so catalog requests never place more than one.
+pub(crate) async fn codex_models(state: &AppState, actor: Uuid) -> AppResult<Vec<Value>> {
+    static CATALOG: Mutex<Option<Vec<Value>>> = Mutex::const_new(None);
+    if (!local_origin(state) || forced_hosted()) && super::oauth_sandbox::configured() {
+        let mut catalog = CATALOG.lock().await;
+        if let Some(models) = &*catalog {
+            return Ok(models.clone());
+        }
+        let sandbox = super::oauth_native::SandboxStart {
+            pool: state.pool.clone(),
+            attempt: Uuid::new_v4(),
+            member: super::oauth_sandbox::Member {
+                actor,
+                organization: super::context_org(&state.pool, actor).await?,
+            },
+        };
+        let models = super::oauth_native::codex_models(Some(sandbox)).await?;
+        *catalog = Some(models.clone());
+        return Ok(models);
+    }
+    super::oauth_native::codex_models(None).await
+}
+
 async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<Value> {
     authorize(&state, &user, &request).await?;
     let mut callback = url::Url::parse(&state.config.public_origin)
@@ -311,12 +352,26 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
         ("key_label", "System"),
     ]);
     let id = Uuid::new_v4();
+    // A hosted installation with a sign-in template runs Claude and Codex in a
+    // sandbox, whose exec ends within its token's 300 seconds.
+    let native = matches!(request.library_id.as_str(), "codex" | "claude-code");
+    let sandboxed = native && (!local || forced_hosted()) && super::oauth_sandbox::configured();
+    let lifetime = if sandboxed {
+        super::oauth_sandbox::LIFETIME
+    } else {
+        LIFETIME
+    };
+    let organization = if sandboxed {
+        Some(super::context_org(&state.pool, user.user_id).await?)
+    } else {
+        None
+    };
     let attempt = Arc::new(Attempt {
         user,
         request,
         state_hash: state_hash(&nonce),
         verifier,
-        expires: Instant::now() + LIFETIME,
+        expires: Instant::now() + lifetime,
         phase: Mutex::new(Phase::Pending),
         task: std::sync::Mutex::new(None),
         code_entry: OnceLock::new(),
@@ -355,8 +410,20 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
     } else {
         let login = match attempt.request.library_id.as_str() {
             "codex" | "claude-code" => {
-                super::oauth_native::start(&attempt.request.library_id, !local || forced_hosted())
-                    .await
+                let sandbox = organization.map(|organization| super::oauth_native::SandboxStart {
+                    pool: state.pool.clone(),
+                    attempt: id,
+                    member: super::oauth_sandbox::Member {
+                        actor: attempt.user.user_id,
+                        organization,
+                    },
+                });
+                super::oauth_native::start(
+                    &attempt.request.library_id,
+                    !local || forced_hosted(),
+                    sandbox,
+                )
+                .await
             }
             "cursor" => super::oauth_cursor::start().await,
             _ => Err(AppError::NotFound),
@@ -376,7 +443,7 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
         let completion_state = state.clone();
         let completion_attempt = attempt.clone();
         let task = tokio::spawn(async move {
-            let result = match tokio::time::timeout(LIFETIME, login.completion).await {
+            let result = match tokio::time::timeout(lifetime, login.completion).await {
                 Ok(result) => result,
                 Err(_) => Err(AppError::LoginExpired),
             };

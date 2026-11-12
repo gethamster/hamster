@@ -14,6 +14,10 @@ use tonic::{
 use tonic_prost::ProstCodec;
 use uuid::Uuid;
 mod providers;
+mod sign_in;
+pub use sign_in::{
+    SIGN_IN_TEMPLATE, SignInCommand, SignInExec, SignInOutput, SignInPhase, SignInSandbox,
+};
 
 #[derive(Clone, PartialEq, Message)]
 struct WorkspaceSelector {

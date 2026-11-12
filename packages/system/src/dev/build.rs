@@ -438,7 +438,7 @@ fn image_label(reference: &str, label: &str) -> Option<String> {
 fn render_policies(layout: &Layout) -> Result<()> {
     let dir = layout.path("policies");
     private_dir(&dir)?;
-    for folder in ["thread-minion", "team-workspace"] {
+    for folder in ["thread-minion", "team-workspace", "provider-sign-in"] {
         let source = fs::read_to_string(layout.examples().join(folder).join("policy.yaml"))?;
         private_file(&dir.join(format!("{folder}.yaml")), source.as_bytes())?;
     }

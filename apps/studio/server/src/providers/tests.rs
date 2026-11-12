@@ -16,6 +16,28 @@ fn exhausted_provider_admission_reports_installation_recovery() {
 }
 
 #[test]
+fn only_saves_that_never_reached_the_gateway_are_retried() {
+    use crate::sandbox_access::Error;
+    for error in [
+        Error::Unavailable,
+        Error::Status(tonic::Code::Unavailable),
+        Error::Status(tonic::Code::DeadlineExceeded),
+    ] {
+        assert!(mutations::transient(&error), "{error}");
+    }
+    for error in [
+        Error::NotConfigured,
+        Error::ExecutionScopeMismatch,
+        Error::Status(tonic::Code::PermissionDenied),
+        Error::Status(tonic::Code::InvalidArgument),
+        Error::Status(tonic::Code::ResourceExhausted),
+        Error::Status(tonic::Code::FailedPrecondition),
+    ] {
+        assert!(!mutations::transient(&error), "{error}");
+    }
+}
+
+#[test]
 fn gateway_failures_after_sign_in_say_what_failed() {
     use crate::sandbox_access::Error;
     let message = |error| match mutations::connection_error(error) {

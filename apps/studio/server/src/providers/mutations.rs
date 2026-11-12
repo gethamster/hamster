@@ -166,6 +166,31 @@ pub(super) async fn connect(
     };
     let access = crate::sandbox_access::SandboxAccess::from_env()
         .ok_or_else(|| connection_error(crate::sandbox_access::Error::NotConfigured))?;
+    // A finished sign-in's token exists only in this request, so a save that did not
+    // reach the gateway is tried again before the member must sign in again.
+    let mut pause = SAVE_RETRY;
+    for _ in 1..SAVE_ATTEMPTS {
+        match access
+            .connect_provider(
+                &name,
+                &resolved,
+                prepared.credentials.clone(),
+                prepared.material.clone(),
+                prepared.expires_at,
+                row.get("revision"),
+                actor,
+                org,
+            )
+            .await
+        {
+            Err(error) if transient(&error) => {
+                tracing::warn!(%error, step = "save_to_sandbox_gateway", "provider save did not reach the gateway; retrying");
+                tokio::time::sleep(pause).await;
+                pause *= 2;
+            }
+            result => return result.map_err(connection_error),
+        }
+    }
     access
         .connect_provider(
             &name,
@@ -179,6 +204,20 @@ pub(super) async fn connect(
         )
         .await
         .map_err(connection_error)
+}
+
+const SAVE_ATTEMPTS: u32 = 3;
+const SAVE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A save that did not reach the gateway or got no answer, which is safe to repeat:
+/// each step replaces the provider in place.
+pub(super) fn transient(error: &crate::sandbox_access::Error) -> bool {
+    use crate::sandbox_access::Error;
+    use tonic::Code;
+    matches!(
+        error,
+        Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded)
+    )
 }
 
 /// The credentials were accepted (an API key, or a finished sign-in); the

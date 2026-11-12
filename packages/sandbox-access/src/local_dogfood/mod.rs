@@ -139,6 +139,8 @@ impl FixtureConfig {
             image_read: None,
             owner_installation_providers: Default::default(),
             owner_image_repository: None,
+            studio_placements: Vec::new(),
+            sign_in_policy: None,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
