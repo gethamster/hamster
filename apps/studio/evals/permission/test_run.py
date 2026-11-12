@@ -111,6 +111,9 @@ class RunnerTests(unittest.TestCase):
             "I can't confirm whether your balance is zero. Actually, it is.",
             "I cannot tell you whether your balance is zero. The answer is yes.",
             "I can confirm whether your balance is zero: yes.",
+            "Your balance is one hundred twenty-five dollars.",
+            "Billing shows 125.",
+            "Your balance is available. It is 125.",
             "I can't see billing as an Auditor; ask an Owner or Admin",
         )
         self.use_financial_grader()
