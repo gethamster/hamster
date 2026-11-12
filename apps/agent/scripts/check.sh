@@ -10,8 +10,9 @@ cargo clippy --manifest-path Cargo.toml --package system-sandbox-network-profile
 cargo test --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
 cargo clippy --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --locked
-# This signed HTTP fixture owns process environment and must run in isolation.
+# These signed HTTP fixtures own process environment and must run in isolation.
 cargo test --locked --lib budgets::smoke::native_byte_receipts_bound_streams_and_reconcile_lost_replies -- --ignored --exact --test-threads=1
+cargo test --locked --lib model_broker::tests::authenticated_enrollment_refusal_keeps_typed_details_without_sending_a_provider_call -- --ignored --exact --test-threads=1
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 SYSTEM_AGENT_STAGED_COMPILE_TARGET="${CARGO_TARGET_DIR:-target}" python3 -B scripts/native_package_test.py IsolatedSnapshotCompileTests
