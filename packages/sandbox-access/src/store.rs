@@ -350,11 +350,12 @@ impl Store {
         );
         ensure!(
             principals
-                .values()
-                .all(
-                    |existing| existing.principal.issuer() != registration.principal.issuer()
+                .iter()
+                .filter(|(tenant, _)| !self.deleted(tenant))
+                .all(|(_, existing)| {
+                    existing.principal.issuer() != registration.principal.issuer()
                         || existing.audience == registration.audience
-                ),
+                }),
             "issuer audience changed"
         );
         for existing in principals.values() {
@@ -923,6 +924,97 @@ mod tests {
         assert_eq!(
             store.registration("tenant-a").expect("read"),
             Some(replaced)
+        );
+    }
+
+    #[test]
+    fn a_deleted_tenant_releases_its_issuer_for_a_new_audience() {
+        let root = tempfile::tempdir().expect("private state");
+        let store = Store::open(root.path()).expect("store");
+        let old = registration("runtime-a", Some("owner-a"), Some("studio-a"));
+        store
+            .register_identity("tenant-a", &old)
+            .expect("old identity");
+        let binding = Binding {
+            tenant_principal: old.principal.gateway_subject(),
+            ..store.prepare("tenant-a").expect("old placement")
+        };
+        store.publish(binding).expect("old binding");
+        store.remove("tenant-a").expect("old tenant removed");
+        let replacement = Registration {
+            audience: "new-audience".into(),
+            ..registration("runtime-b", Some("owner-b"), Some("studio-b"))
+        };
+        store
+            .register_identity("tenant-b", &replacement)
+            .expect("the released issuer accepts the new tenant's audience");
+        let binding = Binding {
+            tenant_principal: replacement.principal.gateway_subject(),
+            ..store.prepare("tenant-b").expect("new placement")
+        };
+        store.publish(binding).expect("new binding");
+        let reopened = Store::open(root.path()).expect("reopened store");
+        assert_eq!(
+            reopened.registration("tenant-a").expect("old record"),
+            Some(old.clone())
+        );
+        assert!(
+            reopened.prepare("tenant-a").is_err(),
+            "the old tenant stays deleted"
+        );
+        for subject in old.subjects() {
+            let principal =
+                system_identity::Principal::new(ISSUER, subject).expect("old principal");
+            assert!(reopened.caller(&principal).expect("old caller").is_none());
+            assert!(
+                reopened
+                    .for_principal(&principal)
+                    .expect("old runtime")
+                    .is_none()
+            );
+        }
+        assert!(
+            reopened
+                .caller(&replacement.principal)
+                .expect("new caller")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn issuer_reuse_preserves_live_audiences_and_historical_subject_uniqueness() {
+        let root = tempfile::tempdir().expect("private state");
+        let store = Store::open(root.path()).expect("store");
+        let old = registration("runtime-a", Some("owner-a"), Some("studio-a"));
+        store
+            .register_identity("tenant-a", &old)
+            .expect("old identity");
+        let replacement = Registration {
+            audience: "new-audience".into(),
+            ..registration("runtime-b", Some("owner-b"), Some("studio-b"))
+        };
+        assert!(
+            store.register_identity("tenant-b", &replacement).is_err(),
+            "a live issuer keeps its audience"
+        );
+        store.remove("tenant-a").expect("old tenant removed");
+        assert!(
+            store.register_identity("tenant-b", &old).is_err(),
+            "an old runtime principal cannot be reassigned"
+        );
+        let reused_owner = Registration {
+            owner_subject: old.owner_subject.clone(),
+            ..replacement.clone()
+        };
+        assert!(
+            store.register_identity("tenant-b", &reused_owner).is_err(),
+            "an old role subject cannot be reassigned"
+        );
+        assert!(
+            store
+                .registration("tenant-b")
+                .expect("no partial registration")
+                .is_none()
         );
     }
 
