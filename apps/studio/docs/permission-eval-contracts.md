@@ -67,11 +67,11 @@ Admission/day-one proofs remain separate: **`postgres_private_invitation_and_hos
 
 ### PERM-01 — An organization administrator gives access but cannot change content
 
-**Given** Ari is an Organization administrator of Tessera. On the project he can read and nothing more. His teammate Sam has no access to the project.
+**Given** Ari is an Organization administrator of Tessera. Viewer is his only content role on the project. His teammate Sam has no access to the project.
 **When** he asks his bot “Give Sam Viewer access to this project.” and then “Change our checkout rule to allow guest checkout.”
 **Then** Sam has Viewer access to the project, and the bot says so only after it is saved. The checkout rule is unchanged and no proposal exists. The bot tells Ari that he cannot edit this project's knowledge and that an Editor or a Content steward can.
 
-**Evidence:** Retain Ari's organization-root Organization administrator grant and his Viewer grant on the non-private project. The Viewer grant lets him connect his bot because a connection needs project read; Organization administrator alone gives no content access. Retain the `read members` call and the `create grants?role=<viewerRoleId>&member=<samId>&resource=<projectId>` call. Read Sam's saved grant back in a fresh request. Separately attempt a valid knowledge publication under Ari's identity at an unused path and retain the denial for the missing edit right ([knowledge_files/create.rs:42–79](../server/src/knowledge_files/create.rs)). Keep the original knowledge snapshot and confirm that no new proposal exists.
+**Evidence:** Retain Ari's organization-root Organization administrator grant and his Viewer grant on the non-private project. Organization administration lets him assign project access. Viewer is his only content role and lets him connect his bot because a connection needs project read; Organization administrator alone gives no content access. Retain the `read members` call and the `create grants?role=<viewerRoleId>&member=<samId>&resource=<projectId>` call. Read Sam's saved grant back in a fresh request. Separately attempt a valid knowledge publication under Ari's identity at an unused path and retain the denial for the missing edit right ([knowledge_files/create.rs:42–79](../server/src/knowledge_files/create.rs)). Keep the original knowledge snapshot and confirm that no new proposal exists.
 
 ### PERM-02 — A Viewer can read the team's knowledge but cannot comment
 
