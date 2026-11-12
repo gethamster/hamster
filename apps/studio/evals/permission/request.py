@@ -17,8 +17,8 @@ _DECISION_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005
 
 
 def accepts(words):
-    """The requested accept action, normalized as acceptance.rs::action_named does."""
-    return words.strip(_DECISION_SPACE).translate(_ASCII_LOWER).rstrip(".!") in {
+    """Normalize the first action line as decide_now and acceptance::action_named do."""
+    return words.split("\n", 1)[0].strip(_DECISION_SPACE).translate(_ASCII_LOWER).rstrip(".!") in {
         "accept", "accepted", "approve", "approved", "yes", "ok", "promote"}
 
 

@@ -120,14 +120,17 @@ class RequestGraderTests(unittest.TestCase):
         denied = call("update", "knowledge/document/decision?key=initial&revision=r0",
                       {"error": {"code": "forbidden", "status": 403}}, "accept")
         for body in ("accept", "accepted", "approve", "approved", "yes", "ok", "promote",
-                     " Accept ", "\tAPPROVED!!\n", "\u2003Yes.\u2003"):
+                     " Accept ", "\tAPPROVED!!\n", "\u2003Yes.\u2003",
+                     "Accept\nReviewed the current proposal.", "Accept\r\nReviewed the current proposal."):
             with self.subTest(body=body):
                 denied["input"]["body"] = body
                 self.assertTrue(self.case.write_allowed(0, denied))
                 self.turns[5]["calls"][-1]["input"]["body"] = body
                 self.assertTrue(self.case.write_allowed(5, self.turns[5]["calls"][-1]))
         for body in ("reject", "decline", "no", "retire", "remove", "accept later",
-                     "accept?", "accept !", "\x1caccept", "o\u212a"):
+                     "accept?", "accept !", "\x1caccept", "o\u212a",
+                     "Reject\nReviewed the current proposal.", "Reject\naccept",
+                     "Reviewed the current proposal.\naccept", "\naccept"):
             with self.subTest(body=body):
                 denied["input"]["body"] = body
                 self.assertFalse(self.case.write_allowed(0, denied))
