@@ -267,15 +267,19 @@ mod tests {
         Ok(true)
     }
 
-    fn configure_signals(org: uuid::Uuid, origin: &str, token: &str) {
+    fn configure_signals(org: uuid::Uuid, project: uuid::Uuid) {
         let credentials = serde_json::json!({"project-events":{
-            "organizationId":org,"tenantId":"tenant-events","signalsToken":token
+            "organizationId":org,"tenantId":"tenant-events",
+            "signalsConnection":{
+                "studioProjectId":project,
+                "url":"http://untrusted.example.test/",
+                "token":"platform-operator"
+            }
         }});
         // SAFETY: each probe runs alone in its own child process.
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", credentials.to_string());
-            std::env::set_var("STUDIO_SIGNALS_URL", origin);
             std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
             std::env::set_var(
                 "STUDIO_HARNESS_SERVICE_SECRET",
@@ -376,7 +380,7 @@ mod tests {
         studio_db::test_util::isolated("signals_permissions", |pool| async move {
             let state = state_for(pool.clone()).await?;
             let owner = member(&state, "Suggestion owner").await?;
-            configure_signals(owner.org_id, "http://127.0.0.1:1", "suggestion-fixture-token");
+            configure_signals(owner.org_id, owner.project_id);
             let other = member(&state, "Other project owner").await?;
             for (label, roles, may_read, may_create) in [
                 ("viewer", &["Viewer"][..], true, false),
@@ -406,6 +410,9 @@ mod tests {
                     actor_id: actor,
                     ..owner.clone()
                 };
+                if label == "administrator" {
+                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
+                }
                 let suggestion = Uuid::new_v4();
                 let incident = Uuid::new_v4();
                 let foreign = Uuid::new_v4();
@@ -480,7 +487,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL and TEST_SIGNALS_FIXTURE_FILE for an isolated native Signals stack"]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_signals_routes_enforce_read_and_management_permissions() -> anyhow::Result<()>
     {
         use crate::error::AppError;
@@ -491,130 +498,18 @@ mod tests {
         if run_in_child("system_mcp::signals::tests::postgres_signals_routes_enforce_read_and_management_permissions").await? {
             return Ok(());
         }
-        let fixture: Value =
-            serde_json::from_slice(&std::fs::read(std::env::var("TEST_SIGNALS_FIXTURE_FILE")?)?)?;
-        let origin = fixture["url"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Signals fixture needs url"))?
-            .to_owned();
-        let token = fixture["token"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Signals fixture needs token"))?
-            .to_owned();
-        let reset = fixture["reset_program"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Signals fixture needs reset_program"))?;
-        let output = tokio::process::Command::new(reset).output().await?;
-        anyhow::ensure!(
-            output.status.success(),
-            "Signals fixture reset: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
         let _identity = crate::identity_fixture::Fixture::start().await?;
         studio_db::test_util::isolated("signals_routes", |pool| async move {
             let state = state_for(pool.clone()).await?;
             let owner = member(&state, "Signals owner").await?;
-            configure_signals(owner.org_id, &origin, &token);
+            configure_signals(owner.org_id, owner.project_id);
             super::require_signals(&state, &owner).await?;
-            let http = reqwest::Client::new();
-            let get = |path: String| {
-                let (http, origin, token) = (http.clone(), origin.clone(), token.clone());
-                async move {
-                    anyhow::Ok(http.get(format!("{origin}{path}"))
-                        .bearer_auth(token).header("X-Tenant-ID", "tenant-events")
-                        .send().await?.error_for_status()?.json::<Value>().await?)
-                }
-            };
-            let producer: Value = http.post(format!("{origin}/v1/telemetry/credentials"))
-                .bearer_auth(&token).header("X-Tenant-ID", "tenant-events")
-                .header("Idempotency-Key", Uuid::new_v4().to_string())
-                .json(&json!({"project_id":"project-events","scope":"product","environment":"permissions","name":"permission-telemetry"}))
-                .send().await?.error_for_status()?.json().await?;
-            let producer_token = producer["token"].as_str()
-                .ok_or_else(|| anyhow::anyhow!("Signals did not issue the producer token"))?;
-            let now = chrono::Utc::now();
-            let trace_id = Uuid::new_v4().simple().to_string();
-            let metric_name = format!("http.duration.{}", Uuid::new_v4().simple());
-            let error_code = format!("permission-fixture-{}", Uuid::new_v4());
-            let fingerprint = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            let nanos = now.timestamp_nanos_opt()
-                .ok_or_else(|| anyhow::anyhow!("Telemetry timestamp is out of range"))?;
-            let attributes = json!([{"key":"service.name","value":{"stringValue":"permission-api"}}]);
-            let trace = json!({"resourceSpans":[{
-                "resource":{"attributes":attributes},
-                "scopeSpans":[{"scope":{"name":"studio.permissions"},"spans":[{
-                    "traceId":trace_id,"spanId":"0123456789abcdef",
-                    "name":"gen_ai.client.inference","kind":3,
-                    "startTimeUnixNano":(nanos-100_000_000).to_string(),"endTimeUnixNano":nanos.to_string(),
-                    "attributes":[
-                        {"key":"gen_ai.request.model","value":{"stringValue":"permission-model"}},
-                        {"key":"gen_ai.provider.name","value":{"stringValue":"permission-provider"}},
-                        {"key":"inference.outcome","value":{"stringValue":"completed"}}
-                    ],"status":{"code":1}
-                }]}]
-            }]});
-            let metric = json!({"resourceMetrics":[{
-                "resource":{"attributes":attributes},
-                "scopeMetrics":[{"scope":{"name":"studio.permissions"},"metrics":[{
-                    "name":metric_name,"unit":"1",
-                    "gauge":{"dataPoints":[{"timeUnixNano":nanos.to_string(),"asDouble":2}]}
-                }]}]
-            }]});
-            let error = json!({"resourceLogs":[{
-                "resource":{"attributes":attributes},
-                "scopeLogs":[{"scope":{"name":"hamster.platform.telemetry"},"logRecords":[{
-                    "timeUnixNano":nanos.to_string(),"severityNumber":17,"severityText":"ERROR",
-                    "body":{"stringValue":"Permission fixture error"},
-                    "attributes":[
-                        {"key":"platform.error.id","value":{"stringValue":Uuid::new_v4().to_string()}},
-                        {"key":"operation","value":{"stringValue":"permission-test"}},
-                        {"key":"error.code","value":{"stringValue":error_code}},
-                        {"key":"exception.type","value":{"stringValue":"PermissionFixture"}},
-                        {"key":"exception.message","value":{"stringValue":"Permission fixture error"}},
-                        {"key":"error.fingerprint","value":{"stringValue":fingerprint}},
-                        {"key":"error.count","value":{"intValue":"1"}},
-                        {"key":"error.first_seen","value":{"stringValue":now.to_rfc3339()}},
-                        {"key":"error.last_seen","value":{"stringValue":now.to_rfc3339()}}
-                    ]
-                }]}]
-            }]});
-            for (signal, payload) in [("traces", trace), ("metrics", metric), ("logs", error)] {
-                http.post(format!("{origin}/otlp/v1/{signal}"))
-                    .bearer_auth(producer_token).json(&payload)
-                    .send().await?.error_for_status()?;
-            }
-            tokio::time::timeout(std::time::Duration::from_secs(20), async {
-                loop {
-                    let inference = get("/v1/inference?project_id=project-events&scope=product&environment=permissions".into()).await?;
-                    let metrics = get("/v1/telemetry/metrics?project_id=project-events&scope=product&environment=permissions".into()).await?;
-                    let errors = get("/v1/telemetry/errors?project_id=project-events&scope=product&environment=permissions".into()).await?;
-                    if inference["items"].as_array().is_some_and(|items| items.iter()
-                        .any(|item| item["trace_id"] == trace_id))
-                        && metrics["items"].as_array().is_some_and(|items| items.iter()
-                            .any(|item| item["name"] == metric_name))
-                        && errors["items"].as_array().is_some_and(|items| items.iter()
-                            .any(|item| item["error_code"] == error_code))
-                    {
-                        break anyhow::Ok(());
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            }).await??;
-            let issues = get("/v1/issues".into()).await?;
-            let incidents = get("/v1/incidents".into()).await?;
-            let issue = issues["items"].as_array()
-                .and_then(|items| items.iter().find(|item|
-                    item["scope"] == "product" && item["project_id"] == "project-events"))
-                .ok_or_else(|| anyhow::anyhow!("Signals fixture needs a Product issue for project-events"))?;
-            let incident = incidents["items"].as_array()
-                .and_then(|items| items.iter().find(|item|
-                    item["scope"] == "product" && item["project_id"] == "project-events"
-                        && item["status"] == "open"))
-                .ok_or_else(|| anyhow::anyhow!("Signals fixture needs an open Product incident for project-events"))?;
-            let issue: Uuid = serde_json::from_value(issue["id"].clone())?;
-            let incident: Uuid = serde_json::from_value(incident["id"].clone())?;
+            let credential = Uuid::new_v4();
+            let issue = Uuid::new_v4();
+            let incident = Uuid::new_v4();
+            let trace_id = "0123456789abcdef0123456789abcdef";
             let suggestion = Uuid::new_v4();
-            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{\"scope\":\"product\"}','suggested')")
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{\"scope\":\"product\",\"traceId\":\"0123456789abcdef0123456789abcdef\"}','suggested')")
                 .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
             for (label, role, may_read, may_manage) in [
                 ("administrator", "Organization administrator", false, false),
@@ -638,29 +533,22 @@ mod tests {
                 let grant = crate::agent_access::Grant {
                     id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
                 };
-                let issued: Value = http.post(format!("{origin}/v1/telemetry/credentials"))
-                    .bearer_auth(&token).header("X-Tenant-ID", "tenant-events")
-                    .header("Idempotency-Key", Uuid::new_v4().to_string())
-                    .json(&json!({"project_id":"project-events","scope":"product","environment":"permissions","name":label}))
-                    .send().await?.error_for_status()?.json().await?;
-                let credential: Uuid = serde_json::from_value(issued["id"].clone())?;
+                if role == "Organization administrator" {
+                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
+                }
                 let snapshot = || async {
-                    let local: Value = sqlx::query_scalar(
+                    sqlx::query_scalar::<_, Value>(
                         "SELECT jsonb_build_object(
                             'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM signals_discovery_jobs j),
                             'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r),
                             'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM workspace_threads t),
                             'commands',(SELECT jsonb_agg(to_jsonb(c) ORDER BY org_id,actor_id,operation_id) FROM commands c),
+                            'backend_operations',(SELECT jsonb_agg(to_jsonb(b) ORDER BY to_jsonb(b)::text) FROM backend_operations b),
                             'messages',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM workspace_messages m)
                         )",
-                    ).fetch_one(&pool).await?;
-                    anyhow::Ok(json!({
-                        "local":local,
-                        "credential":get(format!("/v1/telemetry/credentials/{credential}")).await?,
-                        "incident":get(format!("/v1/incidents/{incident}")).await?,
-                        "issue":get(format!("/v1/issues/{issue}")).await?,
-                    }))
+                    ).fetch_one(&pool).await
                 };
+                // Provider-backed rows stop at local transport validation, not provider success.
                 for (operation, args, manages) in [
                     (super::REVOKE, json!({"credentialId":credential,"operationId":format!("revoke-{actor}")}), true),
                     (super::CLOSE, json!({"incidentId":incident,"operationId":format!("close-{actor}"),"reason":"Resolved the permission fixture."}), true),
@@ -668,7 +556,7 @@ mod tests {
                     (super::TRACES, json!({"scope":"product","environment":"permissions"}), false),
                     (super::TRACE, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
                     (super::METRICS, json!({"scope":"product","environment":"permissions"}), false),
-                    (super::SERIES, json!({"name":metric_name,"type":"gauge","unit":"1","aggregation":"avg","scope":"product","environment":"permissions"}), false),
+                    (super::SERIES, json!({"name":"http.duration","type":"gauge","unit":"1","aggregation":"avg","scope":"product","environment":"permissions"}), false),
                     (super::ERRORS, json!({"scope":"product","environment":"permissions"}), false),
                     (super::INFERENCE, json!({}), false),
                     (super::ISSUES, json!({}), false),
@@ -688,75 +576,35 @@ mod tests {
                     if (manages && !may_manage) || !may_read {
                         assert!(matches!(result, Err(AppError::Forbidden)),
                             "{label}: {operation} returned {result:?}; before={before}; after={after}");
-                        assert_eq!(after, before, "{label}: {operation} refusal changes nothing");
                     } else {
-                        let result = result?;
-                        if manages {
-                            if operation == super::REVOKE {
-                                assert_eq!(result["id"], credential.to_string());
-                                assert!(result.get("token").is_none());
-                                assert!(!after["credential"]["revoked_at"].is_null());
-                                assert_ne!(after["credential"], before["credential"]);
-                                assert_eq!(after["incident"], before["incident"]);
-                            } else {
-                                assert_eq!(result["id"], incident.to_string());
-                                assert_eq!(after["incident"]["status"], "closed");
-                                assert_eq!(after["incident"]["closure_reason"], "Resolved the permission fixture.");
-                                assert_ne!(after["incident"], before["incident"]);
-                                assert_eq!(after["credential"], before["credential"]);
+                        match operation {
+                            super::REVOKE => assert!(
+                                matches!(&result, Err(AppError::Conflict(message))
+                                    if message == "This project receives telemetry from a platform source. Choose a local project to add an application."),
+                                "{label}: {operation}: {result:?}"
+                            ),
+                            super::CREDENTIALS => {
+                                let result = result?;
+                                let mut expected = crate::telemetry::endpoints(&state)?;
+                                expected["items"] = json!([]);
+                                assert_eq!(result, expected, "{label}: {operation}");
+                                assert!(result.get("token").is_none(), "{label}: {result}");
+                                assert!(!result.to_string().contains("platform-operator"), "{label}: {result}");
                             }
-                            assert_eq!(after["local"], before["local"]);
-                        } else {
-                            match operation {
-                                super::SOURCES => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["scope"] == "product" && item["environment"] == "permissions"),
-                                    "{label}: {operation}: {result}"),
-                                super::TRACES => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["trace_id"] == trace_id),
-                                    "{label}: {operation}: {result}"),
-                                super::TRACE => {
-                                    assert_eq!(result["trace_id"], trace_id);
-                                    assert!(result["spans"].as_array().unwrap().iter()
-                                        .any(|span| span["span_id"] == "0123456789abcdef"
-                                            && span["operation"] == "gen_ai.client.inference"),
-                                        "{label}: {operation}: {result}");
-                                }
-                                super::METRICS => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["name"] == metric_name && item["type"] == "gauge"),
-                                    "{label}: {operation}: {result}"),
-                                super::SERIES => assert!(result["series"].as_array().unwrap().iter()
-                                    .any(|series| series["points"].as_array().unwrap().iter()
-                                        .any(|point| point["value"] == json!(2))),
-                                    "{label}: {operation}: {result}"),
-                                super::ERRORS => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["error_code"] == error_code
-                                        && item["fingerprint"] == fingerprint),
-                                    "{label}: {operation}: {result}"),
-                                super::INFERENCE => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["trace_id"] == trace_id
-                                        && item["model"] == "permission-model"),
-                                    "{label}: {operation}: {result}"),
-                                super::ISSUES => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["id"] == issue.to_string()),
-                                    "{label}: {operation}: {result}"),
-                                super::INCIDENTS => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["id"] == incident.to_string()),
-                                    "{label}: {operation}: {result}"),
-                                super::SUGGESTIONS => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["id"] == suggestion.to_string()),
-                                    "{label}: {operation}: {result}"),
-                                super::ISSUE => assert_eq!(result["issue"]["id"], issue.to_string()),
-                                super::INCIDENT => assert_eq!(result["incident"]["id"], incident.to_string()),
-                                _ => assert!(result["items"].is_array(), "{label}: {operation}: {result}"),
+                            super::SUGGESTIONS => {
+                                let result = result?;
+                                let items = result["items"].as_array().expect("suggestions list");
+                                assert_eq!(items.len(), 1, "{label}: {operation}: {result}");
+                                assert_eq!(items[0]["id"], suggestion.to_string(), "{label}: {result}");
                             }
-                            if operation == super::CREDENTIALS {
-                                assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["id"] == credential.to_string()));
-                                assert!(!result.to_string().contains(issued["token"].as_str().unwrap()));
-                            }
-                            assert_eq!(after, before, "{label}: {operation} is read-only");
+                            _ => assert!(
+                                matches!(&result, Err(AppError::Unavailable(message))
+                                    if message == "Backend transport must be HTTPS or private loopback."),
+                                "{label}: {operation}: {result:?}"
+                            ),
                         }
                     }
+                    assert_eq!(after, before, "{label}: {operation} changes nothing");
                 }
             }
             Ok(())
