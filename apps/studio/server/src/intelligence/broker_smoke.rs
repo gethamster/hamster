@@ -2,6 +2,8 @@
 use super::*;
 #[path = "channels/email_smoke.rs"]
 mod email_smoke;
+#[path = "broker/recovery_smoke.rs"]
+mod recovery_smoke;
 #[path = "broker/shared_creation_smoke.rs"]
 mod shared_creation_smoke;
 use axum::{

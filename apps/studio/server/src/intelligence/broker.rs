@@ -591,7 +591,7 @@ async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
     }
     let (owner, legacy) = super::runtime_affinity::selection(args)?;
     let filter = super::runtime_affinity::conversation_selector("ac", 4, 5);
-    let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).fetch_all(&state.pool).await?;
+    let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id JOIN organizations o ON o.id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 AND e.context->'policyRevision'=to_jsonb(o.auth_revision) ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).fetch_all(&state.pool).await?;
     let mut deliveries = Vec::new();
     for row in rows {
         let persisted: Value = row.get("context");
