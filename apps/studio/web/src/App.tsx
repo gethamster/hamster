@@ -9,7 +9,7 @@ import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
-import { singleFlight } from "./single-flight.mjs";
+import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
@@ -192,38 +192,33 @@ function WorkspaceApp() {
   useEffect(()=>{
     // Chief consumes live summaries only while structured child references are visible.
     if(!orgId||(!summariesActive&&loadedRef.current))return;
-    let controller: AbortController;
-    let refresh: () => Promise<void>;
-    function restart(){
-      controller?.abort();
-      threadActivity.invalidateList();
-      const observationBoundary=threadActivity.listReadBoundary();
-      const current=controller=new AbortController();
-      refresh=singleFlight(async()=>{
-      try {
-        const issued=createdRef.current.length;
-        // A poll refreshes every loaded thread, within the server's page limit.
-        const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
-        const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:current.signal});
-        const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
-        if(!current.signal.aborted){
-          const previous=itemsRef.current, beyond=previous.length>limit;
-          const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
-          observeList(acceptedThreadObservations(previous,polled),observationBoundary,polled);
-          itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
-          if(!beyond)setNextCursor(cursor);
-          loadedRef.current=true;setLoading(false);setLoaded(true);
-        }
-      } catch(error){if(!current.signal.aborted){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));setLoading(false);}}
-      });
-      if(!summariesActive||!document.hidden)void refresh();
-    }
-    function wake(){if(summariesActive&&!document.hidden)restart();}
-    function visibility(){if(!summariesActive)return;if(document.hidden){controller.abort();threadActivity.invalidateList();}else restart();}
-    restart();
-    const timer=summariesActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
-    window.addEventListener("focus",wake);window.addEventListener("online",wake);document.addEventListener("visibilitychange",visibility);
-    return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener("focus",wake);window.removeEventListener("online",wake);document.removeEventListener("visibilitychange",visibility);};
+    return pollActivity({
+      live:summariesActive,
+      invalidate:threadActivity.invalidateList,
+      generation:signal=>{
+        // Captured once per generation, after the invalidation above.
+        const observationBoundary=threadActivity.listReadBoundary();
+        return async()=>{
+          try {
+            const issued=createdRef.current.length;
+            // A poll refreshes every loaded thread, within the server's page limit.
+            const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
+            const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal});
+            const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
+            if(!signal.aborted){
+              const previous=itemsRef.current, beyond=previous.length>limit;
+              const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
+              observeList(acceptedThreadObservations(previous,polled),observationBoundary,polled);
+              itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
+              if(!beyond)setNextCursor(cursor);
+              loadedRef.current=true;setLoading(false);setLoaded(true);
+            }
+          } catch(error){if(!signal.aborted){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));setLoading(false);}}
+        };
+      },
+      // Inactive summaries still populate the list once, even from a hidden tab.
+      begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
+    });
   },[orgId,threadsActive,chiefActive,summariesActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;

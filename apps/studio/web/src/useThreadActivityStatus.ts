@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ApiError, request } from "./api";
-import { singleFlight } from "./single-flight.mjs";
+import { pollActivity } from "./activity-poll.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { readThreadActivity, THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 import type { ThreadActivityReaderInput, ThreadActivityReaderState } from "./thread-activity.mjs";
@@ -154,42 +154,21 @@ export function ThreadActivityRead({ id, onRead, onFailure, onBoundary }: {
 }) {
   const callbacks = useRef({ onRead, onFailure, onBoundary });
   callbacks.current = { onRead, onFailure, onBoundary };
-  useMountEffect(() => {
-    let controller: AbortController;
-    let refresh: () => Promise<void>;
-    function restart() {
-      controller?.abort();
-      callbacks.current.onBoundary();
-      const current = controller = new AbortController();
-      refresh = singleFlight(async () => {
-        try {
-          const next = await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal: current.signal });
-          if (!current.signal.aborted) callbacks.current.onRead(next);
-        } catch (error) {
-          if (!current.signal.aborted) callbacks.current.onFailure(id, error);
-        }
-      });
-      if (!document.hidden) queueMicrotask(() => { if (!current.signal.aborted) void refresh(); });
-    }
-    function wake() { if (!document.hidden) restart(); }
-    function visibility() {
-      if (document.hidden) {
-        controller.abort();
-        callbacks.current.onBoundary();
-      } else restart();
-    }
-    restart();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
-    window.addEventListener("focus", wake);
-    window.addEventListener("online", wake);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-      window.removeEventListener("focus", wake);
-      window.removeEventListener("online", wake);
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  });
+  useMountEffect(() => pollActivity({
+    live: true,
+    invalidate: () => callbacks.current.onBoundary(),
+    generation: signal => async () => {
+      try {
+        const next = await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal });
+        if (!signal.aborted) callbacks.current.onRead(next);
+      } catch (error) {
+        if (!signal.aborted) callbacks.current.onFailure(id, error);
+      }
+    },
+    // Each generation's first read waits a microtask, and is dropped if that generation ended first.
+    begin: (refresh, signal) => {
+      if (!document.hidden) queueMicrotask(() => { if (!signal.aborted) void refresh(); });
+    },
+  }));
   return null;
 }
