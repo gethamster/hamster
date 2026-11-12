@@ -131,8 +131,9 @@ The [recorded follow-ups](../../docs/invite-eval-contracts.md#recorded-follow-up
 retain the historical `cb271135dd4542cd4df8c2b5e1908c913fc40972` absence of bot
 pending listing and website withdrawal/resend controls, superseded in current
 source for pending reads and website withdrawal by INV-38/39; no resend limit, no recipient
-pending notice, no onboarding invitation offer, hosted read-only Member/Viewer access,
-existing self-hosted joining/signup and the contradiction with
+pending notice, no onboarding invitation offer, current hosted Member instance access
+with Editor and Executor (read, comment, edit, create and execute; approval and Git
+access need separate roles), existing self-hosted joining/signup and the contradiction with
 `3-teammate/marcus-creates-an-account-and-joins`. They are neither fabricated evidence
 nor newly approved product policy.
 
