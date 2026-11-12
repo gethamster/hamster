@@ -58,16 +58,34 @@ function modelReference(value:unknown):AgentModel|undefined {
   const labels:Record<string,string>={openrouter:"OpenRouter",tuara:"Tuara",openai:"OpenAI",anthropic:"Anthropic",codex:"Codex",google:"Google"};
   return {provider:labels[provider]??provider,modelId:value.slice(split+1)};
 }
-export function agentMessages(events:any[]):AgentMessage[]{
+export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
+  type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
+  const sessions=new Map<string,Map<string,Turn>>();
+  const createdTurns:Turn[]=[];
+  let precedingId:string|null=null;
   let session="";let generation=0;
   for(const event of events){
     if(event.$eve)continue;
     if(event.meta?.id){if(seen.has(event.meta.id))continue;seen.add(event.meta.id);}
     const data=event.data||{};
     if(event.type==="session.started")session=data.sessionId||`generation:${++generation}`;
+    const turnId=typeof data.turnId==="string"&&data.turnId.trim()?data.turnId:undefined;
+    let turn:Turn|undefined;
+    if(turnId!==undefined){
+      let turns=sessions.get(session);
+      if(!turns){turns=new Map();sessions.set(session,turns);}
+      turn=turns.get(turnId);
+      if(!turn){turn={threadIds:new Set(),precedingId:null};turns.set(turnId,turn);}
+    }
+    const threadId=data.result?.output?.threadId;
+    if(event.type==="action.result"&&data.result?.toolName==="create_thread"&&typeof threadId==="string"&&threadId.trim()){
+      const creation=turn??{threadIds:new Set<string>(),precedingId};
+      if(!creation.threadIds.size){creation.precedingId=precedingId;createdTurns.push(creation);}
+      creation.threadIds.add(threadId);
+    }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
     if(event.type==="step.started"){
       const model=modelReference(data.modelId);
@@ -79,16 +97,31 @@ export function agentMessages(events:any[]):AgentMessage[]{
     }
     if(event.type === "message.received" && !data.kind){
       const id=`${event.meta?.id||`${data.turnId}:${data.sequence}`}:user`;
+      if(!messages.has(id))precedingId=id;
       messages.set(id,{id,role:"user",author:data.authorName,text:data.message||"",at:event.meta?.at});
     }
     if(event.type === "message.appended" || event.type === "message.completed"){
       const id=assistantId;
       const previous=messages.get(id);
       const text=event.type === "message.completed" ? data.message || previous?.text || "" : `${previous?.text||""}${data.messageDelta||""}`;
-      if(text)messages.set(id,{id,role:"assistant",text,model:models.get(id),at:previous?.at??event.meta?.at});
+      if(text){
+        if(!previous){precedingId=id;if(turn)turn.assistantId=id;}
+        messages.set(id,{id,role:"assistant",text,model:models.get(id),at:previous?.at??event.meta?.at});
+      }
     }
   }
-  return [...messages.values()];
+  const threadAnchors=new Map<string,string[]>();
+  const orphanThreadAnchors=new Map<string|null,string[]>();
+  for(const turn of createdTurns){
+    const threadIds=(turn.assistantId?threadAnchors.get(turn.assistantId):orphanThreadAnchors.get(turn.precedingId))??[];
+    for(const threadId of turn.threadIds)if(!threadIds.includes(threadId))threadIds.push(threadId);
+    if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
+    else orphanThreadAnchors.set(turn.precedingId,threadIds);
+  }
+  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors};
+}
+export function agentMessages(events:any[]):AgentMessage[]{
+  return projectAgentConversation(events).messages;
 }
 
 export type AgentStreamCursor = { sessionId: string; nextIndex: number };

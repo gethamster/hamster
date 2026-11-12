@@ -124,6 +124,14 @@ export function useThreadActivityStatus(routeKey: string, thread?: ThreadDetail,
       now: Date.now(),
     }, listStates.current);
   }
+  function missingListStatus(id: string): ThreadActivityStatus {
+    return read(id, {
+      activity: undefined,
+      response: { receivedAt: null },
+      freshSince: listBoundary.current.freshSince,
+      now: Date.now(),
+    }, listStates.current);
+  }
   const observation = thread ? observations.current.get(thread.id) : undefined;
   const source = observation?.thread ?? thread;
   const input = {
@@ -134,7 +142,7 @@ export function useThreadActivityStatus(routeKey: string, thread?: ThreadDetail,
     now: Date.now(),
   };
   const status = thread ? read(thread.id, input, states.current) : readThreadActivity(input);
-  return { status: { animate: status.animate, label: status.label }, observe, fail, invalidate, listStatus, observeList, failList, invalidateList, listReadBoundary };
+  return { status: { animate: status.animate, label: status.label }, observe, fail, invalidate, listStatus, missingListStatus, observeList, failList, invalidateList, listReadBoundary };
 }
 
 /** Key by the route: cached detail stays static until this route's own read answers. */

@@ -127,6 +127,8 @@ function WorkspaceApp() {
   const [creating,setCreating] = useState(false);
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const threadsActive=section==="Threads";
+  const chiefActive=section==="System";
+  const summariesActive=threadsActive||chiefActive;
   const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const [idea,setIdea] = useState("");
   const [createError,setCreateError] = useState("");
@@ -187,8 +189,8 @@ function WorkspaceApp() {
     if(!orgId)setLoading(false);
   },[orgId]);
   useEffect(()=>{
-    // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
-    if(!orgId||(!threadsActive&&loadedRef.current))return;
+    // Pinned threads are visible in the sidebar; Threads and Chief consume live summaries.
+    if(!orgId||(!summariesActive&&loadedRef.current))return;
     let controller: AbortController;
     let refresh: () => Promise<void>;
     function restart(){
@@ -213,15 +215,15 @@ function WorkspaceApp() {
         }
       } catch(error){if(!current.signal.aborted){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));setLoading(false);}}
       });
-      if(!threadsActive||!document.hidden)void refresh();
+      if(!summariesActive||!document.hidden)void refresh();
     }
-    function wake(){if(threadsActive&&!document.hidden)restart();}
-    function visibility(){if(!threadsActive)return;if(document.hidden){controller.abort();threadActivity.invalidateList();}else restart();}
+    function wake(){if(summariesActive&&!document.hidden)restart();}
+    function visibility(){if(!summariesActive)return;if(document.hidden){controller.abort();threadActivity.invalidateList();}else restart();}
     restart();
-    const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
+    const timer=summariesActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
     window.addEventListener("focus",wake);window.addEventListener("online",wake);document.addEventListener("visibilitychange",visibility);
     return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener("focus",wake);window.removeEventListener("online",wake);document.removeEventListener("visibilitychange",visibility);};
-  },[orgId,threadsActive]);
+  },[orgId,threadsActive,chiefActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
@@ -277,13 +279,19 @@ function WorkspaceApp() {
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
   const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
-  const threadActivity = useThreadActivityStatus(activityRoute, thread, `${orgId}:${threadsActive}`);
-  function observeList(rows:ThreadSummary[],observedBoundary:object,returnedRawRows:ThreadSummary[]){
-    const graph=reconcileConversations([],rows);
-    const presentations=conversationRows(graph,rows,session.user.id)
+  const threadActivity = useThreadActivityStatus(activityRoute, thread, `${orgId}:${threadsActive}:${chiefActive}`);
+  function activityRootPresentations(graph:ConversationNode[],rows:ThreadSummary[]){
+    return conversationRows(graph,rows,session.user.id)
       .filter(row=>row.id===row.ownerId&&row.parentId===null)
       .map(row=>({row,node:graph.find(node=>node.id===row.id)!,owner:rows.find(owner=>owner.id===row.ownerId)!}));
-    threadActivity.observeList(presentations,observedBoundary,returnedRawRows);
+  }
+  function observeList(rows:ThreadSummary[],observedBoundary:object,returnedRawRows:ThreadSummary[]){
+    threadActivity.observeList(activityRootPresentations(reconcileConversations([],rows),rows),observedBoundary,returnedRawRows);
+  }
+  const activityPresentations=useMemo(()=>activityRootPresentations(conversations,items),[conversations,items,session.user.id]);
+  function getThreadActivity(id:string){
+    const presentation=activityPresentations.find(presentation=>presentation.owner.id===id);
+    return presentation?threadActivity.listStatus(presentation):threadActivity.missingListStatus(id);
   }
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
@@ -456,7 +464,7 @@ function WorkspaceApp() {
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items.filter(inProject)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
+        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel

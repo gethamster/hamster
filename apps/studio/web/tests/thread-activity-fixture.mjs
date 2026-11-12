@@ -8,7 +8,7 @@ export const title = 'Activity observation';
 export const activeLabel = 'Execution in progress · Editing files';
 export const staleSuffix = ' · Status may be out of date';
 
-export function threadSnapshot({ kind = 'active', reason = 'execution_running', generation = 1, version = 1, stage = 'Execution in progress', progress = 'Editing files', state = 'running', workspace, attentionState: attentionOverride } = {}) {
+export function threadSnapshot({ kind = 'active', reason = 'running', generation = 1, version = 1, stage = 'Execution in progress', progress = 'Editing files', state = 'running', workspace, attentionState: attentionOverride } = {}) {
   let attentionState = 'Working';
   if (kind === 'terminal') {
     attentionState = reason === 'failed' ? 'Needs you' : 'Done';
@@ -39,7 +39,7 @@ export function threadSnapshot({ kind = 'active', reason = 'execution_running', 
   };
 }
 
-export async function createActivityFixture() {
+export async function createActivityFixture({ chief = false } = {}) {
   const sockets = new Set();
   const pending = new Set();
   const pendingList = new Map();
@@ -53,6 +53,10 @@ export async function createActivityFixture() {
   let listFailure = null;
   let listHeld = false;
   let paginateList = false;
+  let chiefSnapshot = { id: 'activity-chief', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Chief activity', events: [], agentSessionId: 'chief-session' };
+  const chiefStreams = new Set();
+  const streamReads = [];
+  const chiefReads = { snapshot: 0, list: 0 };
   const json = (response, body, status = 200) => {
     response.statusCode = status;
     response.setHeader('Content-Type', 'application/json');
@@ -95,6 +99,22 @@ export async function createActivityFixture() {
           });
           if (!path.startsWith('/api/')) return next();
           if (path === '/api/v1/intelligence/presentation') return json(response, {});
+          if (chief && path === '/api/v1/conversations') {
+            chiefReads.list++;
+            return json(response, [chiefSnapshot]);
+          }
+          if (chief && path === '/api/v1/conversations/activity-chief') {
+            chiefReads.snapshot++;
+            return json(response, chiefSnapshot);
+          }
+          if (chief && path.endsWith('/stream')) {
+            streamReads.push(path);
+            response.setHeader('Content-Type', 'application/x-ndjson');
+            response.flushHeaders();
+            chiefStreams.add(response);
+            response.on('close', () => chiefStreams.delete(response));
+            return;
+          }
           if (path === '/api/v1/threads') {
             reads.list++;
             const search = new URL(request.url, 'http://fixture').search;
@@ -137,6 +157,15 @@ export async function createActivityFixture() {
   });
   return {
     base: server.resolvedUrls.local[0], reads, commands,
+    chiefReads, streamReads,
+    setChief(events) { chiefSnapshot = { ...chiefSnapshot, events }; },
+    emitChief(events) {
+      chiefSnapshot = { ...chiefSnapshot, events: [...chiefSnapshot.events, ...events] };
+      for (const response of chiefStreams) {
+        for (const event of events) response.write(JSON.stringify(event) + '\n');
+      }
+    },
+    get chiefStreamCount() { return chiefStreams.size; },
     set(next) { snapshot = next; failure = null; },
     fail(status) { failure = status; },
     setList(rows, { paginate = false } = {}) { listed = rows; listFailure = null; paginateList = paginate; },

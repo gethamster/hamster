@@ -1,7 +1,7 @@
-import { agentStreamStart, type AgentStreamCursor, agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type AgentModel, type PendingMessage } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type PendingMessage } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
-import { useEffect,useRef,useState } from "react";
+import { Fragment,useEffect,useRef,useState } from "react";
 import { History,Plus,MessageCircle,Bot } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -21,12 +21,14 @@ import { durableAction,pendingOperation,useIntelligence } from "./agent-intellig
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import { userMessage } from "./api-errors.mjs";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import type { ThreadActivityStatus } from "./useThreadActivityStatus";
+import type { ThreadSummary } from "./thread-shapes";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
-type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
-export function SystemConversation({active,orgId,projectId,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
+export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onOpenThread,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   const storageKey=`studio:${apiSession()?.user.id}:${orgId}:${projectId}:chief`;
   const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey)||null;}catch{return null;}});
@@ -34,7 +36,9 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   // History's empty state describes a list that loaded; a failed load shows its error instead.
   const [catalogLoaded,setCatalogLoaded]=useState(false);const [catalogError,setCatalogError]=useState("");
   const [historyOpen,setHistoryOpen]=useState(false);
-  const [messages,setMessages]=useState<Message[]>([]);
+  const [projection,setProjection]=useState(()=>projectAgentConversation([]));
+  const {messages,threadAnchors,orphanThreadAnchors}=projection;
+  const hasThreadReferences=threadAnchors.size>0||orphanThreadAnchors.size>0;
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [responding,setResponding]=useState(false);
@@ -60,7 +64,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   function refreshPanels(){intelligence.refresh();refreshConnections();}
   function publish(next:any[]){
     const changed=next!==events.current;events.current=next;
-    if(changed)setMessages(agentMessages(next));
+    if(changed)setProjection(projectAgentConversation(next));
     setOutbox(current=>current&&receivedPendingMessage(next,current)?null:current);
     setAdmissions(current=>current.filter(item=>!receivedPendingMessage(next,{...item,seen:[]})));
     const waiting=agentResponsePending(next,awaitingDelivery.current);
@@ -202,7 +206,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       if(stream.current===controller){stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -333,6 +337,16 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
     {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>startNew()},
   ]}/>;
+  const renderedThreadReferences=new Set<string>();
+  function threadReferences(ids:string[]|undefined){
+    return ids?.filter(id=>{
+      if(renderedThreadReferences.has(id))return false;
+      renderedThreadReferences.add(id);return true;
+    }).map(id=><div key={id} data-chief-thread-reference={id} className="flex items-center gap-2 text-sm">
+      <a href={`#${new URLSearchParams({thread:id})}`} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpenThread(id);}}}>{threads.find(thread=>thread.id===id)?.title||"Open thread"}</a>
+      <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief"/>
+    </div>);
+  }
   if(historyOpen&&active)return <ListPanel title="Chief" titleAccessory={titleActions} actions={actions}>
     {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
     {catalogError
@@ -345,10 +359,11 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
-      <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0&&!outbox&&!admissions.length||undefined}>
+      <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length||undefined}>
         <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
-          {messages.length===0&&!outbox&&!admissions.length&&<p className="conversation-empty">What’s on your mind?</p>}
-          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact frontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
+          {messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length&&<p className="conversation-empty">What’s on your mind?</p>}
+          {threadReferences(orphanThreadAnchors.get(null))}
+          {messages.map((message,index)=><Fragment key={message.id||index}><MessageBubble author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           {responding&&(pending||responseStage)&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it…':responseStage}</div>}
