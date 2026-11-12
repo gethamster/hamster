@@ -66,11 +66,18 @@ SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gservicea
 
 ## Authorize the configured model
 
-When an operator configures the hosted model, each organization starts with its
-platform connection selected. Studio adds it on the organization's first hosted
-model call and records the first active organization administrator as its
-authorizer. Studio adds it once: an organization that has had a connection for the
-provider keeps it, so a connection an administrator revoked stays revoked.
+With a configured native Vertex binding, each organization starts with its
+platform connection selected. Studio adds it on the organization's first model
+call and records the first active organization administrator as its authorizer.
+Studio adds it once: an organization that has had a connection for the provider
+keeps it, so a connection an administrator revoked stays revoked.
+
+Hosted broker installations need a separately verified operator enrollment.
+Without a configured binding or an existing connection, Studio refuses admission
+with HTTP 409, code `hosted_model_not_enrolled`, and `retryable: false`:
+"The hosted model is not enrolled for this instance. Ask your instance operator
+to enroll it." Studio creates no active connection or enrollment evidence.
+Retrying or connecting a coding subscription cannot supply that enrollment.
 
 An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM

@@ -92,7 +92,7 @@
           "label": "Create your first project, connect your bot",
           "actor": "you",
           "built": true,
-          "proof": "unproven"
+          "proof": "hosted"
         },
         {
           "id": "B8",
@@ -110,7 +110,7 @@
           "label": "Your bot saves the chosen repositories",
           "actor": "bot",
           "built": true,
-          "proof": "unproven"
+          "proof": "hosted"
         },
         {
           "id": "B10",
@@ -245,7 +245,7 @@
           "label": "Teammate connects their bot",
           "actor": "teammate",
           "built": true,
-          "proof": "unproven",
+          "proof": "hosted",
           "link": {
             "file": "3-teammate.json",
             "step": "marcus-connects-bot"
