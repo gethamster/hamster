@@ -14,6 +14,8 @@ struct Fake {
     validations: Mutex<VecDeque<Value>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
+    /// The member's connected harnesses; Claude and Codex when the test says nothing.
+    subscriptions: Option<Vec<Harness>>,
     progress: Mutex<Progress>,
     calls: Mutex<Vec<String>>,
 }
@@ -85,13 +87,20 @@ impl Effects for Fake {
         Some("/sandbox/app".into())
     }
 
+    fn connected(&self) -> Vec<Harness> {
+        self.subscriptions
+            .clone()
+            .unwrap_or_else(|| vec![Harness::Claude, Harness::Codex])
+    }
+
     async fn session(&self, input: Session) -> anyhow::Result<Value> {
         self.log(match &input {
             Session::Start {
                 operation_id,
+                harness,
                 prompt,
                 ..
-            } => format!("start:{operation_id}:{prompt}"),
+            } => format!("start:{operation_id}:{harness:?}:{prompt}"),
             Session::Steer {
                 operation_id,
                 message,
@@ -590,6 +599,74 @@ async fn a_follow_up_steers_the_threads_session_with_the_members_words() {
     assert!(steer.contains("Also cover the back button."), "{steer}");
     // A new round has its own fix rounds.
     assert_eq!(fake.load().fix_rounds, 0);
+}
+
+#[tokio::test]
+async fn a_new_session_uses_the_subscription_the_member_has_connected() {
+    let codex_only = || Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex]),
+        ..Fake::default()
+    };
+    let fake = codex_only()
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("start:round-1:start:1:Codex:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+
+    // A request that names a harness the member has not connected is told so at once.
+    let fake = codex_only();
+    let asked = Input {
+        harness: Some(Harness::Claude),
+        ..input("round-1", Some("Fix the tabs with Claude."))
+    };
+    let result = run(&fake, &asked, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member has no Claude subscription connected. They have Codex connected."
+    );
+    assert_eq!(fake.count("start:"), 0);
+}
+
+#[tokio::test]
+async fn a_member_with_no_subscription_is_asked_to_connect_one_and_no_session_starts() {
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(Vec::new()),
+        ..Fake::default()
+    };
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("no coding subscription connected")
+    );
+    for needle in ["team_question", "Studio Settings", "Never simulate"] {
+        assert!(
+            result["next"].as_str().unwrap().contains(needle),
+            "{needle}"
+        );
+    }
+    assert_eq!(
+        fake.count("start:") + fake.count("say:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
 }
 
 #[tokio::test]
