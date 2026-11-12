@@ -181,12 +181,6 @@ body is a `conflict`; a new key is a new change. Answering Chief's question in a
 Discovery ask and cancelling an ask need no key: a repeat has no further effect. A read
 or search simply runs again.
 
-An exact authorized message retry also accepts a retained unversioned SHA256 or HMAC
-receipt and upgrades that receipt to HMAC-only version 1. New messages use version 1.
-Version 1 never accepts a SHA256 fallback. Body whitespace remains significant.
-Direct recipients are sorted and deduplicated. Replies bind the reply target, not a
-recipient set.
-
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
 `method_not_allowed`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
