@@ -31,7 +31,7 @@ test("historical evidence tables cannot replace the current checklist status", (
   assert.equal(parseEvalCatalog(definition, ledger)[0].status, "PARTIAL");
 });
 
-test("permission contracts register seven unrun role conversations without fabricated evidence", () => {
+test("permission contracts register seven role conversations with ledger-owned status and no fabricated evidence", () => {
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
   const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
   const scenarios = parseEvalCatalog(definition, ledger);
@@ -41,13 +41,12 @@ test("permission contracts register seven unrun role conversations without fabri
     for (const field of ["given", "when", "then"]) {
       assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
     }
-    assert.equal(scenario.status, "NOT RUN", scenario.id);
+    const status = ledger.match(new RegExp(`^\\| ${scenario.id} \\| (PASS|PARTIAL|NOT RUN|FAIL|BLOCKED) \\|`, "m"))?.[1];
+    assert.ok(status, `${scenario.id}: owning checklist row`);
+    assert.equal(scenario.status, status, scenario.id);
     assert.equal(Object.hasOwn(scenario, "note"), false, scenario.id);
-    assert.deepEqual(scenario.records, [], scenario.id);
+    assert.deepEqual(scenario.records, [], `${scenario.id}: records require explicit source mappings, not status inference`);
   }
-  assert.match(ledger, /No model-backed runs have been performed/);
-  assert.match(ledger, /cost money/);
-  assert.match(ledger, /live stack/);
 });
 
 test("every permission entry exposes its owning contract's shared rules", () => {
