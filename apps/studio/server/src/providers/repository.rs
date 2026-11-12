@@ -114,6 +114,41 @@ pub(crate) async fn selected(
     Ok(by_slot)
 }
 
+/// The personal connections a thread sandbox of `org` and `actor` selects, as
+/// `(connection, library, method, public configuration)`. Uses the same rule as
+/// [`selected`]. Only the owner of a personal connection may act on its profile.
+pub(super) async fn selected_personal(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<Vec<(Uuid, String, String, system_provider_library::Configuration)>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(Vec::new());
+    };
+    let rows = sqlx::query(&format!(
+        "SELECT id,library_id,method,public_config FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} AND scope='personal' ORDER BY id"
+    ))
+    .bind(tenant)
+    .bind(org)
+    .bind(Some(actor))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let sqlx::types::Json(public) = row.get::<sqlx::types::Json<
+                system_provider_library::Configuration,
+            >, _>("public_config");
+            (
+                row.get("id"),
+                row.get("library_id"),
+                row.get("method"),
+                public,
+            )
+        })
+        .collect())
+}
+
 /// The non-secret Codex account of the connection a thread sandbox selects for
 /// the `codex` slot, chosen by the same scope order as [`selected`]. OpenShell
 /// does not project custom profile config into the sandbox, so System carries it.

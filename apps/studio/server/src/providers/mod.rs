@@ -5,6 +5,7 @@ mod mutations;
 mod oauth;
 mod oauth_cursor;
 mod oauth_native;
+mod recipes;
 mod repository;
 mod routes;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub(crate) use oauth::{
     rollout_hold_seconds, start_for_member, status_for_member, submit_for_member,
 };
 pub(crate) use oauth_native::codex_models;
+pub(crate) use recipes::refresh_selected;
 pub(crate) use repository::can_detach;
 pub(crate) use repository::{
     authorize_credential, coding_subscriptions, selected, selected_codex_account,
