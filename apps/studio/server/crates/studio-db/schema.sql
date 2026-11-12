@@ -2793,10 +2793,12 @@ CREATE TABLE public.team_messages (
     project_id uuid NOT NULL,
     sender_id uuid NOT NULL,
     reply_to uuid,
-    body text NOT NULL,
+    body text,
     operation_id text NOT NULL,
     digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    body_sealed bytea,
+    key_version bigint,
     CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
@@ -4752,6 +4754,13 @@ ALTER TABLE ONLY public.team_delivery_suspensions
 
 ALTER TABLE ONLY public.team_message_recipients
     ADD CONSTRAINT team_message_recipients_pkey PRIMARY KEY (message_id, recipient_id);
+
+--
+-- Name: team_messages team_messages_body_once; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_messages
+    ADD CONSTRAINT team_messages_body_once CHECK ((((body IS NULL) <> (body_sealed IS NULL)) AND ((body_sealed IS NULL) = (key_version IS NULL)))) NOT VALID;
 
 --
 -- Name: team_messages team_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
