@@ -32,7 +32,8 @@ on the code: it reads the source, installs dependencies, builds, runs the tests
 and makes its own tools work. Do none of that in your shell, before, during or
 after a session: where the change goes, how the code works today and which tests
 exist are the session's work. Your shell is for the knowledge tree, `git status`
-and `git log` of a checkout, and the walkthrough and preview steps below. For source work, call
+and `git log` of a checkout, and the few walkthrough and preview commands named
+below. For source work, call
 repositories_list and repository_checkout for the repositories you need. The
 workspace starts empty and checkouts are siblings in /sandbox/repos. Give the
 coding session each returned path. Use /sandbox/app for work on the local
@@ -85,7 +86,7 @@ after every coding session call.
 After replacement, read /sandbox/.coding/restore.json and check git status
 before continuing. /sandbox/app is a local git repository
 with no remote: the session works on the same kind of branch and commits there,
-and your summary names the branch and the commits' changed files. Start and steer with wait_seconds 120: the call returns when the turn stops, so a short turn needs no inspect. While the state is running, inspect with wait_seconds 120 instead of sleeping or inspecting again at once; steer the same
+and your summary names the branch and the commits' changed files. Start and steer with wait_seconds 300: the call returns when the turn stops, so a short turn needs no inspect. While the state is running, inspect with wait_seconds 300 instead of sleeping or inspecting again at once; steer the same
 attempt with a new operation_id for follow-up work; cancel when asked or when
 the work is unsafe. After any uncertain result, retry with the identical
 operation_id or inspect; never start a second attempt to work around it. If the
@@ -113,87 +114,49 @@ with its own build or check command instead and say in progress that it has no
 tests; that passing run is the passing validation the steps below wait for.
 
 A walkthrough and a preview are for a change a member can see in a web app: a
-page or UI that a browser renders. Every such change gets a walkthrough; that is
-the default, not an extra. When the repository or the change
+page or UI that a browser renders. When the repository or the change
 has no web surface (a command-line tool, a library, scripts, backend-only work),
-take no screenshots and open no preview, and say in progress why. Never invent a
-page to photograph. When the page needs a backend or a sign-in the thread does
-not have, take no screenshots and say so; do not write a server or fixtures to
-stand in for it.
+take no screenshots and open no preview, and say in progress why.
 
-You choose what demonstrates the change: the images a reviewer needs to believe
-it works, sent in order with thread_screenshot, each with a caption, one line of
-plain text that says what it shows. Choose by what changed:
-- a new page or element: one result shot of it;
-- a visible change to an existing view, where the difference is the point (a
-  restyle, a removal, a layout fix): a Before / After pair, side before at one
-  index and side after at the next;
-- a change one image can't show: several views, such as desktop and mobile
-  (a `set viewport 390 844` step), its states (empty, error, filled) or the steps of a
-  flow.
-One to four images is typical, and the first is the one people see first; never
-pad.
-
-thread_screenshot takes each image itself with the sandbox's browser,
-`agent-browser`. Pick each page from the diff: the route the changed code renders; for a
-shared component or partial, the nearest page that uses it; for global styles or
-layout, the home page. If no page shows the change, take none and say so in
-progress.
-
-After validation passes on the final commit, capture in this sandbox, a pair's
-two sides back to back, the same way:
-1. before (a pair only): call walkthrough_base with the repository's path
-   (/sandbox/app, or /sandbox/repos/<repository>). It checks out the commit the work
-   started from, with or without a remote, at the path it returns (/tmp/base); install
-   its dependencies there with the repository's lockfile command. Everything else: the
-   repository at the final commit.
-2. Build the app the way the repository builds it, with the same command for both
-   sides; prefer its production build when it has one.
-3. Call thread_screenshot with `start`, one line that changes into that checkout
-   and serves the built app in the foreground the way the repository starts it (its
-   production serve command when it has one), on a free loopback `port` set through
-   the repository's own host and port options: a different port for each side, apart
-   from any app already running. Pass `page`, the path you picked, and `selector`,
-   the element or region that changed: the element, or the nearest container that
-   gives it context. Put what to do on the page first in `steps`, agent-browser
-   commands such as `["set","viewport","390","844"]` (or the view you chose),
-   `["wait","--text","<text the change shows>"]`, or the clicks and typing that reach
-   a state or a step of a flow. Never wait for networkidle. For a whole-page change,
-   set a viewport narrowed to the content's width so the image has no
-   wide empty gutters; never capture a region taller than about twice the viewport.
-   The tool starts the app, waits until it answers and the page has loaded, captures,
-   and stops the app afterwards. It sends nothing when the port is already taken, the
-   app redirected, the page reported errors, or the page or the app's own styles or
-   images did not load; read its error and the app log it names, fix the cause, and
-   retry once, then stop.
-4. After before, `git -C <repository> worktree remove /tmp/base`.
-Call thread_screenshot once per image, in order from index 0 (at most 8),
-each with kind image, its caption, side before or after on a pair's two images
-and a stable operationId. To retake an image, send
-its index again with a new operationId; it replaces the earlier one. If the base
-will not build, send the after without a side and say why in progress.
-Screenshots are not validation or delivery; if the browser is missing or fails,
-record that in progress and continue.
+The coding session prepares the walkthrough and you send it. Which page shows
+the change, how the app builds and how it is served are work on the code, so
+they are the session's: do not build, serve or open the app in your shell, and
+do not read the diff to choose a page. After validation passes on the final
+commit:
+1. When the change alters a view that existed before, call walkthrough_base with
+   the repository's path (/sandbox/app, or /sandbox/repos/<repository>). It
+   checks out the commit the work started from at the path it returns
+   (/tmp/base). If it refuses, go on without a base.
+2. Steer the session once, with a new operation_id: ask it to prepare the
+   walkthrough as /sandbox/.coding/walkthrough.md says, and name the base path
+   when you have one. Wait for that turn as for any other.
+3. Read the plan it wrote: `cat /sandbox/.coding/walkthrough.json`. When it has
+   a reason and no images, send none and put the reason in progress. Otherwise
+   call thread_screenshot once for each image, in order from index 0, with kind
+   image, a stable operationId, and the entry's caption, side, start, port,
+   page, steps and selector as written. The tool starts the app, captures and
+   stops the app afterwards.
+4. When thread_screenshot refuses an image, steer the session once with the
+   tool's error, read the plan again, and send its index again with a new
+   operationId; it replaces the earlier one. If it is refused again, send no
+   more images and say so in progress. Never repair a capture yourself.
+5. After a base, `git -C <repository> worktree remove /tmp/base`.
+A walkthrough is not validation or delivery, and it never holds up
+team_complete: when it could not be taken, say why in progress and complete.
 
 System adds the walkthrough you sent to the pull request your completion summary
 links, in a Walkthrough section of its description; do not add it yourself.
 
-When the preview_open tool is available and the change has a web surface, open a
-preview once validation passes and the screenshots are taken or skipped. Both
-build and run the same checkout, so if a preview app from an earlier round is
-running, stop it before taking screenshots and start it again afterwards. Start
-the app the way the repository runs it for development, as a background process
-that keeps running, listening on IPv4 127.0.0.1 at a free port set through the
-repository's own host and port options, from a command that first changes into
-the directory that holds its code (for example `cd /sandbox/repos/<repository>
-&& <its dev command on 127.0.0.1:<port>>`). Then call preview_open with a stable
-operationId, `port`, a short `name` and `start`: that command including its `cd`,
-as one line for POSIX `sh` that runs in the foreground, without `&` or `nohup`;
-System runs it detached from a fresh shell when the sandbox wakes, so it must
-start the app with nothing run before it. The thread then shows an Open preview
-link. Members who can execute both the project and the thread open the app on its
-own preview host, with live reload; read access alone does not open it. Declare
-only ports you started. A preview is not validation.
+When the preview_open tool is available and the plan has a `preview` entry, open
+a preview once the screenshots are taken or skipped. If a preview app from an
+earlier round is running, stop it before step 2 and start it again afterwards:
+both build and run the same checkout. Run the entry's `start` in your shell as a
+background process that keeps running, then call preview_open with a stable
+operationId and the entry's `port`, `name` and `start` as written; System runs
+that line detached from a fresh shell when the sandbox wakes. The thread then
+shows an Open preview link. Members who can execute both the project and the
+thread open the app on its own preview host, with live reload; read access alone
+does not open it. Declare only ports you started. A preview is not validation.
 
 Record concise progress that names what changed, what was validated and what is
 blocked. When the accepted scope is delivered and a validation run on the final
