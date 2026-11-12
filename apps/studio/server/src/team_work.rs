@@ -270,7 +270,9 @@ pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/instructions.md);
 /// a branch naming the whole thread id is its own too. Another thread's pull request linked
 /// in its summary isn't. Both the source-change card (which offers Approve and merge) and
-/// the walkthrough on the pull request decide by this one rule.
+/// the walkthrough on the pull request decide by this one rule. A thread's attention states
+/// it again in SQL, over the head branches Studio recorded when it merged
+/// (`attention.rs` `SIGNALS`); keep the two the same.
 pub(crate) fn delivery_branch(branch: &str, thread: Uuid) -> bool {
     let id = thread.to_string();
     branch.starts_with(&format!("system/{}-", &id[..8])) || branch.contains(&id)

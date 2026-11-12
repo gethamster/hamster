@@ -2524,6 +2524,7 @@ CREATE TABLE public.source_review_operations (
     merge_sha text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    head_ref text,
     CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
     CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
 );
