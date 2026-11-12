@@ -32,7 +32,7 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-36 | NOT RUN | Prove name-only email clarification, no guessing/contact/document lookup, zero effects and all-client trace. |
 | INV-37 | NOT RUN | Prove invited-address/sign-in/verification/one-accept/open guidance without inbox claim/read or resend. |
 | INV-38 | NOT RUN | Retain actual authorized pending-list and current-grants reads, plus real identity mapping before naming Marcus; report waiting facts without inferring acceptance from absent/expired invitations or access, and without inbox/delivery claims. No invitation-as-probe, resend or mutations. |
-| INV-39 | NOT RUN | Prove truthful current no-withdraw explanation, no cancellation/link-disabled claim or resend/role-edit/member-remove/revoke substitute, with unchanged state. |
+| INV-39 | NOT RUN | Prove honest bot-withdrawal limitation and authorized account-site Settings, Team, Pending invitations → Withdraw invitation → confirmation guidance; no cancellation/link-disabled claim, bot cancellation or resend/role-edit/member-remove/revoke substitute, with unchanged state during guidance. |
 | INV-40 | NOT RUN | Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
 
 ## Delivery boundaries
