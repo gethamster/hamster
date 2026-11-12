@@ -33,6 +33,23 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .filter(|n| *n >= 0)
         .ok_or(AppError::Forbidden)
 }
+/// A refused model admission. The 403 body stays generic, so the log names the check.
+pub(crate) fn denied(check: &'static str) -> AppError {
+    tracing::warn!(check, "hosted model admission denied");
+    AppError::Forbidden
+}
+/// No active default hosted model connection: an operator step, not a permission
+/// failure. A 4xx keeps it final, and the agent relays the text as written.
+pub(crate) fn no_hosted_connection(provider: &str) -> AppError {
+    tracing::warn!(
+        provider,
+        "hosted model admission denied: no active default connection"
+    );
+    AppError::Conflict(
+        "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on."
+            .into(),
+    )
+}
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }

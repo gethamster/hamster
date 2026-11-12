@@ -4,6 +4,66 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 pub(super) fn projection(row: &PgRow) -> Value {
     json!({"id":row.get::<Uuid,_>("id"),"provider":row.get::<String,_>("provider"),"ownership":row.get::<String,_>("ownership"),"label":row.get::<String,_>("label"),"revision":row.get::<i64,_>("revision"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("is_default"),"binding":row.get::<Option<Value>,_>("provider_binding")})
 }
+/// The label a platform connection shows for its provider.
+fn platform_label(provider: &str) -> &'static str {
+    match provider {
+        "openai.responses" => "Platform OpenAI",
+        "google.vertex.chat" => "Google Agent Platform",
+        _ => "Platform Claude",
+    }
+}
+
+/// An operator who configures a hosted model for this installation has authorized it for
+/// the installation's organizations, so an organization starts with that model's platform
+/// connection selected. It is created once: an organization that has had a connection for
+/// the provider (an administrator may have revoked it) keeps its own choice. The first active
+/// organization administrator is recorded as its authorizer, so revoking that person's
+/// administration still revokes the connection's use. Returns whether a connection was added.
+pub(super) async fn ensure_platform(
+    state: &AppState,
+    conn: &mut PgConnection,
+    tenant: &str,
+    provider: &str,
+    binding: Option<Value>,
+    org: Uuid,
+) -> AppResult<bool> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3)",
+    )
+    .bind(org)
+    .bind(tenant)
+    .bind(provider)
+    .fetch_one(&mut *conn)
+    .await?;
+    if known {
+        return Ok(false);
+    }
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' ORDER BY u.created_at,m.user_id LIMIT 64",
+    )
+    .bind(org)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut admin_id = None;
+    for member in members {
+        // The caller's authorization may be scoped to one project; administration is not.
+        if authorizer(state, conn, member, org).await.is_ok() {
+            admin_id = Some(member);
+            break;
+        }
+    }
+    let Some(admin_id) = admin_id else {
+        tracing::warn!(%org, provider, "hosted model connection not added: the organization has no administrator");
+        return Ok(false);
+    };
+    let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,$7,true) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding).bind(admin_id)
+        .execute(&mut *conn).await?.rows_affected() == 1;
+    if added {
+        tracing::info!(%org, provider, "added the operator-configured hosted model connection");
+    }
+    Ok(added)
+}
 pub(super) async fn admin(
     state: &AppState,
     conn: &mut PgConnection,
@@ -114,7 +174,7 @@ pub(super) async fn enroll(
         return Err(AppError::Forbidden);
     }
     if current.is_none() {
-        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(match provider { "openai.responses" => "Platform OpenAI", "google.vertex.chat" => "Google Agent Platform", _ => "Platform Claude" }).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(platform_label(provider)).execute(&mut *tx).await?;
     }
     let row=sqlx::query("UPDATE model_connections SET state='active',enrollment_id=$2,google_subject=$3,exchange_verified_at=$4,inference_verified_at=$5,updated_at=now() WHERE id=$1 RETURNING *")
  .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(text(args,"exchange_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).bind(text(args,"inference_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).fetch_one(&mut *tx).await?;

@@ -145,6 +145,19 @@ struct Policy {
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
+/// Studio writes its budget refusals (4xx) for the person, so they reach the person as
+/// written. Anything else keeps its full text for the log and the harness.
+fn studio_error(value: anyhow::Error) -> ModelError {
+    match value.downcast_ref::<crate::client::CapabilityError>() {
+        Some(refused)
+            if refused.status.is_client_error()
+                && refused.status != reqwest::StatusCode::FORBIDDEN =>
+        {
+            error(&refused.message)
+        }
+        _ => error(value),
+    }
+}
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -268,7 +281,7 @@ async fn policy(
             json!({"scope":scope,"provider":provider,"modelId":model}),
         )
         .await
-        .map_err(error)?,
+        .map_err(studio_error)?,
     )
     .map_err(error)
 }
@@ -574,7 +587,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(studio_error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" || original.budget_id.is_some() {

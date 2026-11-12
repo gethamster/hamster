@@ -9,7 +9,7 @@ pub(super) async fn reserve(
     args: &Value,
 ) -> AppResult<Value> {
     if args["hostedBroker"] != true {
-        return Err(AppError::Forbidden);
+        return Err(denied("reserve: not a hosted broker call"));
     }
     reserve_owned(state, cfg, args, None, None).await
 }
@@ -29,12 +29,14 @@ pub(crate) async fn reserve_selected(
     args: &Value,
     selection: &crate::provider_models::Selection,
 ) -> AppResult<Value> {
-    if args["hostedBroker"] != true
-        || cfg.tenant != crate::provider_models::budgets::hosted_config()?.tenant
-        || args["provider"] != selection.wire_provider()
-        || args["modelId"] != selection.model_id
-    {
-        return Err(AppError::Forbidden);
+    if args["hostedBroker"] != true {
+        return Err(denied("reserve_selected: not a hosted broker call"));
+    }
+    if cfg.tenant != crate::provider_models::budgets::hosted_config()?.tenant {
+        return Err(denied("reserve_selected: tenant mismatch"));
+    }
+    if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {
+        return Err(denied("reserve_selected: model differs from selection"));
     }
     reserve_owned(state, cfg, args, None, Some(selection)).await
 }
@@ -83,10 +85,23 @@ async fn reserve_owned(
             selection.connection_revision,
         )
     } else {
-        let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+        // Only the operator's packaged hosted model starts selected; other platform
+        // providers stay an administrator's choice.
+        if provider == vertex::PROVIDER {
+            connections::ensure_platform(
+                &scoped,
+                &mut tx,
+                &cfg.tenant,
+                provider,
+                None,
+                context.organization_id,
+            )
+            .await?;
+        }
+        let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(provider))?;
         let actor = connection
             .get::<Option<Uuid>, _>("authorized_by")
-            .ok_or(AppError::Forbidden)?;
+            .ok_or_else(|| denied("reserve: connection has no authorizer"))?;
         connections::authorizer(&scoped, &mut tx, actor, context.organization_id).await?;
         (
             Some(connection.get::<Uuid, _>("id")),

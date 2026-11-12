@@ -35,7 +35,9 @@ pub(crate) async fn scoped(
     if let Some(g) = external {
         let grant = crate::agent_access::conversation_grant(&state, g, org, conversation).await?;
         if grant.org_id != org || grant.actor_id != actor {
-            return Err(AppError::Forbidden);
+            return Err(crate::model_access::denied(
+                "scope: grant org or actor differs",
+            ));
         }
         state.authz = std::sync::Arc::new(state.authz.within_project(org, grant.project_id, g));
     }
@@ -64,13 +66,19 @@ pub(crate) async fn scoped(
                     && binding.actor == actor
                     && binding.org == org
                     && external == Some(binding.grant) => {}
-            Ok(_) => return Err(AppError::Forbidden),
+            Ok(_) => {
+                return Err(crate::model_access::denied(
+                    "scope: thread binding differs from conversation, actor, org or grant",
+                ));
+            }
             Err(AppError::Unauthorized) => {
                 let (binding, _) = crate::team_work::workspace::active(&state, binding).await?;
                 if binding.org != org
                     || !crate::team_work::workspace::admits(&state, &binding, conversation).await?
                 {
-                    return Err(AppError::Forbidden);
+                    return Err(crate::model_access::denied(
+                        "scope: workspace binding does not admit conversation",
+                    ));
                 }
             }
             Err(error) => return Err(error),
