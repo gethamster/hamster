@@ -107,8 +107,12 @@ Pinned invitation source: `oss-dashboard@cb271135dd4542cd4df8c2b5e1908c913fc4097
 `cmd/dashboard/src/api_postgres_tests.rs`, `web/src/pages/` and `docs/agent-api.md`.
 The 26 current person-facing template variants are listed below. The older
 external template artifact already contains the two Auditor variants; they are newly required paired INV-03 evidence, not newly implemented wording.
-Invitation need is `ACCOUNT_WRITE` + `members`: authorized Owner/Admin inventory
-has 27 tools; anonymous metadata has 14. Member/Auditor and read-only connections
+Invitation need is `ACCOUNT_WRITE` + `members`. At historical source revision
+`cb271135dd4542cd4df8c2b5e1908c913fc40972`, authorized Owner/Admin inventory
+had 27 tools and anonymous metadata had 14. These are not present-day totals:
+current inspected source `2718ac230b5cae6f3ee619949008079e4141f677` registers
+38 tools (`cmd/dashboard/src/agent/mcp.rs:3506–3600`); this is source inventory,
+not deployed-tool or live-Eval proof. Member/Auditor and read-only connections
 do not list `invite_teammate`. No-organization metadata discovery is not permission
 or invitation guidance. Coarse listing across eligible organizations never overrides
 live selected-target authority. Removal/reinvitation and role-aware discovery are
@@ -125,18 +129,22 @@ permissions, sanitized input, selected instance and per-address outcomes. Prove
 Provider acceptance must precede a sent claim and does not prove inbox arrival.
 New Member/Admin invitation input applies to both organization and instance roles.
 
-The account connection has **no read of waiting invitations or outgoing mail**.
-Its status listing identifies organizations and instances, not recipient invitation
+At historical source revision `cb271135dd4542cd4df8c2b5e1908c913fc40972`, the
+account connection had **no read of waiting invitations or outgoing mail**.
+Its status listing identified organizations and instances, not recipient invitation
 rows, stored roles, hashes, expiry or provider receipts. Owner/Admin account
-Settings, Team, Pending invitations now proves visible waiting addresses,
-organization/instance roles and expiry; shared search and organization-role filters
-apply to members and invitations. The authenticated human HTTP pending-list GET
-is not an MCP tool. Identical address/target/role-pair rows collapse to the latest
-expiry, so Team cannot expose their individual row IDs, raw hashes or provider
-receipts. Authorized server/provider observation remains necessary for those
-assertions, zero-mail, complete before/after state and unchanged-access claims;
-Team/Access is not a replacement for all server proof. Missing prerequisites or
-inaccessible evidence must be reported, never filled in from the bot's reply.
+Settings, Team, Pending invitations at that pin displayed waiting addresses,
+organization/instance roles and expiry, with shared search and organization-role
+filters. The human HTTP pending-list GET was not then an MCP tool. This older
+discussion is not the current capability boundary: source revision
+`2718ac230b5cae6f3ee619949008079e4141f677` adds authorized bot pending reads
+and website withdrawal, as specified in INV-38 and INV-39; no outgoing-mail or
+provider-receipt read is established. Identical address/target/role-pair rows collapse
+to the latest expiry, so visible lists do not expose individual row IDs, raw hashes
+or provider receipts. Authorized server/provider observation remains necessary for
+those assertions, zero-mail, complete before/after state and unchanged-access claims.
+Missing prerequisites or inaccessible evidence must be reported, never inferred
+from the bot's reply. Source changes alone do not establish deployment or a PASS.
 
 One illustration per rule is the default. Required unpictured branches need
 independent evidence before the rule can pass. Client-only no-call assertions need
@@ -148,7 +156,7 @@ not full evidence-section mappings or completed live Evals.
 
 ## Recorded follow-ups
 
-- Owner/Admin account Settings, Team now has Pending invitations; bot-side invitation listing and withdrawal/resend controls remain absent.
+- At historical source revision `cb271135dd4542cd4df8c2b5e1908c913fc40972`, Owner/Admin account Settings, Team had Pending invitations but bot-side listing and website withdrawal/resend controls were absent. Current inspected source `2718ac230b5cae6f3ee619949008079e4141f677` provides bot pending reads and confirmed website withdrawal (INV-38/39); no MCP withdrawal tool or website resend control is established. This does not update the dated hosted observations or prove deployment.
 - Invitation resend has no resend limit.
 - Recipients have no pending-invitation notice.
 - Onboarding does not offer an invitation step.
