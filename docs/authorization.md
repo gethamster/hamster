@@ -153,11 +153,12 @@ the command that starts the app, so a sleeping thread's latest previews keep the
 link, which wakes it. Its
 owner restarts those apps, the agent declares them again without a model turn, and
 that declaration ends the earlier previews. Outside a turn the runtime may call
-only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension ends
-the conversation's harness session, so every activation names the runtime's session
-by its binding, and Studio admits those three on the current generation's binding
-key alone (a turn's calls of them pass the same way). Every other capability still
-needs the conversation's current session. Only an open or an authorize with a port
+only `team.preview`, `team.suspend`, `team.code_checkpoint` and
+`team.source.authorize_remote`. A suspension ends the conversation's harness
+session, so every activation names the runtime's session by its binding, and
+Studio admits those four on the current generation's binding key alone (a turn's
+calls of them pass the same way). Every other capability still needs the
+conversation's current session. Only an open or an authorize with a port
 is preview use and defers a suspension; completion is not, so a delivered preview
 nobody opened never reads as held. A
 completed thread stays suspended rather than retired while all of these hold: a
@@ -220,9 +221,12 @@ branch (or one naming the full thread id) in that
 repository, and a failure never touches the completion. GitHub's attachment upload
 accepts no third-party App token, so the thread itself never uploads them.
 
-Private memory is scoped to one person in one organization and is served only to a
-session whose verified audience is that person alone; it is never mounted into a
-sandbox. Delivery has no memory capabilities. See the
+Private memory is scoped to one person in one organization and is served only when
+the verified audience is that person alone (`audience == [actor]`) or the
+conversation is verified as that person's own private, project-bound Chief
+session or memory-dreaming session. Thread work and other isolated conversations
+do not qualify as own sessions. Private memory is never mounted into a sandbox.
+Delivery has no memory capabilities. See the
 [private memory runbook](private-memory.md) and
 [ADR 0011](adr/0011-private-memory-and-dreaming.md).
 

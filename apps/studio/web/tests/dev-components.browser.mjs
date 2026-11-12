@@ -25,6 +25,10 @@ const TEAM = parseEvalCatalog(
 const PERMISSION = parseEvalCatalog(
   readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/permission/results.md', import.meta.url), 'utf8'));
+const COLLABORATION = parseEvalCatalog(
+  readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../evals/collaboration/results.md', import.meta.url), 'utf8'),
+  JSON.parse(readFileSync(new URL('../src/collaboration-evidence.json', import.meta.url), 'utf8')));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -518,11 +522,11 @@ try {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
   }), journeyRowStyle);
-  await page.getByRole('heading', { name: 'Bring your own client and recover context', exact: true }).waitFor();
+  await page.getByRole('heading', { name: COLLABORATION[0].title, exact: true }).waitFor();
   await page.getByRole('textbox', { name: 'Search evals' }).fill('COL-34');
   assert.equal(await evals.locator('.nav-row').count(), 1);
   await evals.locator('.nav-row').click();
-  await page.getByRole('heading', { name: 'Resume against current knowledge without replaying old outreach', exact: true }).waitFor();
+  await page.getByRole('heading', { name: COLLABORATION.find(scenario => scenario.id === 'COL-34').title, exact: true }).waitFor();
   assert.equal(await page.locator('.journey-artboard[data-artboard^="COL-"]').count(), 1);
   assert.equal(await page.locator('.journey-artboard-content .journey-artboard-heading').count(), 0);
   assert.deepEqual(await page.locator('.journey-scenario').first().locator('dt').allTextContents(), ['Given', 'When', 'Then']);
@@ -547,17 +551,30 @@ try {
   await page.getByRole('heading', { name: PERMISSION[3].title, exact: true }).waitFor();
   assert.match(page.url(), /view=evals&eval=PERM-04$/);
 
-  for (const scenario of [...INVITES, ...LEARNING, ...TEAM, ...PERMISSION]) {
+  for (const scenario of [...COLLABORATION, ...INVITES, ...LEARNING, ...TEAM, ...PERMISSION]) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
     const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
     await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
-    assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), 'NOT RUN');
-    assert.doesNotMatch(await artboard.innerText(), /validated system behavior|recorded live evaluation evidence|Recorded evidence/);
-    assert.equal(await artboard.getByRole('link', { name: 'Read the validated evidence ledger' }).count(), 0);
+    const unrun = scenario.status === 'NOT RUN';
+    assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), scenario.status);
+    assert.doesNotMatch(await artboard.innerText(), /validated system behavior|recorded live evaluation evidence/);
+    const ledgerLink = artboard.getByRole('link', { name: 'Read the recorded evidence ledger', exact: true });
+    assert.equal(await ledgerLink.count(), unrun ? 0 : 1);
+    if (!unrun) {
+      const family = { COL: 'collaboration', INV: 'invite', LEARN: 'learning', TEAM: 'team', PERM: 'permission' }[scenario.id.split('-')[0]];
+      assert.equal(await ledgerLink.getAttribute('href'),
+        `https://github.com/gethamster/oss-system/blob/main/apps/studio/evals/${family}/results.md#scenario-checklist`);
+    }
     const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
+    const story = steps.length
+      ? unrun ? 'Illustrated interaction, written and not yet run' : `Illustrated interaction · recorded status: ${scenario.status}`
+      : unrun ? 'Written contract, not yet run' : `Written contract · recorded status: ${scenario.status}`;
+    assert.ok((await artboard.innerText()).includes(`${scenario.id} · ${story}`), `${scenario.id}: status-aware story`);
+    if (!unrun) assert.doesNotMatch(await artboard.locator('.journey-artboard-heading').innerText(), /not yet run/);
     if (scenario.id.startsWith('PERM-')) {
       assert.equal(steps.length, 0, `${scenario.id}: contract only, no authored journey`);
-      assert.ok((await artboard.innerText()).includes('Written contract, not yet run'));
+      assert.equal(await artboard.getByRole('heading', { name: 'Recorded evidence', exact: true }).count(), 0,
+        `${scenario.id}: no scenario-specific note is inferred from its verdict`);
       assert.doesNotMatch(await artboard.innerText(), /Illustrated interaction|Conversations illustrate|Conversations are illustrations/);
       assert.equal(await artboard.getByRole('heading', { name: 'Explore the interaction', exact: true }).count(), 0);
       assert.equal(await artboard.locator(`ol[aria-label="${scenario.id} interactions"]`).count(), 0, `${scenario.id}: no empty interaction lane`);
@@ -573,23 +590,22 @@ try {
         `${scenario.id}: shared rules stay inside the existing evidence column`);
       assert.equal(await sharedRules.evaluate(details => details.open), false);
       const evidenceColumn = sharedRules.locator('..');
-      assert.equal((await evidenceColumn.innerText()).trim(), (await sharedRules.locator('summary').innerText()).trim(),
-        `${scenario.id}: the closed evidence column contains only the shared-rules control`);
-      assert.equal(await evidenceColumn.locator(':scope > *').count(), 1,
+      assert.equal(await evidenceColumn.locator(':scope > p').count(), 0,
+        `${scenario.id}: no scenario-specific note appears in the evidence column`);
+      assert.equal(await evidenceColumn.locator(':scope > a').count(), unrun ? 0 : 1,
+        `${scenario.id}: the closed evidence column adds only an owning-ledger link after a result`);
+      assert.equal(await evidenceColumn.locator(':scope > *').count(), unrun ? 1 : 2,
         `${scenario.id}: no scenario-specific summary remains beside the closed disclosure`);
       await sharedRules.locator('summary').click();
-      await sharedRules.getByRole('heading', { name: 'Setup, grading and evidence', exact: true }).waitFor({ state: 'visible' });
       const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Permission-item coverage inventory\n', 1)[0];
       for (const [, heading] of preamble.matchAll(/^## (.+)$/gm)) {
         assert.ok(await sharedRules.getByRole('heading', { name: heading, exact: true }).isVisible(), `${scenario.id}: ${heading}`);
       }
       assert.equal(await sharedRules.getByRole('table').count(), 0, `${scenario.id}: the disclosure contains only common setup and evidence rules`);
-      assert.equal(await sharedRules.getByRole('heading', { name: 'Contracts', exact: true }).count(), 0);
       assert.equal((await page.locator('body').innerText()).split(evidenceText).length - 1, 1,
         `${scenario.id}: opening shared rules does not repeat the scenario's evidence`);
     } else {
       assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
-      assert.ok((await artboard.innerText()).includes('Illustrated interaction, written and not yet run'));
       assert.ok((await artboard.innerText()).includes('Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts.'));
       assert.equal(await artboard.getByRole('heading', { name: 'Explore the interaction', exact: true }).count(), 1);
     }
@@ -607,13 +623,10 @@ try {
           `${scenario.id}: client frames switch and Studio stays in place`);
       }
     }
-    console.log(`PASS: ${scenario.id} shows its written ${steps.length ? 'interaction' : 'contract'} as Not run without validation claims`);
+    console.log(`PASS: ${scenario.id} shows its ledger-owned ${scenario.status} status without illustration validation claims`);
   }
 
-  const catalog = parseEvalCatalog(
-    readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
-    readFileSync(new URL('../../evals/collaboration/results.md', import.meta.url), 'utf8'),
-    JSON.parse(readFileSync(new URL('../src/collaboration-evidence.json', import.meta.url), 'utf8')));
+  const catalog = COLLABORATION;
   for (const scenario of catalog) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
     const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
