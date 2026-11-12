@@ -254,6 +254,37 @@ fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
     assert!(update(recipe("openrouter", "api-key").profile, 1).is_err());
 }
 
+/// The Codex recipe changed in both execution scopes when its endpoint stopped
+/// scanning conversations, so a sandbox-scoped installation upgrades it too.
+#[test]
+fn codex_profile_upgrade_is_admitted_in_the_sandbox_scope_for_its_own_recipe_only() {
+    use system_provider_library::ExecutionScope;
+    let public = [("accountId".into(), "account-example".into())].into();
+    let resolve = |scope| {
+        system_provider_library::resolve_for_scope("codex", "subscription", ID, &public, scope)
+            .expect("Codex fixture profile resolves")
+            .profile
+    };
+    let update = |profile: Json, scope| {
+        request_for_scope(
+            "UpdateProviderProfiles",
+            json!({"id":profile_name(ID),"expectedResourceVersion":1,
+            "profile":{"profile":profile},"requestId":REQUEST_ID}),
+            Caller::Studio,
+            scope,
+        )
+    };
+    let sandbox = resolve(ExecutionScope::Sandbox);
+    assert_eq!(sandbox["endpoints"][0]["allowUninspectedCredentials"], true);
+    assert!(update(sandbox.clone(), ExecutionScope::Sandbox).is_ok());
+    assert!(update(sandbox.clone(), ExecutionScope::Process).is_err());
+    assert!(update(resolve(ExecutionScope::Process), ExecutionScope::Sandbox).is_err());
+    // Only the recipe's own host may opt out of the scan.
+    let mut elsewhere = sandbox;
+    elsewhere["endpoints"][0]["host"] = json!("attacker.example");
+    assert!(update(elsewhere, ExecutionScope::Sandbox).is_err());
+}
+
 #[test]
 fn our_git_profile_upgrade_retains_the_exact_repository_rules() {
     use system_provider_library::ExecutionScope;

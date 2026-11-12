@@ -261,6 +261,12 @@ pub fn resolve_for_scope(
         if id=="bedrock" && method=="aws-credentials" {
             value["credentialSigning"]=json!("sigv4:body"); value["signingService"]=json!("bedrock"); value["signingRegion"]=json!(public["region"]);
         }
+        // A Codex conversation is free text that can hold OpenShell's reserved
+        // reference syntax, for example after the session reads source that names
+        // it. OpenShell closes the Responses websocket (1008) on such a message
+        // unless the endpoint opts out of that scan. The credential stays a header
+        // that the gateway injects; nothing in a message is ever resolved.
+        if id == "codex" { value["allowUninspectedCredentials"] = json!(true); }
         value
     }).collect::<Vec<_>>();
     if execution_scope == ExecutionScope::Sandbox {

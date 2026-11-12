@@ -52,6 +52,11 @@ network_policies:
         access: read-write
         enforcement: enforce
   # Subscription credentials are injected by their attached provider profiles.
+  # Codex sends its conversation over a websocket on this host. A conversation is
+  # free text and can hold OpenShell's reserved reference syntax, for example after
+  # the session reads source that names it; OpenShell closes the websocket on such a
+  # message unless every rule for the host opts out of that scan. The Codex provider
+  # recipe (packages/provider-library) opts out too; keep the two the same.
   codex:
     name: codex
     binaries:
@@ -62,6 +67,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   cursor:
     name: cursor
     binaries:

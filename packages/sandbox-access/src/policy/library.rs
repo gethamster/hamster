@@ -83,11 +83,8 @@ impl Policy {
                 ensure!(text(&profile, "id")? == id, "profile target changed");
                 let annotations = map(&profile, "annotations")?;
                 let library = annotations.get("system.library").map(String::as_str);
-                let scope = self.owner.provider_execution_scope;
                 ensure!(
-                    library == Some("our-git")
-                        || (library == Some("codex")
-                            && scope == system_provider_library::ExecutionScope::Process),
+                    matches!(library, Some("our-git" | "codex")),
                     "unsupported provider recipe upgrade"
                 );
                 system_provider_library::wire::validate_profile_for_scope(

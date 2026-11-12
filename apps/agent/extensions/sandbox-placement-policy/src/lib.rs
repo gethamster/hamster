@@ -84,6 +84,10 @@ pub struct NetworkEndpoint {
     /// Keep `%2F` in request paths instead of rejecting it (npm scoped packages).
     #[prost(bool, tag = "11")]
     pub allow_encoded_slash: bool,
+    /// Do not scan this credentialed endpoint's bodies and websocket messages for
+    /// OpenShell's reserved reference syntax (a model conversation is free text).
+    #[prost(bool, tag = "25")]
+    pub allow_uninspected_credentials: bool,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct NetworkBinary {
@@ -160,6 +164,8 @@ struct FileEndpoint {
     allowed_ips: Vec<String>,
     #[serde(default)]
     allow_encoded_slash: bool,
+    #[serde(default)]
+    allow_uninspected_credentials: bool,
 }
 
 fn named(value: Option<&str>, names: &[(&str, i32)], what: &str) -> Result<i32> {
@@ -206,6 +212,7 @@ impl SandboxPolicy {
                     allowed_ips: endpoint.allowed_ips,
                     ports: endpoint.ports,
                     allow_encoded_slash: endpoint.allow_encoded_slash,
+                    allow_uninspected_credentials: endpoint.allow_uninspected_credentials,
                 });
             }
             network_policies.insert(
@@ -330,5 +337,32 @@ network_policies:
             .map(|endpoint| endpoint.host.as_str())
             .collect();
         assert_eq!(allowed, ["registry.npmjs.org", "registry.yarnpkg.com"]);
+    }
+
+    /// A Codex conversation can hold OpenShell's reserved reference text (it reads
+    /// source that names it). OpenShell then closes the Responses websocket unless
+    /// every rule for the host opts out, so this rule must match the Codex provider
+    /// recipe. No other shipped endpoint opts out.
+    #[test]
+    fn shipped_thread_policy_does_not_scan_codex_conversations_for_references() {
+        let policy = SandboxPolicy::parse(include_str!(
+            "../../../../studio/server/examples/thread-minion/policy.yaml"
+        ))
+        .unwrap();
+        let unscanned: Vec<_> = policy
+            .network_policies
+            .values()
+            .flat_map(|rule| &rule.endpoints)
+            .filter(|endpoint| endpoint.allow_uninspected_credentials)
+            .map(|endpoint| {
+                (
+                    endpoint.host.as_str(),
+                    endpoint.protocol.as_str(),
+                    endpoint.tls,
+                )
+            })
+            .collect();
+        // Still an inspected REST endpoint: only the message scan is off.
+        assert_eq!(unscanned, [("chatgpt.com", "rest", 0)]);
     }
 }
