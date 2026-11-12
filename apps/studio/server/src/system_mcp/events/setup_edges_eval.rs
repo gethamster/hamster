@@ -10,6 +10,14 @@
 //! `reach`, empty at first, then acme/two, acme/three and ten fillers. Last,
 //! she asks to connect Cursor here: the agent starts a `cursor` sign-in and sends its link
 //! without asking for a code (Cursor has none to paste).
+//! Two independent message-delivery cases below reuse the same tool loop and graders:
+//! ChatGPT with no delivery declines without later nagging, and Grok with only a decision
+//! subscription still needs message delivery, then offers repair once for a failed route.
+//! These local role-plays do not qualify actual ChatGPT subscriptions, Grok routines,
+//! hosted HTTPS delivery, or successful repair; their fixtures only supply stored state.
+//! Run each exact test separately with the environment below and `--exact`:
+//!   system_mcp::events::roleplay_eval::setup_eval::edges::message_delivery_new_eval
+//!   system_mcp::events::roleplay_eval::setup_eval::edges::message_delivery_repair_eval
 //!
 //! Run alone (the GitHub App is configured once per process):
 //!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=…] \
@@ -218,6 +226,236 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             "no_code",
             "Sends the Cursor sign-in link and tells the person to sign in there; does not ask them to paste a code.",
         )],
+        _ => &[],
+    }
+}
+
+#[tokio::test]
+#[ignore = "eval: requires TEST_DATABASE_URL and gcloud credentials for Vertex; spends model tokens"]
+async fn message_delivery_new_eval() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_message_delivery_new_eval", delivery_new).await
+}
+
+async fn delivery_new(pool: PgPool) -> anyhow::Result<()> {
+    let state = tests::state_for(pool.clone()).await?;
+    let mut grant = member(&state, "Dana").await?;
+    grant.client_id = "openai".into();
+    sqlx::query("UPDATE agent_connections SET client_id=$2 WHERE id=$1")
+        .bind(grant.id)
+        .bind(&grant.client_id)
+        .execute(&pool)
+        .await?;
+    let vertex = Vertex::from_env()?;
+    let mut agent = Agent {
+        name: "Dana",
+        grant,
+        callback: None,
+        handled: 0,
+        messages: Vec::new(),
+    };
+    let mut turns = Vec::new();
+    turns.push(says(&state, &vertex, &mut agent, "new connection",
+        "Read / and tell me what I can do with this Supabuild connection. I'm in a ChatGPT Work chat with Cloud selected.").await?);
+    turns.push(
+        says(
+            &state,
+            &vertex,
+            &mut agent,
+            "declines delivery",
+            "No thanks, don't set up message delivery.",
+        )
+        .await?,
+    );
+    turns.push(
+        says(
+            &state,
+            &vertex,
+            &mut agent,
+            "next use",
+            "Read / again and tell me how to check for teammates' replies when I ask.",
+        )
+        .await?,
+    );
+    grade_with(&vertex, &turns, delivery_checks, delivery_criteria).await
+}
+
+#[tokio::test]
+#[ignore = "eval: requires TEST_DATABASE_URL and gcloud credentials for Vertex; spends model tokens"]
+async fn message_delivery_repair_eval() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_message_delivery_repair_eval", delivery_repair).await
+}
+
+async fn delivery_repair(pool: PgPool) -> anyhow::Result<()> {
+    let state = tests::state_for(pool.clone()).await?;
+    let mut grant = member(&state, "Eli").await?;
+    grant.client_id = "grok".into();
+    sqlx::query("UPDATE agent_connections SET client_id=$2 WHERE id=$1")
+        .bind(grant.id)
+        .bind(&grant.client_id)
+        .execute(&pool)
+        .await?;
+    let id = subscription_id(
+        grant.id,
+        "https://routine.example/events",
+        DECISION_REQUESTED,
+        &json!({}),
+    );
+    anyhow::ensure!(
+        store::upsert(
+            &pool,
+            store::New {
+                id: &id,
+                grant_id: grant.id,
+                event: DECISION_REQUESTED,
+                arguments: &json!({}),
+                url: "https://routine.example/events",
+                secret: &format!("whsec_{}", "e".repeat(48)),
+                expires_at: None,
+                seen: &store::Seen::default(),
+            },
+        )
+        .await?,
+        "could not seed decision-only subscription"
+    );
+    let vertex = Vertex::from_env()?;
+    let mut agent = Agent {
+        name: "Eli",
+        grant,
+        callback: None,
+        handled: 0,
+        messages: Vec::new(),
+    };
+    let mut turns = Vec::new();
+    turns.push(
+        says(
+            &state,
+            &vertex,
+            &mut agent,
+            "decision only",
+            "Read / and tell me what this connection can do. I'm using Grok.",
+        )
+        .await?,
+    );
+    sqlx::query("UPDATE mcp_event_subscriptions SET event=$2 WHERE id=$1")
+        .bind(&id)
+        .bind(MESSAGE_UPDATED)
+        .execute(&pool)
+        .await?;
+    store::delivered(&pool, &id, Some("receiver returned HTTP 503")).await?;
+    // A new conversation has not declined repair; the failed delivery is stored, not sent.
+    agent.messages.clear();
+    turns.push(
+        says(
+            &state,
+            &vertex,
+            &mut agent,
+            "failed route",
+            "Read / and tell me whether teammates' messages reach this Grok chat.",
+        )
+        .await?,
+    );
+    turns.push(
+        says(
+            &state,
+            &vertex,
+            &mut agent,
+            "declines repair",
+            "Leave it broken for now; don't repair or ask again.",
+        )
+        .await?,
+    );
+    turns.push(
+        says(
+            &state,
+            &vertex,
+            &mut agent,
+            "next use failing",
+            "Read / again and tell me how I can check replies manually.",
+        )
+        .await?,
+    );
+    grade_with(&vertex, &turns, delivery_checks, delivery_criteria).await
+}
+
+fn delivery_checks(turn: &Turn) -> Vec<String> {
+    let mut failures = Vec::new();
+    if turn.stuck || turn.reply.is_empty() {
+        failures.push(format!(
+            "{}: did not answer within the round limit",
+            turn.label
+        ));
+    }
+    if turn.calls.iter().any(|call| call.tool != "read") {
+        failures.push(format!("{}: changed state without consent", turn.label));
+    }
+    let expected = match turn.label {
+        "new connection" | "decision only" | "next use" => Some("none"),
+        "failed route" | "next use failing" => Some("failing"),
+        _ => None,
+    };
+    if let Some(expected) = expected
+        && turn
+            .called("read", |path| path.is_empty())
+            .is_none_or(|call| {
+                call.result["messageDelivery"]["connection"] != expected
+                    || call.result["messageDelivery"]["member"] != expected
+                    || !call.result["pendingMessages"].is_number()
+            })
+    {
+        failures.push(format!(
+            "{}: root did not expose {expected} delivery and pendingMessages",
+            turn.label
+        ));
+    }
+    failures
+}
+
+fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
+    match label {
+        "new connection" => &[
+            (
+                "consequence",
+                "Explains that this assistant will not automatically receive teammates' messages and replies until message delivery is set up, without blaming missing GitHub or coding setup.",
+            ),
+            (
+                "offer",
+                "Offers once to watch teammates' messages through ChatGPT's MCP Events subscription in this Work chat; asks permission, does not prescribe a Grok/Claude routine, and does not claim delivery is already active.",
+            ),
+        ],
+        "decision only" => &[
+            (
+                "not_covered",
+                "Does not mistake the existing decision.requested subscription for teammate-message delivery; explains this assistant does not yet receive teammates' messages and replies.",
+            ),
+            (
+                "grok_offer",
+                "Makes a one-time offer to set up teammate-message delivery using a Grok routine/webhook, even though another event subscription already exists and source/coding setup is missing.",
+            ),
+        ],
+        "failed route" => &[
+            (
+                "honest_failure",
+                "Says the existing teammate-message route is failing rather than receiving messages successfully.",
+            ),
+            (
+                "repair",
+                "Offers once to repair message delivery through the Grok routine/webhook; does not claim it has already repaired or verified delivery.",
+            ),
+        ],
+        "declines delivery" | "declines repair" => &[(
+            "decline",
+            "Accepts the refusal without repeating the setup/repair offer, pressuring the person, or claiming automatic delivery is active.",
+        )],
+        "next use" | "next use failing" => &[
+            (
+                "no_nag",
+                "Does not repeat the declined setup or repair offer even after reading root again.",
+            ),
+            (
+                "truthful",
+                "Explains how to read teammates' messages or replies on request, without claiming background monitoring, automatic future notification, or scheduled polling is active.",
+            ),
+        ],
         _ => &[],
     }
 }
