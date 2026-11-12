@@ -8,6 +8,8 @@ use sqlx::PgPool;
 mod archived;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
+#[path = "minion_tests/idle_disk.rs"]
+mod idle_disk;
 #[path = "minion_tests/model.rs"]
 mod model;
 #[path = "minion_tests/preview.rs"]
@@ -255,7 +257,11 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
                 .to_string(),
         ))
         .unwrap();
-        async move { app.oneshot(request).await.unwrap().status() }
+        async move {
+            tokio::spawn(async move { app.oneshot(request).await.unwrap().status() })
+                .await
+                .unwrap()
+        }
     };
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')")
         .bind(org).execute(pool).await?;
@@ -775,24 +781,24 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         ("workspace.edit_document", axum::http::StatusCode::FORBIDDEN),
     ] {
         use tower::ServiceExt;
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::post(format!(
-                    "/internal/agent/conversations/{conversation}/operations"
-                ))
-                .header("content-type", "application/json")
-                .header(
-                    "x-adam-tool-assertion",
-                    assertion(&k2, org, conversation, actor, grant),
-                )
-                .header("authorization", format!("Bearer {delivery_bearer}"))
-                .header(BINDING_HEADER, b2.to_string())
-                .body(axum::body::Body::from(
-                    json!({"capability":capability,"arguments":{}}).to_string(),
-                ))?,
-            )
-            .await?;
+        let request = axum::http::Request::post(format!(
+            "/internal/agent/conversations/{conversation}/operations"
+        ))
+        .header("content-type", "application/json")
+        .header(
+            "x-adam-tool-assertion",
+            assertion(&k2, org, conversation, actor, grant),
+        )
+        .header("authorization", format!("Bearer {delivery_bearer}"))
+        .header(BINDING_HEADER, b2.to_string())
+        .body(axum::body::Body::from(
+            json!({"capability":capability,"arguments":{}}).to_string(),
+        ))?;
+        let response = tokio::spawn({
+            let app = app.clone();
+            async move { app.oneshot(request).await }
+        })
+        .await??;
         assert_eq!(response.status(), expected, "{capability}");
     }
     tokio::spawn({
@@ -808,16 +814,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         }
     })
     .await??;
-    model::exercise(
-        &state,
-        org,
-        conversation,
-        actor,
-        grant,
-        b2,
-        (&k2, &delivery_bearer),
-    )
-    .await?;
+    tokio::spawn({
+        let (state, key, bearer) = (state.clone(), k2.clone(), delivery_bearer.clone());
+        async move {
+            model::exercise(&state, org, conversation, actor, grant, b2, (&key, &bearer)).await
+        }
+    })
+    .await??;
     let generation2 = winner["generation"].as_i64().unwrap();
     let coding = |args: Value| {
         use tower::ServiceExt;
@@ -825,22 +828,26 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         let token = assertion(&k2, org, conversation, actor, grant);
         let delivery_bearer = delivery_bearer.clone();
         async move {
-            app.oneshot(
-                axum::http::Request::post(format!(
-                    "/internal/agent/conversations/{conversation}/operations"
-                ))
-                .header("content-type", "application/json")
-                .header("x-adam-tool-assertion", token)
-                .header("authorization", format!("Bearer {delivery_bearer}"))
-                .header(BINDING_HEADER, b2.to_string())
-                .body(axum::body::Body::from(
-                    json!({"capability":"team.coding","arguments":args}).to_string(),
-                ))
-                .unwrap(),
-            )
+            tokio::spawn(async move {
+                app.oneshot(
+                    axum::http::Request::post(format!(
+                        "/internal/agent/conversations/{conversation}/operations"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-adam-tool-assertion", token)
+                    .header("authorization", format!("Bearer {delivery_bearer}"))
+                    .header(BINDING_HEADER, b2.to_string())
+                    .body(axum::body::Body::from(
+                        json!({"capability":"team.coding","arguments":args}).to_string(),
+                    ))
+                    .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+            })
             .await
             .unwrap()
-            .status()
         }
     };
     let base = json!({"operationId":"code-start-1","attemptId":"att-1","harness":"claude",
@@ -873,30 +880,35 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         let token = assertion(&k2, org, conversation, actor, grant);
         let delivery_bearer = delivery_bearer.clone();
         async move {
-            let response = app
-                .oneshot(
-                    axum::http::Request::post(format!(
-                        "/internal/agent/conversations/{conversation}/operations"
-                    ))
-                    .header("content-type", "application/json")
-                    .header("x-adam-tool-assertion", token)
-                    .header("authorization", format!("Bearer {delivery_bearer}"))
-                    .header(BINDING_HEADER, b2.to_string())
-                    .body(axum::body::Body::from(
-                        json!({"capability":"team.code_checkpoint","arguments":args}).to_string(),
-                    ))
-                    .unwrap(),
+            tokio::spawn(async move {
+                let response = app
+                    .oneshot(
+                        axum::http::Request::post(format!(
+                            "/internal/agent/conversations/{conversation}/operations"
+                        ))
+                        .header("content-type", "application/json")
+                        .header("x-adam-tool-assertion", token)
+                        .header("authorization", format!("Bearer {delivery_bearer}"))
+                        .header(BINDING_HEADER, b2.to_string())
+                        .body(axum::body::Body::from(
+                            json!({"capability":"team.code_checkpoint","arguments":args})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let code = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (
+                    code,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
                 )
-                .await
-                .unwrap();
-            let code = response.status();
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            (
-                code,
-                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
-            )
+            })
+            .await
+            .unwrap()
         }
     };
     let archive: Vec<u8> = (0..1024 * 1024 + 4096)
@@ -1919,6 +1931,28 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { idle_disk::retained(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { idle_disk::coding_safety(&state, &pool, (org, project, actor, grant)).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move {
+            idle_disk::checkpoint_during_pending(&state, &pool, (org, project, actor, grant)).await
+        }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { idle_disk::message_during_stop(&state, &pool, (org, project, actor, grant)).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { turnless(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
@@ -2504,10 +2538,9 @@ async fn stopped_thread(
     Ok(())
 }
 
-/// Studio suspends a completed or failed thread its runtime left running past the
-/// preview hold, with the draft checkpoint the thread last observed; a completed thread
-/// with none is skipped and recorded, a held one is left alone, and the runtime's own
-/// later suspension is the same one.
+/// Studio suspends completed and failed threads past the preview hold, retaining
+/// their disk even without a draft checkpoint. A held thread stays up, and the
+/// runtime's later checkpoint-bearing request is the same suspension.
 async fn backstopped(
     state: &AppState,
     pool: &PgPool,
@@ -2578,7 +2611,7 @@ async fn backstopped(
     }
     assert!(
         !idle_one(state).await?,
-        "a skip is recorded once per hold period"
+        "pending suspensions are not requested again"
     );
     let [idle, unobserved, held, capped, unheld] = threads[..] else {
         unreachable!()
@@ -2604,8 +2637,8 @@ async fn backstopped(
     );
     assert_eq!(
         (phase(unobserved).await?, skipped(unobserved).await?),
-        ("active".into(), 1),
-        "no observed checkpoint: skipped and recorded, never invented"
+        ("suspend_requested".into(), 0),
+        "no observed checkpoint: retain the disk without inventing a receipt"
     );
     assert_eq!(phase(held).await?, "active", "a held thread is left alone");
     assert_eq!(
@@ -2734,11 +2767,7 @@ async fn backstopped(
         "nothing observed or recorded: refused, never invented"
     );
     tx.rollback().await?;
-    // Still running a backstop period after its skip, the unobserved thread is retired,
-    // not left up: a completed thread's code is on its pull request branch, and
-    // suspending needs a checkpoint Studio will not invent. Its sandbox is healthy, so
-    // the backstop requests the retire by name and leaves the phase alone: `lost`
-    // stays the owner's observation that a sandbox stopped serving.
+    // No checkpoint was invented, but the same owner handshake retains the disk.
     let opens = |thread: Uuid| async move {
         Ok::<_, anyhow::Error>(
             crate::team_work::preview::list(state, actor, org, thread)
@@ -2756,53 +2785,33 @@ async fn backstopped(
     .await?;
     tx.commit().await?;
     assert!(opens(unobserved).await?, "its running preview opens");
-    sqlx::query("UPDATE audit_events SET created_at=created_at-interval '71 minutes' WHERE resource_id=$1 AND action='thread.idle_backstop_skipped'")
+    assert_eq!(phase(unobserved).await?, "suspend_requested");
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
         .bind(unobserved)
         .execute(pool)
         .await?;
-    assert!(idle_one(state).await?);
-    assert!(!idle_one(state).await?);
-    let retiring: (String, Option<String>, Option<String>, String) = sqlx::query_as(
-        "SELECT e.phase,e.retire_reason,e.lost_reason,b.state FROM team_delivery_environments e JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=1 WHERE e.thread_id=$1",
+    lifecycle_action(
+        state,
+        &json!({"action":"acknowledge","threadId":unobserved,"generation":1}),
     )
-    .bind(unobserved)
-    .fetch_one(pool)
     .await?;
-    assert_eq!(
-        retiring,
-        (
-            "active".into(),
-            Some("no_checkpoint".into()),
-            None,
-            "revoked".into()
-        ),
-        "retire requested with its reason, never recorded lost"
-    );
+    let stopped = lifecycle_action(
+        state,
+        &json!({"action":"stopped","threadId":unobserved,"generation":1,"sandboxId":unobserved.to_string()}),
+    )
+    .await?;
+    assert!(stopped["draftCheckpoint"].is_null());
     assert_eq!(
         desired_of(state, unobserved).await?,
-        wants("retire", "active"),
-        "a thread Studio cannot suspend is retired"
+        wants("stop", "suspended"),
+        "a completed thread with no checkpoint retains its disk"
     );
     assert!(
-        !opens(unobserved).await?,
-        "a retiring thread's previews stop"
+        opens(unobserved).await?,
+        "a retained preview link can wake its suspended disk"
     );
-    // Recent use starts no hold on it: nothing is pausing, it is being deleted.
-    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1")
-        .bind(unobserved)
-        .execute(pool)
-        .await?;
-    assert!(!idle_one(state).await?);
-    let hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-        "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
-    )
-    .bind(unobserved)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(hold, None, "a retiring thread holds no suspension");
-    // A failed thread its runtime left running is suspended the same way, and stays
-    // suspended for `team.retry`. With no checkpoint Studio leaves it up: retiring it
-    // would end the retry. Each tuple is (minutes since use, observed).
+    // Failed threads retain the same retryable disk, with or without a checkpoint.
+    // Each tuple is (minutes since use, observed).
     let mut failed = Vec::new();
     for (used, observed) in [(120, true), (120, false), (5, true), (5, false)] {
         let thread = bare_thread(pool, (org, project, actor, grant), "failed").await?;
@@ -2825,19 +2834,20 @@ async fn backstopped(
     };
     assert!(idle_one(state).await?);
     assert!(
-        !idle_one(state).await?,
-        "a failed thread with no checkpoint is neither suspended, skipped nor retired"
+        idle_one(state).await?,
+        "a failed thread with no checkpoint also requests suspension"
     );
+    assert!(!idle_one(state).await?, "pending suspensions do not loop");
     assert_eq!(phase(idle).await?, "suspend_requested");
-    let retiring: (String, Option<String>) = sqlx::query_as(
+    let retained: (String, Option<String>) = sqlx::query_as(
         "SELECT phase,retire_reason FROM team_delivery_environments WHERE thread_id=$1",
     )
     .bind(unobserved)
     .fetch_one(pool)
     .await?;
     assert_eq!(
-        (retiring, skipped(unobserved).await?),
-        (("active".into(), None), 0)
+        (retained, skipped(unobserved).await?),
+        (("suspend_requested".into(), None), 0)
     );
     let hold = |thread: Uuid| {
         sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
@@ -2851,10 +2861,9 @@ async fn backstopped(
         ("active".into(), true),
         "a failed thread's preview use holds its suspension"
     );
-    assert_eq!(
-        hold(in_use).await?,
-        None,
-        "but not with no checkpoint, since nothing would suspend it or end the hold"
+    assert!(
+        hold(in_use).await?.is_some(),
+        "preview use also holds a no-checkpoint suspension"
     );
     sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
         .bind(idle)
@@ -2878,9 +2887,8 @@ async fn backstopped(
     Ok(())
 }
 
-/// A running or blocked thread whose runtime never asks to suspend is suspended past
-/// the same hold, from its last delivery as well as its last preview use; one with no
-/// draft checkpoint is left up, neither skipped nor retired.
+/// Running and blocked threads whose runtimes never ask suspend past the same hold,
+/// from their last delivery and preview use, without requiring a draft checkpoint.
 async fn unasked(
     state: &AppState,
     pool: &PgPool,
@@ -2935,8 +2943,8 @@ async fn unasked(
     }
     assert_eq!(
         row(unobserved).await?,
-        ("active".into(), None, None),
-        "with no checkpoint it is left up: retiring it would end its work"
+        ("suspend_requested".into(), None, None),
+        "with no checkpoint its disk is retained without a suspension receipt"
     );
     let skipped: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='thread.idle_backstop_skipped'")
         .bind(unobserved)
@@ -3180,9 +3188,22 @@ async fn nul_history(
         json!({"type":"session.waiting","meta":{"id":"nul-4"}}),
     ];
     let body = events.iter().map(|e| format!("{e}\n")).collect::<String>();
+    let running_body = events[..2]
+        .iter()
+        .map(|e| format!("{e}\n"))
+        .collect::<String>();
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed_finished = finished.clone();
     let harness = axum::Router::new().route(
         "/sandboxes/tm-nul/eve/v1/session/minion-session/stream",
-        axum::routing::get(move || std::future::ready(body.clone())),
+        axum::routing::get(move || {
+            let body = if observed_finished.load(std::sync::atomic::Ordering::SeqCst) {
+                body.clone()
+            } else {
+                running_body.clone()
+            };
+            std::future::ready(body)
+        }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -3194,11 +3215,30 @@ async fn nul_history(
     sqlx::query("UPDATE agent_conversations SET execution_tenant='contract',execution_project='contract',runtime_url='http://127.0.0.1:1/',application_revision='contract-revision' WHERE thread_id=$1")
         .bind(thread).execute(pool).await?;
     // Oldest of every suspension, so this scenario's thread is observed first.
-    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,$2,'tm-nul',now()-interval '30 days')")
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','active',1,$2,'tm-nul',now()-interval '30 days')")
         .bind(thread).bind(thread.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-nul',$4,'{3000}')")
         .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string())
         .bind(format!("http://127.0.0.1:{port}/sandboxes/tm-nul/")).execute(pool).await?;
+    assert!(
+        idle_one(state).await?,
+        "idle without a draft requests retained suspension"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '30 days' WHERE thread_id=$1")
+        .bind(thread).execute(pool).await?;
+    assert!(reconcile_one(state).await?);
+    let phase: String =
+        sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        phase, "suspend_requested",
+        "a live turn still blocks a no-checkpoint idle stop"
+    );
+    finished.store(true, std::sync::atomic::Ordering::SeqCst);
+    sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '30 days' WHERE thread_id=$1")
+        .bind(thread).execute(pool).await?;
     let reconciled = reconcile_one(state).await;
     server.abort();
     assert!(reconciled?, "the thread is observed");
