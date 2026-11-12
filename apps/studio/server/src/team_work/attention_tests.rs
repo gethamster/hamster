@@ -193,6 +193,29 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         assert_activity(&state, actor, org, project, thread, kind, reason).await?;
     }
 
+    // Only the current session's last turn counts: an older session's failure (even at a higher
+    // harness index) never stops current work, and a later start in the current session resumes it.
+    sqlx::query("UPDATE team_delivery_bindings SET generation=2,sandbox_id='activity-current',state='active' WHERE id=$1")
+        .bind(binding).execute(&pool).await?;
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='session-current' WHERE id=$1")
+        .bind(conversation).execute(&pool).await?;
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state,ended_reason) VALUES($1,1,'session-old','ended','replaced'),($1,2,'session-current','active',NULL)")
+        .bind(conversation).execute(&pool).await?;
+    let turn = |generation: i64, index: i64, kind: &'static str| {
+        sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,$2,$3,jsonb_build_object('type',$4::text))")
+            .bind(conversation).bind(generation).bind(index).bind(kind)
+    };
+    turn(1, 99, "turn.failed").execute(&pool).await?;
+    assert_activity(&state, actor, org, project, thread, "active", "running").await?;
+    turn(2, 0, "turn.started").execute(&pool).await?;
+    turn(2, 1, "turn.failed").execute(&pool).await?;
+    assert_activity(&state, actor, org, project, thread, "waiting", "failed_turn").await?;
+    turn(2, 2, "turn.started").execute(&pool).await?;
+    assert_activity(&state, actor, org, project, thread, "active", "running").await?;
+    // The scenarios below run before any harness session is bound.
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+        .bind(conversation).execute(&pool).await?;
+
     // A stale shared workspace and a retained preview cannot wake suspended work.
     sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id) VALUES($1,$2,'active',9,'stale-workspace')")
         .bind(project).bind(org).execute(&pool).await?;
