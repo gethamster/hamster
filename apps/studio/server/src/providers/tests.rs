@@ -769,3 +769,89 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(reached["status"], "pending", "{reached}");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_subscription_start_requires_current_connection_project_read() -> anyhow::Result<()>
+{
+    use axum::body::Body;
+    use sha2::Digest;
+    use tower::ServiceExt;
+
+    let scratch = studio_db::test_util::TestSchema::create("provider_start_read", 8).await?;
+    let pool = scratch.pool();
+    let result = async {
+        studio_db::migrate(&pool).await?;
+        let (state, _, _, session) = seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Subscription','subscription','tenant-provider','project-provider')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(actor).execute(&pool).await?;
+        let connection = Uuid::new_v4();
+        let token = "p".repeat(43);
+        let token_hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Subscription',$5,now()+interval '1 hour')")
+            .bind(connection).bind(actor).bind(org).bind(project).bind(&token_hash)
+            .execute(&pool).await?;
+        assert_eq!(
+            crate::agent_access::home_grant(&state, connection).await?.actor_id,
+            actor
+        );
+        sqlx::query("DELETE FROM authz_grants WHERE subject_type='user' AND subject_id=$1")
+            .bind(actor).execute(&pool).await?;
+        assert!(matches!(
+            state.authz.check(actor, org, project, "read").await,
+            Err(AppError::Forbidden)
+        ));
+        let still_valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id JOIN memberships m ON m.user_id=u.id AND m.org_id=c.org_id JOIN projects p ON p.id=c.project_id WHERE c.id=$1 AND c.actor_id=$2 AND c.token_hash=$3 AND u.active AND m.active AND authz_member_valid(c.org_id,c.actor_id) AND p.archived_at IS NULL AND c.revoked_at IS NULL AND c.expires_at>now() AND c.last_used_at IS NULL)",
+        )
+        .bind(connection).bind(actor).bind(&token_hash).fetch_one(&pool).await?;
+        assert!(still_valid, "only current project read permission was removed");
+
+        let snapshot = "SELECT jsonb_build_object(
+            'providers',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t),
+            'commands',(SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,actor_id,operation_id) FROM commands t),
+            'backend',(SELECT jsonb_agg(to_jsonb(t) ORDER BY org_id,actor_id,operation_id) FROM backend_operations t),
+            'connections',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM agent_connections t))";
+        let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        let attempts = super::oauth::saving_tests::member_attempts(actor).await;
+        let app = crate::system_mcp::router(state.clone()).with_state(state);
+        let response = app.oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("host", "localhost:18782")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(json!({
+                    "jsonrpc":"2.0",
+                    "id":1,
+                    "method":"tools/call",
+                    "params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}
+                }).to_string()))?,
+        ).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body(response).await,
+            json!({"error":"You do not have access to this action."})
+        );
+        assert_eq!(
+            super::oauth::saving_tests::member_attempts(actor).await,
+            attempts,
+            "a refused start must not create a sign-in attempt"
+        );
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(
+            after, before,
+            "a refused start must not queue work, change providers, or mark its connection used"
+        );
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    scratch.drop().await?;
+    result
+}
