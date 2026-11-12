@@ -113,7 +113,7 @@ fn delegation_allowed<'a>(
     mut actions: impl Iterator<Item = &'a str>,
     mut allows: impl FnMut(&str) -> bool,
 ) -> bool {
-    allows("delegate") && actions.all(|action| allows(action))
+    allows("delegate") && actions.all(allows)
 }
 
 impl Authorization {

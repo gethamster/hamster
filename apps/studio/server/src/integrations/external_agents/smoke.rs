@@ -11,7 +11,8 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL on an isolated PostgreSQL database"]
 async fn postgres_external_agent_workspace_smoke() -> anyhow::Result<()> {
-    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("agent_adapter", 8).await?;
     let pool = scratch.pool();

@@ -15,7 +15,6 @@ pub(crate) use agent::native_agent;
 
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 static INFERENCE_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
-static DELIVERY_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 
 fn exporter() -> Option<&'static mpsc::Sender<Value>> {
     EXPORT
@@ -45,33 +44,6 @@ pub(crate) fn export_system(body: Value) -> bool {
 
 pub(crate) fn export_inference(body: Value) -> bool {
     inference_exporter().is_some_and(|sender| sender.try_send(body).is_ok())
-}
-
-/// The Delivery producer is optional: without its token file nothing is exported or
-/// reported. A configured exporter that cannot start is reported once; a full queue each time.
-pub(crate) fn export_delivery(body: Value) -> bool {
-    let mut failed_start = false;
-    let exporter = DELIVERY_EXPORT.get_or_init(|| {
-        let path = std::env::var_os("SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE")?;
-        let sender = start_exporter(path).ok();
-        failed_start = sender.is_none();
-        sender
-    });
-    let message = match exporter.as_ref().map(|sender| sender.try_send(body)) {
-        Some(Ok(())) => return true,
-        Some(Err(_)) => "Delivery telemetry exporter cannot accept a sample",
-        None if failed_start => "Delivery telemetry exporter configuration unavailable",
-        None => return false,
-    };
-    crate::platform_telemetry::record_error(
-        "delivery",
-        "telemetry.export",
-        "unavailable",
-        "telemetry.unavailable",
-        message,
-        None,
-    );
-    false
 }
 
 fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {

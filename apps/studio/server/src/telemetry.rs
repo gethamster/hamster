@@ -27,7 +27,7 @@ pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
     WINDOW, browse, read_incident, sources_for, work_for,
 };
-pub use installation::start as start_installation_project;
+pub use installation::retire as retire_installation_projects;
 
 pub fn router() -> Router<AppState> {
     Router::new()

@@ -360,11 +360,12 @@ pub(super) async fn observe<K: Observed>(
             store::changed_threads(&pool, &scopes.home, &projects, only, since).await?,
             now,
         ),
+        // A message is for its member, not a project: the connection hears messages sent in
+        // any project its member reads, and reads each through its home project.
         MESSAGE_UPDATED => paged(
             crate::team_messages::changed(
                 &pool,
                 &scopes.home,
-                &projects,
                 only,
                 since,
                 store::CHANGED_LIMIT as i64,

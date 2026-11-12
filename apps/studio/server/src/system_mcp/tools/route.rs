@@ -523,7 +523,11 @@ pub(super) static ROUTES: [Route; 80] = [
         )
     },
     // Whether the project can start delivery, and what a person still has to connect.
-    base(&[Seg::Lit("source")], "source.get"),
+    // `?wait=github` holds the read while the member's GitHub device code is pending.
+    Route {
+        query: &[Query::Text("wait", "wait")],
+        ..base(&[Seg::Lit("source")], "source.get")
+    },
     // The person picks the project's repositories and base branches; replacing a selection
     // with the same body changes nothing more, so it needs no key.
     base(

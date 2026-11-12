@@ -91,6 +91,7 @@ struct Scripted {
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
+    stop_observation: Mutex<Option<(String, Phase)>>,
     stop_denied_names: Mutex<std::collections::HashSet<String>>,
     stop_unavailable_once: Mutex<std::collections::HashSet<String>>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
@@ -495,9 +496,15 @@ impl Placement for Scripted {
             gate.notified().await;
         }
         self.set(name, id, Phase::Stopped)?;
+        let (id, phase) = self
+            .stop_observation
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| (id.to_owned(), Phase::Stopped));
         Ok(Sandbox {
-            id: id.to_owned(),
-            phase: Phase::Stopped,
+            id,
+            phase,
             unschedulable: false,
         })
     }
@@ -1789,13 +1796,68 @@ async fn a_quiesced_thread_is_stopped_after_acknowledging() {
         vec![lifecycle("acknowledge", 200), lifecycle("stopped", 200)],
     )
     .await;
+    let record = h.owner.store.get(THREAD).unwrap().clone();
     h.owner
         .converge(&desired("stop", "quiesced"))
         .await
         .unwrap();
     assert_eq!(h.sent("acknowledge").await.len(), 1);
     assert_eq!(h.placement.calls(), [format!("stop {NAME}")]);
-    assert_eq!(h.sent("stopped").await.len(), 1);
+    let receipts = h.sent("stopped").await;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["sandboxId"], SANDBOX);
+    assert_eq!(receipts[0]["generation"], 3);
+    assert_eq!(h.owner.store.get(THREAD).unwrap(), &record);
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap()[NAME],
+        (SANDBOX.to_owned(), Phase::Stopped)
+    );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_stop_withholds_receipt_and_retries_while_suspending() {
+    for (id, phase) in [
+        ("replacement-sandbox", Phase::Stopped),
+        ("replacement-sandbox", Phase::Ready),
+        (SANDBOX, Phase::Ready),
+    ] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("acknowledge", 200), lifecycle("stopped", 200)],
+        )
+        .await;
+        let record = h.owner.store.get(THREAD).unwrap().clone();
+        *h.placement.stop_observation.lock().unwrap() = Some((id.to_owned(), phase));
+        let error = h
+            .owner
+            .converge(&desired("stop", "quiesced"))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("thread sandbox stop is not confirmed")
+        );
+        assert_eq!(h.sent("acknowledge").await.len(), 1);
+        assert!(h.sent("stopped").await.is_empty());
+        assert_eq!(h.placement.calls(), [format!("stop {NAME}")]);
+        assert_eq!(h.owner.store.get(THREAD).unwrap(), &record);
+
+        h.owner
+            .converge(&desired("stop", "suspending"))
+            .await
+            .unwrap();
+        assert_eq!(h.sent("acknowledge").await.len(), 1);
+        let receipts = h.sent("stopped").await;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0]["sandboxId"], SANDBOX);
+        assert_eq!(receipts[0]["generation"], 3);
+        assert_eq!(
+            h.placement.calls(),
+            [format!("stop {NAME}"), format!("stop {NAME}")]
+        );
+        assert_eq!(h.owner.store.get(THREAD).unwrap(), &record);
+    }
 }
 
 #[tokio::test]
@@ -4926,7 +4988,10 @@ fn retained_cleanup_key(record: &Record) -> String {
         record.authority.as_ref().unwrap(),
     ))
     .unwrap();
-    format!("retained:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+    format!(
+        "retained:{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(bytes)
+    )
 }
 
 fn two_retained_workspace_predecessors(h: &mut Harness) -> (String, String) {
@@ -4945,10 +5010,11 @@ fn two_retained_workspace_predecessors(h: &mut Harness) -> (String, String) {
             record
         })
         .unwrap();
-    h.placement.sandboxes.lock().unwrap().insert(
-        second.name.clone(),
-        ("predecessor-2".into(), Phase::Ready),
-    );
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(second.name.clone(), ("predecessor-2".into(), Phase::Ready));
     h.placement
         .stop_denied_names
         .lock()
@@ -4968,10 +5034,11 @@ async fn transient_retained_predecessor_retries_after_unrelated_permission_denia
             ..record
         })
         .unwrap();
-    h.placement.sandboxes.lock().unwrap().insert(
-        "tw-project1-4".into(),
-        ("successor-4".into(), Phase::Ready),
-    );
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tw-project1-4".into(), ("successor-4".into(), Phase::Ready));
     h.placement
         .stop_unavailable_once
         .lock()

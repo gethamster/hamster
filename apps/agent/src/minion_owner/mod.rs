@@ -1762,6 +1762,10 @@ impl Owner {
             .placement
             .stop(&self.authority(thread)?, &record.name, &sandbox)
             .await?;
+        anyhow::ensure!(
+            stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
+            "thread sandbox stop is not confirmed"
+        );
         let receipt = self
             .api(
                 json!({"action": "stopped", "threadId": thread, "generation": generation,

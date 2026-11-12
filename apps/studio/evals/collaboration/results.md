@@ -3700,3 +3700,51 @@ small files: loading the oss-system tree into the slot's Our Git was attempted a
 its pushes stalled, so the request was not run against the code it describes. No
 run reached seven lookups in a turn, so the in-turn note is covered by a unit test
 only. Nothing was measured on Foundry after this change.
+
+## 12 November 2026: a large handoff on Foundry, and why the eval had not seen it
+
+Foundry, 11 November, 23:05 UTC. A member's agent sent a bug report that asked Chief to
+"investigate the root cause in apps/studio/web" and "then scope and start a delivery to
+fix it". Chief made 21 model calls and 1,070,028 counted input tokens (the first
+report on 10 November was 17 calls and 1,077,462): 15 `research_read`, 8
+`research_search`, then `create_thread`. The delivery thread then reproduced the fault
+again with its checkout.
+
+Three causes.
+
+1. **The eval measured another model.** Foundry has run `particle-1` through OpenRouter
+   since 9 November. The eval stack runs `gemini-4-argon`, and the results above are
+   Gemini's. On the code of 11 November the same request took Gemini 4 model calls and
+   73,004 input tokens with no lookup. `handoff.py` now prints the models of every
+   measurement.
+2. **The guidance had two readings.** The research tools allowed "discovery work they
+   asked for that depends on the code" and forbade preparing a handoff. A request to
+   investigate and then fix is both. `particle-1` followed the member's instruction;
+   Gemini followed the prohibition. The tools now name the case: when the request ends
+   in a change to the code, the investigation is the thread's first step, even when the
+   member asks to investigate first. The thread has a checkout and can run the failing
+   test; Chief reads a copy.
+3. **Every delivery made the knowledge context larger.** Since the change above each
+   delegation drafts an accepted scope. `knowledge_context` returned accepted scopes
+   that share words with a request as required guidance: on Foundry all nine
+   `applicableDecisions` of that request were the scopes of earlier deliveries, 16.5 KB
+   of a 42 KB result that was sent again with each of the 20 later calls. A scope now
+   binds only the work it seeds. Supporting records (documents, open proposals,
+   historical records) come as references by path without their text; required
+   guidance keeps its excerpt, because a model call to read it costs more than the
+   excerpt does in the calls that follow.
+
+Measured on a `cargo dev` stack with the oss-system snapshot connected and the accepted
+scopes of earlier deliveries in the project, model `gemini-4-argon`:
+
+| | Before | After |
+|---|---|---|
+| Model calls | 4 | 4 |
+| Input tokens | 73,004 | 69,903 |
+| Lookups before `create_thread` | 0 | 0 |
+| Other deliveries' scopes in `applicableDecisions` | 3 of 3 in the project | 0 (5 counted in `selection.omitted.otherScopes`) |
+
+Limits of this proof. The second cause is specific to `particle-1`, which the eval stack
+cannot run, so the new wording is proven only where it is deployed. The three requests
+were different bugs of the same shape, because a repeated request reuses the thread an
+earlier run started. `--investigate` is the scenario (COL-36).
