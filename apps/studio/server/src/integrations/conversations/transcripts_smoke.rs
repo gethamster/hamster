@@ -521,17 +521,7 @@ async fn live_read(
         .expect("the conversation has a session");
     let opened_before = harness.live_reads.load(Ordering::SeqCst);
 
-    // The agent works on: a tool step now, and a typed refusal after the first read's lease ended.
-    let failed_turn = json!({
-        "type":"turn.failed",
-        "data":{
-            "code":"MODEL_CALL_FAILED",
-            "message":"The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
-            "details":{"personFacingReason":"hosted_model_not_enrolled","retryable":false}
-        },
-        "meta":{"id":"evt-refusal"}
-    });
-    let emitted_failure = failed_turn.clone();
+    // The agent works on: a tool step now, and its answer after the first read's lease ended.
     let agent = harness.clone();
     let emitting = session.clone();
     let turn = tokio::spawn(async move {
@@ -542,7 +532,7 @@ async fn live_read(
         );
         agent.emit(&emitting, json!({"type":"action.input.appended","data":{"toolName":"orient"},"meta":{"id":"evt-tool"}}));
         tokio::time::sleep(LEASE + Duration::from_millis(200)).await;
-        agent.emit(&emitting, emitted_failure);
+        agent.emit(&emitting, json!({"type":"message.completed","data":{"message":"Ship on Friday."},"meta":{"id":"evt-answer"}}));
         agent.emit(&emitting, json!({"type":"session.waiting","data":{"wait":"next-user-message"},"meta":{"id":"evt-wait"}}));
     });
     let started = Instant::now();
@@ -558,7 +548,7 @@ async fn live_read(
     turn.await?;
     assert!(
         started.elapsed() < Duration::from_secs(2),
-        "the refusal arrives as it is emitted, not on a poll: {:?}",
+        "the answer arrives as it is emitted, not on a poll: {:?}",
         started.elapsed()
     );
     let types: Vec<&str> = seen.iter().filter_map(|e| e["type"].as_str()).collect();
@@ -569,14 +559,10 @@ async fn live_read(
             "message.completed",
             "step.started",
             "action.input.appended",
-            "turn.failed",
+            "message.completed",
             "session.waiting"
         ],
         "every event once, in order, across the lease end"
-    );
-    assert_eq!(
-        seen[4], failed_turn,
-        "live output preserves the typed refusal"
     );
     assert!(
         harness.live_reads.load(Ordering::SeqCst) - opened_before >= 2,
@@ -587,22 +573,8 @@ async fn live_read(
         .fetch_one(pool)
         .await?;
     assert_eq!((stored, synced), (6, 5), "stored as they arrived");
-    let stored_failure: Value = sqlx::query_scalar(
-        "SELECT event FROM conversation_events WHERE conversation_id=$1 AND event->'meta'->>'id'='evt-refusal'",
-    )
-    .bind(conversation)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(
-        stored_failure, failed_turn,
-        "JSONB preserves the typed refusal"
-    );
     let history = history_as(state, actor, conversation).await?;
     assert_eq!(history["events"].as_array().unwrap().len(), 6);
-    assert_eq!(
-        history["events"][4], failed_turn,
-        "history preserves the typed refusal"
-    );
     assert_eq!(
         history["streamCursor"]["nextIndex"], 6,
         "a live view continues after the stored history"
@@ -731,6 +703,174 @@ async fn postgres_large_history_pages_from_the_store_alone() -> anyhow::Result<(
         }
         assert_eq!((seen, oldest), (300, Some(0)));
         assert!(events(&pool, conversation, Some("bad")).await.is_err());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_typed_refusal_survives_live_lease_renewal_and_history() -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    use tokio::time::{Duration, Instant};
+
+    studio_db::test_util::isolated("transcripts_refusal", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let actor = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let state = AppState {
+            pool: pool.clone(),
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "transcripts-smoke".into(),
+                smoke_token: Some("synthetic-isolated-token".into()),
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person A')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,NULL,'thread',$3)")
+            .bind(thread)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, thread, actor)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Refused question','Preserve the typed refusal')")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let harness = Harness::default();
+        let (runtime, server) = harness.serve().await?;
+        // SAFETY: database smokes run one at a time; Environment restores these on drop.
+        unsafe {
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+            std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+        }
+        let token = "t".repeat(43);
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+            .bind(Uuid::new_v4())
+            .bind(actor)
+            .bind(hex::encode(Sha256::digest(token.as_bytes())))
+            .execute(&pool)
+            .await?;
+        let app = crate::router(state.clone());
+        let (status, view) = command(&app, &pool, thread, &token, "Plan the next release").await?;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let conversation: Uuid = view["conversationId"].as_str().unwrap().parse()?;
+        let session: String =
+            sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+                .bind(conversation)
+                .fetch_one(&pool)
+                .await?;
+        let loaded = super::super::load(&state, actor, conversation, "read").await?;
+        let mut reader = Live::open(&state, &loaded, actor)
+            .await?
+            .expect("the conversation has a session");
+        let opened_before = harness.live_reads.load(Ordering::SeqCst);
+        let failed_turn = json!({
+            "type":"turn.failed",
+            "data":{
+                "code":"MODEL_CALL_FAILED",
+                "message":"The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
+                "details":{"personFacingReason":"hosted_model_not_enrolled","retryable":false}
+            },
+            "meta":{"id":"evt-refusal"}
+        });
+        let emitted_failure = failed_turn.clone();
+        let agent = harness.clone();
+        let turn = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            agent.emit(
+                &session,
+                json!({"type":"step.started","meta":{"id":"evt-step"}}),
+            );
+            agent.emit(&session, json!({"type":"action.input.appended","data":{"toolName":"orient"},"meta":{"id":"evt-tool"}}));
+            // The refusal arrives only after the first live read's lease has ended.
+            tokio::time::sleep(LEASE + Duration::from_millis(200)).await;
+            agent.emit(&session, emitted_failure);
+            agent.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"},"meta":{"id":"evt-wait"}}));
+        });
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(5);
+        let mut seen: Vec<Value> = Vec::new();
+        while seen.last().is_none_or(|e| e["type"] != "session.waiting") {
+            match reader.next(deadline).await? {
+                Read::Events(events) => seen.extend(events),
+                Read::Quiet => anyhow::ensure!(Instant::now() < deadline, "the turn never settled"),
+                Read::Lost => anyhow::bail!("the session was reported lost"),
+            }
+        }
+        turn.await?;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the refusal arrives as it is emitted, not on a poll: {:?}",
+            started.elapsed()
+        );
+        let types: Vec<&str> = seen.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert_eq!(
+            types,
+            [
+                "message.received",
+                "message.completed",
+                "step.started",
+                "action.input.appended",
+                "turn.failed",
+                "session.waiting"
+            ],
+            "every event once, in order, across the lease end"
+        );
+        assert_eq!(seen[4], failed_turn, "live output preserves the typed refusal");
+        assert!(
+            harness.live_reads.load(Ordering::SeqCst) - opened_before >= 2,
+            "the read continued from its cursor after the lease ended"
+        );
+        let (stored, synced): (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM conversation_events WHERE conversation_id=$1),(SELECT synced_index FROM conversation_sessions WHERE conversation_id=$1 AND state='active')")
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((stored, synced), (6, 5), "stored as they arrived");
+        let stored_failure: Value = sqlx::query_scalar(
+            "SELECT event FROM conversation_events WHERE conversation_id=$1 AND event->'meta'->>'id'='evt-refusal'",
+        )
+        .bind(conversation)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored_failure, failed_turn, "JSONB preserves the typed refusal");
+        let history = history_as(&state, actor, conversation).await?;
+        assert_eq!(history["events"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            history["events"][4], failed_turn,
+            "history preserves the typed refusal"
+        );
+        assert_eq!(
+            history["streamCursor"]["nextIndex"], 6,
+            "a live view continues after the stored history"
+        );
+        server.abort();
         Ok(())
     })
     .await
