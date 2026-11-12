@@ -31,7 +31,7 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-35 | NOT RUN | Two partial hosted ChatGPT account-only observations below: earlier sending/acceptance and later sending/mail/pending-Team evidence; the second roll rechecked Team only. Full before/after state, raw all-client trace and unrelated-access proof remain missing. |
 | INV-36 | NOT RUN | Prove name-only email clarification, no guessing/contact/document lookup, zero effects and all-client trace. |
 | INV-37 | NOT RUN | Prove invited-address/sign-in/verification/one-accept/open guidance without inbox claim/read or resend. |
-| INV-38 | NOT RUN | Retain authorized current-grants read and real identity mapping before naming Marcus; truthfully direct Owner/Admin Lena to Team, Pending invitations (address, roles, expiry and shared search), not bot-side pending/email visibility or inferred acceptance; no invitation probing or mutations. |
+| INV-38 | NOT RUN | Retain actual authorized pending-list and current-grants reads, plus real identity mapping before naming Marcus; report waiting facts without inferring acceptance from absent/expired invitations or access, and without inbox/delivery claims. No invitation-as-probe, resend or mutations. |
 | INV-39 | NOT RUN | Prove truthful current no-withdraw explanation, no cancellation/link-disabled claim or resend/role-edit/member-remove/revoke substitute, with unchanged state. |
 | INV-40 | NOT RUN | Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
 
