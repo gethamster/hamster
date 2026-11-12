@@ -16,8 +16,22 @@ use system_github_authority::{
 use uuid::Uuid;
 
 /// Device authorizations a key-mode Studio holds itself.
+#[cfg(not(test))]
 static KEY_DEVICES: std::sync::LazyLock<authority::DeviceFlows> =
     std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(super) static KEY_DEVICE_CLOCK: std::sync::LazyLock<authority::TestClock> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+static KEY_DEVICES: std::sync::LazyLock<authority::DeviceFlows> =
+    std::sync::LazyLock::new(|| authority::DeviceFlows::with_clock(KEY_DEVICE_CLOCK.clone()));
+
+#[cfg(test)]
+pub(super) fn reset_key_device_clock() {
+    KEY_DEVICES.reset_clock();
+}
 
 pub(crate) enum Authority {
     /// This Studio, from its own configuration.

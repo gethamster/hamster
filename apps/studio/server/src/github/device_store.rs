@@ -1,6 +1,6 @@
-//! The pending GitHub device codes, kept in the database so that any Studio pod
-//! can finish one. A pod claims a due row by moving `next_poll_at` forward: only
-//! one pod asks GitHub per interval, and a pod that stops leaves the row due.
+//! Durable attempt metadata and renewable claims, not device secrets. Healthy renewal
+//! keeps claims exclusive; after a lease lapses, another worker can claim the row
+//! while the original work continues unfenced.
 use super::device::Progress;
 use crate::error::AppResult;
 use chrono::{DateTime, Utc};
@@ -26,7 +26,7 @@ pub(super) async fn begin(
 ) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO github_device_codes(org_id,user_id,handle,poll_seconds,expires_at,next_poll_at)
-         VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$4))
+         VALUES($1,$2,$3,$4,$5,LEAST($5,now()+make_interval(secs=>$4)))
          ON CONFLICT (org_id,user_id) DO UPDATE SET handle=EXCLUDED.handle,
            poll_seconds=EXCLUDED.poll_seconds, expires_at=EXCLUDED.expires_at,
            next_poll_at=EXCLUDED.next_poll_at, status='waiting', detail=''",
@@ -104,9 +104,8 @@ pub(super) async fn claim_due_for(
         "UPDATE github_device_codes c SET next_poll_at=clock_timestamp()+make_interval(secs=>$2)
          WHERE (c.org_id,c.user_id) IN (
            SELECT org_id,user_id FROM github_device_codes
-           WHERE status='waiting' AND
-             (expires_at<=clock_timestamp() OR
-              (next_poll_at<=clock_timestamp() AND ($1::text[] IS NULL OR handle=ANY($1))))
+           WHERE status='waiting' AND next_poll_at<=clock_timestamp()
+             AND (expires_at<=clock_timestamp() OR $1::text[] IS NULL OR handle=ANY($1))
            FOR UPDATE SKIP LOCKED)
          RETURNING c.org_id AS org,c.user_id AS member,c.handle,
            c.expires_at<=clock_timestamp() AS expired,c.next_poll_at AS lease_until",
@@ -131,7 +130,7 @@ pub(super) async fn renew(
         "WITH held AS (
            SELECT org_id,user_id FROM github_device_codes
            WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'
-             AND next_poll_at=$4 AND expires_at>clock_timestamp()
+             AND next_poll_at=$4
            FOR UPDATE NOWAIT)
          UPDATE github_device_codes c SET next_poll_at=clock_timestamp()+make_interval(secs=>$5)
          FROM held WHERE c.org_id=held.org_id AND c.user_id=held.user_id
@@ -143,7 +142,7 @@ pub(super) async fn renew(
 pub(super) async fn reschedule(pool: &PgPool, code: &Due, expected: DateTime<Utc>, interval: Option<u64>) -> AppResult<()> {
     sqlx::query(
         "UPDATE github_device_codes SET poll_seconds=COALESCE($5,poll_seconds),
-           next_poll_at=clock_timestamp()+make_interval(secs=>COALESCE($5,poll_seconds))
+           next_poll_at=LEAST(expires_at,clock_timestamp()+make_interval(secs=>COALESCE($5,poll_seconds)))
          WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting' AND next_poll_at=$4",
     ).bind(code.org).bind(code.member).bind(&code.handle).bind(expected)
         .bind(interval.map(|seconds| seconds as i32)).execute(pool).await?;
@@ -165,19 +164,15 @@ pub(super) async fn end(
     ended: Ended<'_>,
 ) -> AppResult<bool> {
     let done = match ended {
-        Ended::Connected => {
-            let mut transaction = pool.begin().await?;
-            // Acquire the row before evaluating its deadline: a lock wait can cross expiry.
-            sqlx::query("SELECT org_id FROM github_device_codes WHERE org_id=$1 AND user_id=$2 FOR UPDATE")
-                .bind(org).bind(member).execute(&mut *transaction).await?;
-            let done = sqlx::query(
-                "DELETE FROM github_device_codes
-                 WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'
-                   AND expires_at>clock_timestamp()",
-            ).bind(org).bind(member).bind(handle).execute(&mut *transaction).await?;
-            transaction.commit().await?;
-            done
-        }
+        Ended::Connected => sqlx::query(
+            "DELETE FROM github_device_codes
+             WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'",
+        )
+        .bind(org)
+        .bind(member)
+        .bind(handle)
+        .execute(pool)
+        .await?,
         Ended::Expired | Ended::Failed(_) => {
             let (status, detail) = match ended {
                 Ended::Failed(detail) => ("failed", detail),
@@ -221,7 +216,7 @@ mod tests {
             sqlx::query("UPDATE github_device_codes SET next_poll_at=now()-interval '1 second'").execute(&pool).await?;
             let (first, second) = tokio::join!(claim_due(&pool), claim_due(&pool));
             let claimed: Vec<Due> = first?.into_iter().chain(second?).collect();
-            assert_eq!(claimed.len(), 1, "two pods never claim the same row");
+            assert_eq!(claimed.len(), 1, "simultaneous claims select one current owner");
             assert_eq!(claimed[0].handle, "h1");
             assert!(!claimed[0].expired);
             let old = super::super::device::Notification::capture(&pool, org, member).await?;
@@ -239,9 +234,11 @@ mod tests {
                 .bind(org).bind(member).execute(&pool).await?;
             assert!(!waiting.is_current(&pool).await?);
             assert_eq!(progress(&pool, org, member).await?, Some(Progress::Expired));
-            assert!(!end(&pool, org, member, "h3", Ended::Connected).await?,
-                "late connection cannot delete an expired row before the sweeper");
+            assert!(end(&pool, org, member, "h3", Ended::Connected).await?,
+                "accepted redemption settles connected even after its approval deadline");
+            assert_eq!(observation(&pool, org, member).await?, None);
             assert!(waiting_authorizations(&pool, member).await?.is_empty());
+            begin(&pool, org, member, "h3-expired", Utc::now() - chrono::Duration::seconds(1), 1).await?;
             let expired = super::super::device::Notification::capture(&pool, org, member).await?;
             sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '2 days' WHERE org_id=$1 AND user_id=$2")
                 .bind(org).bind(member).execute(&pool).await?;

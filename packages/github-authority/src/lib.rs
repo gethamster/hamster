@@ -194,11 +194,42 @@ pub struct DeviceCode {
     pub interval: u64,
 }
 
+/// A shared manual monotonic clock for device-flow integration tests.
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Clone)]
+pub struct TestClock(std::sync::Arc<std::sync::Mutex<std::time::Instant>>);
+
+#[cfg(any(test, feature = "test-util"))]
+impl Default for TestClock {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())))
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl TestClock {
+    pub fn now(&self) -> std::time::Instant {
+        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn advance(&self, duration: Duration) {
+        let mut now = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *now += duration;
+    }
+
+    pub fn reset(&self) {
+        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = std::time::Instant::now();
+    }
+}
+
 /// Device authorizations in progress, each by an opaque handle bound to the
 /// owner (a tenant), member and App that started it.
 // ponytail: in memory; a restart drops them and the member starts again.
 #[derive(Default)]
-pub struct DeviceFlows(std::sync::Mutex<BTreeMap<String, HeldDevice>>);
+pub struct DeviceFlows(
+    std::sync::Mutex<BTreeMap<String, HeldDevice>>,
+    #[cfg(any(test, feature = "test-util"))] Option<TestClock>,
+);
 
 struct HeldDevice {
     owner: String,
@@ -234,21 +265,54 @@ impl Drop for DevicePoll<'_> {
         let mut held = self.flows.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(device) = held.get_mut(self.handle) {
             device.in_flight = false;
-            device.next_poll = std::time::Instant::now() + Duration::from_secs(device.interval);
+            #[cfg(not(any(test, feature = "test-util")))]
+            {
+                device.next_poll = std::time::Instant::now() + Duration::from_secs(device.interval);
+            }
+            #[cfg(any(test, feature = "test-util"))]
+            {
+                device.next_poll = self.flows.now() + Duration::from_secs(device.interval);
+            }
         }
     }
 }
 
 impl DeviceFlows {
-    /// Keep `code` until it expires; the handle names it.
+    /// Use the same manual clock as the OAuth provider in integration tests.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn with_clock(clock: TestClock) -> Self {
+        Self(std::sync::Mutex::default(), Some(clock))
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn reset_clock(&self) {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+        if let Some(clock) = &self.1 {
+            clock.reset();
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn now(&self) -> std::time::Instant {
+        #[cfg(any(test, feature = "test-util"))]
+        if let Some(clock) = &self.1 {
+            return clock.now();
+        }
+        std::time::Instant::now()
+    }
+
+    /// Keep `code` until expiry, or until its in-flight redemption finishes.
     pub fn hold(&self, owner: &str, member: Uuid, app_id: u64, code: &DeviceCode) -> String {
         let handle = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        #[cfg(not(any(test, feature = "test-util")))]
         let now = std::time::Instant::now();
+        #[cfg(any(test, feature = "test-util"))]
+        let now = self.now();
         let mut held = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        held.retain(|_, device| device.expires > now);
+        held.retain(|_, device| device.in_flight || device.expires > now);
         held.insert(
             handle.clone(),
             HeldDevice {
@@ -270,6 +334,7 @@ impl DeviceFlows {
     pub async fn link(&self, app: &App, handle: &str, owner: &str, member: Uuid) -> Result<DeviceLink> {
         let code = {
             let mut held = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            #[cfg(not(any(test, feature = "test-util")))]
             let Some(device) = held.get_mut(handle).filter(|device|
                 device.owner == owner && device.member == member
                     && device.app_id == app.identity().app_id
@@ -277,7 +342,20 @@ impl DeviceFlows {
             ) else {
                 return Ok(DeviceLink::NotHeld);
             };
+            #[cfg(any(test, feature = "test-util"))]
+            let Some(device) = held.get_mut(handle).filter(|device|
+                device.owner == owner && device.member == member
+                    && device.app_id == app.identity().app_id
+                    && device.expires > self.now()
+            ) else {
+                return Ok(DeviceLink::NotHeld);
+            };
+            #[cfg(not(any(test, feature = "test-util")))]
             if device.in_flight || device.next_poll > std::time::Instant::now() {
+                return Ok(DeviceLink::Pending { state: wire::DeviceState::Pending, interval: device.interval });
+            }
+            #[cfg(any(test, feature = "test-util"))]
+            if device.in_flight || device.next_poll > self.now() {
                 return Ok(DeviceLink::Pending { state: wire::DeviceState::Pending, interval: device.interval });
             }
             device.in_flight = true;
@@ -312,7 +390,10 @@ impl DeviceFlows {
 
     /// Opaque handles held for this owner and App; never expose device secrets.
     pub fn handles(&self, owner: &str, app_id: u64) -> Vec<String> {
+        #[cfg(not(any(test, feature = "test-util")))]
         let now = std::time::Instant::now();
+        #[cfg(any(test, feature = "test-util"))]
+        let now = self.now();
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .filter(|(_, device)| device.owner == owner && device.app_id == app_id && device.expires > now)

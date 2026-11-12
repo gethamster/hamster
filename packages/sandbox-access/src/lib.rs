@@ -26,11 +26,14 @@ mod stream_token;
 mod templates;
 mod thread_image;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 extern crate self as system_sandbox_access;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 #[path = "../tests/proxy.rs"]
 mod test_fixture;
+
+#[cfg(feature = "test-util")]
+pub mod test_util;
 
 #[cfg(test)]
 mod live_identity;

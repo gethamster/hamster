@@ -108,7 +108,9 @@ async fn until_settled_within(
     Ok(())
 }
 
-/// Each pod claims due rows; only one pod polls a code per pace.
+/// Healthy renewal keeps one pod polling a code; a lost lease does not fence
+/// already-running work, and another pod may claim it. Older holders also lack
+/// the newer holder's in-flight guard.
 pub async fn run(state: AppState) {
     run_with_timing(state, system_github_authority::DEVICE_POLL_LEASE, system_github_authority::DEVICE_POLL_RENEW).await;
 }
@@ -118,8 +120,17 @@ pub(crate) async fn run_for_test(state: AppState) {
     run_with_timing(state, Duration::from_secs(1), Duration::from_millis(250)).await;
 }
 
+#[cfg(test)]
+pub(crate) async fn run_fast_for_test(state: AppState) {
+    run_with_tick(state, system_github_authority::DEVICE_POLL_LEASE, system_github_authority::DEVICE_POLL_RENEW, Duration::from_millis(1)).await;
+}
+
 async fn run_with_timing(state: AppState, lease: Duration, renew: Duration) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    run_with_tick(state, lease, renew, Duration::from_secs(1)).await;
+}
+
+async fn run_with_tick(state: AppState, lease: Duration, renew: Duration, tick: Duration) {
+    let mut tick = tokio::time::interval(tick);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;

@@ -857,6 +857,32 @@ async fn an_inflight_device_poll_gates_requests_without_holding_the_mutex() {
 }
 
 #[tokio::test]
+async fn an_accepted_device_reply_survives_expiry_while_another_member_starts() {
+    let (mut app, _) = app().await;
+    let oauth = DeviceOAuthServer::serve(
+        &mut app,
+        vec![serde_json::json!({"access_token": "ghu_writer", "expires_in": 28800})],
+        true,
+    ).await;
+    let flows = DeviceFlows::default();
+    let member = Uuid::from_u128(3);
+    let handle = held_device(&flows, member);
+    let (answer, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(
+        flows.link(&app, &handle, "tenant-a", member),
+        async {
+            oauth.state.entered.notified().await;
+            flows.0.lock().expect("held devices").get_mut(&handle)
+                .expect("accepted attempt").expires = std::time::Instant::now() - Duration::from_secs(1);
+            held_device(&flows, Uuid::from_u128(4));
+            oauth.state.release.notify_one();
+        }
+    ) }).await.expect("accepted reply completes within its bound");
+    assert!(matches!(answer.expect("accepted redemption"), DeviceLink::Linked(_, _)),
+        "starting another attempt cannot discard an in-flight accepted response");
+    assert_eq!(oauth.calls(), 1);
+}
+
+#[tokio::test]
 async fn device_slow_down_is_cumulative_and_pending_does_not_reset_it() {
     let (mut app, _) = app().await;
     let oauth = DeviceOAuthServer::serve(&mut app, vec![

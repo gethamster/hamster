@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_fixture::{Fixture, fixture, mint};
+use crate::test_fixture::{Fixture, fixture, mint, register};
 use axum::{
     Router,
     body::Body,
@@ -19,36 +19,6 @@ struct Broker {
 
 const MEMBER: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
 const STRANGER: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
-
-fn register(fixture: &Fixture, tenant: &str) {
-    let store = &fixture.app.store;
-    let issuer = fixture.app.config.issuer.clone();
-    let ca = store
-        .registration("tenant-a")
-        .expect("registration")
-        .and_then(|r| r.issuer_ca_pem);
-    if store.binding(tenant).expect("binding").is_none() {
-        let mut binding = store.prepare(tenant).expect("prepare");
-        binding.tenant_principal =
-            system_identity::Principal::new(&issuer, format!("tenant:{tenant}"))
-                .expect("principal")
-                .gateway_subject();
-        store.publish(binding).expect("publish");
-    }
-    store
-        .register_identity(
-            tenant,
-            &crate::store::Registration {
-                owner_subject: None,
-                studio_subject: Some(format!("studio:{tenant}")),
-                principal: system_identity::Principal::new(&issuer, format!("tenant:{tenant}"))
-                    .expect("principal"),
-                audience: fixture.app.config.audience.clone(),
-                issuer_ca_pem: ca,
-            },
-        )
-        .expect("register");
-}
 
 async fn broker() -> Broker {
     broker_with(|_, _| {}).await

@@ -50,27 +50,31 @@ If the person has the original code and verification URI, use them; otherwise wa
 until the attempt finishes or expires. Missing display metadata must never instruct
 restarting authorization while the attempt is still waiting.
 The stored expiry and the start response use the same absolute deadline, anchored
-before the request to GitHub, including any later connection-pool wait. Reads report
-a waiting attempt as expired once that deadline passes, even before polling catches up.
+before the request to GitHub, including any later connection-pool wait.
+Readers can briefly show expired after that approval deadline while an accepted
+redemption is finalizing; a late successful settlement then reports connected.
 The secret device code stays in the GitHub App holder's memory, not in Studio's SQL
 metadata. Key-mode processes claim only handles they hold; Access-mode processes
 can redeem through the remote holder. A missing local secret never ends an attempt.
-Claims reserve a 60-second lease and renew it every 20 seconds throughout redemption
-and finalization, without cancelling that work. Pending approval returns to the current
-polling interval. When a polling task or process stops renewing, another redeemer can claim
-the row after its lease lapses. Any process may expire a waiting row at its stored
-deadline, even during an active poll: finalization still running at expiry ends as expired.
-In key mode, restarting the holding process loses the secret. That attempt cannot
-complete and remains waiting until its expiry; SQL metadata alone cannot redeem it.
+Claims reserve a 60-second lease and renew it every 20 seconds through redemption
+and finalization. Healthy renewal prevents overlapping claims; if renewal fails or
+stalls beyond the lease, the original work continues unfenced and another worker
+can claim the same handle. Nothing fences or cancels that work.
+Pending approval returns to the current polling interval. Any process may expire
+a waiting row after its approval deadline only once its claim lease has lapsed.
+An accepted redemption records its actual finalization outcome, connected or failed,
+even after that deadline. In key mode, restarting the holder loses the secret;
+the attempt cannot complete and expires after its deadline and last lease lapse.
 A new attempt replaces the previous one for that organization and member.
 Successful settlement removes the attempt, and normal cleanup removes old attempts.
 
-The holder increases that interval by five seconds for every GitHub `slow_down` and
-enforces it before contacting GitHub, including for older Studio clients. Studio keeps
-the returned interval in the existing `poll_seconds` field; `next_poll_at` represents
-either the next scheduled poll or an active claim's lease. An older holder that sends
-no interval leaves Studio's existing pace unchanged; adaptive feedback needs the holder
-upgrade too. Plain pending polls stay quiet; other OAuth outcomes log a safe result
+The updated holder increases its interval by five seconds for every GitHub `slow_down`
+and enforces it before contacting GitHub, including for older Studio clients.
+An older holder does not have the new in-flight guard. Studio keeps the returned
+interval in the existing `poll_seconds` field; `next_poll_at` represents either the
+next scheduled poll or an active claim's lease. An older holder that sends no interval
+leaves Studio's existing pace unchanged; adaptive feedback needs the holder upgrade too.
+Plain pending polls stay quiet; other OAuth outcomes log a safe result
 code and the interval, never an approval code, secret, token or handle.
 The Access-mode holder is the separately released `sandbox-access` executable;
 upgrading Studio alone does not replace its compiled GitHub authority.
