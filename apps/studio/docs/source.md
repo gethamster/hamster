@@ -34,10 +34,11 @@ organization's installation.
 `read source` and `read source/repositories` report the member's device
 authorization progress independently of that installation. All authorization
 guidance comes from the same decision, including selected-repository binder
-recovery. While the member's code is waiting, reads and selection recovery report
-waiting and its absolute expiry without starting another attempt or returning the code or link.
-Expired and failed attempts need a new authorization unless the member is now
-known to be authorized; `githubDeviceDetail` retains the failure context.
+recovery. Unknown member authorization calls for retrying the read, regardless of
+the device row. With known authorization, a waiting attempt reports waiting and
+its absolute expiry, without starting another attempt or returning its code or link.
+Expired and failed attempts need new authorization only when the member is known
+to be missing authorization; `githubDeviceDetail` retains the failure context.
 Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
 
 Device attempts use the existing per-organization, per-member storage for their

@@ -204,9 +204,7 @@ async fn execute_with(
                 "account": account.account,
                 "reason": account.reason,
                 "retryable": account.retryable,
-                "nextStep": if account.retryable {
-                    json!({"actor": "bot", "tool": "read", "path": "source/repositories"})
-                } else if account.reason == "installation_not_connected" || account.reason == "installation_gone" {
+                "nextStep": if account.retryable || account.reason == "installation_not_connected" || account.reason == "installation_gone" {
                     crate::source::readiness::github_pending_step(&result, true, &account.reason).step
                 } else if account.reason == "sandbox_contract_mismatch" {
                     json!({"actor": "operator", "action": "check_studio_sandbox_access_compatibility", "readAfter": "source/repositories"})
@@ -365,9 +363,10 @@ async fn readiness_as(
         }
         if answer.unavailable {
             result["githubUnavailable"] = json!(true);
-            missing.push(json!(
-                "GitHub could not be checked right now; read source again shortly."
-            ));
+            missing.push(json!(format!(
+                "GitHub source availability could not be checked. {}",
+                crate::source::readiness::github_pending_step(&result, admin, "member_not_authorized").advice
+            )));
         }
         if !missing.is_empty() {
             result["sourceReady"] = json!(false);
@@ -1010,6 +1009,217 @@ mod tests {
             recovered_pool.close().await;
             Ok(())
         }).await
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AuthorizationAction {
+        Retry,
+        Wait,
+        Start,
+        None,
+    }
+
+    fn assert_authorization_step(step: &Value, expected: AuthorizationAction, cell: &str) {
+        let actual = if step.is_null() {
+            AuthorizationAction::None
+        } else if step["action"] == "wait_for_device_approval" {
+            assert_eq!(step["tool"], "read", "{cell}: {step}");
+            assert_eq!(step["path"], "source?wait=github", "{cell}: {step}");
+            AuthorizationAction::Wait
+        } else if step["tool"] == "update" && step["path"] == "github/installations" {
+            AuthorizationAction::Start
+        } else if step["tool"] == "read"
+            && matches!(step["path"].as_str(), Some("source" | "source/repositories"))
+        {
+            AuthorizationAction::Retry
+        } else {
+            panic!("{cell}: unrecognized authorization step: {step}");
+        };
+        assert_eq!(actual, expected, "{cell}: {step}");
+    }
+
+    fn assert_authorization_advice(
+        advice: &Value,
+        expected: AuthorizationAction,
+        required: bool,
+        cell: &str,
+    ) {
+        let Some(advice) = advice.as_str() else {
+            assert!(!required, "{cell}: missing advice: {advice}");
+            return;
+        };
+        let lower = advice.to_ascii_lowercase();
+        let starts = lower.contains("update github/installations")
+            || lower.contains("link_own_github_identity")
+            || lower.contains("personal github settings");
+        let waits = lower.contains("device approval is still pending")
+            || lower.contains("wait for this attempt to finish or expire");
+        let retries = lower.contains("retry read source")
+            || lower.contains("read source again")
+            || lower.contains("try reading source again")
+            || lower.contains("try again in a minute");
+        assert!(!starts || expected == AuthorizationAction::Start, "{cell}: {advice}");
+        assert!(!waits || expected == AuthorizationAction::Wait, "{cell}: {advice}");
+        assert!(!retries || expected == AuthorizationAction::Retry, "{cell}: {advice}");
+        match expected {
+            AuthorizationAction::Start => assert!(!required || starts, "{cell}: {advice}"),
+            AuthorizationAction::Wait => assert!(!required || waits, "{cell}: {advice}"),
+            AuthorizationAction::Retry => {
+                for forbidden in [
+                    "github/installations", "userCode", "verificationUri", "redirectUrl",
+                    "authorize GitHub", "connect GitHub",
+                ] {
+                    assert!(!advice.contains(forbidden), "{cell}: {advice}");
+                }
+                assert!(!required || retries || lower.contains("read source"), "{cell}: {advice}");
+            }
+            AuthorizationAction::None => {
+                assert!(!starts && !waits && !retries, "{cell}: {advice}");
+            }
+        }
+    }
+
+    async fn authorization_precedence_matrix(
+        database: &'static str,
+        only: Option<(&'static str, &'static str)>,
+    ) -> anyhow::Result<()> {
+        use crate::github::device::{Progress, set_progress_for_test};
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated(database, |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Authorization matrix','authorization-matrix')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: member, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            let (github, api) = GitHub::serve().await?;
+            let mut cells = 0;
+            for authorization in ["good", "missing", "unknown"] {
+                let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
+                // Keep the installation connected even when this member's identity is missing.
+                holder.link(Uuid::new_v4());
+                if authorization != "missing" {
+                    holder.link(member);
+                }
+                sqlx::query("DELETE FROM member_github_accounts WHERE user_id=$1")
+                    .bind(member).execute(&pool).await?;
+                if authorization != "missing" {
+                    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"7\":[2,3]}')")
+                        .bind(member).bind(system_github_authority::fake::USER_ID as i64)
+                        .execute(&pool).await?;
+                }
+                let app = if authorization == "unknown" {
+                    GitHubApp::with_authority(
+                        &api,
+                        crate::github::authority::Authority::Access(
+                            crate::github::access::Client::new(holder.offline()),
+                        ),
+                    )
+                } else {
+                    holder.app(&api)
+                };
+                for status in ["none", "waiting", "expired", "failed"] {
+                    if only.is_some_and(|filter| filter != (authorization, status)) {
+                        continue;
+                    }
+                    let progress = match status {
+                        "none" => None,
+                        "waiting" | "expired" => Some(Progress::Waiting),
+                        "failed" => Some(Progress::Failed("Matrix device approval failed.".into())),
+                        _ => unreachable!(),
+                    };
+                    set_progress_for_test(&pool, org, member, progress).await?;
+                    if status == "expired" {
+                        sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
+                            .bind(org).bind(member).execute(&pool).await?;
+                    }
+                    let expected = match (authorization, status) {
+                        ("unknown", _) => AuthorizationAction::Retry,
+                        (_, "waiting") => AuthorizationAction::Wait,
+                        ("good", _) => AuthorizationAction::None,
+                        ("missing", _) => AuthorizationAction::Start,
+                        _ => unreachable!(),
+                    };
+                    let read = readiness_as(&state, &grant, true, &Ok(&app), None).await;
+                    let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
+                    set_progress_for_test(&pool, org, member, None).await?;
+                    for (surface, payload) in [("readiness", read?), ("list", listed?)] {
+                        cells += 1;
+                        let cell = format!("{authorization}/{status}/{surface}");
+                        let authorized = match authorization {
+                            "good" => json!(true),
+                            "missing" => json!(false),
+                            _ => Value::Null,
+                        };
+                        assert_eq!(payload.get("githubMemberAuthorized"), Some(&authorized), "{cell}: {payload}");
+                        assert_eq!(payload["sourceReady"], false, "{cell}: {payload}");
+                        if authorization == "unknown" {
+                            assert_ne!(payload["githubUnavailable"], true, "{cell}: {payload}");
+                        }
+                        assert_eq!(payload["mustConnectGitHub"], authorization == "missing", "{cell}: {payload}");
+                        assert_eq!(payload["githubDeviceCode"], status, "{cell}: {payload}");
+                        assert_authorization_step(&payload["githubNextStep"], expected, &format!("{cell}/githubNextStep"));
+                        assert_authorization_advice(
+                            &payload["nextStep"], expected,
+                            true, &format!("{cell}/nextStep"),
+                        );
+                        if surface == "list" {
+                            assert_authorization_step(&payload["refreshStep"], expected, &format!("{cell}/refreshStep"));
+                            assert_authorization_advice(&payload["availableNote"], expected, true, &format!("{cell}/availableNote"));
+                            assert_authorization_advice(
+                                &payload["connectStep"], expected, authorization == "missing",
+                                &format!("{cell}/connectStep"),
+                            );
+                            let accounts = payload["unreachableAccounts"].as_array().expect("LIST account diagnostics");
+                            if authorization == "unknown" {
+                                assert_eq!(accounts.len(), 1, "{cell}: {payload}");
+                            }
+                            for account in accounts {
+                                assert_eq!(account["account"], "acme", "{cell}: {account}");
+                                assert_eq!(account["reason"], "github_unavailable", "{cell}: {account}");
+                                assert_eq!(account["retryable"], true, "{cell}: {account}");
+                                assert_authorization_step(&account["nextStep"], AuthorizationAction::Retry, &format!("{cell}/unreachableAccounts"));
+                            }
+                        }
+                        for advice in payload["sourceMissing"].as_array().into_iter().flatten() {
+                            assert_authorization_advice(advice, expected, false, &format!("{cell}/sourceMissing"));
+                        }
+                    }
+                }
+            }
+            assert_eq!(cells, if only.is_some() { 2 } else { 24 });
+            assert!(github.calls("POST", "login/device/code").is_empty(),
+                "Readiness and LIST must never create a device authorization");
+            let flows: i64 = sqlx::query_scalar("SELECT count(*) FROM github_flows WHERE user_id=$1")
+                .bind(member).fetch_one(&pool).await?;
+            assert_eq!(flows, 0, "Readiness and LIST must never mint a browser authorization");
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_authorization_precedence_matrix() -> anyhow::Result<()> {
+        authorization_precedence_matrix("github_authorization_matrix", None).await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_authorization_precedence_unknown_expired() -> anyhow::Result<()> {
+        authorization_precedence_matrix("github_unknown_expired", Some(("unknown", "expired"))).await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_authorization_precedence_unknown_failed() -> anyhow::Result<()> {
+        authorization_precedence_matrix("github_unknown_failed", Some(("unknown", "failed"))).await
     }
 
     #[tokio::test]
