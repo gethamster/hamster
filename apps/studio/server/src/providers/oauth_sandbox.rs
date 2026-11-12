@@ -326,7 +326,7 @@ async fn sweep(pool: &sqlx::PgPool, access: &SandboxAccess) -> AppResult<()> {
 }
 
 /// At start and then every minute, deletes sign-in sandboxes left by ended attempts.
-pub async fn run(state: crate::AppState) {
+pub(crate) async fn run(state: crate::AppState) {
     let Some(access) = SandboxAccess::from_env() else {
         return;
     };
