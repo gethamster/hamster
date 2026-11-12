@@ -17,18 +17,38 @@ const method = { id: 'subscription', name: 'Subscription', instruction: '', fiel
 const library = [
   { id: 'claude-code', name: 'Claude', category: 'Subscription', slot: 'claude-code', methods: [method] },
   { id: 'codex', name: 'Codex', category: 'Subscription', slot: 'codex', methods: [method] },
+  { id: 'openrouter', name: 'OpenRouter', category: 'API', slot: 'model', methods: [{ id: 'key', name: 'API key', flow: 'credentials', instruction: '', fields: [{ id: 'key', label: 'API key', secret: true, required: true, defaultValue: '' }] }] },
 ];
 const link = state => `https://claude.com/cai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=${state}`;
 const codes = [];
 const cancelled = [];
 let status = 'pending';
+let connections = [];
+const transportMessage = 'Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.';
+let transportConfigured = false;
+let settingsUnavailable = false;
 await context.route('https://claude.com/**', route => route.fulfill({ contentType: 'text/html', body: '<p>Claude</p>' }));
 await context.route('**/api/**', route => reply(route, []));
 // Later routes win: the attempt-status pattern also matches `oauth/start`, so it goes first.
 await context.route(/\/api\/v1\/providers\/oauth\/[\w-]+$/, route => reply(route, { status }));
 await context.route('**/auth/session', route => reply(route, { user: { id: 'member', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }], projects: [] }));
 await context.route('**/api/v1/provider-library', route => reply(route, { providers: library, canManageInstance: false }));
-await context.route('**/api/v1/providers', route => reply(route, { connections: [], canManageInstance: false }));
+await context.route('**/api/v1/providers', route => {
+  if (route.request().method() === 'POST') {
+    const input = route.request().postDataJSON();
+    connections = [{ id: 'personal-key', libraryId: input.libraryId, method: input.method, name: input.name, scope: input.scope, state: 'active', selected: true, configuration: {}, revision: 1, canManage: true }];
+    return reply(route, connections[0]);
+  }
+  return reply(route, { connections, canManageInstance: false });
+});
+await context.route('**/api/v1/models/settings', route => settingsUnavailable
+  ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Model settings unavailable' }) })
+  : reply(route, {
+    defaults: [], unusable: [], canManageInstance: false, installationDefault: null,
+    connections: connections.map(connection => ({ ...connection, usable: transportConfigured,
+      ...(!transportConfigured ? { unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage } : {}),
+    })),
+  }));
 await context.route('**/api/v1/providers/oauth/start', route => {
   const { libraryId } = route.request().postDataJSON();
   return reply(route, libraryId === 'codex'
@@ -91,6 +111,22 @@ try {
   await paste.press('Enter');
   await providers.getByRole('button', { name: 'Add provider' }).waitFor();
   assert.deepEqual(codes, ['bad#one', 'good#two']);
+  await providers.getByRole('button', { name: 'Add provider' }).click();
+  await providers.getByRole('group', { name: 'Provider library' }).getByRole('button', { name: /^OpenRouter/ }).click();
+  await providers.getByLabel('API key', { exact: true }).fill('fixture-key');
+  await providers.getByRole('button', { name: 'Connect', exact: true }).click();
+  await providers.getByText(transportMessage, { exact: true }).waitFor();
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
+  assert.equal(await providers.getByRole('alert').count(), 0, 'credential storage succeeds even without hosted transport');
+  transportConfigured = true;
+  await page.reload();
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
+  assert.equal(await providers.getByText(transportMessage, { exact: true }).count(), 0, 'configured transport has no unavailable notice');
+  settingsUnavailable = true;
+  await page.reload();
+  await providers.getByRole('alert').waitFor();
+  assert.ok(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).isVisible(), 'eligibility failure must not hide connected providers');
+  assert.ok(await providers.getByRole('button', { name: 'Add provider', exact: true }).isEnabled(), 'eligibility failure must not block provider management');
   assert.deepEqual(errors, []);
   console.log('provider sign-in browser test passed');
 } finally {

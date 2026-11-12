@@ -15,10 +15,12 @@ import { Field, formClass } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 import { singleFlight } from './single-flight.mjs';
 import { userMessage } from "./api-errors.mjs";
+import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
 export function Providers() {
   const [data,setData] = useState<Awaited<ReturnType<typeof loadProviders>>|null>(null);
+  const [transportNotices,setTransportNotices] = useState<string[]>([]);
   const [adding,setAdding] = useState(false);
   const [search,setSearch] = useState('');
   const [provider,setProvider] = useState<LibraryProvider|null>(null);
@@ -66,7 +68,19 @@ export function Providers() {
     void poll();
     return()=>{setSaving(false);setCopied(undefined);controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(attemptId).catch(()=>{});};
   },[attemptId]);
-  async function refresh(signal?: AbortSignal) {const generation=++loadGeneration.current;const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){setData(next);setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);}}
+  async function refresh(signal?: AbortSignal) {
+    const generation=++loadGeneration.current;
+    const next=await loadProviders(signal);
+    if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){
+      setData(next);
+      setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);
+    }
+    const settings=next.connections.length?await loadModelSettings(signal):undefined;
+    const connections=settings?.connections as (ProviderConnection & { usable: boolean; unusableReason?: string; unusableMessage?: string })[]|undefined;
+    if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){
+      setTransportNotices([...new Set(connections?.filter(connection=>connection.usable===false&&connection.unusableReason==='hosted_provider_transport_not_configured').flatMap(connection=>connection.unusableMessage?[connection.unusableMessage]:[])??[])]);
+    }
+  }
   async function act(work:()=>Promise<void>) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError(userMessage(failure));try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
   async function disconnect(connection:ProviderConnection) { await act(async()=>{try{await changeProvider(connection,'revoke');await refresh();}finally{setRemoving(undefined);}}); }
   function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');}
@@ -104,6 +118,7 @@ export function Providers() {
       ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy||signingIn} onClick={close}><ArrowLeft size={16}/></Button>
       : <PanelAddAction label="Add provider" open={false} navigation disabled={busy||!data} onToggle={()=>{setAdding(true);setSearch('');}} />}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!adding&&!provider&&transportNotices.map(message=><SettingsStatus key={message} label="Provider transport unavailable" description={message} />)}
     {!data && !error && <LoadingPulse label="Loading providers…" />}
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>void act(refresh)}>Try again</Button>}
     {adding&&!provider&&<>

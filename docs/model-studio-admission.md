@@ -56,6 +56,25 @@ role and System defaults, then the installation model. Instance choices inherit
 only instance and installation defaults. The response includes the public
 `installationDefault` identity configured by the operator.
 
+`GET /api/v1/models/settings` retains visible personal and instance connections
+even when the hosted transport cannot use them. Each model-compatible connection
+includes `usable`; an unusable connection also includes `unusableReason` and
+`unusableMessage`. Models and Providers use this server-owned eligibility rather
+than inferring transport support from the provider library. Non-model providers
+remain in the separate `unusable` list.
+
+Hosted transport supports OpenRouter, Tuara, OpenAI, and Anthropic connections.
+Other model-compatible libraries report
+`provider_not_supported_on_hosted_transport`. A supported library without
+`STUDIO_PROVIDER_CREDENTIALS_CONFIG` reports
+`hosted_provider_transport_not_configured`: “Your provider is connected, but this
+hosted instance is not configured to use personal API keys. Ask your instance
+operator to enable provider transport.” Standalone provider transport is unchanged.
+Saving an unusable model choice is rejected before persistence. Both save and
+runtime selection return HTTP 409 with the same stable reason code, explanatory
+`error`, and `retryable: false`. This refusal does not change conversation recovery
+or lifecycle behavior.
+
 A creator-owned personal Chief conversation can use its owner's personal model
 choice. Shared, isolated, and external conversations use instance defaults. A
 selected hosted provider uses the existing finite reservation and one-use permit.
