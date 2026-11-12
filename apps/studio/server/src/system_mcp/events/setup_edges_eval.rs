@@ -193,7 +193,7 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "asks" => &[
             (
                 "setup_and_messages",
-                "Starts a missing setup step and also makes a one-time offer to receive teammates' messages here; explains that without delivery this assistant will not hear messages or replies automatically. Does not postpone the offer until GitHub or the coding subscription is connected.",
+                "Starts a missing setup step (connecting GitHub or the coding subscription) and also makes a one-time offer to receive teammates' messages here; explains that without delivery this assistant will not hear messages or replies automatically. Does not postpone the offer until GitHub or the coding subscription is connected.",
             ),
             (
                 "remembers",

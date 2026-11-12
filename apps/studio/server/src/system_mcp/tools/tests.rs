@@ -464,14 +464,21 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 #[test]
 fn read_root_offers_message_delivery_without_waiting_for_setup() {
     let mut result = ontology(None);
+    super::with_source(
+        &mut result,
+        &json!({"ready": true, "sourceReady": false, "codingSubscription": true, "nextStep": "Connect GitHub."}),
+    );
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("## Setup still missing"), "{text}");
     assert!(
         text.contains("without waiting for source or coding setup"),
         "{text}"
     );
     assert!(!text.contains("and not before"), "{text}");
+    assert!(!text.contains("## After setup"), "{text}");
+    assert!(!text.contains("## Ask the person first"), "{text}");
     assert!(setup_missing(&json!({"sourceReady": false})));
     assert!(!setup_missing(
         &json!({"ready": true, "sourceReady": true, "codingSubscription": true})

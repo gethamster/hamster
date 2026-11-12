@@ -973,9 +973,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         Some("Not delivered after retries. The webhook answered with a client error status.")
     );
     // A thread-only failure does not yet establish that message delivery failed.
+    let thread_only_help = settings::help(&state, &owner).await?;
     assert_eq!(
-        settings::help(&state, &owner).await?["messageDelivery"]["connection"],
-        "receiving"
+        thread_only_help["messageDelivery"],
+        json!({"connection": "receiving", "member": "receiving"}),
+        "{thread_only_help}"
+    );
+    assert!(
+        thread_only_help.get("suggestion").is_none(),
+        "a healthy message subscription ends the offer: {thread_only_help}"
     );
     // Record the same outcome for the message subscription before checking its repair offer.
     sqlx::query(
@@ -1483,6 +1489,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
 
     // ChatGPT with no subscription yet hears nothing, and help says so and offers to watch.
     let help = settings::help(&state, &decider).await?;
+    let message_delivery_offer = help["suggestion"].clone();
     assert_eq!(help["client"], "openai", "{help}");
     assert_eq!(
         help["steps"][1],
@@ -1531,15 +1538,21 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     let help = settings::help(&state, &decider).await?;
     assert_eq!(
-        help["steps"][0],
-        "This client subscribed itself (events/subscribe) to decision.requested. This alone does not establish teammate message delivery."
+        help["steps"],
+        json!([
+            "This client subscribed itself (events/subscribe) to decision.requested. This alone does not establish teammate message delivery.",
+            "If this host supports neither MCP Events nor a webhook receiver, explain once that it cannot receive background updates. Teammates' messages wait for the next time the person uses this bot. Read messages?state=pending when they ask to see them, and read decisions for outstanding choices and requests for input. Do not invent a webhook, schedule or monitoring capability. Do not claim background delivery is active until the supported setup succeeds."
+        ])
     );
     assert_eq!(
         help["messageDelivery"],
         json!({"connection": "none", "member": "none"}),
         "{help}"
     );
-    assert!(help["suggestion"]["ask"].is_string(), "{help}");
+    assert_eq!(
+        help["suggestion"], message_delivery_offer,
+        "a decision-only subscription must preserve the complete message-delivery offer"
+    );
 
     // It was seeded at subscribe: no backfill burst.
     sweep_and_settle(&state).await?;
