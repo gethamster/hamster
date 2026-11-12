@@ -695,11 +695,15 @@ failure context. Expired and failed attempts can be restarted when that guidance
 ## providers
 
 A member connects their own coding subscription in this chat first: ask which one they use
-(Claude, Codex or Cursor), start the sign-in with these paths, open `authorizationUrl`, then
-paste the short code back: ask for it with a masked input box in the same message as the
-link, and in plain text only if your client cannot show input boxes. Send the Settings → Providers link in `read source`'s `nextStep`
-only when the sign-in cannot start in this chat. Cursor has no code to paste
-(`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
+(Claude, Codex or Cursor), start the sign-in with these paths and send `authorizationUrl`.
+What comes next depends on the returned fields, not on the provider. When `userCode` is
+returned, send it in the same message and tell the person to enter it on that page. When
+`codeEntry` is true, the page shows a short code that the person pastes back: ask for it with
+a masked input box in the same message as the link, and in plain text only if your client
+cannot show input boxes. When `codeEntry` is false, do not ask for a code and do not call
+`providers/subscription/code`: read the attempt after they sign in. Send the Settings →
+Providers link in `read source`'s `nextStep` only when the sign-in cannot start in this chat.
+A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Supabuild Settings → Providers, Supabuild posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
 need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
@@ -710,9 +714,9 @@ attempt.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl` and `codeEntry`. |
+| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
-| update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+| update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 
 ## webhook
 
