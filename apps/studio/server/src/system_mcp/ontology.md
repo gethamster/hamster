@@ -598,8 +598,9 @@ and references first; open an available decision card only on request.
 ## github
 
 Connecting the GitHub App is an organization admin's step. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
-When it returns `userCode`, send one short message, two or three sentences: install the App
-with `installUrl` on the account that owns the code (leave this out when the person says it
+When it returns `userCode`, send one short message, two or three sentences: why, in a few
+words (Supabuild works on their code in GitHub, so it needs access to their repositories);
+install the App with `installUrl` on the account that owns the code (leave this out when the person says it
 is already installed), then enter `userCode` at `verificationUri` and click Authorize, and
 you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later
 setup steps, and do not ask them to tell you when they are done. If you can run commands
@@ -669,7 +670,8 @@ failure context. Expired and failed attempts can be restarted when that guidance
 
 A member connects their own coding subscription in this chat first: ask which one they use
 (Claude, Codex or Cursor), start the sign-in with these paths, open `authorizationUrl`, then
-paste the short code back. Send the Settings → Providers link in `read source`'s `nextStep`
+paste the short code back: ask for it with a masked input box in the same message as the
+link, and in plain text only if your client cannot show input boxes. Send the Settings → Providers link in `read source`'s `nextStep`
 only when the sign-in cannot start in this chat. Cursor has no code to paste
 (`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Supabuild Settings → Providers, Supabuild posts
