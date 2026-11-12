@@ -14,6 +14,8 @@ mod delivery_runtime {
 mod guidance_tests;
 
 fn main() {
+    // Before anything starts a runtime: one worker for each CPU this process may use.
+    system_agent::parallelism::bound_runtime();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Host-side provider lifecycle for thread minions and team workspaces.
     match arguments.first().map(String::as_str) {
