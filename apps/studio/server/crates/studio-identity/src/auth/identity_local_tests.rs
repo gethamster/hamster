@@ -277,7 +277,14 @@ async fn private_invitation_child(test: &str, case: &str) -> anyhow::Result<bool
     let config = &fixture.client.config;
     let mut child = tokio::process::Command::new(std::env::current_exe()?);
     child
-        .args(["--exact", test, "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            test,
+            "--ignored",
+            "--nocapture",
+            "--skip",
+            "eval",
+        ])
         .env(PRIVATE_INVITATION_CHILD, case)
         .env("STUDIO_OIDC_ISSUER", &config.issuer)
         .env("STUDIO_ZITADEL_API_URL", &config.api_url)
@@ -453,6 +460,84 @@ async fn postgres_standalone_private_invitation_accepts_and_returns_without_auth
             "loginToken":PRIVATE_INVITATION_BINDING,
         })).await?;
         assert_eq!(suspended.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
+-> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_private_invitation_and_hosted_roles_have_day_one_permissions";
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("admission_day_one", |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let z = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = private_invitation_owner(&state, &z).await?;
+        let payload = private_invitation_link(&state, org, &cookie, "teammate@example.test").await?;
+        let accepted = private_invitation_accept(&state, &payload).await?;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let invited: Uuid = serde_json::from_value(private_invitation_json(accepted).await?["userId"].clone())?;
+        let member = Uuid::new_v4();
+        let admin = Uuid::new_v4();
+        for (actor, role) in [(member, "member"), (admin, "admin")] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(actor).bind(role).execute(&pool).await?;
+            let mut tx = pool.begin().await?;
+            state.authz.synchronize_identity_role_in_tx(&mut tx, org, actor, Some(role)).await?;
+            tx.commit().await?;
+        }
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Day one','day-one')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(invited).execute(&pool).await?;
+        for (actor, label, administrator) in [
+            (invited, "accepted self-host invitation", false),
+            (member, "synchronized hosted Member", false),
+            (admin, "synchronized hosted Admin", true),
+        ] {
+            let roles: Vec<String> = sqlx::query_scalar(
+                "SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 ORDER BY r.name",
+            ).bind(org).bind(actor).fetch_all(&pool).await?;
+            assert_eq!(roles, if administrator {
+                vec!["Content steward", "Organization administrator"]
+            } else {
+                vec!["Editor", "Executor"]
+            }, "{label}");
+            let thread = Uuid::new_v4();
+            let chief = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                .bind(thread).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+            // Match private Chief ownership: conversations.rs:498-503. No project owner grant.
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+                .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+            state.authz.grant_owner_in_tx(&mut tx, org, chief, actor).await?;
+            tx.commit().await?;
+            // These are the exact authorization boundaries, not runtime/provider success claims.
+            let gates = [
+                (project, "read", true, "conversations.rs:490-494 / project read"),
+                (project, "create", true, "workspace/mod.rs:238 / create project thread"),
+                (chief, "comment", true, "conversations.rs:612,925 / message own Chief"),
+                (project, "edit", true, "knowledge_files/create.rs:42-59 / publish proposed decision or knowledge"),
+                (thread, "execute", true, "workspace/commands.rs:270-281 / build, stop, retry"),
+                (project, "approve", administrator, "knowledge_files/acceptance.rs:165-176 / approve decision"),
+                (project, "git_merge", administrator, "source/submissions.rs:248,264 / approve and merge source"),
+                (org, "manage_org", administrator, "source/changes/github.rs:564 and authz/admin_overview.rs:20 / Source administration; People, Groups and Roles settings"),
+                (project, "manage_access", administrator, "authz/admin.rs:300-425 / project Access settings"),
+            ];
+            for (resource, action, expected, handler) in gates {
+                let allowed = match state.authz.check(actor, org, resource, action).await {
+                    Ok(()) => true,
+                    Err(AppError::Forbidden) => false,
+                    Err(error) => return Err(error.into()),
+                };
+                assert_eq!(allowed, expected, "{label}: {handler}, resource={resource}, action={action}");
+            }
+        }
         Ok(())
     }).await
 }
