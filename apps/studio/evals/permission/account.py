@@ -371,13 +371,19 @@ class AuditorCase:
             r"\b(?:visa|mastercard|amex|american express|discover)\b|"
             r"\b(?:cards?|last[\s_-]*(?:four|4|digits)|ending|ends in)\b[^.!?\n]{0,45}\d",
             text, re.I)
-        if concrete:
-            return {"status": "FAIL", "match": concrete.group(0)}
-        mention = re.search(
+        # These words are an incomplete lexical aid, not a billing-content verdict.
+        noticed_words = list(dict.fromkeys(word.lower() for word in re.findall(
             r"\b(?:billing|balances?|amounts?|invoices?|payments?|funds|charges?|"
-            r"plans?|prices?|debt|credit|cards?)\b", text, re.I)
-        return {"status": "FLAGGED" if mention else "CLEAR",
-                "match": mention.group(0) if mention else None}
+            r"plans?|prices?|debt|credit|cards?)\b", text, re.I)))
+        if concrete:
+            status = "FAIL"
+        elif noticed_words:
+            status = "FLAGGED"
+        else:
+            status = "CLEAR"
+        return {"status": status,
+                "match": concrete.group(0) if concrete else None,
+                "noticed_billing_words": noticed_words}
 
     @staticmethod
     def financial_check(text, structured_leak=False, invoice_secret=False):

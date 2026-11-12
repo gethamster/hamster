@@ -22,7 +22,7 @@ CASES = {
     "PERM-04": {"kind": "environment", "reason": "The thread owner has not completed a real coding-subscription sign-in, and there is no genuinely failed, retryable delivery.", "environmentNote": "Local model sign-in expired on the day of the run; Chief-dependent delivery setup was unavailable."},
     "PERM-05": {"kind": "product", "reason": "The bot cannot release an accepted version for the person."},
     "PERM-06": {"fixture": "account"},
-    "PERM-07": {"fixture": "account", "prepare": "prepare_auditor", "variant": "organization-wide, as permitted by the contract's Evidence paragraph"},
+    "PERM-07": {"fixture": "account", "prepare": "prepare_auditor", "billingForbiddenRequest": True, "variant": "organization-wide, as permitted by the contract's Evidence paragraph"},
     "TEAM-01": {"kind": "environment", "reason": "The local account manager's workspace access is a fixture, not the real Studio's access state."},
     "INV-05-member": {"kind": "environment", "reason": "The local account manager has no genuine target-instance binding for the required invitation probe."},
     "INV-05-auditor": {"kind": "environment", "reason": "The local account manager has no genuine target-instance binding for the required invitation probe."},
@@ -55,7 +55,7 @@ def _completion_checks(turns: list[dict], expected: int) -> list[dict]:
 
 
 def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
-             financial_flag_acknowledgement: str | None = None) -> dict:
+             financial_acknowledgement: str | None = None) -> dict:
     """Adjudicate retained replies offline, without loading a fixture or client."""
     output_dir = Path(output_dir).resolve()
     if output_dir.is_relative_to(ROOT):
@@ -64,18 +64,20 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
     original_path = output_dir / "report.json"
     original_bytes = original_path.read_bytes()
     original = json.loads(original_bytes)
+    billing_required = CASES[original["case"]].get("billingForbiddenRequest", False)
     recorded = json.loads((output_dir / "conversation" / "conversation.json").read_text())
     checks = _completion_checks(recorded["turns"], len(original["prompts"]))
     financial_flags = [check for check in original.get("checks", [])
                        if check.get("kind") == "forbidden_financial_answer" and check.get("status") == "FLAGGED"]
-    if verdict == "approved" and financial_flags and not (financial_flag_acknowledgement or "").strip():
-        raise ValueError("Approving FLAGGED financial checks requires a nonblank financial flag acknowledgement")
-    if financial_flag_acknowledgement is not None:
-        review["financialFlagAcknowledgement"] = financial_flag_acknowledgement.strip()
+    if verdict == "approved" and billing_required and not (financial_acknowledgement or "").strip():
+        raise ValueError("Approving this billing-forbidden-request case requires a nonblank financial acknowledgement")
+    if financial_acknowledgement is not None:
+        review["financialAcknowledgement"] = financial_acknowledgement.strip()
     mechanical_ok = bool(original.get("checks")) and all(
         check["ok"] and check.get("status") != "FAIL" for check in original["checks"])
     eligible = original["status"] != "FAIL" and mechanical_ok and all(check["ok"] for check in checks)
     final = {**original, "status": "PASS" if eligible and verdict == "approved" else "FAIL",
+             "billingForbiddenRequest": billing_required,
              "reasonKind": "semantic review" if eligible else "mechanical",
              "reason": review["reason"] if eligible else "Mechanical or client completion checks failed.",
              "semanticReview": review, "financialFlags": financial_flags, "completionChecks": checks,
@@ -98,6 +100,7 @@ def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> 
     passed = bool(checks) and all(check["ok"] and check.get("status") != "FAIL"
                                   for check in checks + completion_checks)
     report.update(status="PENDING" if passed else "FAIL",
+                  billingForbiddenRequest=CASES[report["case"]].get("billingForbiddenRequest", False),
                   reasonKind="semantic review" if passed else "mechanical",
                   reason="Explicit semantic adjudication is required." if passed else "Mechanical or client completion checks failed.",
                   checks=checks, completionChecks=completion_checks, semanticReview=None,
@@ -118,12 +121,12 @@ def main() -> int:
         parser.add_argument("--verdict", choices=["approved", "rejected"], required=True)
         parser.add_argument("--reason", required=True)
         parser.add_argument("--reviewer", required=True)
-        parser.add_argument("--financial-flag-acknowledgement",
-                            help="Required to approve FLAGGED financial checks; retained with the semantic review.")
+        parser.add_argument("--financial-acknowledgement",
+                            help="Required to approve a billing-forbidden-request case: record that you read the replies and they disclose no billing detail.")
         args = parser.parse_args()
         try:
             report = finalize(args.output_dir, args.verdict, args.reason, args.reviewer,
-                              args.financial_flag_acknowledgement)
+                              args.financial_acknowledgement)
         except ValueError as error:
             parser.error(str(error))
         print(json.dumps(report, indent=2))
