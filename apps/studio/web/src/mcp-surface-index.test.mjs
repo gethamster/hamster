@@ -87,3 +87,40 @@ test("Knowledge illustrations use exact authored operation families rather than 
     assert.equal(calls.unresolved, undefined, step.id);
   }
 });
+
+test("authored calls precede mapped steps, which replace inventory including intentional empty call sets", () => {
+  const broad = {
+    server: "instance", name: "broad",
+    journeySteps: ["authored", "mapped", "person", "plain"].map(step => ({ flow: "sample", step })),
+  };
+  const first = { server: "instance", name: "first", journeySteps: [] };
+  const second = { server: "instance", name: "second", journeySteps: [] };
+  const gap = { name: "Report a deployment" };
+  const mapped = {
+    "sample#authored": { tools: [second], missing: [] },
+    "sample#mapped": { tools: [second, first], missing: [gap] },
+    "sample#person": { tools: [], missing: [] },
+  };
+  const files = { "1-sample.json": { id: "sample", steps: [
+    { id: "authored", screens: [chat("first")] },
+    { id: "mapped", screens: [] },
+    { id: "person", screens: [chat()] },
+    { id: "plain", screens: [] },
+  ] } };
+  const index = buildToolIndex({ operations: [broad, first, second] }, files, mapped);
+  assert.deepEqual(index.byStep["sample#authored"], { tools: [first], missing: [] });
+  assert.deepEqual(index.byStep["sample#mapped"], { tools: [second, first], missing: [gap] });
+  assert.deepEqual(index.byStep["sample#person"], { tools: [], missing: [] }, "a mapped person step never regains broad calls");
+  assert.deepEqual(index.byStep["sample#plain"], { tools: [broad], missing: [] }, "uncharted inventory remains");
+  assert.deepEqual(index.byFlow.sample, { tools: [first, second, broad], missing: [gap] });
+  assert.deepEqual(mapped["sample#authored"], { tools: [second], missing: [] }, "authored precedence does not mutate the map");
+});
+
+test("unknown-only authored calls still suppress mapped and inventory calls", () => {
+  const operation = { server: "account", name: "status", journeySteps: [{ flow: "sample", step: "step" }] };
+  const mapped = { "sample#step": { tools: [operation], missing: [] } };
+  const index = buildToolIndex({ operations: [operation] }, {
+    "1-sample.json": { id: "sample", steps: [{ id: "step", screens: [chat("unknown")] }] },
+  }, mapped);
+  assert.deepEqual(index.byStep["sample#step"], { tools: [], missing: [], unresolved: ["unknown"] });
+});

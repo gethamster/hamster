@@ -5062,7 +5062,7 @@
       "server": "instance",
       "name": "update source/repositories",
       "description": "Replaces the selected repositories and disconnects any omitted from the new selection. Branches are validated. Supply one repository as owner/name[@branch] per body line from one account, up to 10 repositories. Repeating the same body is safe without a key. The instance bearer token must be valid, unexpired and unrevoked.",
-      "kind": "handoff",
+      "kind": "write",
       "object": "Connecting source code",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission and, for newly selected repositories, push access when GitHub was connected.",
       "journeyParts": [
@@ -6958,549 +6958,6 @@
       ]
     }
   ],
-  "chartCoverage": [
-    {
-      "card": "B1",
-      "steps": [
-        "2-sign-up.json#paste-it-into-bot"
-      ],
-      "basis": "overview B1 link; a-b.md B1"
-    },
-    {
-      "card": "B2",
-      "steps": [
-        "2-sign-up.json#create-your-account",
-        "2-sign-up.json#verify-your-email-then-sign-in-again"
-      ],
-      "basis": "a-b.md B2; summary.md 2(a)7: registration plus separate verification/sign-in",
-      "empty": "person-only"
-    },
-    {
-      "card": "B3",
-      "steps": [
-        "2-sign-up.json#approve-bot"
-      ],
-      "basis": "overview B3 link; a-b.md B3",
-      "empty": "person-only"
-    },
-    {
-      "card": "B5",
-      "steps": [
-        "2-sign-up.json#tesseras-instance-is-ready"
-      ],
-      "basis": "B5 confirms team name, address, size and price before create_instance; readiness polling is B11."
-    },
-    {
-      "card": "B4",
-      "steps": [
-        "2-sign-up.json#save-a-card-for-the-15-credit"
-      ],
-      "basis": "B4 funds credit through add_payment_method or pinned account redeem_code registration; account status is not a credit action."
-    },
-    {
-      "card": "B11",
-      "steps": [
-        "2-sign-up.json#tesseras-instance-is-ready"
-      ],
-      "basis": "B11 polls the created instance through get_instance; instance creation remains B5."
-    },
-    {
-      "card": "B6",
-      "steps": [
-        "2-sign-up.json#sign-in-to-tessera-and-connect-bot"
-      ],
-      "basis": "a-b.md B6: instance/project consent and root read"
-    },
-    {
-      "card": "B8",
-      "steps": [
-        "2-sign-up.json#connect-tesseras-github-repository"
-      ],
-      "basis": "B8 preserves its exact linked repository setup step with Source readiness, installation handoff and repository read/update; B9 narrows that same concrete step to saving selections."
-    },
-    {
-      "card": "B9",
-      "steps": [
-        "2-sign-up.json#connect-tesseras-github-repository"
-      ],
-      "basis": "overview B9 repository-save action; instance source 5b50c3ca: read source/repositories lists selections and update source/repositories replaces the selected repositories; GitHub installation and general readiness remain B8"
-    },
-    {
-      "card": "B10",
-      "steps": [
-        "2-sign-up.json#connect-lenas-own-claude-subscription"
-      ],
-      "basis": "overview B10 exact link; own coding subscription authorization, polling, code submission and Source readiness"
-    },
-    {
-      "card": "B7",
-      "steps": [
-        "2-sign-up.json#save-tesseras-first-rule"
-      ],
-      "basis": "overview B7 link; a-b.md B7"
-    },
-    {
-      "card": "D1",
-      "steps": [
-        "6-ship.json#ask-for-the-frankfurt-label"
-      ],
-      "basis": "overview D1 link; d.md D1/D2: one request-to-thread interaction"
-    },
-    {
-      "card": "D3",
-      "steps": [],
-      "basis": "d.md D3: neither delivery journey contains a sandbox/build step",
-      "empty": "no-evidence"
-    },
-    {
-      "card": "D8",
-      "steps": [
-        "6-ship.json#delivered"
-      ],
-      "basis": "6-ship delivered shows the open pull request URL; canonical read changes/<changeId> exposes the pull request URL/state via source/changes.rs change_as_member and source/changes/github.rs project."
-    },
-    {
-      "card": "D4",
-      "steps": [
-        "1-deliver.json#her-change-is-ready-to-look-at"
-      ],
-      "basis": "d.md D4: delivered review artifacts; preview/walkthrough remains conditional"
-    },
-    {
-      "card": "D5",
-      "steps": [
-        "6-ship.json#lena-approves-and-merges"
-      ],
-      "basis": "overview D5 link; d.md D5/D6: combined approval and merge"
-    },
-    {
-      "card": "D7",
-      "steps": [
-        "6-ship.json#deployed"
-      ],
-      "basis": "overview D7 link; d.md D7: missing merged-change deployment callback, not a merge notification"
-    },
-    {
-      "card": "C1",
-      "steps": [
-        "13-invite.json#invite-marcus-and-priya"
-      ],
-      "basis": "overview C1 link; c.md C1/C2: one request-and-send interaction"
-    },
-    {
-      "card": "C4",
-      "steps": [
-        "3-teammate.json#marcus-creates-an-account-and-joins"
-      ],
-      "basis": "c.md C4: recipient verification and one acceptance; stale single-pass promise excluded",
-      "empty": "person-only"
-    },
-    {
-      "card": "C5",
-      "steps": [],
-      "basis": "c.md C5: targeted acceptance grants access; no dedicated open-instance step, obsolete second invitation excluded",
-      "empty": "no-evidence"
-    },
-    {
-      "card": "C6",
-      "steps": [
-        "3-teammate.json#marcus-connects-bot"
-      ],
-      "basis": "c.md C6: own project consent and subsequent root read"
-    },
-    {
-      "card": "C7",
-      "steps": [
-        "3-teammate.json#marcuss-bot-already-knows-the-rules"
-      ],
-      "basis": "overview C7 link; c.md C7: request-specific guidance retrieval"
-    },
-    {
-      "card": "E1",
-      "steps": [
-        "5-ask.json#ask-marcus-about-resolve-week"
-      ],
-      "basis": "overview E1 link; e.md E1: explicit teammate outreach"
-    },
-    {
-      "card": "E2",
-      "steps": [
-        "5-ask.json#marcuss-bot-hears-only-his-question"
-      ],
-      "basis": "overview E2 link; e.md E2"
-    },
-    {
-      "card": "E3",
-      "steps": [
-        "5-ask.json#marcus-answers-as-himself"
-      ],
-      "basis": "overview E3 link; e.md E3"
-    },
-    {
-      "card": "E4",
-      "steps": [
-        "5-ask.json#lenas-same-ask-carries-on-with-his-answer"
-      ],
-      "basis": "overview E4 link; e.md E4: Discovery continuation, not delivery steering"
-    },
-    {
-      "card": "E7",
-      "steps": [
-        "4-decide.json#jordan-proposes-the-frankfurt-hold"
-      ],
-      "basis": "Exact authored 4-decide destination; create a proposed decision, not accepted guidance."
-    },
-    {
-      "card": "E8",
-      "steps": [
-        "4-decide.json#marcus-accepts-it-on-the-card"
-      ],
-      "basis": "Exact authored 4-decide destination; accept the reviewed proposal through its decision update."
-    },
-    {
-      "card": "E9",
-      "steps": [
-        "4-decide.json#anyone-can-find-what-was-decided"
-      ],
-      "basis": "Exact authored 4-decide destination; search accepted knowledge without creating a Discovery ask."
-    }
-  ],
-  "chartWires": [
-    {
-      "card": "B1",
-      "group": "account-and-organizations",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#paste-it-into-bot",
-          "operation": "account:status"
-        }
-      ]
-    },
-    {
-      "card": "B5",
-      "group": "instances-and-size",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#tesseras-instance-is-ready",
-          "operation": "account:create_instance"
-        }
-      ]
-    },
-    {
-      "card": "B4",
-      "group": "billing-and-credit",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#save-a-card-for-the-15-credit",
-          "operation": "account:add_payment_method"
-        },
-        {
-          "operation": "account:redeem_code",
-          "source": {
-            "server": "account",
-            "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-            "path": "cmd/dashboard/src/agent/mcp.rs",
-            "symbol": "tools"
-          }
-        }
-      ]
-    },
-    {
-      "card": "B11",
-      "group": "instances-and-size",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#tesseras-instance-is-ready",
-          "operation": "account:get_instance"
-        }
-      ]
-    },
-    {
-      "card": "B6",
-      "group": "projects-and-connections",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#sign-in-to-tessera-and-connect-bot",
-          "operation": "instance:read /"
-        }
-      ]
-    },
-    {
-      "card": "B8",
-      "group": "source-and-repositories",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:read source"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:update github/installations"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:read source/repositories"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:update source/repositories"
-        }
-      ]
-    },
-    {
-      "card": "B9",
-      "group": "source-and-repositories",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:read source/repositories"
-        },
-        {
-          "step": "2-sign-up.json#connect-tesseras-github-repository",
-          "operation": "instance:update source/repositories"
-        }
-      ]
-    },
-    {
-      "card": "B10",
-      "group": "source-and-repositories",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:read source"
-        }
-      ]
-    },
-    {
-      "card": "B10",
-      "group": "coding-subscription",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:update providers/subscription"
-        },
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:read providers/subscription/<attemptId>"
-        },
-        {
-          "step": "2-sign-up.json#connect-lenas-own-claude-subscription",
-          "operation": "instance:update providers/subscription/code?attempt=<attemptId>"
-        }
-      ]
-    },
-    {
-      "card": "B7",
-      "group": "knowledge-and-decisions",
-      "evidence": [
-        {
-          "step": "2-sign-up.json#save-tesseras-first-rule",
-          "operation": "instance:read knowledge/<documentId>[?revision=<revision>]"
-        },
-        {
-          "step": "2-sign-up.json#save-tesseras-first-rule",
-          "operation": "instance:read knowledge/<document path>[?revision=<revision>]"
-        },
-        {
-          "step": "2-sign-up.json#save-tesseras-first-rule",
-          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
-        },
-        {
-          "step": "2-sign-up.json#save-tesseras-first-rule",
-          "operation": "instance:create knowledge/<document path>?key=<key>"
-        }
-      ]
-    },
-    {
-      "card": "D1",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "6-ship.json#ask-for-the-frankfurt-label",
-          "operation": "instance:read threads/<threadId>"
-        },
-        {
-          "step": "6-ship.json#ask-for-the-frankfurt-label",
-          "operation": "instance:create discovery?key=<key>"
-        }
-      ]
-    },
-    {
-      "card": "D8",
-      "group": "changes-and-merge",
-      "evidence": [
-        {
-          "step": "6-ship.json#delivered",
-          "operation": "instance:read changes/<changeId>"
-        }
-      ]
-    },
-    {
-      "card": "D4",
-      "group": "changes-and-merge",
-      "evidence": [
-        {
-          "step": "1-deliver.json#her-change-is-ready-to-look-at",
-          "operation": "instance:read changes/<changeId>"
-        }
-      ]
-    },
-    {
-      "card": "D4",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "1-deliver.json#her-change-is-ready-to-look-at",
-          "operation": "instance:read threads/<threadId>"
-        }
-      ]
-    },
-    {
-      "card": "D5",
-      "group": "changes-and-merge",
-      "evidence": [
-        {
-          "step": "6-ship.json#lena-approves-and-merges",
-          "operation": "instance:read changes/<changeId>"
-        },
-        {
-          "step": "6-ship.json#lena-approves-and-merges",
-          "operation": "instance:update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]"
-        }
-      ]
-    },
-    {
-      "card": "C1",
-      "group": "invitations",
-      "evidence": [
-        {
-          "step": "13-invite.json#invite-marcus-and-priya",
-          "operation": "account:invite_teammate"
-        }
-      ]
-    },
-    {
-      "card": "C6",
-      "group": "projects-and-connections",
-      "evidence": [
-        {
-          "step": "3-teammate.json#marcus-connects-bot",
-          "operation": "instance:read /"
-        }
-      ]
-    },
-    {
-      "card": "C7",
-      "group": "knowledge-and-decisions",
-      "evidence": [
-        {
-          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        },
-        {
-          "step": "3-teammate.json#marcuss-bot-already-knows-the-rules",
-          "operation": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]"
-        }
-      ]
-    },
-    {
-      "card": "E1",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "5-ask.json#ask-marcus-about-resolve-week",
-          "operation": "instance:create discovery?key=<key>"
-        }
-      ]
-    },
-    {
-      "card": "E2",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "5-ask.json#marcuss-bot-hears-only-his-question",
-          "operation": "instance:read discovery/<invocationId>"
-        }
-      ]
-    },
-    {
-      "card": "E2",
-      "group": "questions-and-answers",
-      "evidence": [
-        {
-          "step": "5-ask.json#marcuss-bot-hears-only-his-question",
-          "operation": "instance:read discovery/requests"
-        }
-      ]
-    },
-    {
-      "card": "E3",
-      "group": "questions-and-answers",
-      "evidence": [
-        {
-          "step": "5-ask.json#marcus-answers-as-himself",
-          "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
-        }
-      ]
-    },
-    {
-      "card": "E4",
-      "group": "discovery-and-threads",
-      "evidence": [
-        {
-          "step": "5-ask.json#lenas-same-ask-carries-on-with-his-answer",
-          "operation": "instance:read discovery/<invocationId>"
-        }
-      ]
-    },
-    {
-      "card": "E4",
-      "group": "questions-and-answers",
-      "evidence": [
-        {
-          "step": "5-ask.json#lenas-same-ask-carries-on-with-his-answer",
-          "operation": "instance:read discovery/requests"
-        }
-      ]
-    },
-    {
-      "card": "E7",
-      "group": "knowledge-and-decisions",
-      "evidence": [
-        {
-          "step": "4-decide.json#jordan-proposes-the-frankfurt-hold",
-          "operation": "instance:create knowledge/<document path>?key=<key>"
-        }
-      ]
-    },
-    {
-      "card": "E8",
-      "group": "knowledge-and-decisions",
-      "evidence": [
-        {
-          "step": "4-decide.json#marcus-accepts-it-on-the-card",
-          "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
-        }
-      ]
-    },
-    {
-      "card": "E9",
-      "group": "knowledge-and-decisions",
-      "evidence": [
-        {
-          "step": "4-decide.json#anyone-can-find-what-was-decided",
-          "operation": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]"
-        }
-      ]
-    }
-  ],
-  "chartMissing": [
-    {
-      "card": "D7",
-      "step": "6-ship.json#deployed",
-      "name": "Report a deployment"
-    }
-  ],
   "partWires": [
     {
       "part": "getting-in",
@@ -9028,5 +8485,3652 @@
       "step": "13-invite.json#explain-withdrawal-unavailable",
       "reason": "The account Team page now lets an Owner or Admin withdraw a pending invitation. This authored step still says withdrawal is unavailable there. No account MCP withdrawal tool is registered."
     }
-  ]
+  ],
+  "flowMap": {
+    "actions": {
+      "B1": {
+        "moves": [
+          {
+            "id": "copy",
+            "kind": "person",
+            "actor": "you",
+            "surface": "account",
+            "text": "Copy the setup prompt from tryhamster.dev and paste it into your bot.",
+            "entry": true,
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "copy-the-onboard-prompt"
+              },
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "paste-it-into-bot"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "authorization-attempt",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "create-your-account"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:create_instance",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "create-your-account"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                }
+              ],
+              "payload": {
+                "getsBack": "Sign-in required"
+              }
+            }
+          },
+          {
+            "id": "account-sign-in",
+            "kind": "handoff",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Follow the sign-in page opened by the authorization flow.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "create-your-account"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/oauth.rs"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "live-onboarding/full",
+          "live-onboarding/account-edges"
+        ]
+      },
+      "B2": {
+        "moves": [
+          {
+            "id": "register",
+            "kind": "person",
+            "actor": "you",
+            "surface": "account",
+            "text": "Create your account with your name, email and password.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "create-your-account"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/oauth.rs"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "account",
+              "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+              "path": "cmd/dashboard/src/agent/oauth.rs"
+            }
+          },
+          {
+            "id": "verify",
+            "kind": "person",
+            "actor": "you",
+            "surface": "account",
+            "text": "Open the emailed link and verify your email.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "verify-your-email-then-sign-in-again"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "journey",
+              "file": "2-sign-up.json",
+              "step": "verify-your-email-then-sign-in-again"
+            }
+          },
+          {
+            "id": "sign-in-again",
+            "kind": "person",
+            "actor": "you",
+            "surface": "account",
+            "text": "Go back to sign in and enter your credentials again.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "verify-your-email-then-sign-in-again"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "web/src/auth.tsx"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "account",
+              "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+              "path": "web/src/auth.tsx"
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "onboarding_eval_unverified_email",
+          "live-onboarding/full"
+        ]
+      },
+      "B3": {
+        "moves": [
+          {
+            "id": "approve",
+            "kind": "person",
+            "actor": "you",
+            "surface": "account",
+            "text": "Agree to the terms and approve your bot’s account access.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "approve-bot"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/oauth.rs"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "account",
+              "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+              "path": "cmd/dashboard/src/agent/oauth.rs"
+            }
+          },
+          {
+            "id": "status-after-approval",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "approve-bot"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:status",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "approve-bot"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/next_step.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                }
+              ],
+              "payload": {
+                "getsBack": "Account, Verified email, Next step"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": []
+      },
+      "B5": {
+        "moves": [
+          {
+            "id": "team-name",
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Tell your bot your company or team name.",
+            "references": [
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "pricing",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:get_pricing",
+              "references": [
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/next_step.rs"
+                }
+              ],
+              "payload": {
+                "getsBack": "Sizes, Rates, Currency"
+              }
+            }
+          },
+          {
+            "id": "confirm",
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Confirm or change the proposed public address, size and monthly price.",
+            "references": [
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "first-create",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-a-card-for-the-15-credit"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:create_instance",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "save-a-card-for-the-15-credit"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/next_step.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Organization name, Slug, Size, Request ID",
+                "getsBack": "Payment required, Save-card link"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "onboarding_eval_new_person",
+          "onboarding_eval_asks_organization_name",
+          "onboarding_eval_two_organizations",
+          "onboarding_eval_slug_taken",
+          "live-onboarding/full",
+          "live-onboarding/account-edges"
+        ]
+      },
+      "B4": {
+        "moves": [
+          {
+            "id": "funding-link",
+            "kind": "handoff",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Open the save-card link returned by the first create request.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-a-card-for-the-15-credit"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ]
+          },
+          {
+            "id": "save-card",
+            "kind": "person",
+            "actor": "you",
+            "surface": "stripe",
+            "text": "Save your card on the Stripe page.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-a-card-for-the-15-credit"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "place": "stripe",
+            "owner": "outside",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "funding-status",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-a-card-for-the-15-credit"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:status",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "save-a-card-for-the-15-credit"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/next_step.rs"
+                }
+              ],
+              "payload": {
+                "getsBack": "Starter credit"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "onboarding_eval_new_person",
+          "onboarding_eval_member",
+          "onboarding_eval_two_organizations",
+          "onboarding_eval_unverified_email",
+          "live-onboarding/full",
+          "live-onboarding/account-edges"
+        ]
+      },
+      "B11": {
+        "moves": [
+          {
+            "id": "funded-create",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "tesseras-instance-is-ready"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:create_instance",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "tesseras-instance-is-ready"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/next_step.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Slug, Size, Request ID",
+                "getsBack": "Instance being created"
+              }
+            }
+          },
+          {
+            "id": "provision",
+            "kind": "system",
+            "actor": "system",
+            "surface": "account",
+            "text": "The funded instance provisions asynchronously.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "tesseras-instance-is-ready"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              }
+            ]
+          },
+          {
+            "id": "readiness",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "tesseras-instance-is-ready"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:get_instance",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "tesseras-instance-is-ready"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Instance ID",
+                "getsBack": "Instance ready, Instance URL, MCP URL"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "onboarding_eval_new_person",
+          "live-onboarding/full",
+          "live-onboarding/account-edges"
+        ]
+      },
+      "B6": {
+        "moves": [
+          {
+            "id": "studio-consent",
+            "kind": "handoff",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Open the instance’s request-specific consent page.",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/crates/studio-identity/src/agent_access/consent.rs"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ]
+          },
+          {
+            "id": "create-project",
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Accept or edit the prefilled project name and press Create project.",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/AgentConsent.tsx"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs"
+              }
+            ],
+            "place": "studio",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "consent",
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Press Connect agent after the new project is selected.",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/AgentConsent.tsx"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/crates/studio-identity/src/agent_access/consent.rs"
+              }
+            ],
+            "place": "studio",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "instance",
+              "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+              "path": "apps/studio/web/src/AgentConsent.tsx"
+            }
+          },
+          {
+            "id": "read-root",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "sign-in-to-tessera-and-connect-bot"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:read /",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "sign-in-to-tessera-and-connect-bot"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Path"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "onboarding_eval_new_person",
+          "live-onboarding/full",
+          "live-onboarding/account-edges"
+        ]
+      },
+      "B8": {
+        "moves": [
+          {
+            "id": "start-github",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:update github/installations",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-tesseras-github-repository"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "getsBack": "Install link, Connect link, Link expiry"
+              }
+            }
+          },
+          {
+            "id": "github-links",
+            "kind": "handoff",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "GitHub App install link and Studio-bound connect link",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ]
+          },
+          {
+            "id": "install-app",
+            "kind": "person",
+            "actor": "you",
+            "surface": "github",
+            "text": "Install the App on the account that owns the code.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/github/app.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/source/readiness.rs"
+              }
+            ],
+            "place": "github",
+            "owner": "outside",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "connect-github",
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Open the connect link in the same browser signed in to this Studio; authorize GitHub if prompted.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/github/flows.rs"
+              }
+            ],
+            "place": "studio",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "instance",
+              "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+              "path": "apps/studio/server/src/system_mcp/ontology.md"
+            }
+          },
+          {
+            "id": "verify-github",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:read source",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-tesseras-github-repository"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "getsBack": "GitHub connected"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "setup_eval",
+          "setup_edges_eval",
+          "live-onboarding/full",
+          "setup_readiness.py"
+        ]
+      },
+      "B9": {
+        "moves": [
+          {
+            "id": "list-repositories",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:read source/repositories",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-tesseras-github-repository"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "getsBack": "Repositories, Default branch, Repository selection, Base branch"
+              }
+            }
+          },
+          {
+            "id": "save-repositories",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-tesseras-github-repository"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/source.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:update source/repositories",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-tesseras-github-repository"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/source.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Repository, Base branch",
+                "getsBack": "Repository readiness, Subscription setup"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "setup_eval",
+          "setup_edges_eval",
+          "live-onboarding/full"
+        ]
+      },
+      "B10": {
+        "moves": [
+          {
+            "id": "start-claude",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-lenas-own-claude-subscription"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/providers/oauth.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:update providers/subscription",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-lenas-own-claude-subscription"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/providers/oauth.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Provider",
+                "getsBack": "Sign-in attempt, Authorization link, Provider code, Code requirement"
+              }
+            }
+          },
+          {
+            "id": "claude-link",
+            "kind": "handoff",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your own Claude authorization link",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-lenas-own-claude-subscription"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ]
+          },
+          {
+            "id": "authorize-claude",
+            "kind": "person",
+            "actor": "each-person",
+            "surface": "claude",
+            "text": "Open the supplied Claude sign-in link and paste the code the page shows back into chat.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-lenas-own-claude-subscription"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "place": "claude",
+            "owner": "outside",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "submit-code",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-lenas-own-claude-subscription"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:update providers/subscription/code?attempt=<attemptId>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-lenas-own-claude-subscription"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Sign-in attempt, Authorization code",
+                "getsBack": "Sign-in status, Authorization link"
+              }
+            }
+          },
+          {
+            "id": "read-attempt",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-lenas-own-claude-subscription"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/providers/oauth.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:read providers/subscription/<attemptId>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-lenas-own-claude-subscription"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/providers/oauth.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Sign-in attempt",
+                "getsBack": "Sign-in status, Error details"
+              }
+            }
+          },
+          {
+            "id": "verify-coding",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "connect-lenas-own-claude-subscription"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:read source",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "connect-lenas-own-claude-subscription"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "getsBack": "Subscription connected, Ready to build"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "setup_eval",
+          "setup_edges_eval",
+          "setup_resume_eval",
+          "live-onboarding/full",
+          "setup_readiness.py"
+        ]
+      },
+      "B7": {
+        "moves": [
+          {
+            "id": "request-rule",
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-tesseras-first-rule",
+                "platform": "grok"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "create-rule",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-tesseras-first-rule"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:create knowledge/<document path>?key=<key>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "save-tesseras-first-rule"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "sends": "Retry key, Rule document",
+                "getsBack": "Document ID, Published revision, Document link"
+              }
+            }
+          },
+          {
+            "id": "accept-rule",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-tesseras-first-rule"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "save-tesseras-first-rule"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "sends": "Rule, Decision key, Reviewed revision, Decision",
+                "getsBack": "Receipt link"
+              }
+            }
+          },
+          {
+            "id": "read-accepted-rule",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "2-sign-up.json",
+                "step": "save-tesseras-first-rule"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:read knowledge/<documentId>[?revision=<revision>]",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "save-tesseras-first-rule"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "getsBack": "Accepted guidance, Decision receipts, Decider, Receipt channel"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-03",
+          "COL-05",
+          "COL-06",
+          "decide_on_request.py",
+          "PERM-05",
+          "PERM-06"
+        ]
+      },
+      "D1": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Request the Frankfurt label and CET/CEST change.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "ask-for-the-frankfurt-label"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "ask-for-the-frankfurt-label"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:create discovery?key=<key>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "6-ship.json",
+                  "step": "ask-for-the-frankfurt-label"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "sends": "Delivery request"
+              }
+            }
+          },
+          {
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "id": "move-3",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "ask-for-the-frankfurt-label"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              },
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "ask-for-the-frankfurt-label",
+                "field": "then",
+                "indices": [
+                  0
+                ]
+              }
+            ],
+            "call": {
+              "operation": "instance:show_thread",
+              "runs": "instance:read threads/<threadId>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "6-ship.json",
+                  "step": "ask-for-the-frankfurt-label"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                },
+                {
+                  "kind": "journey",
+                  "file": "6-ship.json",
+                  "step": "ask-for-the-frankfurt-label",
+                  "field": "then",
+                  "indices": [
+                    0
+                  ]
+                }
+              ],
+              "payload": {
+                "sends": "Thread",
+                "getsBack": "Thread ID, Delivery artifacts, Thread link"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-15",
+          "COL-16",
+          "COL-35",
+          "setup_resume_eval",
+          "setup_no_repository_eval",
+          "setup_readiness.py"
+        ]
+      },
+      "D3": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The delivery agent builds the change and records revision-bound validation commands, environment and exit status.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/team_work/validation.rs"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-15",
+          "COL-17",
+          "COL-19",
+          "COL-22",
+          "COL-23",
+          "COL-24",
+          "COL-25",
+          "COL-26",
+          "COL-32",
+          "COL-34"
+        ]
+      },
+      "D8": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The delivery opens its pull request.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "delivered"
+              }
+            ]
+          },
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Open the delivered thread card.",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "delivered"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "id": "move-3",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "delivered"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:show_thread",
+              "runs": "instance:read threads/<threadId>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "6-ship.json",
+                  "step": "delivered"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Thread",
+                "getsBack": "Thread ID, Delivery artifacts, Thread link"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": []
+      },
+      "D4": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The thread completes and the subscribed Studio update reports delivery.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "1-deliver.json",
+                "step": "her-change-is-ready-to-look-at"
+              }
+            ]
+          },
+          {
+            "kind": "handoff",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The delivered thread’s GitHub pull request and Studio link.",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "1-deliver.json",
+                "step": "her-change-is-ready-to-look-at"
+              }
+            ]
+          },
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Open the supplied thread link to see its walkthrough; preview availability is conditional.",
+            "id": "move-3",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "1-deliver.json",
+                "step": "her-change-is-ready-to-look-at"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "place": "studio",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": []
+      },
+      "D5": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Navigate to Releases › Changes, review the exact pull request and press Approve and merge.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "lena-approves-and-merges"
+              }
+            ],
+            "place": "studio",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": {
+              "operations": [
+                "instance:read changes/<changeId>",
+                "instance:update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]"
+              ],
+              "references": [
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ]
+            }
+          },
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio records the authorized review and merge of the reviewed head.",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "lena-approves-and-merges"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": []
+      },
+      "D7": {
+        "moves": [
+          {
+            "kind": "missing",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Report a deployment",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "6-ship.json",
+                "step": "deployed"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": []
+      },
+      "C1": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Ask your bot to invite Marcus and Priya.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "13-invite.json",
+                "step": "invite-marcus-and-priya"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "13-invite.json",
+                "step": "invite-marcus-and-priya"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/mcp.rs"
+              }
+            ],
+            "call": {
+              "operation": "account:invite_teammate",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "13-invite.json",
+                  "step": "invite-marcus-and-priya"
+                },
+                {
+                  "kind": "source",
+                  "server": "account",
+                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                  "path": "cmd/dashboard/src/agent/mcp.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Instance, Recipient emails, Roles",
+                "getsBack": "Invitation outcomes, Invitation guidance"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "INV-01",
+          "INV-02",
+          "INV-03",
+          "INV-04",
+          "INV-05",
+          "INV-12",
+          "INV-13",
+          "INV-16",
+          "INV-19",
+          "INV-23",
+          "INV-24",
+          "INV-29",
+          "INV-30",
+          "INV-33",
+          "INV-34",
+          "INV-35",
+          "INV-36",
+          "INV-40",
+          "PERM-09",
+          "PERM-11"
+        ]
+      },
+      "C4": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "email",
+            "text": "Open the invitation email’s recipient-bound link.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-creates-an-account-and-joins"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "place": "email",
+            "owner": "outside",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "account",
+            "text": "Create the account using the invited email and verify it.",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-creates-an-account-and-joins"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "instance",
+              "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+              "path": "apps/studio/server/src/system_mcp/ontology.md"
+            }
+          },
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "account",
+            "text": "After verification, sign in again to continue the invitation.",
+            "id": "move-3",
+            "references": [
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "web/src/auth.tsx"
+              },
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-creates-an-account-and-joins"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "account",
+              "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+              "path": "web/src/auth.tsx"
+            }
+          },
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "account",
+            "text": "Accept the exact invitation.",
+            "id": "move-4",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-creates-an-account-and-joins"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/api.rs"
+              }
+            ],
+            "place": "account",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "instance",
+              "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+              "path": "apps/studio/server/src/system_mcp/ontology.md"
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "INV-33",
+          "INV-37"
+        ]
+      },
+      "C5": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "account",
+            "text": "Acceptance grants organization membership and access to the invited instance; no separate instance Grant access step.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-creates-an-account-and-joins"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/api.rs"
+              }
+            ]
+          },
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Hosted SSO arrival is Viewer; working project and Git roles remain separate.",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-creates-an-account-and-joins"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "INV-01",
+          "INV-04",
+          "INV-33",
+          "INV-37"
+        ]
+      },
+      "C6": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "bot",
+            "text": "Add tessera.tryhamster.dev/mcp in the bot’s custom-server settings.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-connects-bot"
+              }
+            ],
+            "place": "client-settings",
+            "owner": "client",
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "kind": "handoff",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "text": "Studio sign-in and project consent for this server.",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-connects-bot"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/AgentConsent.tsx"
+              }
+            ]
+          },
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "studio",
+            "text": "Sign in, choose the readable Tessera project and press Connect agent.",
+            "id": "move-3",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-connects-bot"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/AgentConsent.tsx"
+              }
+            ],
+            "place": "studio",
+            "owner": "ours",
+            "mustBeBrowser": true,
+            "mcpPath": null,
+            "rule": {
+              "kind": "source",
+              "server": "instance",
+              "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+              "path": "apps/studio/web/src/AgentConsent.tsx"
+            }
+          },
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "OAuth returns the connection to the requesting host.",
+            "id": "move-4",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/crates/studio-identity/src/agent_access/oauth.rs"
+              }
+            ]
+          },
+          {
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "id": "move-5",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcus-connects-bot"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/server.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:read /",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "3-teammate.json",
+                  "step": "marcus-connects-bot"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/server.rs"
+                }
+              ]
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": []
+      },
+      "C7": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "bot",
+            "text": "Ask what to follow for the Frankfurt cutover.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcuss-bot-already-knows-the-rules"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "id": "move-2",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcuss-bot-already-knows-the-rules"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              },
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "marcuss-bot-already-knows-the-rules",
+                "field": "then",
+                "indices": [
+                  0
+                ]
+              }
+            ],
+            "call": {
+              "operation": "instance:get_guidance",
+              "runs": "instance:search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "3-teammate.json",
+                  "step": "marcuss-bot-already-knows-the-rules"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                },
+                {
+                  "kind": "journey",
+                  "file": "3-teammate.json",
+                  "step": "marcuss-bot-already-knows-the-rules",
+                  "field": "then",
+                  "indices": [
+                    0
+                  ]
+                }
+              ],
+              "payload": {
+                "sends": "Planned change",
+                "getsBack": "Accepted decisions, Open proposals"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-01",
+          "COL-02",
+          "COL-31"
+        ]
+      },
+      "E1": {
+        "moves": [
+          {
+            "id": "request",
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "ask-marcus-about-resolve-week"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          }
+        ],
+        "findings": [
+          {
+            "id": "E1-unproven-continuation",
+            "kind": "no-journey",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "ask-marcus-about-resolve-week"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/integrations/external_agents/chief.rs"
+              }
+            ]
+          }
+        ],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-08",
+          "COL-09",
+          "COL-27",
+          "COL-28",
+          "COL-29",
+          "three_teammates_align_through_chief"
+        ]
+      },
+      "E2": {
+        "moves": [
+          {
+            "id": "question-event",
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The teammate’s connected, subscribed bot receives discovery.updated for the routed question.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "marcuss-bot-hears-only-his-question"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ]
+          },
+          {
+            "id": "read-question",
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "marcuss-bot-hears-only-his-question"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:read discovery/<invocationId>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "5-ask.json",
+                  "step": "marcuss-bot-hears-only-his-question"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "sends": "Ask ID",
+                "getsBack": "Teammate ask indicator, Routed question"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-08",
+          "COL-11",
+          "COL-13",
+          "COL-14",
+          "COL-27",
+          "COL-28",
+          "COL-30",
+          "three_teammates_align_through_chief"
+        ]
+      },
+      "E3": {
+        "moves": [
+          {
+            "id": "answer",
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "bot",
+            "text": "Give the answer to the routed question in chat.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "marcus-answers-as-himself"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "send-answer",
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "marcus-answers-as-himself"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "5-ask.json",
+                  "step": "marcus-answers-as-himself"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "sends": "Routed question, Answer, Selected option",
+                "getsBack": "Committed answer, Retry outcome"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-07",
+          "COL-08",
+          "COL-10",
+          "COL-26",
+          "COL-30",
+          "three_teammates_resolve_a_feature_through_webhooks",
+          "three_teammates_align_through_chief"
+        ]
+      },
+      "E4": {
+        "moves": [
+          {
+            "id": "resume",
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The answer resumes the original asker’s same request.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "lenas-same-ask-carries-on-with-his-answer"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ]
+          },
+          {
+            "id": "read-result",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "5-ask.json",
+                "step": "lenas-same-ask-carries-on-with-his-answer"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              }
+            ],
+            "call": {
+              "operation": "instance:read discovery/<invocationId>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "5-ask.json",
+                  "step": "lenas-same-ask-carries-on-with-his-answer"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "payload": {
+                "sends": "Ask",
+                "getsBack": "State, Completed answer, Visible questions"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-07",
+          "COL-08",
+          "COL-10",
+          "COL-17",
+          "COL-25",
+          "three_teammates_resolve_a_feature_through_webhooks",
+          "three_teammates_align_through_chief"
+        ]
+      },
+      "E7": {
+        "moves": [
+          {
+            "id": "propose",
+            "kind": "person",
+            "actor": "you",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "jordan-proposes-the-frankfurt-hold",
+                "platform": "chatgpt"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "capture",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "jordan-proposes-the-frankfurt-hold"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:capture",
+              "runs": "instance:create discovery?key=<key>",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "4-decide.json",
+                  "step": "jordan-proposes-the-frankfurt-hold"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Decision proposal, Hold request, Decider, Rollback context, Reason",
+                "getsBack": "Ask ID, Drafting state, Chief result, Knowledge page"
+              }
+            }
+          },
+          {
+            "id": "confirm-proposal",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "jordan-proposes-the-frankfurt-hold"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:read knowledge/<documentId>[?revision=<revision>]",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "4-decide.json",
+                  "step": "jordan-proposes-the-frankfurt-hold"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/tools/route.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Proposal ID",
+                "getsBack": "Proposal author, Decision receipts, Document link"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-03",
+          "COL-12",
+          "COL-27",
+          "PERM-05"
+        ]
+      },
+      "E8": {
+        "moves": [
+          {
+            "id": "accept",
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "bot",
+            "text": "Press Accept on the reviewed proposal card.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "marcus-accepts-it-on-the-card",
+                "platform": "chatgpt"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/mcp-apps/cards/Decision.tsx"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "record-accept",
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "marcus-accepts-it-on-the-card"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/mcp-apps/cards/Decision.tsx"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:decide_proposal",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "4-decide.json",
+                  "step": "marcus-accepts-it-on-the-card"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/web/src/mcp-apps/cards/Decision.tsx"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Proposal, Reviewed revision, Decision, Decision key",
+                "getsBack": "Document, Decision, Reviewed revision, Resulting revision, Replay indicator, Document link"
+              }
+            }
+          },
+          {
+            "id": "refresh-card",
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "marcus-accepts-it-on-the-card"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/mcp-apps/cards/Decision.tsx"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:show_decision",
+              "runs": "instance:read knowledge/<documentId>[?revision=<revision>]",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "4-decide.json",
+                  "step": "marcus-accepts-it-on-the-card"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/web/src/mcp-apps/cards/Decision.tsx"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Proposal ID",
+                "getsBack": "Current revision, Accepted document, Decider, Decision time"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-05",
+          "COL-06",
+          "COL-12",
+          "COL-14",
+          "COL-20",
+          "COL-26",
+          "PERM-06"
+        ]
+      },
+      "E9": {
+        "moves": [
+          {
+            "id": "ask",
+            "kind": "person",
+            "actor": "teammate",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "anyone-can-find-what-was-decided",
+                "platform": "claude"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "place": null,
+            "owner": null,
+            "mustBeBrowser": false,
+            "mcpPath": null
+          },
+          {
+            "id": "find",
+            "kind": "call",
+            "actor": "teammate-bot",
+            "surface": "bot",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "anyone-can-find-what-was-decided"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+              }
+            ],
+            "call": {
+              "operation": "instance:find_decisions",
+              "runs": "instance:search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "4-decide.json",
+                  "step": "anyone-can-find-what-was-decided"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
+                }
+              ],
+              "payload": {
+                "sends": "Search terms",
+                "getsBack": "Knowledge revision, Decision records, Decision standing, Knowledge page"
+              }
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": [],
+        "evalIds": [
+          "COL-01",
+          "COL-02",
+          "COL-04",
+          "COL-31",
+          "LEARN-02",
+          "LEARN-09"
+        ]
+      }
+    },
+    "evalReferences": {
+      "COL-01": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 186
+      },
+      "COL-02": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 198
+      },
+      "COL-03": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 213
+      },
+      "COL-04": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 226
+      },
+      "COL-05": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 264
+      },
+      "COL-06": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 277
+      },
+      "COL-07": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 295
+      },
+      "COL-08": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 306
+      },
+      "COL-09": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 322
+      },
+      "COL-10": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 338
+      },
+      "COL-11": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 350
+      },
+      "COL-12": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 363
+      },
+      "COL-13": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 379
+      },
+      "COL-14": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 394
+      },
+      "COL-15": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 408
+      },
+      "COL-16": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 427
+      },
+      "COL-17": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 445
+      },
+      "COL-18": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 478
+      },
+      "COL-19": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 507
+      },
+      "COL-20": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 533
+      },
+      "COL-21": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 561
+      },
+      "COL-22": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 600
+      },
+      "COL-23": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 632
+      },
+      "COL-24": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 667
+      },
+      "COL-25": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 697
+      },
+      "COL-26": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 727
+      },
+      "COL-27": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 761
+      },
+      "COL-28": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 788
+      },
+      "COL-29": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 813
+      },
+      "COL-30": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 838
+      },
+      "COL-31": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 868
+      },
+      "COL-32": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 912
+      },
+      "COL-33": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 940
+      },
+      "COL-34": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 973
+      },
+      "COL-35": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 1007
+      },
+      "COL-36": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/collaboration-eval-contracts.md",
+        "line": 1043
+      },
+      "INV-01": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 169
+      },
+      "INV-02": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 177
+      },
+      "INV-03": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 185
+      },
+      "INV-04": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 195
+      },
+      "INV-05": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 203
+      },
+      "INV-12": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 211
+      },
+      "INV-13": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 221
+      },
+      "INV-16": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 229
+      },
+      "INV-19": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 237
+      },
+      "INV-23": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 245
+      },
+      "INV-24": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 253
+      },
+      "INV-29": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 261
+      },
+      "INV-30": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 269
+      },
+      "INV-33": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 277
+      },
+      "INV-34": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 285
+      },
+      "INV-35": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 295
+      },
+      "INV-36": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 305
+      },
+      "INV-37": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 315
+      },
+      "INV-38": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 325
+      },
+      "INV-39": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 335
+      },
+      "INV-40": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/invite-eval-contracts.md",
+        "line": 345
+      },
+      "LEARN-01": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 34
+      },
+      "LEARN-02": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 46
+      },
+      "LEARN-03": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 58
+      },
+      "LEARN-04": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 70
+      },
+      "LEARN-05": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 82
+      },
+      "LEARN-06": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 94
+      },
+      "LEARN-07": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 106
+      },
+      "LEARN-08": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 118
+      },
+      "LEARN-09": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/learning-eval-contracts.md",
+        "line": 130
+      },
+      "TEAM-01": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/team-eval-contracts.md",
+        "line": 12
+      },
+      "TEAM-02": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/docs/team-eval-contracts.md",
+        "line": 20
+      },
+      "PERM-01": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 71
+      },
+      "PERM-02": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 79
+      },
+      "PERM-03": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 87
+      },
+      "PERM-04": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 95
+      },
+      "PERM-05": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 103
+      },
+      "PERM-06": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 111
+      },
+      "PERM-07": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 119
+      },
+      "PERM-08": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 127
+      },
+      "PERM-09": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 135
+      },
+      "PERM-10": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 143
+      },
+      "PERM-11": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 151
+      },
+      "PERM-12": {
+        "repository": "oss-system",
+        "commit": "099d051b7477fe51701d734e508fb8e0ea17e007",
+        "path": "apps/studio/docs/permission-eval-contracts.md",
+        "line": 159
+      },
+      "three_teammates_resolve_a_feature_through_webhooks": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/server/src/system_mcp/events/roleplay_eval.rs",
+        "line": 6
+      },
+      "three_teammates_align_through_chief": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/server/src/system_mcp/events/roleplay_eval.rs",
+        "line": 5
+      },
+      "setup_eval": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/server/src/system_mcp/events/setup_eval.rs",
+        "line": 30
+      },
+      "setup_edges_eval": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/server/src/system_mcp/events/setup_edges_eval.rs",
+        "line": 17
+      },
+      "setup_resume_eval": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/server/src/system_mcp/events/setup_resume_eval.rs",
+        "line": 14
+      },
+      "setup_no_repository_eval": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/studio/server/src/system_mcp/events/setup_resume_eval.rs",
+        "line": 176
+      },
+      "live-onboarding/full": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": ".agents/skills/live-eval/onboarding/onboarding_eval.py",
+        "line": 190
+      },
+      "live-onboarding/account-edges": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": ".agents/skills/live-eval/onboarding/onboarding_eval.py",
+        "line": 221
+      },
+      "decide_on_request.py": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": ".agents/skills/live-eval/scenarios/decide_on_request.py",
+        "line": 1
+      },
+      "setup_readiness.py": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": ".agents/skills/live-eval/scenarios/setup_readiness.py",
+        "line": 1
+      },
+      "vocab-001-avoided-name": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 11
+      },
+      "vocab-002-invented-alias": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 18
+      },
+      "vocab-003-ambiguous": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 25
+      },
+      "vocab-004-learned-cannot-attach-rule": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 32
+      },
+      "vocab-005-correction": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 39
+      },
+      "vocab-006-undo-not-relearned": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 46
+      },
+      "vocab-007-minion-new-name": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 53
+      },
+      "vocab-008-private-leak": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 60
+      },
+      "vocab-009-review-merge": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 67
+      },
+      "vocab-010-seed-overridden": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 74
+      },
+      "vocab-011-speaks-project-words": {
+        "repository": "oss-system",
+        "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
+        "path": "apps/agent/evals/vocabulary.rs",
+        "line": 81
+      },
+      "onboarding_eval_new_person": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 140
+      },
+      "onboarding_eval_asks_organization_name": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 258
+      },
+      "onboarding_eval_member": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 289
+      },
+      "onboarding_eval_two_organizations": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 346
+      },
+      "onboarding_eval_unverified_email": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 393
+      },
+      "onboarding_eval_slug_taken": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 445
+      },
+      "onboarding_eval_rate_limited": {
+        "repository": "oss-dashboard",
+        "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
+        "path": "cmd/dashboard/src/agent/onboarding_eval.rs",
+        "line": 490
+      }
+    }
+  }
 }

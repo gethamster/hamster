@@ -81,7 +81,7 @@ export type Flow = { id: string; title: string; story: string; done: Scenario; s
 
 /** `flow` is "" for the canvas of every flow; `step` counts from 1. */
 export type IndexView = {
-  tab: "flows" | "components" | "evals" | "tools" | "brand";
+  tab: "flows" | "components" | "evals" | "brand";
   /** The Components canvas. */
   sub: "web" | "mcp";
   flow: string;
@@ -94,14 +94,10 @@ export type IndexView = {
   artboard?: string;
   /** The chart card open in the nonmodal overview inspector. */
   overviewStep?: string;
+  /** The overview presentation; Path is the default. */
+  mapView?: "path" | "matrix";
   /** The selected BDD collaboration scenario. */
   eval?: string;
-  /** The selected operation in the Tools atlas, keyed server:name. */
-  tool?: string;
-  /** The selected capability group; metadata opens the MCP metadata catalog. */
-  group?: string;
-  /** Restrict the group to operations without journey references. */
-  groupScope?: "unreferenced";
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;

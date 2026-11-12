@@ -135,15 +135,19 @@ export function parseIndexHash(hash) {
   const params = new URLSearchParams(query);
   const named = params.get("view");
   const step = Number(params.get("step"));
-  return { tab: named === "tools" ? "tools" : named === "evals" ? "evals" : named === "brand" ? "brand" : named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
+  if (named === "tools") return { tab: "flows", sub: "web", flow: "", step: 1, platform: "", splices: false, artboard: "overview" };
+  const overview = (!named || named === "matrix") && !params.get("flow") && (!params.get("artboard") || params.get("artboard") === "overview");
+  let tab = "flows";
+  if (named === "evals") tab = "evals";
+  else if (named === "brand") tab = "brand";
+  else if (named === "web" || named === "mcp") tab = "components";
+  return { tab, sub: named === "mcp" ? "mcp" : "web",
     flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "",
     splices: params.get("splices") === "1",
     ...(params.has("artboard") ? { artboard: params.get("artboard") } : {}),
-    ...(!named && !params.get("flow") && (!params.get("artboard") || params.get("artboard") === "overview") && params.get("overviewStep") ? { overviewStep: params.get("overviewStep") } : {}),
-    ...(params.has("eval") ? { eval: params.get("eval") } : {}),
-    ...(named === "tools" && params.has("tool") ? { tool: params.get("tool") } : {}),
-    ...(named === "tools" && params.has("group") ? { group: params.get("group") } : {}),
-    ...(named === "tools" && params.get("groupScope") === "unreferenced" ? { groupScope: "unreferenced" } : {}) };
+    ...(overview && params.get("overviewStep") ? { overviewStep: params.get("overviewStep") } : {}),
+    ...(overview && named === "matrix" ? { mapView: "matrix" } : {}),
+    ...(params.has("eval") ? { eval: params.get("eval") } : {}) };
 }
 
 /** The hash for a view, leaving out every default, so a shared link is as short as it can be. */
@@ -155,12 +159,6 @@ export function indexHash(view) {
     if (view.platform) params.set("platform", view.platform);
   }
   else if (view.tab === "brand") params.set("view", "brand");
-  else if (view.tab === "tools") {
-    params.set("view", "tools");
-    if (view.tool) params.set("tool", view.tool);
-    if (view.group) params.set("group", view.group);
-    if (view.groupScope === "unreferenced") params.set("groupScope", view.groupScope);
-  }
   else if (view.tab === "components") params.set("view", view.sub);
   else {
     if (view.flow) {
@@ -168,7 +166,10 @@ export function indexHash(view) {
       if (view.step !== 1) params.set("step", String(view.step));
     }
     if (view.artboard) params.set("artboard", view.artboard);
-    if (view.sub === "web" && !view.flow && (!view.artboard || view.artboard === "overview") && view.overviewStep) params.set("overviewStep", view.overviewStep);
+    if (!view.flow && (!view.artboard || view.artboard === "overview") && view.mapView === "matrix") params.set("view", "matrix");
+    if (view.sub === "web" && !view.flow && (!view.artboard || view.artboard === "overview") && view.overviewStep) {
+      params.set("overviewStep", view.overviewStep);
+    }
     if (view.platform) params.set("platform", view.platform);
     if (view.platform && view.splices) params.set("splices", "1");
   }

@@ -4,63 +4,33 @@ The recorded runs are the baseline: what the product did on each platform when i
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every numbered flow file here, so adding or editing a flow needs no code.
 
-`overview.json` owns “How it works”: summaries, optional journey-step links and journey strips. A strip card with a journey link or evidenced tool tie opens a nonmodal right step panel; truly plain cards remain noninteractive. The panel preserves the card’s existing journey destination and uses its exact linked step, never a nearby coverage step. Unlinked cards can show evidenced calls or groups without inventing a journey link. Detailed journeys remain the source. Optional steps are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step’s actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained, are not test results, and distinguish implementation from hosted or local evidence.
+`overview.json` owns action identities, labels, actors, proof marks, order and exact journey links. Its existing `strips` remain the panel-first label container; model groups come from that overview, never a duplicate flow map. `mcp-surface.json.operations` and its groups own call names and inventory. The action map adds ordered moves and referenced facts without copying source screens or text. Complete authored chat is preferred; otherwise one complete same-step recording can supply the exchange, never mixed with partial authored chat. Native web and wireframe pieces retain the existing renderer. Unhinted recording fallback rejects setup, departure and blocked runs. An audited journey reference can select a platform with known setup or result caveats, but still requires both sides and no block. Selected screens are never trimmed or merged.
 
-`overviewStep=<card.id>` deep-links to that panel only on the flows/web overview,
-with no selected flow. **Open the journey** retains the card’s existing linked
-destination. The chart remains usable beside the panel.
+`buildJourneyFlow` in `../journey-flow.mjs` receives these sources and the existing eval registry. It derives flat actions, call sets, kind counts, totals, matrix cells and the mapped step-call index. All actions open a panel. Labels, conversation text, product cards and eval states are resolved from their original sources rather than copied into the map. Proof marks remain hand-maintained.
 
-`mcp-surface.json` owns the tool catalog and its journey-step ties, not a journey.
-Like `bots.json`, it is excluded from the flow registry. Its pinned server sources,
-named registrations, paths and journey-step links supply each step's tool calls.
-“Not referenced” means no journey-step reference here, not evidence that a call
-is unused or untested. Account availability compares
-the pinned source registrations with hosted build `0c2e9240`; all 37 account tools
-are registered there. Registration
-does not prove invocation or caller authorization. Tool ties appear in the chart
-step panel, not a second chart or extra marks on chart cards.
-`capabilityGroups` partitions tool calls, `chartCoverage` records
-the journey steps each chart step covers. Card call sets use `chartWires` where
-recorded; otherwise they use the exact linked journey step’s effective calls.
-A wire cites a covered `file#step` or a tool handler at the catalog’s pinned source.
-Source-only calls do not create invented journey references. One operation may
-serve several abstract steps; each card shows it once. `chartMissing` uses the
-same missing-tool-call records as the journey panels. Journey names, colors,
-kinds and state names
-come from `MapLanguage.mjs`; availability stores semantic `MAP_STATE_NAMES` keys.
-`partWires` retains calls at steps the chart does not show, in each tool call’s
-primary journey part. These inventory associations remain audited source data;
-the panel does not invent a step or caption from them. Calls in a step remain
-in that step; neither a call nor a group navigates to a wider inventory.
+`overviewStep=<action.id>` opens a panel on the overview. Every opening card has an exact step-selection deep link; click and Enter open its pane, and Back or Escape closes it. **Open the journey** uses the action’s exact existing journey destination and is absent when there is no linked step.
 
-The step-to-tools index reads authored `screens[].chat[].mcp` in screen and turn
-order, including nested `conversation.screens`. A nonempty authored list takes
-precedence over `operations[].journeySteps`; steps without authored calls retain
-the inventory associations. Only authored steps count, never recorded `observed`
-screens. Known calls resolve conservatively to canonical operation families and
-deduplicate by server and operation in first-use order. Raw source strings stay
-unchanged in the journey files; unknown or ambiguous calls remain visible as
-unlinked calls, not as invented operations or “Not built”. Whole-journey lists
-union these effective step calls in first-use order.
+A person move never contains a call. External work records its actual `place`, `owner`, whether it `mustBeBrowser`, and a rule reference when browser work is mandatory. The pure `deriveMoveKind` rule derives its presentation from those facts. Internal person chat has no external place or owner; entry setup is neutral. Unknown classifications stay unknown rather than becoming a fabricated hole.
 
-`McpToolCalls` is the one Tool calls display for journey steps and chart step
-panels. A step puts it beside the outcome before screens; chat turns do not add
-a second disclosure. Panel rows can name their group. Group-only
-chart evidence shows the group and its catalog tool count, never invented calls.
-Keep inventoried journey-step associations consistent with the effective authored
-call list. Flow 14’s old first-step memory search and flow 17’s broader Knowledge
-associations have been pruned, together with their corresponding `partWires`
-evidence. This does not change canonical operations or invent new associations.
-`stepCoverage` is keyed by `file#step`: `missing` names unsupported operations,
-`personActions` records browser work, and `notes` retain coverage limits.
-Browser work does not produce a “Not built” item. Every key must resolve to a
-current journey step, and missing operations must be checked at the pinned sources.
-`staleJourneySteps` records authored text that contradicts the pinned product;
-it does not create a missing tool call or invent a call to a newly added tool.
+Calls use canonical `server:name` keys in chronological order. Calls on linked actions retain real journey ties and pinned source references. Only an unlinked source-guided action may contain a call with no authored journey tie; all its source references must still resolve. Card wrappers name their underlying operation with `runs`, never as a second invocation. Sends and Gets back labels contain only known, nonempty values, with each label and value on the same line.
+
+Every panel uses the same Invite-style agent frame. In actual chat, compact call rows appear after the person’s request and before the reply or product card; a bot-only exchange places them before its final verification. Without chat, native web, wireframes and other source screens render as-is, with calls underneath inside that same frame. The shell adds only its title, close control and real journey link: no evaluative scenario, narrator, glyph classification, gap box, eval list, other paths, repeat analysis or cost summary.
+
+Only when both the source piece and actual calls are absent, the pane shows the muted line “The journey has nothing for this step yet.” It has no frame or source wrapper and omits **Open the journey**, even if destination metadata exists.
+
+Totals and kind counts are derived from actual moves and distinct lit actions. Matrix call cells count actual call sites; person-place cells do not imply tool calls. Only a finding naming a call affects that call’s cell; card-wide findings stay on the row label. Evals store IDs only and resolve current states from the existing registry. Full journeys keep their Given/When/Then scenarios and recordings.
+
+`mcp-surface.json` also owns the operation registry, pinned server sources, registrations, paths, groups and uncharted journey-step inventory. Like `bots.json` and `overview.json`, it is not a numbered journey. All 37 account tools are registered on hosted build `0c2e9240`; registration does not prove invocation or authorization. “Not referenced” does not mean unused or untested. `partWires`, where retained, preserve actual remaining inventory associations in each operation's primary journey part; they never expand an action's call set.
+
+The step-to-tools index takes `buildToolIndex(catalog, flowFiles, model.byStep)`. Nonempty authored `screens[].chat[].mcp`, including nested `conversation.screens`, takes first precedence. Canonical mapped steps take next precedence, including intentionally empty person/system call sets. Only uncharted steps fall back to `operations[].journeySteps`; charted actions never fall back to broad inventory. Recordings do not create call associations. Known authored calls resolve conservatively to canonical families in first-use order; unknown or ambiguous strings remain visible as unlinked calls, not invented operations or Not built. Whole-journey lists union these effective step calls in actual step order.
+
+Tools is permanently removed as a page and route. Legacy `view=tools` links fall back to the clean Flows overview, discarding tool, group and group-scope route state. Catalog operations remain available through the canonical action and journey call rows.
+
+`stepCoverage` is keyed by `file#step`: `missing` names unsupported operations, `personActions` records browser work, and `notes` retain coverage limits. Browser work does not become Not built. Every key resolves to a current step; missing operations are checked at the pinned sources. `staleJourneySteps` records authored text that contradicts pinned product behavior without inventing either a missing call or a call to a newly registered tool. Journey names and operation state vocabulary come from `MapLanguage.mjs`.
 
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
-B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation.
+B6 preserves the actual first-project consent flow and separates the person's approval from subsequent bot calls; it is not a plain, closed card.
 
 Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price, adds credit, then the system creates the instance before project creation and bot connection. This fresh organization needs funding for customer compute: an eligible first card can provide starter credit without a cash charge, or a code can provide credit instead. Existing sufficient organization credit avoids a new funding action on a returning path; it does not make funding optional on this fresh path. The credit link opens the concrete eligible-card example, not the code alternative.
 

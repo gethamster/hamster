@@ -1,7 +1,9 @@
 import { MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
 import { indexHash } from "./mcp-apps-index.mjs";
 
-export const toolKey = operation => `${operation.server}:${operation.name}`;
+export function toolKey(operation) {
+  return `${operation.server}:${operation.name}`;
+}
 
 export function toolLabel(operation) {
   return operation.surface === "path"
@@ -56,7 +58,7 @@ function resolveAuthoredCall(raw, operations) {
 }
 
 /** Authored calls take precedence; recordings never create tool associations. */
-export function buildToolIndex(catalog, flowFiles) {
+export function buildToolIndex(catalog, flowFiles, mappedByStep = {}) {
   const files = Object.fromEntries(Object.entries(flowFiles).map(([file, flow]) => [file.split("/").at(-1), flow]));
   const flows = Object.values(files);
   const byStep = Object.fromEntries(flows.flatMap(flow => flow.steps.map(step => [`${flow.id}#${step.id}`, { tools: [], missing: [] }])));
@@ -74,12 +76,17 @@ export function buildToolIndex(catalog, flowFiles) {
     if (!calls) throw new Error(`Unknown tool coverage step: ${reference}`);
     calls.missing.push(...(coverage.missing ?? []));
   }
+  for (const [key, mapped] of Object.entries(mappedByStep)) {
+    if (!byStep[key]) throw new Error(`Unknown mapped journey step: ${key}`);
+    byStep[key] = { tools: [...mapped.tools], missing: [...mapped.missing], ...(mapped.unresolved?.length ? { unresolved: [...mapped.unresolved] } : {}) };
+  }
   for (const flow of flows) {
     for (const step of flow.steps) {
       const rawCalls = authoredCalls(step.screens);
       if (!rawCalls.length) continue;
       const calls = byStep[`${flow.id}#${step.id}`];
       calls.tools = [];
+      delete calls.unresolved;
       const unresolved = new Set();
       const seen = new Set();
       for (const raw of rawCalls) {

@@ -1,5 +1,5 @@
 import type { CSSProperties, MouseEvent } from "react";
-import type { ChartStepPanel } from "./mcp-chart-steps.mjs";
+import type { NormalizedAction } from "./journey-flow.mjs";
 import { getJourneyPart, JourneyTag, MAP_STATE_NAMES, MapLegend, ProofScale } from "./MapLanguage.mjs";
 import type { JourneyPartId, ProofState } from "./MapLanguage.mjs";
 import { ArtboardCanvas } from "./ArtboardCanvas";
@@ -12,6 +12,7 @@ type OverviewBox = {
   id: string;
   label: string;
   actor: string;
+  surface: string;
   built: boolean;
   proof: ProofState | null;
   optional?: boolean;
@@ -25,6 +26,7 @@ export type OverviewData = {
   title: string;
   subtitle: string;
   actors: { id: string; label: string }[];
+  surfaces: { id: string; label: string }[];
   strips: {
     id: string;
     part: JourneyPartId;
@@ -44,7 +46,15 @@ function partStyle(part: JourneyPartId): CSSProperties {
   return { "--map-part": `var(${getJourneyPart(part).token})` } as CSSProperties;
 }
 
-function OverviewBox({ box, href, panel, selected, onOpen }: { box: OverviewBox; href?: string; panel?: ChartStepPanel; selected?: boolean; onOpen?: (id: string, card: HTMLElement) => void }) {
+type OverviewBoxProps = {
+  box: OverviewBox;
+  href?: string;
+  panel?: NormalizedAction;
+  selected?: boolean;
+  onOpen?: (id: string, card: HTMLElement) => void;
+};
+
+function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps) {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
   const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
   const content = <>
@@ -76,7 +86,7 @@ function OverviewBox({ box, href, panel, selected, onOpen }: { box: OverviewBox;
   </li>;
 }
 
-export function JourneyOverview({ links, panels, selected, onOpen }: { links: Record<string, string>; panels: Record<string, ChartStepPanel>; selected?: string; onOpen: (id: string, card: HTMLElement) => void }) {
+export function JourneyOverview({ links, panels, selected, onOpen }: { links: Record<string, string>; panels: Record<string, NormalizedAction>; selected?: string; onOpen: (id: string, card: HTMLElement) => void }) {
   const boxes = overview.strips.flatMap(strip => strip.boxes);
   return <ArtboardCanvas artboardId="overview" label={overview.entryName}>
     <JourneyArtboard id="overview" title={overview.title} story={overview.subtitle}>

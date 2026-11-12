@@ -7,7 +7,7 @@ import { BROWSER, SURFACES, fillBot, flowCast, indexHash, lane, parseIndexHash, 
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 import { JOURNEY_PARTS, getJourneyPart, MAP_STATE_NAMES, OPERATION_KINDS, PROOF_STATES } from '../src/MapLanguage.mjs';
 import { buildToolIndex } from '../src/mcp-surface-index.mjs';
-import { buildChartStepPanels } from '../src/mcp-chart-steps.mjs';
+import { buildJourneyFlow } from '../src/journey-flow.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -17,16 +17,10 @@ const FLOWS = Object.values(FLOW_FILES);
 const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
 const MCP_SURFACE = JSON.parse(readFileSync(new URL('mcp-surface.json', flowsDir), 'utf8'));
 const OVERVIEW = JSON.parse(readFileSync(new URL('overview.json', flowsDir), 'utf8'));
-const TOOL_INDEX = buildToolIndex(MCP_SURFACE, FLOW_FILES);
 const OVERVIEW_BOXES = OVERVIEW.strips.flatMap(strip => strip.boxes);
-const OVERVIEW_LINKS = Object.fromEntries(OVERVIEW_BOXES.filter(box => box.link).map(box => {
-  const flow = FLOW_FILES[box.link.file];
-  return [box.id, indexHash({ tab: 'flows', sub: 'web', artboard: flow.id, flow: flow.id,
-    step: flow.steps.findIndex(step => step.id === box.link.step) + 1, platform: '', splices: false })];
-}));
-const STEP_PANELS = buildChartStepPanels({
-  overview: OVERVIEW, catalog: MCP_SURFACE, flowFiles: FLOW_FILES, toolIndex: TOOL_INDEX, links: OVERVIEW_LINKS,
-});
+const OVERVIEW_LINKS = Object.fromEntries(OVERVIEW_BOXES.map(box => [box.id,
+  indexHash({ tab: 'flows', sub: 'web', artboard: 'overview', flow: '', step: 1, platform: '', splices: false, overviewStep: box.id }),
+]));
 const INVITES = parseEvalCatalog(
   readFileSync(new URL('../../docs/invite-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/invite/results.md', import.meta.url), 'utf8'));
@@ -36,6 +30,18 @@ const LEARNING = parseEvalCatalog(
 const TEAM = parseEvalCatalog(
   readFileSync(new URL('../../docs/team-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/team/results.md', import.meta.url), 'utf8'));
+const COLLABORATION = parseEvalCatalog(
+  readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../evals/collaboration/results.md', import.meta.url), 'utf8'));
+const JOURNEY_FLOW = buildJourneyFlow({
+  map: MCP_SURFACE.flowMap, actions: OVERVIEW_BOXES, actors: OVERVIEW.actors,
+  evals: [...COLLABORATION, ...INVITES, ...LEARNING, ...TEAM],
+  groups: OVERVIEW.strips.map(group => ({ id: group.id, name: group.name ?? group.id, side: Boolean(group.optional), actions: group.boxes.map(box => box.id) })),
+  surfaces: OVERVIEW.surfaces, catalog: MCP_SURFACE, flowFiles: FLOW_FILES,
+});
+const STEP_PANELS = JOURNEY_FLOW.byId;
+const emptyPane = action => action.conversation.length === 0 && !action.moves.some(move => move.kind === 'call');
+const TOOL_INDEX = buildToolIndex(MCP_SURFACE, FLOW_FILES, JOURNEY_FLOW.byStep);
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 const operationKey = operation => `${operation.server}:${operation.name}`;
 const canonicalLabel = operation => operation.surface === 'path'
@@ -46,19 +52,12 @@ const expectedException = operation => {
 };
 const callsForStep = (flow, step) => TOOL_INDEX.byStep[`${flow.id}#${step.id}`];
 const callsForFlow = flow => TOOL_INDEX.byFlow[flow.id];
-const assertChartCalls = (id, context) => {
-  const wires = MCP_SURFACE.chartWires.filter(wire => wire.card === id);
-  const model = STEP_PANELS[id];
-  if (wires.length) {
-    assert.deepEqual(model.calls.tools.map(operationKey),
-      [...new Set(wires.flatMap(wire => wire.evidence.flatMap(item => item.operation ? [item.operation] : [])))],
-      `${context}: explicit card wires, not the broader linked step, define calls`);
-  } else if (model.journey) {
-    assert.deepEqual(model.calls, TOOL_INDEX.byStep[`${model.journey.flow}#${model.journey.step}`],
-      `${context}: unwired cards use the exact linked step's effective calls`);
-  }
+const assertFlowCalls = (id, action, context) => {
+  const authored = MCP_SURFACE.flowMap.actions[id];
+  assert.deepEqual(action.calls.tools.map(operationKey),
+    [...new Set(authored.moves.filter(move => move.kind === 'call').map(move => move.call.operation))],
+    `${context}: only authored calls appear, never broader inventory associations`);
 };
-const chatScreens = screens => screens.flatMap(screen => screen.conversation ? chatScreens(screen.conversation.screens) : screen.chat ? [screen] : []);
 const assertMissingDetails = async (rows, expected, context) => {
   assert.equal(await rows.count(), expected.length, context);
   for (const [index, item] of expected.entries()) {
@@ -153,6 +152,8 @@ try {
   await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
   const overviewBoxes = OVERVIEW_BOXES;
+  assert.equal(overviewBoxes.length, Object.keys(MCP_SURFACE.flowMap.actions).length, 'all mapped actions retain their cards');
+  assert.ok(JOURNEY_FLOW.actions.every(action => action.opens), 'every mapped action opens, including narrator-only actions');
   const overviewStrips = overview.locator('.overview-strips');
   assert.equal(await overviewStrips.locator('[data-overview-box]').count(), overviewBoxes.length);
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length,
@@ -198,7 +199,6 @@ try {
     const actor = item.querySelector('.overview-box-actor');
     return {
       id: item.dataset.overviewBox,
-      tag: item.tagName,
       descendantAnchors: item.querySelectorAll('a').length,
       actor: actor.firstChild.textContent,
       actorTitle: actor.getAttribute('title'),
@@ -215,7 +215,6 @@ try {
     const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
     return {
       id: box.id,
-      tag: box.link ? 'A' : STEP_PANELS[box.id].opens ? 'BUTTON' : 'DIV',
       descendantAnchors: 0,
       actor: word ?? actor,
       actorTitle: word ? actor : null,
@@ -278,16 +277,17 @@ try {
   await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), initiallyDark);
   await page.setViewportSize({ width: 1440, height: 900 });
   console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with unclipped 14px labels of at most three lines');
-  const linkedBoxes = overviewBoxes.filter(box => box.link);
+  const linkedBoxes = overviewBoxes.filter(box => box.link && !emptyPane(STEP_PANELS[box.id]));
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
-  assert.equal(await overview.locator('a[data-overview-box]').count(), linkedBoxes.length);
+  assert.deepEqual([...chartHrefs], overviewBoxes.filter(box => STEP_PANELS[box.id].opens).map(box => [box.id, OVERVIEW_LINKS[box.id]]),
+    'each opening card has the exact step-selection deep link');
   for (const box of linkedBoxes) {
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
     const linkedStepIndex = linkedFlow.steps.findIndex(step => step.id === box.link.step);
     const linkedStep = linkedFlow.steps[linkedStepIndex];
     const originalHref = OVERVIEW_LINKS[box.id];
-    assert.equal(chartHrefs.get(box.id), originalHref, `${box.id}: chart anchor retains the exact old destination`);
+    assert.equal(chartHrefs.get(box.id), originalHref, `${box.id}: chart anchor deep-links to the action panel`);
     await overviewStrips.locator(`[data-overview-box="${box.id}"]`).click();
     const panel = page.locator(`[data-overview-step-panel="${box.id}"]`);
     await panel.waitFor();
@@ -296,14 +296,12 @@ try {
     assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, box.id);
     assert.equal(parseIndexHash(new URL(page.url()).hash).flow, '');
     const model = STEP_PANELS[box.id];
-    assertChartCalls(box.id, `${box.id}: panel`);
-    await panel.getByText(model.actor, { exact: true }).first().waitFor();
-    assert.equal(await panel.locator('.mcp-index-chat').count(), chatScreens(linkedStep.screens).length,
-      `${box.id}: existing authored conversations appear without non-chat substitutes`);
-    await panel.getByText(ours(linkedFlow, linkedStep.then, linkedStep), { exact: true }).first().waitFor();
-    await assertToolCalls(panel, { ...model.calls, groups: model.tieLevel === 'groups' ? model.groups : [] }, `${box.id}: panel`);
+    assertFlowCalls(box.id, model, `${box.id}: panel`);
+    assert.equal(await panel.locator('.journey-step-outcome, .journey-scenario').count(), 0,
+      `${box.id}: the talk panel never renders evaluator Then or scenario prose`);
     const journeyLink = panel.getByRole('link', { name: 'Open the journey', exact: true });
-    assert.equal(await journeyLink.getAttribute('href'), originalHref, `${box.id}: panel preserves exact old journey destination`);
+    assert.equal(await journeyLink.getAttribute('href'), model.journey?.href ?? null,
+      `${box.id}: the action retains its exact journey destination`);
     await journeyLink.click();
     const linkedView = parseIndexHash(new URL(page.url()).hash);
     assert.equal(linkedView.flow, linkedFlow.id, `${box.id}: linked journey`);
@@ -352,26 +350,116 @@ try {
   const cardFor = id => overviewStrips.locator(`[data-overview-box="${id}"]`);
   const assertStepPanel = async id => {
     const model = STEP_PANELS[id];
-    assertChartCalls(id, `${id}: strip panel`);
+    assertFlowCalls(id, model, `${id}: strip panel`);
     const box = overviewBoxes.find(box => box.id === id);
     const panel = panelFor(id);
     await page.getByRole('dialog', { name: box.label, exact: true }).waitFor();
     assert.equal(await page.locator('[data-overview-step-panel]').count(), 1, `${id}: swaps use one panel`);
     assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, id);
     assert.equal(parseIndexHash(new URL(page.url()).hash).flow, '');
-    await panel.getByText(model.actor, { exact: true }).first().waitFor();
-    await assertToolCalls(panel, { ...model.calls, groups: model.tieLevel === 'groups' ? model.groups : [] }, `${id}: strip panel`);
-    for (const operation of model.calls.tools) {
-      const group = MCP_SURFACE.capabilityGroups.find(group => group.operations.includes(operationKey(operation)));
-      if (group) await panel.getByText(group.name, { exact: true }).first().waitFor();
+    const context = id;
+    const empty = emptyPane(model);
+    const emptyLine = panel.locator('[data-action-empty]');
+    assert.equal(await emptyLine.count(), Number(empty), `${context}: the empty line appears only with neither source nor calls`);
+    if (empty) assert.equal(await emptyLine.textContent(), 'The journey has nothing for this step yet.');
+    if (['D3', 'D7'].includes(id)) assert.equal(empty, true, `${id}: the genuinely empty pane is covered`);
+    assert.equal(await panel.locator('.overview-step-actor, .mcp-talk-cost, [data-action-paths], [data-other-paths], [data-action-narrator], .mcp-talk-evals, .mcp-talk-kinds, .mcp-talk-again, [data-hole]').count(), 0,
+      `${context}: pane has no actor, cost, path, narrator, eval, classification, repeated-call or gap widgets`);
+    assert.equal(await panel.locator('.journey-step-outcome, .journey-scenario').count(), 0,
+      `${context}: evaluator Then is absent from the root talk panel`);
+    assert.deepEqual(await panel.locator('[data-operation][data-server]').evaluateAll(rows =>
+      rows.map(row => `${row.dataset.server}:${row.dataset.operation}`)),
+    model.moves.filter(move => move.kind === 'call').map(move => move.call.operation),
+    `${context}: compact calls retain authored chronological order`);
+    const journeyLink = panel.getByRole('link', { name: 'Open the journey', exact: true });
+    assert.equal(await journeyLink.count(), Number(Boolean(model.journey && !empty)),
+      `${context}: empty panes never offer a dead-end journey link`);
+    if (model.journey && !empty) assert.equal(await journeyLink.getAttribute('href'), model.journey.href);
+    const screens = model.conversation.flatMap(exchange => JSON.parse(fillBot(JSON.stringify(exchange.screens), BOTS.platforms,
+      { cast: exchange.cast ?? flowCast(exchange.flow) })));
+    for (const exchange of model.conversation) {
+      if (!exchange.screens.some(screen => screen.conversation)) {
+        const captions = await panel.locator('.journey-frame-person').allTextContents();
+        assert.ok(captions.includes(exchange.who), `${context}: the selected conversation retains its actual speaker`);
+        const bot = BOTS.platforms.find(platform => platform.id === exchange.cast)?.bot;
+        if (bot) assert.ok((await panel.locator('.journey-frame-header').allTextContents()).some(text => text.includes(bot)),
+          `${context}: the frame names the selected recording's actual client`);
+      }
     }
-    assert.equal(await panel.getByRole('link', { name: 'Open the journey', exact: true }).count(),
-      Number(Boolean(box.link)), `${id}: only authored journey links appear`);
+    const flatScreens = screens => screens.flatMap(screen =>
+      screen.conversation ? flatScreens(screen.conversation.screens) : [screen]);
+    const authoredScreens = flatScreens(screens);
+    const turns = authoredScreens.flatMap(screen => screen.chat ?? []);
+    const bubbles = panel.locator('.chat-message');
+    assert.equal(await bubbles.count(), turns.length, `${context}: no invented or dropped authored bubbles`);
+    const plainInline = text => text.replace(/\*\*([^]+?)\*\*|`([^`]+)`|\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g,
+      (_, bold, code, link) => bold ?? code ?? link);
+    for (const [at, turn] of turns.entries()) {
+      const bubble = bubbles.nth(at);
+      assert.equal(await bubble.evaluate(element => element.classList.contains('chat-message-outgoing')),
+        turn.from === 'person', `${context}: authored speaker ${at}`);
+      const blocks = [];
+      for (const line of turn.text.split('\n')) {
+        const match = /^(\d+\.\s+|-\s+)(.*)$/.exec(line);
+        const kind = match ? match[1].startsWith('-') ? 'ul' : 'ol' : 'text';
+        if (blocks.at(-1)?.kind === kind) blocks.at(-1).lines.push(match?.[2] ?? line);
+        else blocks.push({ kind, lines: [match?.[2] ?? line] });
+      }
+      const expectedText = blocks.map(block => plainInline(block.lines.join(block.kind === 'text' ? '\n' : ''))).join('');
+      assert.equal(await bubble.locator('.chat-message-body').evaluate(body =>
+        [...body.childNodes].filter(node => !node.classList?.contains('mcp-index-chat-options'))
+          .map(node => node.textContent).join('')), expectedText, `${context}: complete authored message ${at} verbatim`);
+      assert.deepEqual(await bubble.locator('.mcp-index-wireframe-button').allTextContents(), turn.options ?? []);
+    }
+    const productCards = authoredScreens.filter(screen => screen.card);
+    assert.equal(await panel.locator('iframe').count(), productCards.length, `${context}: authored product cards survive`);
+    for (let at = 0; at < productCards.length; at++) {
+      const card = panel.frameLocator('iframe').nth(at);
+      await card.locator('body[data-status="ready"] #root > *').first().waitFor();
+      assert.ok((await card.locator('#root').innerText()).trim(), `${context}: real product card ${productCards[at].card}`);
+    }
+    const sourcePiece = panel.locator('[data-action-conversation]');
+    assert.equal(await sourcePiece.count(), Number(!empty), `${context}: empty panes contain only the muted paragraph, not a frame wrapper`);
+    assert.equal(await panel.locator('.mcp-index-surface[data-agent]').count(), Number(!empty),
+      `${context}: each nonempty pane uses one Invite-style agent frame`);
+    const callMoves = model.moves.filter(move => move.kind === 'call');
+    const callsPiece = panel.locator('[data-action-calls]');
+    assert.equal(await callsPiece.count(), Number(callMoves.length > 0), `${context}: calls appear once only when present`);
+    if (callMoves.length && turns.length) {
+      assert.equal(await sourcePiece.locator('[data-action-calls]').count(), 1, `${context}: actual chat owns its inline calls`);
+      assert.ok(await callsPiece.evaluate(calls => {
+        const frame = calls.closest('.mcp-index-surface');
+        if (!frame) return false;
+        const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+        const person = frame.querySelector('.chat-message-outgoing');
+        const bots = [...frame.querySelectorAll('.chat-message-assistant')];
+        const reply = person ? bots.find(bot => follows(person, bot)) : bots.at(-1);
+        const card = frame.querySelector('iframe');
+        return (!person || follows(person, calls)) && (reply ? follows(calls, reply) : Boolean(card && follows(calls, card)));
+      }), `${context}: request, calls, then actual reply/card; bot-only calls precede final verification`);
+    } else if (callMoves.length) {
+      assert.equal(await sourcePiece.locator('[data-action-calls]').count(), 1, `${context}: non-chat calls remain inside the same frame`);
+      assert.ok(await callsPiece.evaluate(calls => {
+        const frame = calls.closest('.mcp-index-surface[data-agent]');
+        const body = frame?.querySelector('.mcp-index-surface-body');
+        return Boolean(body && body.lastElementChild === calls);
+      }), `${context}: non-chat calls append below the native source inside the shared frame`);
+    }
+    for (const payload of await panel.locator('.mcp-talk-payload dd').allTextContents()) {
+      assert.ok(payload.trim(), `${context}: no empty payload label`);
+      assert.doesNotMatch(payload, /\b(?:unrecorded|unspecified|not established|unknown)\b/i,
+        `${context}: payload labels contain values, not analysis notes`);
+    }
+    for (const row of await panel.locator('.mcp-talk-payload > div').evaluateAll(rows => rows.map(row => {
+      const label = row.querySelector('dt')?.getBoundingClientRect();
+      const value = row.querySelector('dd')?.getBoundingClientRect();
+      return { sameLine: Boolean(label && value && Math.abs(label.top - value.top) <= 4 && value.left >= label.right) };
+    }))) assert.equal(row.sameLine, true, `${context}: payload label and value share one line`);
     assert.notEqual(await panel.getAttribute('aria-modal'), 'true', `${id}: nonmodal dialog`);
-    assert.deepEqual(await panel.evaluate(root => [...root.querySelectorAll('*')].flatMap(item => {
+    assert.deepEqual(await panel.locator('[data-action-calls]').evaluateAll(roots => roots.flatMap(root => [...root.querySelectorAll('*')].flatMap(item => {
       if (item.closest('.sr-only') || !item.checkVisibility() || ![...item.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())) return [];
       return parseFloat(getComputedStyle(item).fontSize) < 14 ? [item.textContent] : [];
-    })), [], `${id}: all panel text is at least 14px`);
+    }))), [], `${id}: call text is at least 14px`);
     assert.equal(await overview.evaluate(root => Boolean(root.closest('[inert], [aria-hidden="true"]'))), false,
       `${id}: chart is neither inert nor hidden from accessibility`);
     assert.equal(await page.locator('[inert]').count(), 0, `${id}: no background inerting`);
@@ -399,30 +487,34 @@ try {
       document.documentElement.classList.toggle('dark', theme === 'dark');
       document.documentElement.style.colorScheme = theme;
     }, theme);
-    for (const id of ['B1', 'B3', 'B4', 'B8', 'B9', 'B10', 'B11', 'C1', 'D1', 'D7', 'D8', 'E7', 'E8', 'E9']) {
+    for (const { id } of overviewBoxes.filter(box => STEP_PANELS[box.id].opens)) {
+      assert.equal(await cardFor(id).getAttribute('href'), OVERVIEW_LINKS[id], `${theme} ${id}: exact pane deep link`);
       await cardFor(id).click();
       await assertStepPanel(id);
-      if (id === 'D7') {
-        assert.ok(STEP_PANELS[id].calls.missing.length, 'D7 has canonical missing calls');
-        await panelFor(id).getByText(MAP_STATE_NAMES.notBuilt, { exact: true }).first().waitFor();
-      }
-      if (id === 'B3') {
-        assert.equal(STEP_PANELS[id].calls.tools.length, 0, 'person-only approval invents no tool calls');
-        assert.equal(await panelFor(id).locator('[data-tool-calls]').count(), 0, 'person-only approval has no calls block');
+      assert.equal(new URL(page.url()).hash, OVERVIEW_LINKS[id], `${theme} ${id}: clicking selects the exact pane URL`);
+      if (id === 'D5') assert.deepEqual(STEP_PANELS[id].calls.tools, [], 'merge is a person action, not a fabricated call');
+      if (id === 'B8') assert.ok(STEP_PANELS[id].calls.tools.every(operation =>
+        !['read source/repositories', 'update source/repositories'].includes(operation.name)),
+      'GitHub connection does not inherit later repository-selection calls');
+      if (id === 'C1') assert.deepEqual(STEP_PANELS[id].calls.tools.map(operationKey), ['account:invite_teammate'],
+        'the invite path does not inherit the full team capability group');
+      if (id === 'E1' && !STEP_PANELS[id].conversation.length) {
+        assert.equal(await panelFor(id).locator('.chat-message').count(), 0, 'an unexplained request does not acquire an invented conversation');
       }
       await page.keyboard.press('Escape');
       await panelFor(id).waitFor({ state: 'detached' });
       assert.ok(await cardFor(id).evaluate(card => card === document.activeElement), `${theme} ${id}: Escape returns focus`);
       assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined);
+      await cardFor(id).focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: STEP_PANELS[id].label, exact: true }).waitFor();
+      assert.equal(await page.locator('[data-overview-step-panel]').count(), 1, `${theme} ${id}: Enter opens one pane`);
+      await panelFor(id).waitFor();
+      assert.equal(new URL(page.url()).hash, OVERVIEW_LINKS[id], `${theme} ${id}: Enter selects the exact pane URL`);
+      await page.goBack();
+      await panelFor(id).waitFor({ state: 'detached' });
+      assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined, `${theme} ${id}: Back closes the pane`);
     }
-    const plainCard = overviewBoxes.find(box => box.id === 'D3');
-    assert.equal(STEP_PANELS[plainCard.id].opens, false, 'D3 has no invented tie');
-    assert.equal(await cardFor(plainCard.id).evaluate(card => card.matches('a,button,[role="button"],[tabindex]')), false,
-      `${theme}: truly plain D3 is noninteractive`);
-    const plainHash = new URL(page.url()).hash;
-    await cardFor(plainCard.id).click();
-    assert.equal(new URL(page.url()).hash, plainHash);
-    assert.equal(await page.locator('[data-overview-step-panel]').count(), 0);
     for (const key of ['Enter', 'Space']) {
       await cardFor('B1').focus();
       await page.keyboard.press(key);
@@ -441,7 +533,14 @@ try {
     await page.goBack();
     await panelFor('D1').waitFor({ state: 'detached' });
     assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined, `${theme}: Back closes panel`);
+    await page.goForward();
+    await assertStepPanel('D1');
+    assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, 'D1', `${theme}: Forward restores the action`);
+    await page.keyboard.press('Escape');
+    await panelFor('D1').waitFor({ state: 'detached' });
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?overviewStep=C1`);
+    await assertStepPanel('C1');
+    await page.reload();
     await assertStepPanel('C1');
     await page.goBack();
     await panelFor('C1').waitFor({ state: 'detached' });
@@ -467,7 +566,7 @@ try {
   await assertToolCalls(memoryArticle, { tools: [canonicalCreateMemory], missing: [] }, 'authored memory precedence');
   await index.locator('.nav-row').first().click();
   await overview.waitFor();
-  console.log('PASS: light/dark strip panels, missing/plain cards, keyboard focus, nonmodal chart interaction, history and authored memory calls');
+  console.log('PASS: all 29 light/dark talk panels and paths, authored exchanges/cards, narrator-only actions, focus, nonmodal interaction, history and authored memory calls');
   await page.setViewportSize(initialViewport);
   const distinctLinkedSteps = [...new Map(linkedBoxes.map(box => [`${box.link.file}#${box.link.step}`, box.link])).values()];
   const linkedCounts = distinctLinkedSteps.reduce((counts, link) => {
@@ -480,7 +579,7 @@ try {
   }, { tools: 0, missing: 0, personOnly: 0 });
   console.log(`PASS: ${linkedBoxes.length} chart panels preserve ${distinctLinkedSteps.length} distinct journey destinations; ${linkedCounts.tools} show tool calls, ${linkedCounts.missing} show missing tool calls, ${linkedCounts.personOnly} are person-only`);
   await index.locator(`button[title="${FLOWS[0].id}"]`).click();
-  console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} boxes, ${overviewBoxes.filter(box => !STEP_PANELS[box.id].opens).length} plain cards, and preserves all ${linkedBoxes.length} authored links`);
+  console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} openable actions and preserves all ${linkedBoxes.length} authored links`);
   const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -804,17 +903,26 @@ try {
       assert.equal(await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Tools', exact: true }).count(), 0);
       await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=tools`);
       await page.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
-      await page.waitForFunction(() => location.hash === '#dev/components');
+      await page.waitForFunction(expected => location.hash === expected, indexHash({
+        tab: 'flows', sub: 'web', artboard: 'overview', flow: '', platform: '', splices: false,
+      }));
       assert.equal(await page.locator('[data-capability-map], [data-capability-group], .mcp-surface-artboard').count(), 0);
       await page.locator('[data-overview-box="E8"]').click();
       const stepPanel = page.locator('[data-overview-step-panel="E8"]');
       await stepPanel.waitFor();
-      assert.deepEqual(await stepPanel.locator('[data-operation]').evaluateAll(items => items.map(item => `${item.dataset.server}:${item.dataset.operation}`)), STEP_PANELS.E8.calls.tools.map(operationKey));
       const expectedKeys = STEP_PANELS.E8.calls.tools.map(operationKey);
-      const relatedGroup = MCP_SURFACE.capabilityGroups.find(group => group.operations.some(key => expectedKeys.includes(key)));
-      const unrelated = MCP_SURFACE.operations.find(operation => relatedGroup.operations.includes(operationKey(operation)) && !expectedKeys.includes(operationKey(operation)));
-      assert.ok(unrelated);
-      assert.equal(await stepPanel.locator(`[data-server="${unrelated.server}"][data-operation="${unrelated.name}"]`).count(), 0, 'a step never opens the rest of its group');
+      assert.deepEqual(expectedKeys, ['instance:decide_proposal', 'instance:show_decision'],
+        'accepting a proposal calls only the card decision and refresh');
+      assert.deepEqual(await stepPanel.locator('[data-operation][data-server]').evaluateAll(items =>
+        items.map(item => `${item.dataset.server}:${item.dataset.operation}`)), expectedKeys);
+      const otherKnowledge = MCP_SURFACE.capabilityGroups.find(group => group.operations.includes('instance:show_decision'))
+        .operations.filter(key => !expectedKeys.includes(key));
+      assert.ok(otherKnowledge.length, 'the catalog has unrelated knowledge operations to guard against');
+      for (const key of otherKnowledge) {
+        const operation = MCP_SURFACE.operations.find(item => operationKey(item) === key);
+        assert.equal(await stepPanel.locator(`[data-server="${operation.server}"][data-operation="${operation.name}"]`).count(), 0,
+          `${key}: no unrelated knowledge call leaks into E8`);
+      }
       await page.keyboard.press('Escape');
       await stepPanel.waitFor({ state: 'detached' });
       console.log('PASS: Tools routes show the chart, and each step keeps only its own tool calls');

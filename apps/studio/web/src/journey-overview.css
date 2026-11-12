@@ -262,7 +262,6 @@
 .overview-step-panel .panel-content-header { margin-bottom: 0; }
 .overview-step-panel .panel-title-typography { font-size: 20px; line-height: 1.3; }
 .overview-step-panel :is(p, h2) { margin: 0; }
-.overview-step-actor { color: var(--text-muted); font-size: 14px; }
 .overview-step-panel .mcp-index-screens,
 .overview-step-panel .mcp-index-screens[data-perspectives] {
   display: flex;
@@ -278,6 +277,10 @@
 .overview-step-panel :is(code, summary, .journey-frame-header) { font-size: max(14px, 1em); }
 .overview-step-panel .mcp-tool-call-row { font-size: 14px; }
 .overview-step-journey { display: inline-flex; align-items: center; gap: var(--space-1); align-self: flex-start; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+.overview-step-panel [data-action-conversation] { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.overview-step-panel .mcp-talk-calls { display: grid; gap: var(--space-2); min-width: 0; }
+.overview-step-panel .journey-frame { max-width: 100%; min-width: 0; }
+.overview-step-panel .mcp-talk-call code { font-size: 14px; }
 @media (max-width: 800px) {
   .overview-step-panel-host { flex-basis: 50%; width: 50%; }
   .overview-step-panel .pane-content { padding: var(--space-4); }

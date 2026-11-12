@@ -1,19 +1,22 @@
+import type { ReactNode } from "react";
 import { ToolCallItem, MissingToolCallItem } from "./McpToolCallItem";
 import { toolKey, type CapabilityGroup, type ToolCalls } from "./mcp-surface-index.mjs";
 import "./mcp-tool-calls.css";
 
-export function ToolCallsBlock({ calls, showGroups = false, groups = [] }: {
+type ToolCallsBlockProps = {
   calls?: ToolCalls;
   showGroups?: boolean;
   groups?: CapabilityGroup[];
-}) {
+};
+
+export function ToolCallsBlock({ calls, showGroups = false, groups = [] }: ToolCallsBlockProps): ReactNode {
   const groupOnly = showGroups ? groups.filter(group =>
     !calls?.tools.some(operation => group.operations.includes(toolKey(operation)))) : [];
   if (!calls?.tools.length && !calls?.missing.length && !calls?.unresolved?.length && !groupOnly.length) return null;
   return <section className="mcp-tool-calls journey-scenario-note" data-tool-calls aria-label="Tool calls">
     <h5>Tool calls</h5>
     <ul>
-      {calls?.tools.map(operation => <li key={toolKey(operation)}><ToolCallItem operation={operation} context="journey"
+      {calls?.tools.map(operation => <li key={toolKey(operation)}><ToolCallItem operation={operation}
         groupName={showGroups ? groups.find(group => group.operations.includes(toolKey(operation)))?.name : undefined} /></li>)}
       {calls?.missing.map(item => <li key={item.name}><MissingToolCallItem item={item} /></li>)}
       {calls?.unresolved?.map(raw => <li key={raw}><div className="mcp-tool-call-row" data-unresolved-call>

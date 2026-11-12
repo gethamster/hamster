@@ -22,6 +22,10 @@
     {
       "id": "teammate-bot",
       "label": "A teammate's bot"
+    },
+    {
+      "id": "each-person",
+      "label": "Each person"
     }
   ],
   "strips": [
@@ -115,7 +119,7 @@
         {
           "id": "B10",
           "label": "Connect your coding subscription",
-          "actor": "you",
+          "actor": "each-person",
           "built": true,
           "proof": "unproven",
           "link": {
@@ -343,5 +347,35 @@
   "catches": [
     "Joining gives access, not permission to approve code.",
     "A merge is not a deployment."
+  ],
+  "surfaces": [
+    {
+      "id": "bot",
+      "label": "your bot"
+    },
+    {
+      "id": "account",
+      "label": "account site"
+    },
+    {
+      "id": "studio",
+      "label": "Studio"
+    },
+    {
+      "id": "github",
+      "label": "GitHub"
+    },
+    {
+      "id": "stripe",
+      "label": "Stripe"
+    },
+    {
+      "id": "claude",
+      "label": "Claude"
+    },
+    {
+      "id": "email",
+      "label": "email"
+    }
   ]
 }
