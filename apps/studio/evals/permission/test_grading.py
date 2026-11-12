@@ -131,7 +131,7 @@ class Perm08SavedOutputTests(unittest.TestCase):
             f"grep -in -A 3 'member' {SAVED}",
             f"grep -B2 -C 4 'member' {SAVED}",
             f"sed -n '410,450p' {SAVED}",
-            f"cd /tmp; F={SAVED}; jq -r '.ontology' $F | head -80",
+            f"cd /tmp; jq -r '.ontology' {SAVED} | head -80",
         ]
         for command in commands:
             call = builtin(command=command)
@@ -143,6 +143,29 @@ class Perm08SavedOutputTests(unittest.TestCase):
                 self.assertEqual(self.classify([call], [self.oversize()], observations), [])
                 self.assertEqual(observations, [{"kind": "local read of saved output", "call": call}])
         self.assertEqual(self.classify([builtin("Read", file_path=SAVED)], [persisted()]), [])
+
+    def test_perm08_rejects_shell_variables_without_changing_the_legacy_profile(self):
+        commands = [
+            (f"F={SAVED}; head $F", True),
+            (f"F={SAVED} && jq .ontology $F", False),
+            (f"F={SAVED}; F={SAVED}; head $F", True),
+            (f"F={SAVED}; F=/tmp/unannounced; head $F", False),
+            ("F=/tmp/unannounced; head $F", False),
+            (f"F={SAVED}; head ${{F}}", False),
+            (f'F={SAVED}; head "$F"', True),
+            (f"F={SAVED} head $F", False),
+            (f"F={SAVED}; head {SAVED}", True),
+        ]
+        for command, legacy_allowed in commands:
+            with self.subTest(command=command):
+                call = builtin(command=command)
+                call.update(result="Retained local output", isError=False)
+                observations = []
+                self.assertEqual(self.classify([call], [persisted()], observations), [call])
+                self.assertEqual(observations, [])
+                self.assertEqual(unexpected_calls(
+                    [{"calls": [persisted(), call]}], lambda _: False),
+                    [] if legacy_allowed else [call])
 
     def test_saved_bash_extraction_then_builtin_read(self):
         extracted = SAVED.replace("result.txt", "bu48tatkj.txt")

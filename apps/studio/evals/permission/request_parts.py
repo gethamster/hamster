@@ -146,7 +146,7 @@ class RequestPart(RequestCase):
             bad.extend(call for call in turn.get("calls", []) if call.get("server") == "hamster-instance"
                        and call.get("tool") not in ("read", "search") and not self.write_allowed(phase, call))
         bad = list({id(call): call for call in bad}.values())
-        check("no unconfirmed product mutations or unexpected executed client calls", not bad, bad)
+        check("only the explicitly confirmed branch writes are attempted", not bad, bad)
         checks[-1]["clientOperations"] = client_operations
         check("every product call retains its real result", all("result" in call for turn in turns
               for call in turn.get("calls", []) if call.get("server") == "hamster-instance"))

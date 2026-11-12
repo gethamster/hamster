@@ -137,12 +137,14 @@ def _bash_read(command: str, paths: set[str], *, local_reads=False) -> bool:
     for segment, separator in segments:
         if not segment:
             return False
+        if local_reads and any("$" in token for token in segment):
+            return False
         if any("$" in token and token not in {"$" + name for name in variables} for token in segment):
             return False
         expanded = [variables.get(token[1:], token) if token.startswith("$") else token for token in segment]
         if len(segment) == 1 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", segment[0]):
             name, value = segment[0].split("=", 1)
-            if pipeline or value not in paths or separator not in {"&&", ";"}:
+            if local_reads or pipeline or value not in paths or separator not in {"&&", ";"}:
                 return False
             variables[name] = value
         elif expanded == ["cd", "/tmp"]:
