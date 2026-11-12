@@ -64,6 +64,10 @@ pub enum AppError {
     SourceGitHubReach(String),
     #[error("{0}")]
     Conflict(String),
+    #[error(
+        "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
+    )]
+    HostedModelNotEnrolled,
     /// A GitHub repository waits for its binder: work that can skip it does.
     #[error("{0}")]
     BinderWaiting(BinderWait),
@@ -107,6 +111,7 @@ impl IntoResponse for AppError {
                 (StatusCode::BAD_REQUEST, message.clone())
             }
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
+            Self::HostedModelNotEnrolled => (StatusCode::CONFLICT, self.to_string()),
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
@@ -125,6 +130,10 @@ impl IntoResponse for AppError {
             }
         };
         let mut body = json!({"error":message});
+        if matches!(self, Self::HostedModelNotEnrolled) {
+            body["code"] = json!("hosted_model_not_enrolled");
+            body["retryable"] = json!(false);
+        }
         if matches!(self, Self::ReauthenticationRequired) {
             body["code"] = json!("reauthentication_required");
         }
