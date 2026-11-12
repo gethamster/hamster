@@ -6,6 +6,15 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
+  # Model and coding-harness hosts set allow_uninspected_credentials. A conversation
+  # is free text and can hold OpenShell's reserved reference syntax, for example
+  # after an agent reads source that names it. OpenShell then refuses the request
+  # body, or closes the websocket, unless every rule for the host opts out of that
+  # scan. The process-scoped provider recipes (packages/provider-library,
+  # FIXED_MODEL_HOSTS) opt out too; keep them the same. The credential is still a
+  # header that the gateway injects. The Kata runtime refuses this field on an
+  # inspected endpoint: its placement form of this policy (oss-sre) drops it, and
+  # the sandbox-scoped recipes and the profile files next to this one do not set it.
   tuara:
     name: tuara
     binaries:
@@ -16,6 +25,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   openrouter:
     name: openrouter
     binaries:
@@ -26,6 +36,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   # The provider-composed rule admits only the provider's known binaries. The
   # attached provider still supplies the credential; the workload never holds it.
   google_vertex:
@@ -51,12 +62,8 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   # Subscription credentials are injected by their attached provider profiles.
-  # Codex sends its conversation over a websocket on this host. A conversation is
-  # free text and can hold OpenShell's reserved reference syntax, for example after
-  # the session reads source that names it; OpenShell closes the websocket on such a
-  # message unless every rule for the host opts out of that scan. The Codex provider
-  # recipe (packages/provider-library) opts out too; keep the two the same.
   codex:
     name: codex
     binaries:
@@ -78,6 +85,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+        allow_uninspected_credentials: true
   # Project repositories. git clones and fetches with the project's installation
   # token and pushes with the member's user token; Delivery opens pull requests
   # through the API as that member. Both credentials are placeholders here.

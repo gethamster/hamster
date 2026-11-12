@@ -1,6 +1,22 @@
 use crate::{Configuration, ExecutionScope, entry, profile_name};
 use serde_json::{Value, json};
 
+/// Libraries whose model endpoints are fixed hosts, not member configuration.
+/// In the process scope their conversation endpoints opt out of OpenShell's
+/// reserved-syntax scan, and their stored profiles may be updated in place to the
+/// current recipe. The sandbox scope (Kata) recipes are unchanged. A library
+/// whose endpoint comes from configuration keeps the scan: an in-place update there
+/// could move a stored credential to another host.
+pub const FIXED_MODEL_HOSTS: &[&str] = &[
+    "openrouter",
+    "tuara",
+    "openai",
+    "anthropic",
+    "claude-code",
+    "codex",
+    "cursor",
+];
+
 pub struct Resolved {
     pub execution_scope: ExecutionScope,
     pub profile: Value,
@@ -261,12 +277,16 @@ pub fn resolve_for_scope(
         if id=="bedrock" && method=="aws-credentials" {
             value["credentialSigning"]=json!("sigv4:body"); value["signingService"]=json!("bedrock"); value["signingRegion"]=json!(public["region"]);
         }
-        // A Codex conversation is free text that can hold OpenShell's reserved
-        // reference syntax, for example after the session reads source that names
-        // it. OpenShell closes the Responses websocket (1008) on such a message
+        // A model conversation is free text that can hold OpenShell's reserved
+        // reference syntax, for example after an agent reads source that names it.
+        // OpenShell then refuses the request body, or closes the websocket (1008),
         // unless the endpoint opts out of that scan. The credential stays a header
-        // that the gateway injects; nothing in a message is ever resolved.
-        if id == "codex" { value["allowUninspectedCredentials"] = json!(true); }
+        // that the gateway injects; nothing in a body is ever resolved.
+        // Only the process scope opts out: the sandbox scope is the Kata runtime,
+        // whose driver refuses an inspected endpoint that carries this field.
+        if FIXED_MODEL_HOSTS.contains(&id) && execution_scope == ExecutionScope::Process {
+            value["allowUninspectedCredentials"] = json!(true);
+        }
         value
     }).collect::<Vec<_>>();
     if execution_scope == ExecutionScope::Sandbox {

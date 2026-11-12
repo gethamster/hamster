@@ -251,13 +251,24 @@ fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
     let mut widened = profile;
     widened["binaries"][0]["path"] = json!("/**");
     assert!(update(widened, 1).is_err());
-    assert!(update(recipe("openrouter", "api-key").profile, 1).is_err());
+    // A fixed-host model recipe updates in place; a configured endpoint does not.
+    assert!(update(recipe("openrouter", "api-key").profile, 1).is_ok());
+    let configured = system_provider_library::resolve(
+        "openai-compatible",
+        "api-key",
+        ID,
+        &[("endpoint".into(), "https://models.example.com/v1".into())].into(),
+    )
+    .expect("configured endpoint fixture resolves")
+    .profile;
+    assert!(update(configured, 1).is_err());
 }
 
-/// The Codex recipe changed in both execution scopes when its endpoint stopped
-/// scanning conversations, so a sandbox-scoped installation upgrades it too.
+/// The sandbox scope is the Kata runtime, whose driver refuses an inspected
+/// endpoint with the scan opt-out. Its Codex recipe is unchanged, so no in-place
+/// update exists there.
 #[test]
-fn codex_profile_upgrade_is_admitted_in_the_sandbox_scope_for_its_own_recipe_only() {
+fn codex_profile_keeps_the_scan_and_has_no_upgrade_in_the_sandbox_scope() {
     use system_provider_library::ExecutionScope;
     let public = [("accountId".into(), "account-example".into())].into();
     let resolve = |scope| {
@@ -275,14 +286,16 @@ fn codex_profile_upgrade_is_admitted_in_the_sandbox_scope_for_its_own_recipe_onl
         )
     };
     let sandbox = resolve(ExecutionScope::Sandbox);
-    assert_eq!(sandbox["endpoints"][0]["allowUninspectedCredentials"], true);
-    assert!(update(sandbox.clone(), ExecutionScope::Sandbox).is_ok());
-    assert!(update(sandbox.clone(), ExecutionScope::Process).is_err());
-    assert!(update(resolve(ExecutionScope::Process), ExecutionScope::Sandbox).is_err());
-    // Only the recipe's own host may opt out of the scan.
-    let mut elsewhere = sandbox;
-    elsewhere["endpoints"][0]["host"] = json!("attacker.example");
-    assert!(update(elsewhere, ExecutionScope::Sandbox).is_err());
+    assert!(
+        sandbox["endpoints"][0]
+            .get("allowUninspectedCredentials")
+            .is_none()
+    );
+    assert!(update(sandbox, ExecutionScope::Sandbox).is_err());
+    let process = resolve(ExecutionScope::Process);
+    assert_eq!(process["endpoints"][0]["allowUninspectedCredentials"], true);
+    assert!(update(process.clone(), ExecutionScope::Process).is_ok());
+    assert!(update(process, ExecutionScope::Sandbox).is_err());
 }
 
 #[test]
