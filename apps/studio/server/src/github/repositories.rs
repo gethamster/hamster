@@ -343,7 +343,8 @@ pub(crate) async fn overview_with(
         .collect();
     let link_to_list = reached.must_link;
     let mut progress = json!({});
-    crate::source::readiness::with_device_progress(org, user.user_id, &mut progress);
+    crate::source::readiness::with_device_progress(&state.pool, org, user.user_id, &mut progress)
+        .await?;
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
@@ -385,7 +386,7 @@ pub(crate) async fn overview_with(
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,
-        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(user.user_id),
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
         "projectRepositories": selected,
     })))
 }

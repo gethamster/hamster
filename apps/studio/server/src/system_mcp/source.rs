@@ -67,6 +67,7 @@ fn settle_with_recovery(
                     "githubDeviceDetail",
                     "userCode",
                     "verificationUri",
+                    "codeExpiresAt",
                 ] {
                     if let Some(value) = progress.get(field) {
                         refused["error"][field] = value.clone();
@@ -101,7 +102,7 @@ async fn execute_with(
     let admin = is_admin(state, grant).await?;
     if operation == READINESS_OPERATION {
         if args["wait"] == "github" {
-            crate::github::device::until_settled(grant.org_id, grant.actor_id).await;
+            crate::github::device::until_settled(state, grant.org_id, grant.actor_id).await?;
         }
         return readiness_as(state, grant, admin, &app, None).await;
     }
@@ -502,10 +503,10 @@ mod tests {
     }
 
     fn selection_refusal(outcome: AppResult<Value>) -> Value {
-        selection_refusal_for(outcome, (uuid::Uuid::nil(), uuid::Uuid::nil()))
+        selection_refusal_with_progress(outcome, &json!({}))
     }
 
-    fn selection_refusal_for(outcome: AppResult<Value>, member: (uuid::Uuid, uuid::Uuid)) -> Value {
+    fn selection_refusal_with_progress(outcome: AppResult<Value>, progress: &Value) -> Value {
         use super::super::tools::{self, Resolved, Verb};
         let Ok(Resolved::Call(call)) = tools::route(
             Verb::Update,
@@ -513,9 +514,18 @@ mod tests {
         ) else {
             panic!("Source selection route must exist");
         };
+        settle_with_recovery(&call, outcome, progress).unwrap_err()
+    }
+
+    async fn selection_refusal_for(
+        pool: &sqlx::PgPool,
+        outcome: AppResult<Value>,
+        member: (uuid::Uuid, uuid::Uuid),
+    ) -> AppResult<Value> {
         let mut progress = json!({});
-        crate::source::readiness::with_device_progress(member.0, member.1, &mut progress);
-        settle_with_recovery(&call, outcome, &progress).unwrap_err()
+        crate::source::readiness::with_device_progress(pool, member.0, member.1, &mut progress)
+            .await?;
+        Ok(selection_refusal_with_progress(outcome, &progress))
     }
 
     #[tokio::test]
@@ -815,14 +825,14 @@ mod tests {
             let user_code = "ADMIN-1111";
             let verification_uri = "https://github.com/login/device?foreign-binder=1111";
             set_progress_with_authorization_for_test(
-                org, caller, Some(Progress::Waiting), user_code, verification_uri,
-            );
+                &pool, org, caller, Some(Progress::Waiting), user_code, verification_uri,
+            ).await?;
             let overview = crate::github::repositories::overview_with(
                 &state, &user, org, Some(&app), None,
             ).await;
             let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
             let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
-            set_progress_with_authorization_for_test(org, caller, None, user_code, verification_uri);
+            set_progress_with_authorization_for_test(&pool, org, caller, None, user_code, verification_uri).await?;
             let overview = overview?.0;
             let read = read?;
             let listed = listed?;
@@ -868,7 +878,7 @@ mod tests {
                 .bind(org).execute(&pool).await?;
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,7,2,'acme/two','main',$3)")
                 .bind(project).bind(org).bind(member).execute(&pool).await?;
-            let (_, api) = GitHub::serve().await?;
+            let (github, api) = GitHub::serve().await?;
             let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
             // Another member connects the installation; its actual binder has no authorization.
             holder.link(Uuid::new_v4());
@@ -880,14 +890,24 @@ mod tests {
             let user_code = "OWNB-1111";
             let verification_uri = "https://github.com/login/device?own-binder=1111";
             let detail = "The approved authorization could not connect this repository.";
+            let recovered_pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(pool.connect_options().as_ref().clone())
+                .await?;
             for (progress, status) in [
                 (Progress::Waiting, "waiting"),
                 (Progress::Expired, "expired"),
                 (Progress::Failed(detail.into()), "failed"),
             ] {
                 set_progress_with_authorization_for_test(
-                    org, member, Some(progress), user_code, verification_uri,
-                );
+                    &pool, org, member,
+                    Some(if status == "expired" { Progress::Waiting } else { progress }),
+                    user_code, verification_uri,
+                ).await?;
+                if status == "expired" {
+                    sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
+                        .bind(org).bind(member).execute(&pool).await?;
+                }
                 let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
                 let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
                 // Real selection resolution keeps acme/two as a candidate and refuses the
@@ -896,12 +916,28 @@ mod tests {
                     &state, Ok(&app), &grant, SELECT_OPERATION,
                     &json!({"body": "acme/two\nacme/missing"}),
                 ).await;
-                let refused = selection_refusal_for(selected, (org, member));
+                let refused = selection_refusal_for(&pool, selected, (org, member)).await?;
+                let mut recovered = json!({});
+                crate::source::readiness::with_device_progress(
+                    &recovered_pool, org, member, &mut recovered,
+                ).await?;
+                let waiting = crate::source::readiness::github_waiting_authorizations(
+                    &recovered_pool, member,
+                ).await?;
                 set_progress_with_authorization_for_test(
-                    org, member, None, user_code, verification_uri,
-                );
+                    &pool, org, member, None, user_code, verification_uri,
+                ).await?;
                 let read = read?;
                 let listed = listed?;
+                for field in ["githubDeviceCode", "userCode", "verificationUri", "codeExpiresAt"] {
+                    assert_eq!(recovered[field], read[field], "A replacement observer must reuse the persisted authorization: {field}");
+                }
+                if status == "waiting" {
+                    assert_eq!(waiting.len(), 1);
+                    assert_eq!(waiting[0]["githubNextStep"], read["githubNextStep"]);
+                } else {
+                    assert!(waiting.is_empty(), "Terminal or expired authorizations cannot be reported as waiting: {waiting:?}");
+                }
                 let payloads = [("LIST", &listed), ("READINESS", &read), ("SELECT", &refused)];
                 // This must precede metadata assertions: the baseline regression is a
                 // contradictory restart instruction, independently of missing code metadata.
@@ -929,6 +965,7 @@ mod tests {
                     if status == "waiting" {
                         assert_eq!(recovery["userCode"], user_code, "{operation}: {payload}");
                         assert_eq!(recovery["verificationUri"], verification_uri, "{operation}: {payload}");
+                        assert_eq!(recovery["codeExpiresAt"], read["codeExpiresAt"], "{operation}: {payload}");
                     }
                     if status == "failed" {
                         assert_eq!(recovery["githubDeviceDetail"], detail, "{operation}: {payload}");
@@ -949,6 +986,42 @@ mod tests {
                     .bind(project).fetch_one(&pool).await?;
                 assert_eq!(binder, member, "A refused selection must preserve the real binder");
             }
+            set_progress_with_authorization_for_test(
+                &pool, org, member, Some(Progress::Waiting), user_code, verification_uri,
+            ).await?;
+            sqlx::query("UPDATE github_device_codes SET user_code=NULL,verification_uri=NULL WHERE org_id=$1 AND user_id=$2")
+                .bind(org).bind(member).execute(&pool).await?;
+            let starts_before = github.calls("POST", "login/device/code").len();
+            let legacy_read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
+            let legacy_list = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
+            let legacy_selected = execute_with(
+                &state, Ok(&app), &grant, SELECT_OPERATION,
+                &json!({"body": "acme/two\nacme/missing"}),
+            ).await;
+            let legacy_refused = selection_refusal_for(&recovered_pool, legacy_selected, (org, member)).await?;
+            for (operation, payload) in [
+                ("READINESS", &legacy_read), ("LIST", &legacy_list), ("SELECT", &legacy_refused),
+            ] {
+                let recovery = if operation == "SELECT" { &payload["error"] } else { payload };
+                assert_eq!(recovery["githubDeviceCode"], "waiting", "{operation}: {payload}");
+                assert!(recovery.get("userCode").is_none(), "{operation}: {payload}");
+                assert!(recovery.get("verificationUri").is_none(), "{operation}: {payload}");
+                let serialized = serde_json::to_string(payload)?;
+                assert!(!serialized.contains("update github/installations")
+                    && !serialized.contains("\"path\":\"github/installations\""), "{operation}: {serialized}");
+                assert!(!serialized.contains(user_code) && !serialized.contains(verification_uri), "{operation}: {serialized}");
+            }
+            assert_eq!(legacy_read["githubNextStep"]["action"], "wait_for_device_approval");
+            assert_eq!(legacy_list["refreshStep"], legacy_read["githubNextStep"]);
+            assert_eq!(legacy_refused["error"]["refreshStep"], legacy_read["githubNextStep"]);
+            let legacy_waiting = crate::source::readiness::github_waiting_authorizations(&recovered_pool, member).await?;
+            assert_eq!(legacy_waiting.len(), 1);
+            assert_eq!(legacy_waiting[0]["githubNextStep"], legacy_read["githubNextStep"]);
+            assert!(legacy_waiting[0]["githubNextStepAdvice"].as_str().unwrap()
+                .contains("If you have the original code and link"));
+            assert_eq!(github.calls("POST", "login/device/code").len(), starts_before,
+                "Observing a legacy pending authorization must not start another device flow");
+            recovered_pool.close().await;
             Ok(())
         }).await
     }
@@ -986,12 +1059,12 @@ mod tests {
                 (Progress::Expired, "expired"),
                 (Progress::Failed("Ask an organization admin to check GitHub access.".into()), "failed"),
             ] {
-                set_progress_for_test(org, member, Some(progress));
+                set_progress_for_test(&pool, org, member, Some(progress)).await?;
                 let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
                 let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
                 let rejected = execute_with(&state, Ok(&app), &grant, SELECT_OPERATION, &json!({"body": "acme/two"})).await;
-                let refused = selection_refusal_for(rejected, (org, member));
-                set_progress_for_test(org, member, None);
+                let refused = selection_refusal_for(&pool, rejected, (org, member)).await?;
+                set_progress_for_test(&pool, org, member, None).await?;
                 let read = read?;
                 let listed = listed?;
                 assert_eq!(listed["githubDeviceCode"], status);

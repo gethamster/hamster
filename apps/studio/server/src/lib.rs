@@ -79,6 +79,14 @@ fn health_response(
     if let Some(snapshot) = snapshot {
         counters.headers(&snapshot, &mut response);
     }
+    // Tells tenant-manager to delay replacing Studio while a provider sign-in is pending.
+    if let Some(seconds) = providers::rollout_hold_seconds()
+        && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
+    {
+        response
+            .headers_mut()
+            .insert("x-system-rollout-hold", value);
+    }
     response
 }
 

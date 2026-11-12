@@ -288,20 +288,24 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Outcome, PostError> {
-        self.post_if(url, id, secret, headers, body, &|| true)
+        self.post_if(url, id, secret, headers, body, &|| async { Ok(true) })
             .await
             .map(|outcome| outcome.expect("unconditional POST"))
     }
 
-    async fn post_if(
+    async fn post_if<F, Fut>(
         &self,
         url: &str,
         id: &str,
         secret: &Secret,
         headers: &[(&str, &str)],
         body: &[u8],
-        current: &(impl Fn() -> bool + Sync),
-    ) -> Result<Option<Outcome>, PostError> {
+        current: &F,
+    ) -> Result<Option<Outcome>, PostError>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
         let observation = headers
             .iter()
             .any(|(name, _)| *name == crate::system_mcp::events::SUBSCRIPTION_HEADER)
@@ -331,7 +335,10 @@ impl Sender {
             for (name, value) in headers.iter().chain(required) {
                 request = request.header(*name, *value);
             }
-            if !current() {
+            if !current()
+                .await
+                .map_err(|error| PostError::new(Failure::Refused, error))?
+            {
                 return Ok(None);
             }
             let mut response = request
@@ -439,21 +446,25 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Delivery {
-        self.deliver_if(url, id, secret, headers, body, &|| true)
+        self.deliver_if(url, id, secret, headers, body, &|| async { Ok(true) })
             .await
             .expect("unconditional delivery")
     }
 
     /// Recheck currency before every POST, including retries; stale messages are dropped.
-    pub(crate) async fn deliver_if(
+    pub(crate) async fn deliver_if<F, Fut>(
         &self,
         url: &str,
         id: &str,
         secret: &Secret,
         headers: &[(&str, &str)],
         body: &[u8],
-        current: &(impl Fn() -> bool + Sync),
-    ) -> Option<Delivery> {
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
         if body.len() > MAX_BODY {
             tracing::warn!(
                 id,
@@ -466,8 +477,14 @@ impl Sender {
         let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
-            if !current() {
-                return None;
+            match current().await {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => {
+                    tracing::warn!(id, attempt, %error, "webhook currency could not be verified; attempt not sent");
+                    last = Failure::Refused;
+                    continue;
+                }
             }
             if let Some(trace) = crate::system_mcp::telemetry::Trace::current() {
                 trace.attribute("mcp.retry_count", serde_json::json!(attempt));

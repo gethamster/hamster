@@ -160,7 +160,6 @@ struct NotificationFixture {
 
 impl Drop for NotificationFixture {
     fn drop(&mut self) {
-        super::super::device::set_progress_for_test(self.org, self.member, None);
         for delivery in &self.deliveries {
             delivery.abort();
         }
@@ -229,14 +228,17 @@ impl NotificationFixture {
         })
     }
 
-    fn waiting(&self) {
+    async fn waiting(&self) -> anyhow::Result<()> {
         super::super::device::set_progress_with_authorization_for_test(
+            &self.state.pool,
             self.org,
             self.member,
             Some(super::super::device::Progress::Waiting),
             "KEEP-CODE",
             "https://github.com/login/device",
-        );
+        )
+        .await?;
+        Ok(())
     }
 
     async fn event(&mut self) -> anyhow::Result<Value> {
@@ -254,7 +256,7 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
 {
     studio_db::test_util::isolated("github_callback_waiting", |pool| async move {
         let mut fixture = NotificationFixture::new(pool).await?;
-        fixture.waiting();
+        fixture.waiting().await?;
         let flow = random_state().map_err(|_| anyhow::anyhow!("random state"))?;
         record_flow(
             &fixture.state.pool,
@@ -313,7 +315,7 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
 async fn postgres_stale_device_settlement_sends_no_notification() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_stale_notification", |pool| async move {
         let mut fixture = NotificationFixture::new(pool).await?;
-        fixture.waiting();
+        fixture.waiting().await?;
         for result in [
             Err(AppError::LoginExpired),
             Err(AppError::Forbidden),
@@ -332,8 +334,13 @@ async fn postgres_stale_device_settlement_sends_no_notification() -> anyhow::Res
                 "stale device attempt sent a notification"
             );
             assert_eq!(
-                super::super::device::authorization(fixture.org, fixture.member)
-                    .map(|value| value.0),
+                super::super::device::authorization(
+                    &fixture.state.pool,
+                    fixture.org,
+                    fixture.member
+                )
+                .await?
+                .map(|value| value.0),
                 Some(super::super::device::Progress::Waiting),
             );
         }
@@ -344,7 +351,7 @@ async fn postgres_stale_device_settlement_sends_no_notification() -> anyhow::Res
 
 async fn terminal_device_notification(pool: PgPool, expired: bool) -> anyhow::Result<()> {
     let mut fixture = NotificationFixture::new(pool).await?;
-    fixture.waiting();
+    fixture.waiting().await?;
     super::super::device::settle_for_test(
         &fixture.state,
         fixture.org,
@@ -396,7 +403,7 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_unknown_callback", |pool| async move {
         let mut fixture = NotificationFixture::new(pool.clone()).await?;
-        fixture.waiting();
+        fixture.waiting().await?;
         let mut elsewhere = NotificationFixture::new(pool.clone()).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
             .bind(elsewhere.org)
@@ -410,12 +417,14 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
             .await?;
         elsewhere.member = fixture.member;
         super::super::device::set_progress_with_authorization_for_test(
+            &pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
             "SECOND-CODE",
             "https://github.example/second-verification",
-        );
+        )
+        .await?;
         for org in [fixture.org, elsewhere.org] {
             let open = random_state().map_err(|_| anyhow::anyhow!("random state"))?;
             record_flow(&pool, &open, fixture.member, Some(org), None)
@@ -468,7 +477,9 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
             assert_eq!(other_event["data"]["detail"], detail);
             for org in [fixture.org, elsewhere.org] {
                 assert_eq!(
-                    super::super::device::authorization(org, fixture.member).map(|value| value.0),
+                    super::super::device::authorization(&pool, org, fixture.member)
+                        .await?
+                        .map(|value| value.0),
                     Some(super::super::device::Progress::Waiting),
                 );
             }
@@ -497,12 +508,14 @@ async fn postgres_github_restart_notification_stays_in_its_organization() -> any
             .bind(elsewhere.member)
             .execute(&pool)
             .await?;
-        fixture.waiting();
+        fixture.waiting().await?;
         super::super::device::set_progress_for_test(
+            &pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
-        );
+        )
+        .await?;
         super::super::device::settle_for_test(
             &fixture.state,
             fixture.org,
@@ -521,7 +534,6 @@ async fn postgres_github_restart_notification_stays_in_its_organization() -> any
             elsewhere.events.try_recv().is_err(),
             "restart leaked to another organization's waiting authorization"
         );
-        super::super::device::set_progress_for_test(elsewhere.org, fixture.member, None);
         Ok(())
     })
     .await
@@ -550,7 +562,7 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
         fixture.member = member;
         for waiting in [false, true] {
             if waiting {
-                fixture.waiting();
+                fixture.waiting().await?;
             }
             let flow = random_state().map_err(|_| anyhow::anyhow!("random state"))?;
             record_flow(&pool, &flow, member, Some(fixture.org), None)
@@ -600,62 +612,136 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
 #[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
 async fn postgres_stalled_github_notification_does_not_block_or_retry_after_device_replacement()
 -> anyhow::Result<()> {
-    studio_db::test_util::isolated("github_stalled_replacement", |pool| async move {
-        let mut fixture = NotificationFixture::with_stalled_receiver(pool, true).await?;
-        fixture.waiting();
-        let state = fixture.state.clone();
-        let (org, member) = (fixture.org, fixture.member);
-        fixture.deliveries.push(tokio::spawn(async move {
-            super::super::device::settle_for_test(
-                &state,
-                org,
-                member,
-                "fixture",
-                Err(AppError::LoginExpired),
-            )
-            .await;
-        }));
-        let old = fixture.event().await?;
-        assert!(
-            old["data"]["detail"]
-                .as_str()
-                .unwrap()
-                .contains("Call update github/installations"),
-            "{old}"
-        );
-        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
-        let app = GitHubApp::fixture(&api);
-        let code = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            super::super::device::start(&fixture.state, &app, member, org),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("replacement blocked behind a non-acknowledging receiver"))?
-        .ok_or_else(|| anyhow::anyhow!("replacement device code unavailable"))?;
-        assert_eq!(code["userCode"], "WDJB-MJHT");
-        assert_eq!(
-            super::super::device::authorization(org, member).map(|value| value.0),
-            Some(super::super::device::Progress::Waiting),
-        );
-        fixture.release.notify_one();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(4),
-            fixture.deliveries.last_mut().unwrap(),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("obsolete notification kept retrying"))??;
-        assert!(
-            fixture.events.try_recv().is_err(),
-            "obsolete notification retried"
-        );
-        Ok(())
+    studio_db::test_util::isolated("github_stalled_replacement", |pool| {
+        stalled_notification_after_replacement(pool, false)
     })
     .await
 }
 
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+async fn postgres_stalled_github_notification_never_retries_after_replacement_completes()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_stalled_completed", |pool| {
+        stalled_notification_after_replacement(pool, true)
+    })
+    .await
+}
+
+async fn stalled_notification_after_replacement(
+    pool: PgPool,
+    complete: bool,
+) -> anyhow::Result<()> {
+    let mut fixture = NotificationFixture::with_stalled_receiver(pool, true).await?;
+    fixture.waiting().await?;
+    let state = fixture.state.clone();
+    let (org, member) = (fixture.org, fixture.member);
+    fixture.deliveries.push(tokio::spawn(async move {
+        super::super::device::settle_for_test(
+            &state,
+            org,
+            member,
+            "fixture",
+            Err(AppError::LoginExpired),
+        )
+        .await;
+    }));
+    let old = fixture.event().await?;
+    assert!(
+        old["data"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Call update github/installations"),
+        "{old}"
+    );
+    let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+    let app = GitHubApp::fixture(&api);
+    let code = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        super::super::device::start(&fixture.state, &app, member, org),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("replacement blocked behind a non-acknowledging receiver"))?
+    .ok_or_else(|| anyhow::anyhow!("replacement device code unavailable"))?;
+    assert_eq!(code["userCode"], "WDJB-MJHT");
+    assert_eq!(
+        super::super::device::authorization(&fixture.state.pool, org, member)
+            .await?
+            .map(|value| value.0),
+        Some(super::super::device::Progress::Waiting),
+    );
+    if complete {
+        let handle: String = sqlx::query_scalar(
+            "SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(member)
+        .fetch_one(&fixture.state.pool)
+        .await?;
+        let completed_generation = super::super::device_store::end(
+            &fixture.state.pool,
+            org,
+            member,
+            &handle,
+            super::super::device_store::Ended::Connected,
+        )
+        .await?
+        .expect("replacement settled");
+        assert!(
+            super::super::device::authorization(&fixture.state.pool, org, member)
+                .await?
+                .is_none(),
+            "completed replacement is no longer waiting"
+        );
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(member)
+        .fetch_one(&fixture.state.pool)
+        .await?;
+        assert_eq!(remaining, 0, "completion deletes the polling row");
+        let retained_generation: Uuid = sqlx::query_scalar(
+                "SELECT generation FROM github_device_attempt_generations WHERE org_id=$1 AND user_id=$2",
+            )
+            .bind(org)
+            .bind(member)
+            .fetch_one(&fixture.state.pool)
+            .await?;
+        assert_eq!(
+            retained_generation, completed_generation,
+            "completion retains durable currency after deleting the polling row"
+        );
+        super::super::device::settle_for_test(
+            &fixture.state,
+            org,
+            member,
+            "fixture",
+            Err(AppError::LoginExpired),
+        )
+        .await;
+        assert!(
+            fixture.events.try_recv().is_err(),
+            "old attempt sent a new notification after replacement completed"
+        );
+    }
+    fixture.release.notify_one();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        fixture.deliveries.last_mut().unwrap(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("obsolete notification kept retrying"))??;
+    assert!(
+        fixture.events.try_recv().is_err(),
+        "obsolete notification retried"
+    );
+    Ok(())
+}
+
 async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyhow::Result<()> {
     let mut fixture = NotificationFixture::new(pool.clone()).await?;
-    fixture.waiting();
+    fixture.waiting().await?;
     let mut elsewhere = if two_memberships {
         let mut elsewhere = NotificationFixture::new(pool.clone()).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
@@ -670,12 +756,14 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
             .await?;
         elsewhere.member = fixture.member;
         super::super::device::set_progress_with_authorization_for_test(
+            &pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
             "SECOND-CODE",
             "https://github.example/second-verification",
-        );
+        )
+        .await?;
         for org in [fixture.org, elsewhere.org] {
             let open = random_state().map_err(|_| anyhow::anyhow!("random state"))?;
             record_flow(&pool, &open, fixture.member, Some(org), None)
@@ -743,12 +831,16 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
         );
         assert_no_authorization_material(&event);
         assert_eq!(
-            super::super::device::authorization(elsewhere.org, fixture.member).map(|value| value.0),
+            super::super::device::authorization(&pool, elsewhere.org, fixture.member)
+                .await?
+                .map(|value| value.0),
             Some(super::super::device::Progress::Waiting),
         );
     }
     assert_eq!(
-        super::super::device::authorization(fixture.org, fixture.member).map(|value| value.0),
+        super::super::device::authorization(&pool, fixture.org, fixture.member)
+            .await?
+            .map(|value| value.0),
         Some(super::super::device::Progress::Waiting),
     );
     Ok(())
@@ -799,16 +891,18 @@ async fn postgres_personal_account_lists_all_owned_waiting_authorizations() -> a
         let fixture = NotificationFixture::new(pool.clone()).await?;
         let mut elsewhere = NotificationFixture::new(pool.clone()).await?;
         let foreign = NotificationFixture::new(pool).await?;
-        fixture.waiting();
+        fixture.waiting().await?;
         elsewhere.member = fixture.member;
         super::super::device::set_progress_with_authorization_for_test(
+            &fixture.state.pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
             "SECOND-CODE",
             "https://github.example/second-verification",
-        );
-        foreign.waiting();
+        )
+        .await?;
+        foreign.waiting().await?;
         let response = account(
             State(fixture.state.clone()),
             CurrentUser {

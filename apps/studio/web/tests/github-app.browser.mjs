@@ -208,6 +208,26 @@ async function run(theme) {
       await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
       assert.equal(await source.getByRole('alert').filter({ hasText: 'acme/waiting-' }).count(), 0, 'Only the current binder approval replaces binder guidance');
     }
+    const legacyApproval = {
+      organizationId: 'org-1',
+      githubNextStep: { action: 'wait_for_device_approval', codeExpiresAt: new Date(Date.now() + 900000).toISOString() },
+      githubNextStepAdvice: 'An existing GitHub approval is still pending. Its code and verification URL are unavailable; wait for that attempt to finish or expire.',
+    };
+    githubWaitingAuthorizations = [legacyApproval];
+    projectRepositories = [
+      { ...repositorySelection, id: 101, fullName: 'acme/legacy-waiting', waiting: 'binder_not_linked', nextStep: legacyApproval.githubNextStep, nextStepAdvice: legacyApproval.githubNextStepAdvice },
+      { ...repositorySelection, id: 200, fullName: 'acme/foreign-binder', waiting: 'binder_not_linked', nextStep: { action: 'ask_repository_binder' } },
+    ];
+    await page.reload();
+    const legacyRow = source.getByRole('status').filter({ hasText: legacyApproval.githubNextStepAdvice });
+    await legacyRow.getByText(legacyApproval.githubNextStepAdvice, { exact: true }).waitFor();
+    assert.equal(await legacyRow.getByText('org-1', { exact: true }).count(), 1);
+    assert.equal(await legacyRow.locator('a, code').count(), 0, 'Legacy approval has no blank verification link or code');
+    assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0);
+    assert.equal(await source.getByRole('alert').filter({ hasText: 'acme/legacy-waiting' }).count(), 0);
+    await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
+    assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1);
+
     // A code for organization A must not hide organization B's connection action.
     githubWaitingAuthorizations = [approval('org-2')];
     projectRepositories = [];

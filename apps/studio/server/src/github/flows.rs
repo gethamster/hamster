@@ -172,7 +172,7 @@ pub(super) async fn account(
     Ok(no_store(json!({
         "configured": app.is_ok() && unusable.is_none(),
         "unusable": unusable,
-        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(user.user_id),
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
         "account": row.map(|row| json!({
             "login": row.get::<String, _>("login"),
             "linkedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at").to_rfc3339(),

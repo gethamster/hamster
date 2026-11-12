@@ -268,7 +268,12 @@ async fn deliver(
     if let Some(value) = authorization.as_deref() {
         headers.push(("authorization", value));
     }
-    let is_current = || current.is_none_or(|notification| notification.is_current());
+    let is_current = || async {
+        match current {
+            None => Ok(true),
+            Some(notification) => notification.is_current(&state.pool).await,
+        }
+    };
     let Some(delivery) = sender
         .deliver_if(
             &url,

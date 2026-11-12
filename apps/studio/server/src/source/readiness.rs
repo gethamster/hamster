@@ -141,19 +141,29 @@ pub(crate) async fn with_connect_link(
             None => "none",
         });
     }
-    with_device_progress(org, actor, readiness);
+    with_device_progress(pool, org, actor, readiness).await?;
     Ok(())
 }
 
-pub(crate) fn with_device_progress(org: Uuid, actor: Uuid, readiness: &mut Value) {
+pub(crate) async fn with_device_progress(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+    readiness: &mut Value,
+) -> AppResult<()> {
     use crate::github::device::Progress;
-    let Some((progress, code, uri, expires_at)) = crate::github::device::authorization(org, actor)
+    let Some((progress, code, uri, expires_at)) =
+        crate::github::device::authorization(pool, org, actor).await?
     else {
         readiness["githubDeviceCode"] = json!("none");
-        return;
+        return Ok(());
     };
-    readiness["userCode"] = json!(code);
-    readiness["verificationUri"] = json!(uri);
+    if let Some(code) = code {
+        readiness["userCode"] = json!(code);
+    }
+    if let Some(uri) = uri {
+        readiness["verificationUri"] = json!(uri);
+    }
     readiness["codeExpiresAt"] = json!(expires_at);
     readiness["githubDeviceCode"] = json!(match progress {
         Progress::Waiting => "waiting",
@@ -163,29 +173,35 @@ pub(crate) fn with_device_progress(org: Uuid, actor: Uuid, readiness: &mut Value
             "failed"
         }
     });
+    Ok(())
 }
 
-pub(crate) fn github_waiting_authorizations(member: Uuid) -> Vec<Value> {
-    crate::github::device::waiting_authorizations(member)
+pub(crate) async fn github_waiting_authorizations(
+    pool: &sqlx::PgPool,
+    member: Uuid,
+) -> AppResult<Vec<Value>> {
+    Ok(crate::github::device::waiting_authorizations(pool, member)
+        .await?
         .into_iter()
         .map(|(org, code, uri, expires_at)| {
-            let recovery = github_pending_step(
-                &json!({
-                    "githubDeviceCode": "waiting",
-                    "userCode": code,
-                    "verificationUri": uri,
-                    "codeExpiresAt": expires_at,
-                }),
-                false,
-                "member_not_authorized",
-            );
+            let mut progress = json!({
+                "githubDeviceCode": "waiting",
+                "codeExpiresAt": expires_at,
+            });
+            if let Some(code) = code {
+                progress["userCode"] = json!(code);
+            }
+            if let Some(uri) = uri {
+                progress["verificationUri"] = json!(uri);
+            }
+            let recovery = github_pending_step(&progress, false, "member_not_authorized");
             json!({
                 "organizationId": org,
                 "githubNextStep": recovery.step,
                 "githubNextStepAdvice": recovery.advice,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The in-chat sign-in comes first. The Settings page is the fallback when this connection
@@ -256,6 +272,18 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "Read source and follow its githubNextStep for the current member and organization. The current authorization context could not be identified; do not choose an authorization to replace.".to_owned(),
             )
         }
+    } else if readiness["githubDeviceCode"] == "waiting"
+        && (readiness["userCode"].as_str().is_none()
+            || readiness["verificationUri"].as_str().is_none())
+    {
+        (
+            json!({
+                "actor": "bot", "tool": "read", "path": "source?wait=github",
+                "action": "wait_for_device_approval",
+                "codeExpiresAt": readiness["codeExpiresAt"],
+            }),
+            "GitHub device approval is still pending, but the original code and verification link were not retained for this attempt. If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back.".to_owned(),
+        )
     } else if readiness["githubDeviceCode"] == "waiting" {
         (
             json!({

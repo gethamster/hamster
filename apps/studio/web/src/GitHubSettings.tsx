@@ -62,10 +62,10 @@ function GitHubWaitingApprovals({ authorizations, now }: { authorizations?: GitH
   return authorizations?.filter(item => isWaitingForGitHub(item.githubNextStep, now)).map(({ organizationId, githubNextStep, githubNextStepAdvice }) => <div key={organizationId} role="status" className="grid gap-2 text-sm">
     <p className="text-muted-foreground">{organizationId}</p>
     <p>{githubNextStepAdvice}</p>
-    <div className="flex flex-wrap items-center gap-3">
+    {githubNextStep.userCode && githubNextStep.verificationUri && <div className="flex flex-wrap items-center gap-3">
       <code>{githubNextStep.userCode}</code>
       <a href={githubNextStep.verificationUri} target="_blank" rel="noreferrer" className="underline underline-offset-4">{githubNextStep.verificationUri}</a>
-    </div>
+    </div>}
   </div>);
 }
 
