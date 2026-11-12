@@ -163,6 +163,28 @@ pub(crate) fn with_device_progress(org: Uuid, actor: Uuid, readiness: &mut Value
     });
 }
 
+pub(crate) fn github_waiting_authorizations(member: Uuid) -> Vec<Value> {
+    crate::github::device::waiting_authorizations(member)
+        .into_iter()
+        .map(|(org, code, uri)| {
+            let recovery = github_pending_step(
+                &json!({
+                    "githubDeviceCode": "waiting",
+                    "userCode": code,
+                    "verificationUri": uri,
+                }),
+                false,
+                "member_not_authorized",
+            );
+            json!({
+                "organizationId": org,
+                "githubNextStep": recovery.step,
+                "githubNextStepAdvice": recovery.advice,
+            })
+        })
+        .collect()
+}
+
 /// The in-chat sign-in comes first. The Settings page is the fallback when this connection
 /// cannot start one. Without a known origin the fallback names the page and gives no link: a
 /// relative link opens nothing from the person's chat.
@@ -220,10 +242,17 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
         _ => reason,
     };
     let (step, instruction) = if readiness["githubAuthorizationContextUnknown"] == true {
-        (
-            json!({"actor": "bot", "tool": "read", "path": "source", "action": "check_current_github_authorization"}),
-            "Read source and follow its githubNextStep for the current member and organization. The current authorization context could not be identified; do not choose an authorization to replace.".to_owned(),
-        )
+        if readiness["githubAuthorizationNotification"] == true {
+            (
+                json!({"actor": "member", "action": "authorization_state_changed", "page": "source"}),
+                "GitHub authorization state changed; the current step is in Source.".to_owned(),
+            )
+        } else {
+            (
+                json!({"actor": "bot", "tool": "read", "path": "source", "action": "check_current_github_authorization"}),
+                "Read source and follow its githubNextStep for the current member and organization. The current authorization context could not be identified; do not choose an authorization to replace.".to_owned(),
+            )
+        }
     } else if readiness["githubDeviceCode"] == "waiting" {
         (
             json!({

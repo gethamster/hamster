@@ -382,29 +382,50 @@ async fn postgres_a_kept_repository_stays_in_its_installation() -> anyhow::Resul
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
-async fn postgres_a_waiting_repository_is_taken_over_by_removing_and_choosing_it_again()
+async fn postgres_a_deleted_binder_is_replaced_by_naming_the_selected_repository()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_take_over", |pool| async move {
-        let (state, manager, _, org, project) = two_members(&pool, "takeover").await?;
+        let (state, manager, deleted, org, project) = two_members(&pool, "takeover").await?;
         let (_, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
-        // acme/three's binder is gone.
-        bind(&pool, org, project, 3, None, None).await?;
-        // Submitting it as it was keeps it as it was.
-        link(&pool, manager, "two-only").await?;
+        bind(&pool, org, project, 3, Some(deleted), Some("develop")).await?;
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(deleted).execute(&pool).await?;
+        let waiting = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
+        assert_eq!(waiting.repositories.len(), 1);
+        assert_eq!(waiting.repositories[0].waiting.map(|why| why.code()), Some("binder_gone"));
+        assert_eq!(binders(&pool, project).await?, vec![(3, None, Some("develop".into()))]);
+
+        // One save names the only selected repository, without discarding its branch.
+        link(&pool, manager, "writer").await?;
         save_with(&state, &app, manager, org, project, choose(1, &[3])).await?;
-        assert_eq!(binders(&pool, project).await?, vec![(3, None, None)]);
-        // Removed, then chosen again: only a manager who can push to it binds it.
-        save_with(&state, &app, manager, org, project, Vec::new()).await?;
-        let refused = save_with(&state, &app, manager, org, project, choose(1, &[3])).await;
+        assert_eq!(binders(&pool, project).await?, vec![(3, Some(manager), Some("develop".into()))]);
+        let ready = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
+        assert!(!ready.unavailable);
+        assert_eq!(ready.repositories.len(), 1);
+        assert!(ready.repositories[0].waiting.is_none());
+
+        // A manager without push access cannot claim even an already-selected row.
+        sqlx::query("UPDATE project_repositories SET added_by=NULL WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        link(&pool, manager, "two-only").await?;
+        let mut picks = choose(1, &[3]);
+        picks[0].base_branch = Some("main".into());
+        let refused = save_with(&state, &app, manager, org, project, picks).await;
         assert!(
             matches!(&refused, Err(AppError::Invalid(message)) if message.contains("write access to acme/three")),
             "{refused:?}"
         );
-        assert!(binders(&pool, project).await?.is_empty());
-        link(&pool, manager, "writer").await?;
+        assert_eq!(binders(&pool, project).await?, vec![(3, None, Some("develop".into()))]);
+
+        // Naming a repository never replaces a living binder, even without actor push access.
+        let survivor = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Existing binder')")
+            .bind(survivor).execute(&pool).await?;
+        sqlx::query("UPDATE project_repositories SET added_by=$2 WHERE project_id=$1")
+            .bind(project).bind(survivor).execute(&pool).await?;
         save_with(&state, &app, manager, org, project, choose(1, &[3])).await?;
-        assert_eq!(binders(&pool, project).await?, vec![(3, Some(manager), None)]);
+        assert_eq!(binders(&pool, project).await?, vec![(3, Some(survivor), Some("develop".into()))]);
         Ok(())
     })
     .await

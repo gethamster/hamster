@@ -65,12 +65,10 @@ pub(super) async fn select(
     Ok(Json(saved))
 }
 
-/// Set a project's repositories, as `actor` with `manage_org`. Only what the actor
-/// changes changes: a repository already selected keeps its binder, whether or
-/// not the actor reaches it; one left out is removed; a new one binds to the
-/// actor, who must be able to push to it now. So a manager takes over a waiting
-/// repository by removing it and choosing it again. Every one comes from a single
-/// installation this organization connected.
+/// Set a project's repositories, as `actor` with `manage_org`. Existing binders
+/// stay unchanged; a new repository or one whose binder was deleted binds to the
+/// actor, who must reach it and be able to push to it now. A repository left out
+/// is removed. Every choice comes from one installation this organization connected.
 pub(crate) async fn save(
     state: &AppState,
     actor: Uuid,
@@ -94,10 +92,11 @@ struct Current {
     branch: String,
 }
 
-/// A repository newly chosen by this save, bound to the actor.
+/// A new or explicitly reclaimed repository, checked against the actor's authority.
 struct Bind {
     repository: Repository,
     branch: Option<String>,
+    takeover: bool,
 }
 
 /// [`save`] once `actor` passed the outer `manage_org` check, against `app`.
@@ -136,7 +135,7 @@ pub(crate) async fn save_with(
     .bind(project)
     .fetch_all(&state.pool)
     .await?;
-    // Unchanged rows keep their binder; only their base branch may change.
+    // Rows with a living binder keep it; deleted binders require fresh actor checks.
     let mut kept: Vec<(&Current, Option<String>)> = Vec::new();
     let mut bound: Vec<Bind> = Vec::new();
     let mut reach: Option<Vec<Repository>> = None;
@@ -156,17 +155,16 @@ pub(crate) async fn save_with(
                     .into(),
             ));
         }
-        match current
+        let row = current
             .iter()
-            .find(|row| row.binder.repository_id == selected.repository_id)
-        {
-            Some(row) => {
-                // A kept row stays in the installation it was chosen from.
-                if row.binder.installation_id != selected.installation_id {
-                    return Err(AppError::Invalid(
-                        "Choose repositories from one GitHub account per project.".into(),
-                    ));
-                }
+            .find(|row| row.binder.repository_id == selected.repository_id);
+        if row.is_some_and(|row| row.binder.installation_id != selected.installation_id) {
+            return Err(AppError::Invalid(
+                "Choose repositories from one GitHub account per project.".into(),
+            ));
+        }
+        match row {
+            Some(row) if row.binder.added_by.is_some() => {
                 let changed = branch.filter(|branch| *branch != row.branch);
                 if let Some(branch) = &changed
                     && *branch != row.default_branch
@@ -187,7 +185,9 @@ pub(crate) async fn save_with(
                 }
                 kept.push((row, changed));
             }
-            None => {
+            row => {
+                // Naming a deleted binder's row preserves its selected branch unless supplied.
+                let branch = branch.or_else(|| row.map(|row| row.branch.clone()));
                 if reach.is_none() {
                     let id = selected.installation_id;
                     let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1 AND installation_id=$2)")
@@ -195,7 +195,7 @@ pub(crate) async fn save_with(
                     if !connected {
                         return Err(AppError::NotFound);
                     }
-                    // A new choice comes only from what the actor reaches.
+                    // New choices and explicit claims come only from what the actor reaches.
                     reach = Some(
                         app.authority
                             .repositories(&state.pool, id as u64, actor)
@@ -214,13 +214,17 @@ pub(crate) async fn save_with(
                     .find(|r| r.id as i64 == selected.repository_id)
                     .cloned()
                     .ok_or_else(|| AppError::SourceGitHubReach(NOT_REACHED.into()))?;
-                bound.push(Bind { repository, branch });
+                bound.push(Bind {
+                    repository,
+                    branch,
+                    takeover: row.is_some(),
+                });
             }
         }
     }
     if let (Some(installation), false) = (installation, bound.is_empty()) {
-        // The actor becomes each newly chosen repository's binder, so their
-        // own GitHub account must be able to push to it now. Checking records nothing.
+        // New choices and claims use the actor's own current push authority.
+        // Checking records nothing.
         let linked: Option<(i64, String)> = sqlx::query_as(
             "SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1",
         )
@@ -320,6 +324,26 @@ pub(crate) async fn save_with(
         }
     }
     for bind in &bound {
+        if bind.takeover {
+            // Recheck ownership in the write itself: a concurrent claim must not be stolen.
+            let claimed = sqlx::query("UPDATE project_repositories SET added_by=$4,full_name=$5,default_branch=$6,base_branch=$7 WHERE org_id=$1 AND project_id=$2 AND repository_id=$3 AND installation_id=$8 AND added_by IS NULL")
+                .bind(org)
+                .bind(project)
+                .bind(bind.repository.id as i64)
+                .bind(actor)
+                .bind(&bind.repository.full_name)
+                .bind(&bind.repository.default_branch)
+                .bind(&bind.branch)
+                .bind(installation)
+                .execute(&mut *tx)
+                .await?;
+            if claimed.rows_affected() != 1 {
+                return Err(AppError::Conflict(
+                    "That repository's binder changed while saving. Read source/repositories and try again.".into(),
+                ));
+            }
+            continue;
+        }
         sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by,base_branch) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(project)
             .bind(org)

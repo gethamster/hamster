@@ -61,6 +61,7 @@ pub(crate) struct Selected {
     pub base_branch: String,
     /// Who it is bound to, by name, while that member is in Studio.
     pub binder: Option<String>,
+    pub binder_id: Option<Uuid>,
     pub waiting: Option<Waiting>,
 }
 
@@ -173,6 +174,7 @@ pub(crate) async fn selected(
                 default_branch: row.default_branch,
                 base_branch: row.base_branch,
                 binder: row.binder_name,
+                binder_id: added_by,
                 waiting,
             }
         })
@@ -327,13 +329,32 @@ pub(super) async fn overview(
         })
         .collect();
     let link_to_list = reached.must_link;
+    let mut progress = json!({});
+    crate::source::readiness::with_device_progress(org, user.user_id, &mut progress);
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
+            let pending = row
+                .waiting
+                .filter(|why| *why != Waiting::BinderGone)
+                .map(|why| {
+                    let foreign = json!({});
+                    let own_progress = match why {
+                        Waiting::BinderNotLinked | Waiting::BinderMustReconnect
+                            if row.binder_id != Some(user.user_id) =>
+                        {
+                            &foreign
+                        }
+                        _ => &progress,
+                    };
+                    crate::source::readiness::github_pending_step(own_progress, true, why.code())
+                });
             json!({
                 "projectId": row.project_id,
                 "installationId": row.installation_id,
                 "waiting": row.waiting.map(Waiting::code),
+                "nextStep": pending.as_ref().map(|pending| &pending.step),
+                "nextStepAdvice": pending.as_ref().map(|pending| &pending.advice),
                 "id": row.repository_id,
                 "fullName": row.full_name,
                 "defaultBranch": row.default_branch,
@@ -357,6 +378,7 @@ pub(super) async fn overview(
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(user.user_id),
         "projectRepositories": selected,
     })))
 }

@@ -11,7 +11,10 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex, Weak},
+    sync::{
+        Arc, LazyLock, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -38,12 +41,31 @@ struct Pending {
 // progress and readiness shows none, so the agent starts again.
 static DEVICES: LazyLock<Mutex<HashMap<(Uuid, Uuid), Pending>>> = LazyLock::new(Default::default);
 
-type NotificationGate = tokio::sync::Mutex<()>;
+struct NotificationGate {
+    decision: tokio::sync::Mutex<()>,
+    generation: AtomicU64,
+}
+
+pub(crate) struct Notification {
+    gate: Arc<NotificationGate>,
+    generation: u64,
+}
+
+impl Notification {
+    fn capture(gate: Arc<NotificationGate>) -> Self {
+        let generation = gate.generation.load(Ordering::SeqCst);
+        Self { gate, generation }
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.gate.generation.load(Ordering::SeqCst) == self.generation
+    }
+}
+
 static NOTIFICATIONS: LazyLock<Mutex<HashMap<(Uuid, Uuid), Weak<NotificationGate>>>> =
     LazyLock::new(Default::default);
 
-// A replacement code cannot be published between taking the recovery snapshot
-// and sending it. Unrelated members do not wait for each other's webhooks.
+// Serialize only the recovery decision and publishing a replacement, never delivery.
 fn notification_gate(org: Uuid, member: Uuid) -> Arc<NotificationGate> {
     let mut gates = NOTIFICATIONS
         .lock()
@@ -52,7 +74,10 @@ fn notification_gate(org: Uuid, member: Uuid) -> Arc<NotificationGate> {
     if let Some(gate) = gates.get(&(org, member)).and_then(Weak::upgrade) {
         return gate;
     }
-    let gate = Arc::new(NotificationGate::const_new(()));
+    let gate = Arc::new(NotificationGate {
+        decision: tokio::sync::Mutex::const_new(()),
+        generation: AtomicU64::new(0),
+    });
     gates.insert((org, member), Arc::downgrade(&gate));
     gate
 }
@@ -81,7 +106,8 @@ pub(super) async fn start(
         }
     };
     let gate = notification_gate(org, member);
-    let notification = gate.lock().await;
+    let notification = gate.decision.lock().await;
+    gate.generation.fetch_add(1, Ordering::SeqCst);
     devices().insert(
         (org, member),
         Pending {
@@ -117,6 +143,22 @@ pub(crate) fn authorization(org: Uuid, member: Uuid) -> Option<(Progress, String
             pending.verification_uri.clone(),
         )
     })
+}
+
+pub(crate) fn waiting_authorizations(member: Uuid) -> Vec<(Uuid, String, String)> {
+    let mut waiting: Vec<_> = devices()
+        .iter()
+        .filter(|((_, owner), pending)| *owner == member && pending.progress == Progress::Waiting)
+        .map(|((org, _), pending)| {
+            (
+                *org,
+                pending.user_code.clone(),
+                pending.verification_uri.clone(),
+            )
+        })
+        .collect();
+    waiting.sort_unstable_by_key(|(org, _, _)| *org);
+    waiting
 }
 
 #[cfg(test)]
@@ -200,7 +242,7 @@ async fn wait(
 /// Record how the code ended and tell the member's agent, as the callback does.
 async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result: AppResult<()>) {
     let gate = notification_gate(org, member);
-    let _notification = gate.lock().await;
+    let notification = gate.decision.lock().await;
     {
         let mut devices = devices();
         if !devices
@@ -222,31 +264,60 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
                 };
             }
         }
+        gate.generation.fetch_add(1, Ordering::SeqCst);
     }
+    let delivery = Notification::capture(gate.clone());
+    drop(notification);
     match result {
         Ok(()) => {
             tracing::info!(%member, "connected GitHub with a device code");
-            crate::system_mcp::setup::notify_github(state, member, Some(org), true, "connected")
-                .await;
+            if !delivery.is_current() {
+                return;
+            }
+            crate::system_mcp::setup::notify_github_current(
+                state,
+                member,
+                Some(org),
+                true,
+                "connected",
+                Some(&delivery),
+            )
+            .await;
         }
         Err(error) => {
             tracing::info!(%member, %error, "a GitHub device code did not connect");
             let detail = recovery(
                 state,
-                Some(org),
+                flows::FlowPurpose::Installation(org),
                 member,
                 "The GitHub device authorization did not finish.",
             )
             .await;
-            crate::system_mcp::setup::notify_github(state, member, Some(org), false, &detail).await;
+            if !delivery.is_current() {
+                return;
+            }
+            crate::system_mcp::setup::notify_github_current(
+                state,
+                member,
+                Some(org),
+                false,
+                &detail,
+                Some(&delivery),
+            )
+            .await;
         }
     }
 }
 
-async fn recovery(state: &AppState, org: Option<Uuid>, member: Uuid, reason: &str) -> String {
+async fn recovery(
+    state: &AppState,
+    purpose: flows::FlowPurpose,
+    member: Uuid,
+    reason: &str,
+) -> String {
     let mut readiness = json!({"provider": "github", "githubConnected": false});
     let mut admin = false;
-    if let Some(org) = org {
+    if let flows::FlowPurpose::Installation(org) = purpose {
         match state.authz.check(member, org, org, "manage_org").await {
             Ok(()) => admin = true,
             Err(AppError::Forbidden | AppError::NotFound) => {}
@@ -262,7 +333,7 @@ async fn recovery(state: &AppState, org: Option<Uuid>, member: Uuid, reason: &st
             tracing::warn!(%error, %member, "GitHub notification could not read current authorization");
             readiness["githubAuthorizationContextUnknown"] = json!(true);
         }
-    } else {
+    } else if matches!(purpose, flows::FlowPurpose::Unknown) {
         readiness["githubAuthorizationContextUnknown"] = json!(true);
     }
     crate::source::readiness::github_pending_step(&readiness, admin, reason).advice
@@ -270,20 +341,60 @@ async fn recovery(state: &AppState, org: Option<Uuid>, member: Uuid, reason: &st
 
 pub(super) async fn browser_failed(
     state: &AppState,
-    org: Option<Uuid>,
+    purpose: flows::FlowPurpose,
     member: Uuid,
     reason: &str,
 ) -> String {
-    let notification = match org {
-        Some(org) => Some(notification_gate(org, member).lock_owned().await),
-        None => None,
+    let org = purpose.organization();
+    let gate = org.map(|org| notification_gate(org, member));
+    let (detail, delivery) = loop {
+        let generation = gate
+            .as_ref()
+            .map(|gate| gate.generation.load(Ordering::SeqCst));
+        let detail = recovery(state, purpose, member, reason).await;
+        let decision = match &gate {
+            Some(gate) => Some(gate.decision.lock().await),
+            None => None,
+        };
+        if gate
+            .as_ref()
+            .map(|gate| gate.generation.load(Ordering::SeqCst))
+            != generation
+        {
+            continue;
+        }
+        let delivery = gate
+            .as_ref()
+            .map(|gate| Notification::capture(gate.clone()));
+        drop(decision);
+        break (detail, delivery);
     };
-    let detail = recovery(state, org, member, reason).await;
     let state = state.clone();
-    let delivery_detail = detail.clone();
+    let delivery_detail = if matches!(purpose, flows::FlowPurpose::Unknown) {
+        crate::source::readiness::github_pending_step(
+            &json!({
+                "githubAuthorizationContextUnknown": true,
+                "githubAuthorizationNotification": true,
+            }),
+            false,
+            "",
+        )
+        .advice
+        .trim()
+        .to_owned()
+    } else {
+        detail.clone()
+    };
     tokio::spawn(async move {
-        let _notification = notification;
-        crate::system_mcp::setup::notify_github(&state, member, org, false, &delivery_detail).await;
+        crate::system_mcp::setup::notify_github_current(
+            &state,
+            member,
+            org,
+            false,
+            &delivery_detail,
+            delivery.as_ref(),
+        )
+        .await;
     });
     detail
 }

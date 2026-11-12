@@ -120,7 +120,7 @@ async fn execute_with(
             )));
         }
         let picks = parse(args["body"].as_str().unwrap_or_default())?;
-        // A repository already selected stays with its binder, reached or not.
+        // Existing binders stay; naming a row whose binder is gone claims it after push checks.
         let current: Vec<Selection> = sqlx::query_as(
             "SELECT repository_id,COALESCE(base_branch,default_branch),full_name,installation_id FROM project_repositories WHERE project_id=$1 AND org_id=$2",
         )
@@ -425,11 +425,11 @@ fn waiting_recovery(
     use crate::source::readiness::{GitHubRecovery, github_pending_step};
     match why {
         Waiting::BinderGone => GitHubRecovery {
-            advice: "The member who chose it is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again.".to_owned(),
+            advice: "The member who chose it is no longer in Studio; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
             step: json!({
                 "actor": "organization_admin_with_push_access",
                 "tool": "update", "path": "source/repositories",
-                "action": "remove_save_then_select_again",
+                "action": "name_repository_again",
             }),
         },
         Waiting::BinderNotLinked | Waiting::BinderMustReconnect if !own_binder => {
@@ -652,6 +652,16 @@ mod tests {
             "github/installations"
         );
         assert_eq!(binder["otherwise"]["toolAvailable"], false);
+        let gone = waiting_recovery(Waiting::BinderGone, false, &json!({}), true);
+        assert!(gone.advice.contains("names the repository again"));
+        assert_eq!(gone.step["tool"], "update");
+        assert_eq!(gone.step["path"], "source/repositories");
+        assert_eq!(gone.step["action"], "name_repository_again");
+        assert!(!gone.advice.contains("remov"));
+        assert!(
+            parse("").is_err(),
+            "Bot selections must never clear every repository"
+        );
         let refused = resolve(&[("acme/missing".into(), None)], &[], false).err();
         assert!(
             matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "acme/missing isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories.")

@@ -34,6 +34,7 @@ async function run(theme) {
   const repositorySelection = { installationId: 1, id: 101, fullName: 'acme/example', defaultBranch: 'main', projectId: 'project-1', baseBranch: 'main', binder: 'fixture-owner' };
   let projectRepositories = [{ ...repositorySelection }];
   let mixedInstallations = false;
+  let githubWaitingAuthorizations = [], linkToListRepositories = false;
   const directory = screenshotRoot;
   const measurements = {};
   if (directory) await mkdir(directory, { recursive: true });
@@ -44,7 +45,7 @@ async function run(theme) {
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
     if (path === '/api/v1/github/account') {
       if (method === 'DELETE') personalAccount = null;
-      return reply(route, { configured: true, account: personalAccount });
+      return reply(route, { configured: true, account: personalAccount, githubWaitingAuthorizations });
     }
     if (path === '/api/v1/admin/github/app' && method === 'GET') {
       appLoads++;
@@ -88,7 +89,7 @@ async function run(theme) {
         failNextOrganizationLoad = false;
         return reply(route, { error: 'Could not refresh GitHub installations.' }, 400);
       }
-      return reply(route, { configured: true, appSlug: app.app?.slug ?? null, installUrl: app.app?.slug ? `${githubWeb}/apps/${app.app.slug}/installations/new` : null, installations: connected.installations ? [{ id: 1, account: 'acme', accountType: 'Organization' }, ...(mixedInstallations ? [{ id: 404, account: 'stale', accountType: 'Organization' }] : [])] : [], repositories: mixedInstallations ? [repositorySelection] : [], repositoriesUnavailable: false, linkToListRepositories: false, projectRepositories, projects: [{ id: 'project-1', name: 'Example project' }] });
+      return reply(route, { configured: true, appSlug: app.app?.slug ?? null, installUrl: app.app?.slug ? `${githubWeb}/apps/${app.app.slug}/installations/new` : null, installations: connected.installations ? [{ id: 1, account: 'acme', accountType: 'Organization' }, ...(mixedInstallations ? [{ id: 404, account: 'stale', accountType: 'Organization' }] : [])] : [], repositories: mixedInstallations ? [repositorySelection] : [], repositoriesUnavailable: false, linkToListRepositories, githubWaitingAuthorizations, projectRepositories, projects: [{ id: 'project-1', name: 'Example project' }] });
     }
     return reply(route, []);
   });
@@ -159,6 +160,55 @@ async function run(theme) {
     assert.equal(await section.getByText(reason, { exact: true }).count(), 1);
     assert.equal((await section.textContent()).split(text).length - 1, 1, 'Connected count appears only once, inside the expanded reason');
   };
+  async function existingDeviceApprovalsReplaceReconnectGuidance() {
+    const previousAccount = personalAccount;
+    const previousRepositories = projectRepositories;
+    const approval = organizationId => ({
+      organizationId,
+      githubNextStep: { action: 'wait_for_device_approval', userCode: `${organizationId}-CODE`, verificationUri: 'https://github.com/login/device' },
+      githubNextStepAdvice: `Wait for the existing GitHub device approval for ${organizationId}. Do not start another authorization.`,
+    });
+    githubWaitingAuthorizations = [approval('org-1'), approval('org-2')];
+    const assertApprovals = async container => {
+      for (const authorization of githubWaitingAuthorizations) {
+        await container.getByText(authorization.githubNextStep.userCode, { exact: true }).waitFor();
+        assert.equal(await container.getByText(authorization.organizationId, { exact: true }).count(), 1);
+        assert.equal(await container.getByText(authorization.githubNextStepAdvice, { exact: true }).count(), 1);
+      }
+      assert.equal(await container.getByRole('link', { name: 'https://github.com/login/device', exact: true }).count(), 2);
+      assert.equal(await container.getByRole('button', { name: /^(Connect|Reconnect|Reconnect GitHub|Connect installations)$/ }).count(), 0);
+    };
+    for (const account of [null, { ...previousAccount, relinkToMint: true, relinkToList: true }]) {
+      personalAccount = account;
+      await page.goto(`${base}#settings/github`);
+      await page.reload();
+      const personal = page.getByRole('region', { name: 'GitHub account', exact: true });
+      await assertApprovals(personal);
+      assert.equal(await personal.getByRole('alert').count(), 0, 'Pending approval replaces personal reconnect alerts');
+    }
+    const source = page.getByRole('region', { name: 'Project repositories', exact: true });
+    for (const mustLink of [true, false]) {
+      linkToListRepositories = mustLink;
+      projectRepositories = ['binder_not_linked', 'binder_must_reconnect', 'installation_not_connected'].map((waiting, index) => ({
+        ...repositorySelection, id: 101 + index, fullName: `acme/waiting-${index}`, waiting,
+        nextStep: githubWaitingAuthorizations[0].githubNextStep,
+        nextStepAdvice: githubWaitingAuthorizations[0].githubNextStepAdvice,
+      }));
+      projectRepositories.push({ ...repositorySelection, id: 200, fullName: 'acme/foreign-binder', waiting: 'binder_not_linked', nextStep: { action: 'ask_repository_binder' } });
+      await page.goto(`${base}#settings/projects/project-1/source`);
+      await page.reload();
+      await assertApprovals(source);
+      assert.equal(await source.getByText('Connect your own GitHub account', { exact: false }).count(), 0);
+      assert.equal(await source.getByText('No member linked in Studio', { exact: false }).count(), 0);
+      assert.equal(await source.getByText('must reconnect their GitHub account once', { exact: false }).count(), 0);
+      await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
+      assert.equal(await source.getByRole('alert').filter({ hasText: 'acme/waiting-' }).count(), 0, 'Only the current binder approval replaces binder guidance');
+    }
+    githubWaitingAuthorizations = [];
+    linkToListRepositories = false;
+    personalAccount = previousAccount;
+    projectRepositories = previousRepositories;
+  }
   try {
     // A project with no installation must offer the same GitHub handoff as Integrations.
     connected = { installations: 0, members: 1 };
@@ -198,6 +248,7 @@ async function run(theme) {
     });
     mixedInstallations = false;
     projectRepositories = [{ ...repositorySelection }];
+    await existingDeviceApprovalsReplaceReconnectGuidance();
     // An App read failure must not discard the independently loaded installations.
     failNextAppLoad = true;
     await page.goto(`${base}#settings/integrations`);

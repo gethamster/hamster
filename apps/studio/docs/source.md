@@ -39,10 +39,25 @@ the existing `userCode` and `verificationUri` instead of starting another attemp
 Expired and failed attempts need a new authorization; `githubDeviceDetail` retains
 the failure context.
 
+Notification delivery never blocks a replacement code. Before each send or retry,
+Studio checks that the notification still describes the current attempt and drops
+superseded outcomes. Personal identity callbacks retain their personal purpose:
+they never become installation recovery because the member is an administrator.
+Personal failure notifications keep the member's existing cross-organization
+subscriptions and include no organization's pending device code or verification
+link. Events are relayed to the person without triggering further tool calls;
+the bot checks Source when it next acts at the person's request.
+
 A rejected repository selection includes an authorization `refreshStep` only when
 the member's repository reach is missing or stale. Input errors, including more
 than ten repositories or a nonexistent base branch, require correcting the
 selection, not reauthorizing GitHub.
+
+If the member who bound a selected repository was deleted, an authorized
+organization administrator can claim that repository by naming it again in one
+`update source/repositories` call. Studio checks that administrator's current
+GitHub access before changing the binding. A surviving binder is never replaced
+by repeating the selection, and the bot still requires a nonempty selection.
 
 ## Git permissions
 

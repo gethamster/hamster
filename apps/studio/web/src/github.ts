@@ -1,12 +1,14 @@
 import { request } from './api';
 
+export type GitHubNextStep = { action: string; userCode?: string; verificationUri?: string };
+export type GitHubWaitingAuthorization = { organizationId: string; githubNextStep: GitHubNextStep; githubNextStepAdvice: string };
 /** `unusable`: why GitHub cannot be connected from this Studio: an App whose shared callback can never return here, for an operator to fix, or a sandbox access that can't say which App it holds yet. `relinkToMint`: not linked where the App's key is held, so nothing they added is minted. `relinkToList`: linked before Studio recorded what they can push to, so nothing is listed for them to choose. */
-export type GitHubAccountData = { configured: boolean; unusable?: string | null; account: { login: string; linkedAt: string; relinkToMint?: boolean; relinkToList?: boolean } | null };
+export type GitHubAccountData = { configured: boolean; unusable?: string | null; githubWaitingAuthorizations?: GitHubWaitingAuthorization[]; account: { login: string; linkedAt: string; relinkToMint?: boolean; relinkToList?: boolean } | null };
 export type GitHubInstallation = { id: number; account: string; accountType: string };
 export type GitHubRepository = { installationId: number; id: number; fullName: string; defaultBranch: string; private?: boolean };
 /** Why a selected repository gets no token yet: its installation is not connected where the App's key is held or is gone from GitHub, or its binder has not linked GitHub there. */
 export type GitHubWaiting = 'installation_not_connected' | 'installation_gone' | 'binder_gone' | 'binder_not_linked' | 'binder_must_reconnect';
-export type GitHubProjectRepository = GitHubRepository & { projectId: string; baseBranch: string; binder?: string | null; waiting?: GitHubWaiting | null };
+export type GitHubProjectRepository = GitHubRepository & { projectId: string; baseBranch: string; binder?: string | null; waiting?: GitHubWaiting | null; nextStep?: GitHubNextStep | null; nextStepAdvice?: string | null };
 export type GitHubOrganizationData = {
   configured: boolean;
   unusable?: string | null;
@@ -17,6 +19,7 @@ export type GitHubOrganizationData = {
   repositoriesUnavailable: boolean;
   /** The signed-in manager lists only what their own GitHub account reaches, so they connect it first. */
   linkToListRepositories: boolean;
+  githubWaitingAuthorizations?: GitHubWaitingAuthorization[];
   projectRepositories: GitHubProjectRepository[];
   projects: { id: string; name: string }[];
 };
