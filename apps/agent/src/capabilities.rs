@@ -149,7 +149,9 @@ where
                             crate::delivery_tools::marker(name).unwrap_or(capability)
                         )
                     );
-                    if name == "coding_session" {
+                    if name == "delivery_run" {
+                        crate::delivery_run::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
                     } else if name == "repository_checkout" {
                         crate::source_checkout::run(client, serde_json::from_value(args)?).await
@@ -528,6 +530,13 @@ pub async fn native_tools(
             "terminology.check",
             Collaboration,
             "Check the code and text this delivery added against the project vocabulary: System reports avoided names (use the preferred term instead) and records the check with this environment's revisions. Run it after the final commit, and again after a recovery. It reports; it does not block completion."
+        );
+        tool!(
+            crate::delivery_run::Input,
+            "delivery_run",
+            "team.coding",
+            Collaboration,
+            "Deliver this thread's accepted scope. This is how a thread delivers, and it is the first call for any request for work: one call checks out the project's repositories, gives the coding session (Claude Code or Codex) a task that names the scope's files, waits for the session, runs the checks the session names, and completes the thread when they pass. Pass message: what was asked, word for word. Do not read the scope, the knowledge tree or the code first, and do not check out, start a session, validate or complete yourself: this call does each of those. It returns state: completed (delivered, validated and published: suspend, then tell the member); running (the session still works: call again with the same operationId and no message); blocked (question is for a member: ask it with team_question); failed (what says what failed and next says the one step to take; never take over the session's work); chooseRepositories (call again with repositories). A member's follow-up is a new call with a new operationId and their words as message. The call is safe to repeat with the same operationId: nothing starts twice."
         );
         tool!(
             crate::coding::Input,

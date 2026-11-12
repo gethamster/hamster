@@ -1,0 +1,739 @@
+//! `delivery_run`: one tool call that takes a thread's delivery from checkout to completion.
+//!
+//! A delivery is a fixed sequence: check out the repositories, give the coding session its
+//! task, wait for it, run the checks it names, complete. None of those steps needs a model
+//! to decide what comes next, but each one used to be a model call that carried the whole
+//! conversation. Here the sequence runs in code, and the model is called for what does
+//! need judgment: a question for a member, or a failure the sequence could not repair.
+//!
+//! Foundry, 12 November 2026, the model-driven sequence: a thread that cherry-picked one
+//! prepared commit took 26 model calls and 823,000 input tokens, 18 of the calls shell
+//! commands of the minion's own (other deliveries' scopes, the repository's documents, this
+//! binary's help text). A thread that fixed a 57-line bug took 74 calls in its first run.
+//!
+//! The call is safe to repeat. Every step's operation ID derives from the call's
+//! `operationId`, the coding supervisor and the validation runner replay by operation ID,
+//! and [`Progress`] in `/sandbox/.coding/delivery.json` says how far a call got. A call that
+//! reaches [`CALL_LIMIT`] while the session still works returns `running`; the same call
+//! again continues the wait.
+use crate::client::StudioClient;
+use crate::coding::{Harness, Input as Session};
+use crate::validation::Run;
+use anyhow::{Context, ensure};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// What a coding session reads to deliver: branches, publishing, checks and the report.
+/// Written beside the attempts, so a task names it by path and no prompt repeats it.
+pub const GUIDE: &str = include_str!("../delivery/session.md");
+const GUIDE_FILE: &str = "delivery.md";
+const REPORT_FILE: &str = "report.json";
+const PROGRESS_FILE: &str = "delivery.json";
+const KNOWLEDGE: &str = "/sandbox/knowledge";
+const REPOSITORIES: &str = "/sandbox/repos";
+/// How long one call waits on the session before it returns `running`. Studio treats a
+/// turn as hung after 45 silent minutes (`team_work/stall.rs`); a waiting call is not
+/// silent, because every wait reports the session to Studio, but it stays inside that.
+const CALL_LIMIT: Duration = Duration::from_secs(40 * 60);
+const SESSION_WAIT_SECS: u64 = 300;
+/// Times the session is asked to fix a failed check or a refused completion.
+const FIX_ROUNDS: u32 = 2;
+/// Times a session whose process stopped is asked to continue.
+const PROCESS_RETRIES: u32 = 1;
+/// Times a session that left no usable report is asked to write it.
+const REPORT_RETRIES: u32 = 1;
+/// A project with at most this many repositories has them all checked out unasked.
+const AUTO_CHECKOUT: usize = 3;
+const OUTPUT_TAIL: usize = 2000;
+const SUMMARY_CHARS: usize = 4000;
+
+/// Deliver this thread's accepted scope.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Input {
+    /// Stable ID for this round of delivery. Call again with the same ID to continue a
+    /// result of `running`, or after you resolved what a `failed` result named.
+    pub operation_id: String,
+    /// What was asked of this thread, word for word: the task it started with, or a
+    /// member's follow-up. The coding session receives it as written. Omit it only when
+    /// you continue the same round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// repositoryId of each repository to check out. Needed only when a result of
+    /// `chooseRepositories` asked for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
+    /// The coding harness for a new session: claude unless the request names another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+}
+
+/// A repository of the thread's project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Repository {
+    pub repository_id: String,
+    pub full_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Standing {
+    Delivered,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Delivered {
+    path: String,
+    branch: String,
+    commit: String,
+    #[serde(default)]
+    pull_request: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Check {
+    directory: PathBuf,
+    argv: Vec<String>,
+}
+
+/// What the session wrote in `/sandbox/.coding/report.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Report {
+    status: Standing,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    blocked: Option<String>,
+    #[serde(default)]
+    repositories: Vec<Delivered>,
+    #[serde(default)]
+    checks: Vec<Check>,
+}
+
+impl Report {
+    /// The report in `text`, or what is wrong with it in words the session can act on.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let report: Self = serde_json::from_str(text)
+            .map_err(|error| format!("The report is not the JSON the guide describes: {error}."))?;
+        if report.status == Standing::Blocked {
+            return Ok(report);
+        }
+        if report.summary.trim().is_empty() {
+            return Err("The report has no summary.".into());
+        }
+        if report.checks.is_empty()
+            || report
+                .checks
+                .iter()
+                .any(|check| check.argv.is_empty() || !check.directory.is_absolute())
+        {
+            return Err(
+                "The report names no check System can run: each needs an absolute directory \
+                 and the command as a list of arguments."
+                    .into(),
+            );
+        }
+        Ok(report)
+    }
+}
+
+/// How far the current round got. Counters start again with a new `operationId`; the
+/// attempt stays, because a thread has one primary coding session.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct Progress {
+    operation_id: String,
+    attempt_id: Option<String>,
+    /// Turns this round gave the session.
+    turns: u32,
+    fix_rounds: u32,
+    process_retries: u32,
+    report_retries: u32,
+}
+
+impl Progress {
+    fn for_round(self, operation_id: &str) -> Self {
+        if self.operation_id == operation_id {
+            return self;
+        }
+        Self {
+            operation_id: operation_id.to_owned(),
+            attempt_id: self.attempt_id,
+            ..Self::default()
+        }
+    }
+}
+
+/// Everything the sequence does outside itself, so tests run it against a stand-in.
+#[async_trait::async_trait]
+pub(crate) trait Effects: Send + Sync {
+    async fn status(&self) -> anyhow::Result<Value>;
+    async fn repositories(&self) -> anyhow::Result<Vec<Repository>>;
+    /// Repository checkouts already in the sandbox.
+    fn checkouts(&self) -> Vec<PathBuf>;
+    async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf>;
+    /// The local application, when the thread works on one and has no repository.
+    fn application(&self) -> Option<PathBuf>;
+    async fn session(&self, input: Session) -> anyhow::Result<Value>;
+    fn report(&self) -> Result<Report, String>;
+    /// Removes the report, so the next turn's result is never an earlier turn's.
+    fn clear_report(&self);
+    async fn validate(&self, run: Run) -> anyhow::Result<Value>;
+    /// Whether the passing runs are of the current revisions and every branch is published.
+    async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
+    async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
+    /// Shows the thread's members where the delivery is. Never fails the delivery.
+    async fn say(&self, progress: &str);
+    fn load(&self) -> Progress;
+    fn save(&self, progress: &Progress) -> anyhow::Result<()>;
+}
+
+/// What the sequence does after a turn of the session stopped.
+enum Step {
+    /// Give the session another turn with this message.
+    Turn(String),
+    /// Return this result to the model.
+    Done(Value),
+}
+
+fn failed(what: impl Into<String>, next: &str) -> Value {
+    json!({"state":"failed","what":what.into(),"next":next})
+}
+
+fn tail(text: &str, limit: usize) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    characters[characters.len().saturating_sub(limit)..]
+        .iter()
+        .collect()
+}
+
+/// One line for each knowledge file the binding names, as a path in the sandbox's tree.
+fn pins(entries: &Value) -> String {
+    let one = |entry: &Value| {
+        let title = entry["title"].as_str().unwrap_or("untitled");
+        match entry["path"].as_str() {
+            Some(path) => format!("- {title}: {KNOWLEDGE}/{path}"),
+            None => format!("- {title}"),
+        }
+    };
+    match entries {
+        Value::Array(entries) if !entries.is_empty() => {
+            entries.iter().map(one).collect::<Vec<_>>().join("\n")
+        }
+        Value::Object(_) => one(entries),
+        _ => "- none".into(),
+    }
+}
+
+/// The session's task. Composed here, never by a model: it names files and does not
+/// restate them.
+fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
+    let binding = &status["scopeBinding"];
+    let thread = status["threadId"].as_str().unwrap_or("unknown");
+    let places = places
+        .iter()
+        .map(|path| format!("- {}", path.display()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let asked = message.map_or_else(String::new, |message| {
+        format!("\n\nWhat was asked of this thread, as written:\n{message}")
+    });
+    format!(
+        "You are the coding session of System delivery thread {thread}. Deliver its accepted \
+         scope. First read {root}/{GUIDE_FILE}: it says how to branch, publish, check and \
+         report, and System completes the thread from the report you write.\n\n\
+         Scope (knowledge revision {revision}):\n{scope}\n\
+         Decisions the scope requires:\n{decisions}\n\
+         Methods to follow:\n{methods}\n\n\
+         The code:\n{places}{asked}",
+        root = crate::coding::sandbox_dirs().0.display(),
+        revision = binding["revision"].as_str().unwrap_or("unknown"),
+        scope = pins(&binding["scope"]),
+        decisions = pins(&binding["decisions"]),
+        methods = pins(&binding["method"]),
+    )
+}
+
+/// Where the code is: the checkouts there are, or the ones made now. `Err` is the result
+/// that asks the model which repositories to check out.
+async fn places<E: Effects>(
+    effects: &E,
+    input: &Input,
+) -> anyhow::Result<Result<Vec<PathBuf>, Value>> {
+    let existing = effects.checkouts();
+    if !existing.is_empty() {
+        return Ok(Ok(existing));
+    }
+    let offered = effects.repositories().await?;
+    if offered.is_empty() {
+        let application = effects
+            .application()
+            .context("This thread has no repository and no application source to work on")?;
+        return Ok(Ok(vec![application]));
+    }
+    let chosen: Vec<&Repository> = if input.repositories.is_empty() {
+        if offered.len() > AUTO_CHECKOUT {
+            return Ok(Err(json!({"state":"chooseRepositories",
+                "repositories": offered.iter().map(|r| json!({"repositoryId":r.repository_id,"fullName":r.full_name})).collect::<Vec<_>>(),
+                "next":"Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes."})));
+        }
+        offered.iter().collect()
+    } else {
+        let chosen: Vec<&Repository> = offered
+            .iter()
+            .filter(|repository| input.repositories.contains(&repository.repository_id))
+            .collect();
+        ensure!(
+            chosen.len() == input.repositories.len(),
+            "repositories names a repository this thread cannot access. It can access: {}",
+            offered
+                .iter()
+                .map(|r| format!("{} ({})", r.full_name, r.repository_id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        chosen
+    };
+    let mut paths = Vec::with_capacity(chosen.len());
+    for repository in chosen {
+        paths.push(effects.checkout(&repository.repository_id).await?);
+    }
+    Ok(Ok(paths))
+}
+
+/// Gives the session a turn: a steer of the thread's session, or a new session when there
+/// is none or it cannot be steered (its process never established a native session).
+async fn turn<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    task: &str,
+    message: Option<&str>,
+) -> anyhow::Result<Value> {
+    effects.clear_report();
+    let number = progress.turns + 1;
+    let round = &input.operation_id;
+    let steered = match (progress.attempt_id.clone(), message) {
+        (Some(attempt_id), Some(message)) => effects
+            .session(Session::Steer {
+                operation_id: format!("{round}:turn:{number}"),
+                attempt_id,
+                message: message.to_owned(),
+                wait_seconds: Some(SESSION_WAIT_SECS),
+            })
+            .await
+            .map_err(|error| tracing::warn!(failure = %format!("{error:#}"), "The coding session could not be steered; starting a new one"))
+            .ok(),
+        _ => None,
+    };
+    let result = match steered {
+        Some(result) => result,
+        None => {
+            // A session that replaces one that cannot be steered gets the task and what
+            // the lost one was about to be told.
+            let prompt = match message {
+                Some(message) if progress.attempt_id.is_some() => format!("{task}\n\n{message}"),
+                _ => task.to_owned(),
+            };
+            effects
+                .session(Session::Start {
+                    operation_id: format!("{round}:start:{number}"),
+                    harness: input.harness.unwrap_or(Harness::Claude),
+                    prompt,
+                    wait_seconds: Some(SESSION_WAIT_SECS),
+                })
+                .await?
+        }
+    };
+    progress.attempt_id = result["attemptId"]
+        .as_str()
+        .map(str::to_owned)
+        .or(progress.attempt_id.take());
+    progress.turns = number;
+    effects.save(progress)?;
+    Ok(result)
+}
+
+/// Waits until the session's turn stops. `None` when `deadline` comes first.
+async fn settle<E: Effects>(
+    effects: &E,
+    attempt_id: &str,
+    latest: Option<Value>,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<Option<Value>> {
+    let mut latest = latest;
+    loop {
+        if let Some(result) = latest.take()
+            && result["state"] != "running"
+        {
+            return Ok(Some(result));
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        latest = Some(
+            effects
+                .session(Session::Inspect {
+                    attempt_id: attempt_id.to_owned(),
+                    wait_seconds: Some(left.as_secs().clamp(1, SESSION_WAIT_SECS)),
+                })
+                .await?,
+        );
+    }
+}
+
+/// The completion summary: the session's words, then where the work is.
+fn summary(report: &Report) -> String {
+    let places = report
+        .repositories
+        .iter()
+        .map(|delivered| {
+            let commit: String = delivered.commit.chars().take(12).collect();
+            match &delivered.pull_request {
+                Some(url) => format!(
+                    "- {}: branch {} at {commit}, pull request {url}",
+                    delivered.path, delivered.branch
+                ),
+                None => format!(
+                    "- {}: branch {} at {commit}",
+                    delivered.path, delivered.branch
+                ),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words: String = report.summary.trim().chars().take(SUMMARY_CHARS).collect();
+    if places.is_empty() {
+        words
+    } else {
+        format!("{words}\n\n{places}")
+    }
+}
+
+/// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`].
+async fn fix<E: Effects>(effects: &E, progress: &mut Progress, problem: String) -> Step {
+    if progress.fix_rounds >= FIX_ROUNDS {
+        return Step::Done(failed(
+            format!("The coding session did not fix this in {FIX_ROUNDS} rounds. {problem}"),
+            "Record what fails with team_progress and end the turn. Do not take over the session's work.",
+        ));
+    }
+    progress.fix_rounds += 1;
+    effects
+        .say(&format!(
+            "A check failed. The coding session is fixing it ({} of {FIX_ROUNDS}).",
+            progress.fix_rounds
+        ))
+        .await;
+    Step::Turn(format!(
+        "{problem}\nFix the cause, commit and push, and write the report again."
+    ))
+}
+
+/// Runs the report's checks. `Ok` holds the passing runs; `Err` is the step to take.
+async fn check<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    report: &Report,
+) -> anyhow::Result<Result<Vec<String>, Step>> {
+    effects
+        .say("The coding session finished. Running its checks.")
+        .await;
+    let mut runs = Vec::with_capacity(report.checks.len());
+    for (index, check) in report.checks.iter().enumerate() {
+        let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
+        let command = check.argv.join(" ");
+        let result = effects
+            .validate(Run {
+                operation_id: operation_id.clone(),
+                command: check.argv.clone(),
+                directory: Some(check.directory.clone()),
+            })
+            .await?;
+        if result["passed"] == true {
+            runs.push(operation_id);
+            continue;
+        }
+        if let Some(tool) = result["missingToolchain"].as_str() {
+            return Ok(Err(Step::Done(failed(
+                format!(
+                    "`{tool}` is not installed in this thread's environment, so `{command}` did not run and nothing was validated."
+                ),
+                "Record the missing tool and its repository with team_progress, ask with team_question, and do not complete.",
+            ))));
+        }
+        let problem = format!(
+            "System ran the check `{command}` in {} and it exited with code {}. Its last output:\n{}",
+            check.directory.display(),
+            result["exitCode"],
+            tail(
+                result["outputTail"].as_str().unwrap_or_default(),
+                OUTPUT_TAIL
+            )
+        );
+        return Ok(Err(fix(effects, progress, problem).await));
+    }
+    Ok(Ok(runs))
+}
+
+/// What follows a turn of the session that stopped in `state`.
+async fn after<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    settled: &Value,
+) -> anyhow::Result<Step> {
+    let state = settled["state"].as_str().unwrap_or("unknown");
+    if matches!(state, "failed" | "interrupted" | "exited_unobserved") {
+        let why = settled["lastError"]
+            .as_str()
+            .map_or_else(|| format!("its turn ended {state}"), str::to_owned);
+        if progress.process_retries >= PROCESS_RETRIES {
+            return Ok(Step::Done(failed(
+                format!("The coding session stopped again without finishing: {why}"),
+                "Record this with team_progress and end the turn. Do not take over the session's work.",
+            )));
+        }
+        progress.process_retries += 1;
+        return Ok(Step::Turn(format!(
+            "Your last turn stopped before it finished: {why}\nContinue the task, then write the report."
+        )));
+    }
+    if state != "idle" {
+        return Ok(Step::Done(failed(
+            format!("The coding session is {state}."),
+            "Inspect it with coding_session. Ask the member with team_question if you cannot tell how to continue.",
+        )));
+    }
+    let report = match effects.report() {
+        Ok(report) => report,
+        Err(problem) if progress.report_retries < REPORT_RETRIES => {
+            progress.report_retries += 1;
+            return Ok(Step::Turn(format!(
+                "{problem} Write /sandbox/.coding/{REPORT_FILE} as /sandbox/.coding/{GUIDE_FILE} says, then end your turn."
+            )));
+        }
+        Err(problem) => {
+            return Ok(Step::Done(failed(
+                format!("The coding session left no usable report. {problem}"),
+                "Record this with team_progress and end the turn.",
+            )));
+        }
+    };
+    if report.status == Standing::Blocked {
+        return Ok(Step::Done(json!({"state":"blocked",
+            "question": report.blocked.unwrap_or(report.summary),
+            "next":"Put this to a permitted respondent with team_question and waitForAnswer true, then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."})));
+    }
+    let runs = match check(effects, input, progress, &report).await? {
+        Ok(runs) => runs,
+        Err(step) => return Ok(step),
+    };
+    if let Err(error) = effects.publishable(&runs).await {
+        let problem = format!("The work cannot be completed yet: {error:#}.");
+        return Ok(fix(effects, progress, problem).await);
+    }
+    let summary = summary(&report);
+    let completion = effects
+        .complete(
+            json!({"operationId": format!("{}:complete", input.operation_id),
+            "summary": summary, "validationRuns": runs}),
+        )
+        .await;
+    Ok(Step::Done(match completion {
+        Ok(_) => json!({"state":"completed","summary":summary,"validationRuns":runs,
+            "next":"The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences."}),
+        Err(error) => failed(
+            format!("The checks passed, but System refused the completion: {error:#}"),
+            "Resolve what it names, then call delivery_run again with the same operationId.",
+        ),
+    }))
+}
+
+/// The sequence, against `effects`, waiting at most `limit` on the session.
+pub(crate) async fn run<E: Effects>(
+    effects: &E,
+    input: &Input,
+    limit: Duration,
+) -> anyhow::Result<Value> {
+    ensure!(
+        !input.operation_id.trim().is_empty() && input.operation_id.len() <= 100,
+        "operationId must be 1 to 100 characters"
+    );
+    let status = effects.status().await?;
+    if let Some(ended @ ("completed" | "stopped")) = status["state"].as_str() {
+        return Ok(json!({"state": ended,
+            "next": "This thread's work has ended and does not resume. Tell the member; new work needs a new thread."}));
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut progress = effects.load().for_round(&input.operation_id);
+    let places = match places(effects, input).await? {
+        Ok(places) => places,
+        Err(choose) => return Ok(choose),
+    };
+    let task = task(&status, &places, input.message.as_deref());
+    // A round's first call gives the session its turn; a repeat of the call only waits.
+    let mut latest = None;
+    if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
+        effects.say("The coding session is working.").await;
+        let follow_up = input.message.as_deref().map(|message| {
+            format!(
+                "A follow-up for this thread, as written:\n{message}\n\nDo what it asks within \
+                 the accepted scope, then write the report again."
+            )
+        });
+        latest = Some(turn(effects, input, &mut progress, &task, follow_up.as_deref()).await?);
+    }
+    loop {
+        let attempt_id = progress
+            .attempt_id
+            .clone()
+            .context("The coding session reported no attempt")?;
+        let Some(settled) = settle(effects, &attempt_id, latest.take(), deadline).await? else {
+            return Ok(json!({"state":"running","attemptId":attempt_id,
+                "next":"The coding session is still working. Call delivery_run again with the same operationId and no message."}));
+        };
+        match after(effects, input, &mut progress, &settled).await? {
+            Step::Done(result) => {
+                effects.save(&progress)?;
+                return Ok(result);
+            }
+            Step::Turn(message) => {
+                latest = Some(turn(effects, input, &mut progress, &task, Some(&message)).await?);
+            }
+        }
+    }
+}
+
+/// The sequence in this thread's sandbox.
+struct Sandbox {
+    client: StudioClient,
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn read<T: serde::de::DeserializeOwned>(&self, file: &str) -> Option<T> {
+        serde_json::from_slice(&std::fs::read(self.root.join(file)).ok()?).ok()
+    }
+}
+
+#[async_trait::async_trait]
+impl Effects for Sandbox {
+    async fn status(&self) -> anyhow::Result<Value> {
+        self.client.execute("team.get", json!({})).await
+    }
+
+    async fn repositories(&self) -> anyhow::Result<Vec<Repository>> {
+        let listed = self.client.execute("team.source.list", json!({})).await?;
+        Ok(serde_json::from_value(
+            listed
+                .get("repositories")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )?)
+    }
+
+    fn checkouts(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(REPOSITORIES)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join(".git").is_dir())
+            .collect()
+    }
+
+    async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf> {
+        let result = crate::source_checkout::run(
+            self.client.clone(),
+            serde_json::from_value(json!({"repositoryId": repository_id}))?,
+        )
+        .await?;
+        Ok(result["path"]
+            .as_str()
+            .context("The checkout returned no path")?
+            .into())
+    }
+
+    fn application(&self) -> Option<PathBuf> {
+        let application = crate::coding::sandbox_dirs().1;
+        application.is_dir().then_some(application)
+    }
+
+    async fn session(&self, input: Session) -> anyhow::Result<Value> {
+        crate::coding::execute(self.client.clone(), input).await
+    }
+
+    fn report(&self) -> Result<Report, String> {
+        let text = std::fs::read_to_string(self.root.join(REPORT_FILE))
+            .map_err(|_| "You ended your turn without a report.".to_owned())?;
+        Report::parse(&text)
+    }
+
+    fn clear_report(&self) {
+        let _ = std::fs::remove_file(self.root.join(REPORT_FILE));
+    }
+
+    async fn validate(&self, run: Run) -> anyhow::Result<Value> {
+        crate::validation::execute(self.client.clone(), run).await
+    }
+
+    async fn publishable(&self, runs: &[String]) -> anyhow::Result<()> {
+        let (root, workspace) = crate::coding::sandbox_dirs();
+        crate::validation::ensure_current(&root, &workspace, runs)?;
+        crate::source_checkout::ensure_published(&workspace).await
+    }
+
+    async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.complete", arguments).await
+    }
+
+    async fn say(&self, progress: &str) {
+        if let Err(error) = self
+            .client
+            .execute("team.progress", json!({"progress": progress}))
+            .await
+        {
+            tracing::warn!(failure = %format!("{error:#}"), "Delivery progress was not recorded");
+        }
+    }
+
+    fn load(&self) -> Progress {
+        self.read(PROGRESS_FILE).unwrap_or_default()
+    }
+
+    fn save(&self, progress: &Progress) -> anyhow::Result<()> {
+        let path = self.root.join(PROGRESS_FILE);
+        std::fs::write(&path, serde_json::to_vec(progress)?)
+            .with_context(|| format!("write {}", path.display()))
+    }
+}
+
+/// Puts the session's guide where its task names it, replacing an earlier release's copy.
+fn write_guide(root: &Path) -> anyhow::Result<()> {
+    let path = root.join(GUIDE_FILE);
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == GUIDE) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(root)?;
+    std::fs::write(&path, GUIDE).with_context(|| format!("write {}", path.display()))
+}
+
+/// Tool entry.
+pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
+    let root = crate::coding::sandbox_dirs().0;
+    write_guide(&root)?;
+    run(&Sandbox { client, root }, &input, CALL_LIMIT).await
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,7 @@ mod session_proof;
 pub mod capabilities;
 pub mod clock;
 
+pub mod delivery_run;
 pub mod delivery_tools;
 pub mod workflows;
 

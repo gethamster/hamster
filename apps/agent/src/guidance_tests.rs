@@ -114,13 +114,15 @@ fn delivery_has_no_walkthrough_or_preview_step() {
     // has no such step until it is built again; completion follows validation.
     let instructions = flat("delivery/instructions.md");
     assert!(instructions.contains("Take no screenshots and open no preview"));
-    for gone in [
-        "walkthrough",
-        "thread_screenshot",
-        "preview_open",
-        "agent-browser --session",
-    ] {
-        assert!(!instructions.contains(gone), "{gone}");
+    for text in [instructions, flat("delivery/session.md")] {
+        for gone in [
+            "walkthrough",
+            "thread_screenshot",
+            "preview_open",
+            "agent-browser --session",
+        ] {
+            assert!(!text.contains(gone), "{gone}");
+        }
     }
     let tools = source("src/capabilities.rs");
     for gone in ["\"thread_screenshot\"", "\"walkthrough_base\""] {
@@ -129,11 +131,59 @@ fn delivery_has_no_walkthrough_or_preview_step() {
 }
 
 #[test]
+fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_the_work() {
+    // Foundry, 12 November 2026: a thread that cherry-picked one prepared commit took 26
+    // model calls and 823,000 input tokens. 18 of the calls were the minion's own shell:
+    // other deliveries' scopes, the repository's documents, this binary's help text and
+    // its environment, all against its instructions. The fixed steps now run in one tool
+    // call, and the rules of the work on the code are in the session's guide, which only
+    // the session reads, not in a prompt that every model call carries.
+    let instructions = flat("delivery/instructions.md");
+    for needle in [
+        "call delivery_run with a new stable operationId and `message` set to that text, word for word",
+        "do not read team_status, the knowledge tree or the code before it",
+        "Never take over the session's work",
+        "You do not read, write or test code",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+    // What only the session needs is not in the minion's prompt.
+    for moved in [
+        "gh pr create",
+        "npm ci",
+        "AGENT_BROWSER_ARGS",
+        "threads/<thread-id>",
+    ] {
+        assert!(!instructions.contains(moved), "{moved}");
+    }
+    let guide = flat("delivery/session.md");
+    for needle in [
+        "gh pr create --base",
+        "threads/<thread-id>",
+        "merge, never force-push",
+        "$AGENT_BROWSER_ARGS",
+        "/sandbox/.coding/report.json",
+        "never a command you wrote only so that it passes",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+    assert_eq!(
+        source("delivery/session.md"),
+        system_agent::delivery_run::GUIDE,
+        "the session reads the guide this binary carries"
+    );
+    assert!(
+        source("delivery/instructions.md").lines().count() <= 80,
+        "the minion's prompt is paid on every model call"
+    );
+}
+
+#[test]
 fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
     // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
     // default branch is a different branch when the project sets one, and `gh pr create`
     // without --base targets that default.
-    let instructions = source("delivery/instructions.md");
-    assert!(instructions.contains("gh pr create --base"));
-    assert!(!instructions.contains("from the default branch"));
+    let guide = source("delivery/session.md");
+    assert!(guide.contains("gh pr create --base"));
+    assert!(!guide.contains("from the default branch"));
 }
