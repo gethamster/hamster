@@ -948,3 +948,76 @@ async fn postgres_personal_account_lists_all_owned_waiting_authorizations() -> a
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() -> anyhow::Result<()>
+{
+    use axum::{Router, routing::post};
+
+    studio_db::test_util::isolated("github_device_start_expiry", |pool| async move {
+        let mut fixture = NotificationFixture::new(pool.clone()).await?;
+        let (received, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let release = fixture.release.clone();
+        let router = Router::new().route(
+            "/login/device/code",
+            post(move || {
+                let received = received.clone();
+                let release = release.clone();
+                async move {
+                    received.send(chrono::Utc::now()).unwrap();
+                    release.notified().await;
+                    Json(json!({
+                        "device_code": "delayed-handle",
+                        "user_code": "DELAY-CODE",
+                        "verification_uri": "https://github.com/login/device",
+                        "expires_in": 900,
+                        "interval": 5,
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
+        fixture.server.abort();
+        fixture.server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let started_at = chrono::Utc::now();
+        let start = super::super::device::start(&fixture.state, &app, fixture.member, fixture.org);
+        tokio::pin!(start);
+        let received_at = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::select! {
+                received = requests.recv() => received.expect("authority received device start"),
+                _ = &mut start => panic!("device start returned before authority release"),
+            }
+        })
+        .await?;
+        while chrono::Utc::now().timestamp_micros() <= received_at.timestamp_micros() {
+            tokio::task::yield_now().await;
+        }
+        fixture.release.notify_one();
+        let code = tokio::time::timeout(std::time::Duration::from_secs(5), start)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("device code unavailable"))?;
+        let returned: chrono::DateTime<chrono::Utc> =
+            serde_json::from_value(code["codeExpiresAt"].clone())?;
+        let stored: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(fixture.org)
+        .bind(fixture.member)
+        .fetch_one(&pool)
+        .await?;
+        let lifetime = chrono::Duration::seconds(900);
+        assert!(
+            returned.timestamp_micros() >= (started_at + lifetime).timestamp_micros(),
+            "expiry predates the authorization request"
+        );
+        assert!(
+            returned.timestamp_micros() <= (received_at + lifetime).timestamp_micros(),
+            "authority response latency extended the authorization lifetime"
+        );
+        assert_eq!(returned.timestamp_micros(), stored.timestamp_micros());
+        Ok(())
+    })
+    .await
+}
