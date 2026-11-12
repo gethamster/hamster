@@ -26,10 +26,12 @@ const permissionSharedRules = permissionContracts.split("\n## Permission-item co
 const STATUS = {
   PASS: { label: "Passed", Icon: CircleCheck },
   PARTIAL: { label: "Partial", Icon: CircleDashed },
+  PENDING: { label: "Pending", Icon: Clock },
   "NOT RUN": { label: "Not run", Icon: Clock },
   FAIL: { label: "Failed", Icon: CircleX },
   BLOCKED: { label: "Blocked", Icon: Circle },
 };
+const LEDGER_FAMILIES = { COL: "collaboration", INV: "invite", LEARN: "learning", TEAM: "team", PERM: "permission" };
 
 export function EvalStatus({ status, compact = false }: { status: Status; compact?: boolean }) {
   const { label, Icon } = STATUS[status];
@@ -39,19 +41,24 @@ export function EvalStatus({ status, compact = false }: { status: Status; compac
 export function EvalArtboard({ scenario, demonstrations = [], children }: { scenario: EvalScenario; demonstrations?: { title: string; href: string }[]; children?: ReactNode }) {
   const unrun = scenario.status === "NOT RUN";
   const hasInteraction = demonstrations.length > 0;
-  return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${hasInteraction ? unrun ? "Illustrated interaction, written and not yet run" : "Illustrated interaction with recorded live evaluation evidence" : "Written contract, not yet run"}`} overall={unrun ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
+  const permission = scenario.id.startsWith("PERM-");
+  const family = LEDGER_FAMILIES[scenario.id.split("-")[0] as keyof typeof LEDGER_FAMILIES];
+  const story = hasInteraction
+    ? unrun ? "Illustrated interaction, written and not yet run" : `Illustrated interaction · recorded status: ${scenario.status}`
+    : unrun ? "Written contract, not yet run" : `Written contract · recorded status: ${scenario.status}`;
+  return <JourneyArtboard id={scenario.id} title={scenario.title} story={`${scenario.id} · ${story}`} overall={unrun || permission ? { ...scenario, note: undefined } : scenario} status={<EvalStatus status={scenario.status} />} >
     {hasInteraction && children}
     <section className="journey-overall" aria-label="Demonstrations and evidence">
-      {scenario.id.startsWith("PERM-") && <details>
+      {permission && <details>
         <summary>Required shared permission rules</summary>
         <MarkdownView content={permissionSharedRules} frontmatter={false} compact />
       </details>}
       {hasInteraction && <>
         <h3>Explore the interaction</h3>
         <ul>{demonstrations.map(item => <li key={item.href}><a href={item.href}>{item.title}</a></li>)}</ul>
-        <p>{unrun ? "Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts." : "Conversations are illustrations of validated system behavior, not captures from the named hosts."}</p>
+        <p>Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts.</p>
       </>}
-      {!scenario.id.startsWith("PERM-") && (unrun ? <p>{scenario.note}</p> : <a href="https://github.com/gethamster/oss-system/blob/e1918c8f/apps/studio/evals/collaboration/results.md#scenario-checklist" target="_blank" rel="noreferrer">Read the validated evidence ledger</a>)}
+      {unrun ? !permission && <p>{scenario.note}</p> : <a href={`https://github.com/gethamster/oss-system/blob/main/apps/studio/evals/${family}/results.md#scenario-checklist`} target="_blank" rel="noreferrer">Read the recorded evidence ledger</a>}
     </section>
   </JourneyArtboard>;
 }
