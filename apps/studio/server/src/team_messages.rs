@@ -43,17 +43,39 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
-    // The member must still read the project, checked in the same transaction as the work.
-    state
-        .authz
-        .check_in_tx(
-            &mut tx,
-            grant.actor_id,
-            grant.org_id,
-            grant.project_id,
-            "read",
-        )
-        .await?;
+    let discovery =
+        operation == "teammates.list" && args.get("grantors").is_some_and(|value| !value.is_null());
+    if discovery {
+        // Discovery is advisory: one nonlocking snapshot, never a mutation reservation.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        if state
+            .authz
+            .filter_actors_in_tx(
+                &mut tx,
+                grant.org_id,
+                grant.project_id,
+                vec![grant.actor_id],
+                "read",
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(AppError::Forbidden);
+        }
+    } else {
+        state
+            .authz
+            .check_in_tx(
+                &mut tx,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                "read",
+            )
+            .await?;
+    }
     let result = match operation {
         "teammates.list" => teammates(state, &mut tx, grant, parse(args)?).await,
         "messages.send" => send(&mut tx, grant, parse(args)?).await,
@@ -123,9 +145,11 @@ async fn teammates(
     .bind(grant.project_id)
     .fetch_one(&mut *conn)
     .await?;
-    let own_role = delegable_role(state, conn, grant, grant.actor_id, &roles).await?;
+    let role_ids: Vec<Uuid> = roles.iter().map(|(id, _, _)| *id).collect();
+    let mut own_role = None;
     let mut selected = Vec::new();
     let mut cursor: Option<(String, Uuid)> = None;
+    let mut include_own = true;
     // Page readers, not results: an empty answer considers everyone who is messageable.
     loop {
         let page: Vec<(Uuid, String)> = sqlx::query_as(&format!(
@@ -141,11 +165,33 @@ async fn teammates(
         .bind(cursor.as_ref().map(|(_, id)| *id))
         .fetch_all(&mut *conn)
         .await?;
+        let mut actors: Vec<Uuid> = page.iter().map(|(id, _)| *id).collect();
+        if include_own {
+            actors.push(grant.actor_id);
+        }
+        if actors.is_empty() {
+            break;
+        }
+        let eligible: std::collections::HashSet<(Uuid, Uuid)> = state
+            .authz
+            .delegable_roles_in_tx(conn, grant.org_id, grant.project_id, &actors, &role_ids)
+            .await?
+            .into_iter()
+            .collect();
+        if include_own {
+            own_role = roles
+                .iter()
+                .position(|(id, _, _)| eligible.contains(&(grant.actor_id, *id)));
+            include_own = false;
+        }
         if page.is_empty() {
             break;
         }
         for (actor, name) in page {
-            if let Some(role) = delegable_role(state, conn, grant, actor, &roles).await? {
+            if let Some(role) = roles
+                .iter()
+                .position(|(id, _, _)| eligible.contains(&(actor, *id)))
+            {
                 selected.push((actor, role));
                 if selected.len() == 200 {
                     break;
@@ -177,27 +223,6 @@ async fn teammates(
         }});
     }
     Ok(result)
-}
-
-async fn delegable_role(
-    state: &AppState,
-    conn: &mut PgConnection,
-    grant: &Grant,
-    actor: Uuid,
-    roles: &[(Uuid, String, Vec<String>)],
-) -> AppResult<Option<usize>> {
-    for (index, (_, _, actions)) in roles.iter().enumerate() {
-        match state
-            .authz
-            .require_delegation_in_tx(conn, actor, grant.org_id, grant.project_id, actions)
-            .await
-        {
-            Ok(()) => return Ok(Some(index)),
-            Err(AppError::Forbidden) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(None)
 }
 
 /// Whether a member hears about a message, and if not, why, as the sender may know it.

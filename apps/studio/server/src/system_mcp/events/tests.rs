@@ -2101,6 +2101,124 @@ async fn grantor_actor(
     Ok(grant)
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+async fn postgres_grantors_read_does_not_lock_auth_revision() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("grantors_no_lock", grantors_no_lock).await
+}
+
+async fn grantors_no_lock(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let caller = grantor_actor(
+        &state,
+        &owner,
+        "Caller",
+        &[("Editor", false, owner.project_id)],
+    )
+    .await?;
+    let steward = grantor_actor(
+        &state,
+        &owner,
+        "Steward",
+        &[("Content steward", true, owner.project_id)],
+    )
+    .await?;
+    let discovery_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = '1s'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let discovery_state = state_for(discovery_pool.clone()).await?;
+    let discovery_state = scoped(&discovery_state, &caller);
+    let mut lock = pool.begin().await?;
+    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(owner.org_id)
+        .fetch_one(&mut *lock)
+        .await?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::team_messages::execute(
+            &discovery_state,
+            &caller,
+            "teammates.list",
+            &json!({"grantors":"approve"}),
+        ),
+    )
+    .await;
+    lock.rollback().await?;
+    discovery_pool.close().await;
+    let listed = result??;
+    let entries = listed["teammates"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Owner", "Steward"],
+        "{listed}"
+    );
+    assert!(
+        entries.iter().any(|entry| {
+            entry["memberId"] == json!(steward.actor_id)
+                && entry["grant"]["role"]["name"] == "Reviewer"
+                && entry["grant"]["resource"]["id"] == json!(owner.project_id)
+        }),
+        "{listed}"
+    );
+    Ok(())
+}
+
+async fn assert_grantor_batch_matches(
+    state: &AppState,
+    authz: &crate::authz::Authorization,
+    owner: &Grant,
+    actors: &[Uuid],
+    roles: &[(Uuid, String, Vec<String>)],
+) -> anyhow::Result<Vec<(Uuid, Uuid)>> {
+    let role_ids: Vec<Uuid> = roles.iter().map(|(id, _, _)| *id).collect();
+    let mut snapshot = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *snapshot)
+        .await?;
+    let mut actual = authz
+        .delegable_roles_in_tx(
+            &mut snapshot,
+            owner.org_id,
+            owner.project_id,
+            actors,
+            &role_ids,
+        )
+        .await?;
+    snapshot.commit().await?;
+    let mut expected = Vec::new();
+    let mut tx = state.pool.begin().await?;
+    for actor in actors {
+        for (role, name, actions) in roles {
+            match authz
+                .require_delegation_in_tx(&mut tx, *actor, owner.org_id, owner.project_id, actions)
+                .await
+            {
+                Ok(()) => expected.push((*actor, *role)),
+                Err(AppError::Forbidden) => {}
+                Err(error) => anyhow::bail!("delegation check for {actor}, {name}: {error}"),
+            }
+        }
+    }
+    tx.rollback().await?;
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+    Ok(actual)
+}
+
 async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let owner = member(&state, "Owner").await?;
@@ -2175,7 +2293,7 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
         &[("Content steward", true, project)],
     )
     .await?;
-    let _reviewer =
+    let reviewer =
         grantor_actor(&state, &owner, "Reviewer", &[("Reviewer", false, project)]).await?;
     let _unreachable = grantor_actor(
         &state,
@@ -2187,13 +2305,30 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     let no_read = grantor_actor(&state, &owner, "No read", &[]).await?;
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['read','manage_access','delegate','approve'])")
         .bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
-    let _manager = grantor_actor(
+    let manager = grantor_actor(
         &state,
         &owner,
         "Access manager",
         &[("Access manager", true, project)],
     )
     .await?;
+    let actors = [
+        admin.actor_id,
+        steward.actor_id,
+        manager.actor_id,
+        reviewer.actor_id,
+    ];
+    assert_grantor_batch_matches(&state, &state.authz, &owner, &actors, &seeded).await?;
+    let scoped_authz = state.authz.within_project(owner.org_id, project, caller.id);
+    assert_grantor_batch_matches(&state, &scoped_authz, &owner, &actors, &seeded).await?;
+    let wrong_project = state
+        .authz
+        .within_project(owner.org_id, Uuid::new_v4(), caller.id);
+    assert!(
+        assert_grantor_batch_matches(&state, &wrong_project, &owner, &actors, &seeded)
+            .await?
+            .is_empty()
+    );
     // Both are narrower than the real templates, but neither is a candidate.
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$3,'Foundry cutover: git_merge',ARRAY['git_merge'],true),($2,$3,'Custom approver',ARRAY['approve'],false)")
         .bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
@@ -2318,6 +2453,14 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
         .authz
         .check(steward.actor_id, owner.org_id, owner.project_id, "read")
         .await?;
+    let remaining =
+        assert_grantor_batch_matches(&state, &scoped_authz, &owner, &actors, &seeded).await?;
+    assert!(
+        remaining
+            .iter()
+            .all(|(actor, _)| *actor != steward.actor_id),
+        "{remaining:?}"
+    );
     let still_readable =
         crate::team_messages::execute(&state, &caller, "teammates.list", &json!({})).await?;
     assert!(
@@ -2598,6 +2741,26 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
     let recipe = &resolved["structuredContent"]["you"]["grant"];
     assert_eq!(recipe["role"]["id"], entry["grant"]["role"]["id"]);
     assert_eq!(recipe["resource"], entry["grant"]["resource"]);
+    assert!(
+        found["structuredContent"]["you"]["grant"].is_null(),
+        "{found}"
+    );
+    let forbidden_grant = permission_mcp_call(
+        &state,
+        &requester,
+        "create",
+        json!({"path":format!(
+            "grants?role={}&member={}&resource={}",
+            recipe["role"]["id"].as_str().unwrap(), requester.actor_id,
+            recipe["resource"]["id"].as_str().unwrap(),
+        )}),
+    )
+    .await?;
+    assert_eq!(forbidden_grant["isError"], true, "{forbidden_grant}");
+    assert_eq!(
+        forbidden_grant["structuredContent"]["error"]["code"], "forbidden",
+        "{forbidden_grant}"
+    );
     let saved = permission_mcp_call(
         &state,
         &steward,
