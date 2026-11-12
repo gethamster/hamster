@@ -93,9 +93,9 @@
   min-width: 0;
   min-height: 5rem;
   padding: var(--space-2);
-  border: 1px solid color-mix(in oklab, var(--map-part) 55%, var(--brand-ink));
+  border: 1px solid var(--brand-hairline);
   border-radius: var(--brand-radius);
-  background: color-mix(in oklab, var(--map-part) 9%, var(--brand-panel));
+  background: var(--brand-panel);
   color: var(--brand-ink);
   text-decoration: none;
   overflow-wrap: anywhere;
@@ -118,6 +118,53 @@
 
 .journeys-overview .overview-box-label {
   font-weight: 500;
+}
+
+.journeys-overview .overview-box-details,
+.journeys-overview .overview-box-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.journey-out-of-bot-mark {
+  --out-of-bot-tone: color-mix(in oklab, var(--brand-muted) 70%, var(--brand-ink));
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 2px var(--space-1);
+  border-radius: 999px;
+  color: var(--out-of-bot-tone);
+  font-size: var(--text-meta);
+  line-height: 1.35;
+  text-align: start;
+}
+
+.journey-out-of-bot-mark[data-kind="by-hand"] {
+  --out-of-bot-tone: color-mix(in oklab, var(--warning) 65%, var(--brand-ink));
+  order: -1;
+  background: color-mix(in oklab, var(--warning) 14%, var(--brand-panel));
+  font-weight: 500;
+}
+
+.journey-out-of-bot-symbol {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 0.8em;
+  height: 0.8em;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.journey-out-of-bot-mark[data-main="true"] .journey-out-of-bot-symbol {
+  background: currentColor;
+}
+
+.journey-out-of-bot-mark[data-kind="client"] .journey-out-of-bot-symbol {
+  border-radius: 1px;
 }
 
 .journeys-overview .overview-box-actor {
@@ -186,7 +233,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .journeys-overview :is(a, button).overview-box:hover {
-    background: color-mix(in oklab, var(--map-part) 17%, var(--brand-panel));
+    background: var(--brand-raised);
     text-decoration: underline;
     text-underline-offset: 3px;
   }

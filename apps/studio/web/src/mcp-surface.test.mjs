@@ -84,7 +84,9 @@ test("operation details separate behavior from caller requirements", () => {
 test("tool map carries dated source metadata and explicit coverage boundaries", () => {
   assert.match(atlas.date, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(new Date(`${atlas.date}T00:00:00Z`).toISOString().slice(0, 10), atlas.date);
-  assert.deepEqual(atlas.sources.map(source => source.server).sort(), ["account", "instance"]);
+  assert.deepEqual([...new Set(atlas.sources.map(source => source.server))].sort(), ["account", "instance"]);
+  assert.equal(new Set(atlas.sources.map(source => `${source.server}:${source.commit}`)).size, atlas.sources.length,
+    "each server/commit provenance pin is unique");
   for (const source of atlas.sources) assert.match(source.commit, /^[a-f0-9]{40}$/);
   nonempty(atlas.dataStatus, "dataStatus");
   nonempty(atlas.coverageNote, "coverageNote");
@@ -279,9 +281,9 @@ test("stale written steps resolve without inventing missing tool calls", () => {
     assert.ok(flowFiles[file]?.steps.some(item => item.id === step), item.step);
     nonempty(item.reason, item.step);
     assert.deepEqual(atlas.stepCoverage[item.step]?.missing ?? [], [], `${item.step}: stale wording is not a missing tool call`);
-    assert.equal(Object.values(map.actions).some(action => action.moves.some(move =>
+    assert.equal(Object.values(map.actions).some(action => [action, ...action.otherPaths].some(route => route.moves.some(move =>
       move.kind === "missing" && journeyReferences(move).some(reference =>
-        `${reference.file}#${reference.step}` === item.step))), false, item.step);
+        `${reference.file}#${reference.step}` === item.step)))), false, item.step);
   }
   const invitations = atlas.capabilityGroups.find(group => group.id === "invitations");
   assert.ok(invitations);
@@ -433,56 +435,68 @@ test("every action has one flat flow record and one canonical group membership",
   }
 });
 
-test("flat moves retain exact references and call identities without duplicate conversation data", () => {
+test("main and other-path moves retain referenced facts, never copied classifications or conversations", () => {
   const operations = new Map(atlas.operations.map(operation => [toolKey(operation), operation]));
+  const places = new Map(map.places.map(place => [place.id, place.label]));
+  assert.equal(places.size, map.places.length, "unique place IDs");
+  for (const place of map.places) nonempty(place.label, place.id);
+  const checkVerification = (verification, context) => {
+    assert.ok(["holds", "unproven", "wrong"].includes(verification.status), context);
+    nonempty(verification.reason, context);
+    checkReferences(verification.references, context);
+  };
   for (const [id, action] of Object.entries(map.actions)) {
     const hasJourney = Boolean(cards.find(card => card.id === id).link);
-    assert.equal(Object.hasOwn(action, "conversation"), false, `${id}: conversation comes only from the overview journey link`);
-    const calls = action.moves.filter(move => move.kind === "call").map(move => move.call);
-    assert.equal(new Set(action.moves.map(move => move.id)).size, action.moves.length, `${id}: unique move ties`);
-    for (const move of action.moves) {
-      nonempty(move.id, id);
-      checkReferences(move.references, `${id}/${move.id}`);
-      if (move.kind !== "call") {
-        assert.equal(Object.hasOwn(move, "call"), false, `${id}: a person/system move never invokes a tool`);
+    assert.equal(Object.hasOwn(action, "conversation"), false, `${id}: source stays at its existing journey`);
+    const allMoves = [action, ...action.otherPaths].flatMap(route => route.moves);
+    assert.equal(new Set(allMoves.map(move => move.id)).size, allMoves.length, `${id}: unique main/other move ties`);
+    for (const route of [action, ...action.otherPaths]) {
+      const calls = route.moves.filter(move => move.kind === "call").map(move => move.call);
+      for (const move of route.moves) {
+        nonempty(move.id, id);
+        checkReferences(move.references, `${id}/${move.id}`);
+        for (const field of ["reach", "class", "flowKind"]) assert.equal(Object.hasOwn(move, field), false, `${id}: raw facts, not derived class`);
+        if (move.verification) checkVerification(move.verification, `${id}/${move.id}`);
+        if (move.kind !== "call") assert.equal(Object.hasOwn(move, "call"), false, `${id}: person/system never invokes tools`);
         if (move.kind === "person") {
-          for (const field of ["reach", "class"]) assert.equal(Object.hasOwn(move, field), false, `${id}: classification is derived`);
-          assert.ok(move.place === null || typeof move.place === "string", id);
+          assert.ok(move.place === null || places.has(move.place), `${id}: registered place`);
           assert.ok([null, "ours", "outside", "client"].includes(move.owner), id);
           assert.equal(typeof move.mustBeBrowser, "boolean", id);
+          if (move.place && !move.entry) assert.ok(move.verification, `${id}/${move.id}: external fact has a verification verdict`);
           if (move.mustBeBrowser) checkReferences(Array.isArray(move.rule) ? move.rule : [move.rule], `${id}: browser rule`);
           if (move.mcpPath) {
+            assert.ok([true, false, null, undefined].includes(move.mcpPath.available), id);
             checkReferences(move.mcpPath.references, `${id}: equivalent tool path`);
             for (const operation of move.mcpPath.operations) assert.ok(operations.has(operation), `${id}: ${operation}`);
           }
+          for (const subact of move.subacts ?? []) checkReferences(subact.references, `${id}/${subact.id}`);
+        } else if (move.kind === "call") {
+          const call = move.call;
+          assert.ok(operations.has(call.operation), `${id}: ${call.operation}`);
+          checkReferences(call.references, id);
+          assert.ok(call.references.some(reference => reference.kind === "source"), id);
+          if (hasJourney) assert.ok(call.references.some(reference => reference.kind === "journey"),
+            `${id}: only unlinked source-guided actions may lack an authored call tie`);
+          if (call.runs) {
+            assert.ok(operations.has(call.runs), id);
+            assert.equal(calls.some(other => other.operation === call.runs), false, `${id}: wrapper is not a second backend invocation`);
+          }
         }
-        continue;
       }
-      const call = move.call;
-      assert.ok(operations.has(call.operation), `${id}: ${call.operation}`);
-      checkReferences(call.references, id);
-      assert.ok(call.references.some(reference => reference.kind === "source"), id);
-      if (hasJourney) assert.ok(call.references.some(reference => reference.kind === "journey"),
-        `${id}: linked actions require a real authored call tie; only unlinked source-guided calls may lack one`);
-      if (call.runs) {
-        assert.ok(operations.has(call.runs), id);
-        assert.equal(calls.some(other => other.operation === call.runs), false, `${id}: wrapper is not a second backend invocation`);
+      for (const finding of route.findings ?? []) {
+        checkReferences(finding.references, `${id}/${finding.id}`);
+        if (finding.verification) checkVerification(finding.verification, `${id}/${finding.id}`);
+        if (finding.move) assert.ok(route.moves.some(move => move.id === finding.move || move.subacts?.some(subact => subact.id === finding.move)), id);
+        if (finding.call) assert.ok(operations.has(finding.call), id);
+        for (const other of finding.with ?? []) assert.ok(map.actions[other], id);
       }
-    }
-    for (const finding of action.findings) {
-      checkReferences(finding.references ?? [finding.reference], `${id}/${finding.id}`);
-      if (finding.move) assert.ok(action.moves.some(move => move.id === finding.move), id);
-      if (finding.call) assert.ok(operations.has(finding.call), id);
-      for (const other of finding.with ?? []) assert.ok(map.actions[other], id);
     }
     for (const path of action.otherPaths) {
       nonempty(path.id, id);
       nonempty(path.name, id);
-      assert.ok(path.kind === null || FLOW_KINDS.some(kind => kind.id === path.kind),
-        `${id}/${path.id}: unclassified paths stay neutral; unknown kind strings are invalid`);
-      checkReferences(path.references ?? [path.reference], `${id}/${path.id}`);
-      for (const key of path.couldBe ?? []) assert.ok(operations.has(key), id);
-      assert.equal(Object.hasOwn(path, "moves"), false, `${id}: other paths are a plain list`);
+      if (path.references) checkReferences(path.references, `${id}/${path.id}`);
+      assert.ok(Array.isArray(path.moves), id);
+      for (const field of ["kind", "reach", "class", "couldBe"]) assert.equal(Object.hasOwn(path, field), false, `${id}/${path.id}: derive from its moves`);
     }
   }
 });
@@ -558,18 +572,26 @@ test("totals, chip counts and matrix cells recount actual flat moves", () => {
   assert.deepEqual(model.matrix.rows.map(row => row.id), model.actions.map(action => action.id));
   for (const row of model.matrix.rows) {
     const expected = new Map();
-    for (const move of row.action.moves) {
+    for (const route of [{ moves: row.action.moves }, ...row.action.otherPaths]) for (const move of route.moves) {
+      const missing = row.action.missingMcpPaths.some(item => item.move === move.id);
       const column = move.kind === "call" ? move.call.operation
-        : move.kind === "person" && move.place && !move.entry ? `place:${move.place}` : null;
-      if (column) expected.set(column, [...(expected.get(column) ?? []), move.id]);
+        : move.kind === "person" && move.place && !move.entry && (move.flowKind || missing) ? `place:${move.place}` : null;
+      if (column) expected.set(column, [...(expected.get(column) ?? []), { id: move.id, main: route.id === undefined,
+        ...(route.id === undefined ? {} : { path: route.id }) }]);
     }
     assert.deepEqual(Object.keys(row.cells).sort(), [...expected.keys()].sort(), row.id);
     for (const [column, cell] of Object.entries(row.cells)) {
-      assert.deepEqual(cell.moves, expected.get(column), `${row.id}/${column}: exact move ties`);
+      assert.deepEqual(cell.moveRefs, expected.get(column), `${row.id}/${column}: exact main/other move ties`);
+      assert.deepEqual(cell.moves, cell.moveRefs.map(move => move.id));
       assert.equal(cell.count, cell.moves.length);
-      assert.deepEqual(cell.findings, row.action.findings.filter(finding => !finding.path && finding.call === column),
-        `${row.id}/${column}: only call-specific findings tint a cell`);
-      assert.equal(cell.state, cell.findings.some(finding =>
+      assert.equal(cell.main, cell.moveRefs.filter(move => move.main).length);
+      assert.equal(cell.other, cell.moveRefs.filter(move => !move.main).length);
+      assert.deepEqual(cell.findings, row.action.findings.filter(finding =>
+        finding.verification?.status === "holds" && finding.call === column &&
+        cell.moveRefs.some(move => move.path === finding.path && (!finding.move || move.id === finding.move))),
+      `${row.id}/${column}: only verified findings targeting an actual cell tie tint it`);
+      const missing = row.action.missingMcpPaths.some(item => cell.moves.includes(item.move));
+      assert.equal(cell.state, missing || cell.findings.some(finding =>
         ["not-reachable", "not-built", "no-journey"].includes(finding.kind)) ? "missing"
         : column.startsWith("place:") ? "person" : "call");
     }
@@ -578,7 +600,61 @@ test("totals, chip counts and matrix cells recount actual flat moves", () => {
     const count = model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.count ?? 0), 0);
     assert.equal(column.count, count, column.id);
     assert.equal(model.matrix.totals[column.id], count, column.id);
+    assert.equal(column.main, model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.main ?? 0), 0));
+    assert.equal(column.other, model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.other ?? 0), 0));
   }
+});
+
+test("verified main and other moves alone supply card marks and independently recounted out-of-bot counts", () => {
+  const model = buildJourneyFlow({
+    map, groups, actions: cards, actors: overview.actors, surfaces: overview.surfaces, catalog: atlas, flowFiles, evals,
+  });
+  const kinds = FLOW_KINDS.filter(kind => kind.family === "out").map(kind => kind.id);
+  const total = Object.fromEntries(kinds.map(kind => [kind, { main: 0, other: 0, cards: 0, mainCards: 0, otherOnlyCards: 0 }]));
+  for (const action of model.actions) {
+    const expectedMarks = new Map();
+    const counts = Object.fromEntries(kinds.map(kind => [kind, { main: 0, other: 0, cards: 0, mainCards: 0, otherOnlyCards: 0 }]));
+    for (const route of [{ moves: action.moves }, ...action.otherPaths]) for (const move of route.moves) {
+      if (move.verification?.status !== "holds") assert.equal(move.flowKind, null, `${action.id}/${move.id}: unproven/wrong is not lit`);
+      if (!move.flowKind) continue;
+      assert.equal(move.kind, "person");
+      assert.equal(move.verification.status, "holds");
+      assert.ok(move.place && move.placeLabel, `${action.id}: named place`);
+      if (move.flowKind === "by-hand") {
+        assert.equal(move.owner, "ours");
+        assert.equal(move.mustBeBrowser, false);
+        assert.equal(move.mcpPath.available, true);
+        assert.ok(move.mcpPath.operations.length > 0, "By hand requires an available catalog path");
+      }
+      const main = route.id === undefined;
+      counts[move.flowKind][main ? "main" : "other"]++;
+      const key = `${move.flowKind}:${move.place}`;
+      const mark = expectedMarks.get(key) ?? { kind: move.flowKind, place: move.place, placeLabel: move.placeLabel, main: false, operations: [] };
+      mark.main ||= main;
+      for (const operation of move.mcpPath?.operations ?? []) {
+        if (!mark.operations.some(other => toolKey(other) === toolKey(operation))) mark.operations.push(operation);
+      }
+      expectedMarks.set(key, mark);
+    }
+    assert.deepEqual(action.outOfBotMarks, [...expectedMarks.values()], `${action.id}: marks require verified move facts`);
+    for (const kind of kinds) {
+      const count = counts[kind];
+      count.cards = Number(count.main + count.other > 0);
+      count.mainCards = Number(count.main > 0);
+      count.otherOnlyCards = Number(count.main === 0 && count.other > 0);
+      assert.deepEqual(action.outOfBotCounts[kind], count, `${action.id}/${kind}: main/other/card counts`);
+      for (const key of Object.keys(count)) total[kind][key] += count[key];
+    }
+    for (const missing of action.missingMcpPaths) {
+      const route = missing.main ? action : action.otherPaths.find(path => path.id === missing.path);
+      const move = route.moves.find(move => move.id === missing.move);
+      assert.equal(move.verification.status, "holds");
+      assert.equal(move.flowKind, null, "a missing equivalent is not a By hand claim");
+      assert.ok(move.mcpPath?.available === false || move.verification.available === false,
+        `${action.id}/${move.id}: unknown availability stays neutral, not Not reachable`);
+    }
+  }
+  assert.deepEqual(model.outOfBotCounts, total, "global counts are derived, not hand-maintained totals");
 });
 
 test("recipient outreach reads do not disclose the sender's result", () => {
@@ -620,7 +696,7 @@ test("conversation selection prefers authored chat and otherwise keeps one compl
       actors: ["bot", "system", "you"].map(id => ({ id, label: id })),
       surfaces: [{ id: "bot", label: "Bot" }, { id: "studio", label: "Studio" }],
       catalog: { operations: [], sources: [], capabilityGroups: [] },
-      map: { actions: { X: {
+      map: { places: [], actions: { X: {
         moves: [
           ...(actor === "bot" ? [{ id: "request", kind: "person", actor: "you", surface: "bot", text: "Ask the bot.",
             place: null, owner: null, mustBeBrowser: false, mcpPath: null, references: [{ kind: "journey", ...link }] }] : []),

@@ -10,7 +10,7 @@ The user journeys `#dev/components` shows, one JSON file per flow, named `<order
 
 `overviewStep=<action.id>` opens a panel on the overview. Every opening card has an exact step-selection deep link; click and Enter open its pane, and Back or Escape closes it. **Open the journey** uses the action’s exact existing journey destination and is absent when there is no linked step.
 
-A person move never contains a call. External work records its actual `place`, `owner`, whether it `mustBeBrowser`, and a rule reference when browser work is mandatory. The pure `deriveMoveKind` rule derives its presentation from those facts. Internal person chat has no external place or owner; entry setup is neutral. Unknown classifications stay unknown rather than becoming a fabricated hole.
+A person move never contains a call. Main moves and `otherPaths[].moves` record registered `flowMap.places` IDs, ownership, browser requirements and referenced MCP equivalents; other paths do not store a classification. Each external fact carries a `verification` verdict (`holds`, `unproven` or `wrong`), reason and references. Only `holds` can light a mark or count. By hand requires an explicitly available catalog operation; explicitly unavailable equivalents are Not reachable, while unknown availability stays neutral. Internal chat and initial entry setup remain neutral.
 
 Calls use canonical `server:name` keys in chronological order. Calls on linked actions retain real journey ties and pinned source references. Only an unlinked source-guided action may contain a call with no authored journey tie; all its source references must still resolve. Card wrappers name their underlying operation with `runs`, never as a second invocation. Sends and Gets back labels contain only known, nonempty values, with each label and value on the same line.
 
@@ -18,7 +18,7 @@ Every panel uses the same Invite-style agent frame. In actual chat, compact call
 
 Only when both the source piece and actual calls are absent, the pane shows the muted line “The journey has nothing for this step yet.” It has no frame or source wrapper and omits **Open the journey**, even if destination metadata exists.
 
-Totals and kind counts are derived from actual moves and distinct lit actions. Matrix call cells count actual call sites; person-place cells do not imply tool calls. Only a finding naming a call affects that call’s cell; card-wide findings stay on the row label. Evals store IDs only and resolve current states from the existing registry. Full journeys keep their Given/When/Then scenarios and recordings.
+Out-of-bot marks and counts come from verified main and other-path moves. A card has one mark per kind and place, filled when that fact occurs on its main path and otherwise marked as other-path-only. Counts retain main/other acts and distinct cards, including main cards and other-only cards; no pinned totals live in tests or UI. Matrix cells retain actual main/other move ties and only verified, call-specific findings. Person-place cells never imply tool invocations. Evals still resolve from their registry, and full journeys keep their scenarios and recordings.
 
 `mcp-surface.json` also owns the operation registry, pinned server sources, registrations, paths, groups and uncharted journey-step inventory. Like `bots.json` and `overview.json`, it is not a numbered journey. All 37 account tools are registered on hosted build `0c2e9240`; registration does not prove invocation or authorization. “Not referenced” does not mean unused or untested. `partWires`, where retained, preserve actual remaining inventory associations in each operation's primary journey part; they never expand an action's call set.
 
@@ -37,6 +37,8 @@ Getting in follows the fresh hosted GitHub-backed path through source setup and 
 GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent connections: B8 keeps its existing repository example, while B10 opens the concrete Claude coding-subscription example. The normal coding sign-in can instead use Codex or Cursor; the example’s Given scopes its provider. GitHub is the fresh hosted path shown here, not a universal requirement for every source configuration or every kind of work.
 
 Ask and decide keeps the question-and-answer path separate from proposing and accepting a decision. After the gap, E7 links Jordan’s proposal, E8 links Marcus’s review and acceptance, and E9 links Priya’s later lookup through her bot in `4-decide.json`. The last card promises finding accepted guidance, not automatic application to later work: that scenario shows retrieval, not a build using the decision. All three remain Not proven yet against their linked scenarios.
+
+The updates action follows coding setup and links to the existing `2-sign-up.json#turn-on-updates-in-this-chat` step; it does not copy that step’s conversation or outcome into the chart.
 
 **Overview proof**
 

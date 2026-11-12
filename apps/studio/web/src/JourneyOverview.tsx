@@ -1,5 +1,6 @@
-import type { CSSProperties, MouseEvent } from "react";
-import type { NormalizedAction } from "./journey-flow.mjs";
+import type { CSSProperties, MouseEvent, ReactNode } from "react";
+import { FLOW_KINDS, type NormalizedAction } from "./journey-flow.mjs";
+import { toolLabel } from "./mcp-surface-index.mjs";
 import { getJourneyPart, JourneyTag, MAP_STATE_NAMES, MapLegend, ProofScale } from "./MapLanguage.mjs";
 import type { JourneyPartId, ProofState } from "./MapLanguage.mjs";
 import { ArtboardCanvas } from "./ArtboardCanvas";
@@ -46,6 +47,21 @@ function partStyle(part: JourneyPartId): CSSProperties {
   return { "--map-part": `var(${getJourneyPart(part).token})` } as CSSProperties;
 }
 
+type OutOfBotMarkProps = {
+  mark: NormalizedAction["outOfBotMarks"][number];
+};
+
+export function OutOfBotMark({ mark }: OutOfBotMarkProps): ReactNode {
+  const kind = FLOW_KINDS.find(kind => kind.id === mark.kind)!;
+  const path = mark.main ? "Main path" : "Other path only";
+  const calls = mark.operations.map(operation => `${operation.server}: ${toolLabel(operation)}`);
+  const description = [kind.label, mark.placeLabel, path, ...calls].join(" · ");
+  return <span className="journey-out-of-bot-mark" data-kind={mark.kind} data-main={mark.main} title={description} role="img" aria-label={description}>
+    <span className="journey-out-of-bot-symbol" aria-hidden="true" />
+    <span>{mark.placeLabel}</span>
+  </span>;
+}
+
 type OverviewBoxProps = {
   box: OverviewBox;
   href?: string;
@@ -54,7 +70,7 @@ type OverviewBoxProps = {
   onOpen?: (id: string, card: HTMLElement) => void;
 };
 
-function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps) {
+function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps): ReactNode {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
   const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
   const content = <>
@@ -62,8 +78,13 @@ function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps) {
       {box.built && box.proof && <ProofScale state={box.proof} />}
     </span>
     <span className="overview-box-label">{box.label}</span>
-    <span className="overview-box-actor" title={word ? actor.label : undefined}>
-      {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
+    <span className="overview-box-details">
+      <span className="overview-box-actor" title={word ? actor.label : undefined}>
+        {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
+      </span>
+      {panel && panel.outOfBotMarks.length > 0 && <span className="overview-box-marks">
+        {panel.outOfBotMarks.map(mark => <OutOfBotMark key={`${mark.kind}:${mark.place}`} mark={mark} />)}
+      </span>}
     </span>
   </>;
   const open = (event: MouseEvent<HTMLElement>) => {

@@ -28,11 +28,25 @@ function hasExchange(screens) {
     || screens.some(screen => screen.conversation && hasExchange(screen.conversation.screens));
 }
 
+function moveReferences(move) {
+  return [
+    ...move.references,
+    ...(move.subacts ?? []).flatMap(subact => subact.references),
+    ...(move.kind === "call" ? move.call.references : []),
+  ];
+}
+
+function hasMissingMcpPath(move) {
+  if (move.kind !== "person" || move.entry || !move.place || move.owner !== "ours" || move.mustBeBrowser) return false;
+  if (move.verification?.status !== "holds") return false;
+  return move.verification.available === false || move.mcpPath?.available === false;
+}
+
 export function deriveMoveKind(move) {
-  if (move.kind !== "person" || move.entry || !move.place) return null;
+  if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds") return null;
   if (move.owner === "client") return "client";
   if (move.owner === "outside" || move.mustBeBrowser) return "direct-link";
-  if (move.owner === "ours") return "by-hand";
+  if (move.owner === "ours" && move.verification.available !== false && move.verification.available !== null && move.mcpPath?.available === true && move.mcpPath.operations.length > 0) return "by-hand";
   return null;
 }
 
@@ -53,11 +67,52 @@ export function measureFlow(actions) {
   return totals;
 }
 
+function emptyOutOfBotCounts() {
+  return Object.fromEntries(FLOW_KINDS.filter(kind => kind.family === "out").map(({ id }) => [
+    id, { main: 0, other: 0, cards: 0, mainCards: 0, otherOnlyCards: 0 },
+  ]));
+}
+
+function summarizeOutOfBot(action) {
+  const marks = new Map(), counts = emptyOutOfBotCounts(), missingMcpPaths = [];
+  const routes = [{ moves: action.moves }, ...action.otherPaths];
+  for (const route of routes) {
+    const main = route.id === undefined;
+    for (const move of route.moves) {
+      if (move.flowKind) {
+        const kind = move.flowKind, key = `${kind}:${move.place}`;
+        const mark = marks.get(key) ?? { kind, place: move.place, placeLabel: move.placeLabel, main: false, operations: [] };
+        mark.main ||= main;
+        mark.operations = unique([...mark.operations, ...(move.mcpPath?.operations ?? [])]);
+        marks.set(key, mark);
+        if (main) counts[kind].main++;
+        else counts[kind].other++;
+      } else if (hasMissingMcpPath(move)) {
+        missingMcpPaths.push({
+          action: action.id, move: move.id, ...(main ? {} : { path: route.id }),
+          place: move.place, placeLabel: move.placeLabel, main, kind: "not-reachable", references: move.references,
+        });
+      }
+    }
+  }
+  for (const count of Object.values(counts)) {
+    count.cards = Number(count.main + count.other > 0);
+    count.mainCards = Number(count.main > 0);
+    count.otherOnlyCards = Number(count.main === 0 && count.other > 0);
+  }
+  return { outOfBotMarks: [...marks.values()], outOfBotCounts: counts, missingMcpPaths };
+}
+
 export function buildJourneyFlow({ map, actions: definitions, groups, actors, surfaces, catalog, flowFiles, evals = [] }) {
   const files = Object.fromEntries(Object.entries(flowFiles).map(([file, flow]) => [file.split("/").at(-1), flow]));
   const operations = new Map(catalog.operations.map(operation => [toolKey(operation), operation]));
   const actorLabels = new Map(actors.map(actor => [actor.id, actor.label]));
   const surfaceLabels = new Map(surfaces.map(surface => [surface.id, surface.label]));
+  const placeLabels = new Map();
+  for (const place of map.places ?? []) {
+    if (!place.id || !place.label || placeLabels.has(place.id)) fail(`invalid place ${place.id}`);
+    placeLabels.set(place.id, place.label);
+  }
   const evalById = new Map(evals.map(entry => [entry.id, entry]));
   const kindIds = new Set(FLOW_KINDS.map(kind => kind.id));
   const byId = {}, byStep = {};
@@ -81,49 +136,84 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
     if (!tool) fail(`unknown operation ${key}`);
     return tool;
   }
+  function verification(value, context) {
+    if (value === undefined) return;
+    if (!value || !["holds", "wrong", "unproven"].includes(value.status) || !value.reason) fail(`invalid verification on ${context}`);
+    if (![true, false, null, undefined].includes(value.available)) fail(`invalid verification availability on ${context}`);
+    references(value.references, `verification ${context}`);
+  }
   for (const definition of definitions) {
     const { id } = definition, mapped = map.actions[id];
     if (!mapped || byId[id]) fail(`missing/duplicate action ${id}`);
     if (!actorLabels.has(definition.actor)) fail(`unknown actor on ${id}`);
-    const findings = mapped.findings ?? [], paths = mapped.otherPaths ?? [];
+    const paths = mapped.otherPaths ?? [];
+    const findings = [...(mapped.findings ?? []), ...paths.flatMap(path => (path.findings ?? []).map(finding => ({ ...finding, path: path.id })))];
     const findingIds = new Set(), moveIds = new Set(), pathIds = new Set();
     for (const path of paths) {
-      if (!path.id || pathIds.has(path.id) || path.kind !== null && !kindIds.has(path.kind)) fail(`invalid other path ${id}/${path.id}`);
+      if (!path.id || !path.name || pathIds.has(path.id) || !Array.isArray(path.moves) || "kind" in path || "couldBe" in path) fail(`invalid other path ${id}/${path.id}`);
       pathIds.add(path.id);
       references(path.references, `other path ${id}/${path.id}`);
     }
     for (const finding of findings) {
       if (!finding.id || findingIds.has(finding.id) || !kindIds.has(finding.kind) || FLOW_KINDS.find(kind => kind.id === finding.kind).family === "out" || finding.kind.startsWith("proof-")) fail(`invalid finding ${id}/${finding.id}`);
       findingIds.add(finding.id);
+      verification(finding.verification, `finding ${id}/${finding.id}`);
       references(finding.references, `finding ${id}/${finding.id}`);
       if (finding.call) operation(finding.call);
       if (finding.path && !pathIds.has(finding.path)) fail(`unknown finding path ${id}/${finding.path}`);
     }
-    const moves = mapped.moves.map(move => {
-      if (!move.id || moveIds.has(move.id)) fail(`duplicate/missing move ${id}/${move.id}`);
-      moveIds.add(move.id);
-      references(move.references, `move ${id}/${move.id}`);
-      if (!actorLabels.has(move.actor) || move.surface && !surfaceLabels.has(move.surface)) fail(`unknown move actor/surface ${id}/${move.id}`);
-      if (move.kind !== "call" && move.call) fail(`non-call move contains call ${id}/${move.id}`);
-      if (move.kind === "person") {
-        if (move.mustBeBrowser) references(Array.isArray(move.rule) ? move.rule : [move.rule].filter(Boolean), `browser rule ${id}/${move.id}`);
-        if (move.mcpPath) {
-          move.mcpPath.operations.forEach(operation);
-          references(move.mcpPath.references, `MCP path ${id}/${move.id}`);
+    function resolveMoves(rawMoves, path) {
+      const moves = rawMoves.map(move => {
+        if (!move.id || moveIds.has(move.id)) fail(`duplicate/missing move ${id}/${move.id}`);
+        moveIds.add(move.id);
+        verification(move.verification, `move ${id}/${move.id}`);
+        const subactIds = new Set();
+        for (const subact of move.subacts ?? []) {
+          if (move.kind !== "person" || !subact.id || !subact.text || subactIds.has(subact.id) || subact.id !== move.id && moveIds.has(subact.id)) fail(`invalid subact ${id}/${subact.id}`);
+          subactIds.add(subact.id);
+          moveIds.add(subact.id);
+          references(subact.references, `subact ${id}/${subact.id}`);
         }
-      } else if (move.kind === "call") {
-        if (!["bot", "teammate-bot"].includes(move.actor) || move.surface !== "bot") fail(`call must be bot-facing ${id}/${move.id}`);
-        references(move.call.references, `call ${id}/${move.id}`);
-        const noJourney = !definition.link || findings.some(finding => finding.kind === "no-journey" && !finding.path && (!finding.move || finding.move === move.id) && (!finding.call || finding.call === move.call.operation));
-        if (!move.call.references.some(ref => ref.kind === "source") || !noJourney && !move.call.references.some(ref => ref.kind === "journey")) fail(`call needs source and journey references ${id}/${move.id}`);
-        const { runs, ...call } = move.call;
-        return { ...move, flowKind: null, call: { ...call, tool: operation(call.operation), ...(runs ? { run: operation(runs) } : {}) } };
-      } else if (!["handoff", "system", "missing"].includes(move.kind)) fail(`unknown move kind ${move.kind}`);
-      return { ...move, flowKind: deriveMoveKind(move) };
-    });
-    for (const finding of findings) if (finding.move && !moveIds.has(finding.move)) fail(`unknown finding move ${id}/${finding.move}`);
+        references(move.references, `move ${id}/${move.id}`);
+        if (!actorLabels.has(move.actor) || move.surface && !surfaceLabels.has(move.surface)) fail(`unknown move actor/surface ${id}/${move.id}`);
+        if (move.kind !== "call" && move.call) fail(`non-call move contains call ${id}/${move.id}`);
+        if (move.kind === "person") {
+          if (![null, "ours", "outside", "client"].includes(move.owner)) fail(`unknown person owner ${id}/${move.id}`);
+          if (move.place !== null && !placeLabels.has(move.place)) fail(`unknown place ${id}/${move.place}`);
+          if (move.mustBeBrowser) references(Array.isArray(move.rule) ? move.rule : [move.rule].filter(Boolean), `browser rule ${id}/${move.id}`);
+          let mcpPath = null;
+          if (move.mcpPath) {
+            if (!Array.isArray(move.mcpPath.operations)) fail(`invalid MCP path ${id}/${move.id}`);
+            if (![true, false, null, undefined].includes(move.mcpPath.available)) fail(`invalid MCP path availability ${id}/${move.id}`);
+            references(move.mcpPath.references, `MCP path ${id}/${move.id}`);
+            mcpPath = { ...move.mcpPath, operations: unique(move.mcpPath.operations.map(operation)) };
+          }
+          return { ...move, placeLabel: move.place === null ? null : placeLabels.get(move.place), mcpPath, flowKind: deriveMoveKind(move) };
+        }
+        if (move.kind === "call") {
+          if (!["bot", "teammate-bot"].includes(move.actor) || move.surface !== "bot") fail(`call must be bot-facing ${id}/${move.id}`);
+          references(move.call.references, `call ${id}/${move.id}`);
+          const noJourney = !definition.link || findings.some(finding => finding.kind === "no-journey" && finding.path === path && (!finding.move || finding.move === move.id) && (!finding.call || finding.call === move.call.operation));
+          if (!move.call.references.some(ref => ref.kind === "source") || !noJourney && !move.call.references.some(ref => ref.kind === "journey")) fail(`call needs source and journey references ${id}/${move.id}`);
+          const { runs, ...call } = move.call;
+          return { ...move, flowKind: null, call: { ...call, tool: operation(call.operation), ...(runs ? { run: operation(runs) } : {}) } };
+        }
+        if (!["handoff", "system", "missing"].includes(move.kind)) fail(`unknown move kind ${move.kind}`);
+        return { ...move, flowKind: null };
+      });
+      const calls = moves.filter(move => move.kind === "call");
+      for (const move of calls) if (move.call.run && calls.some(other => other.call.operation === toolKey(move.call.run))) fail(`wrapper and underlying call duplicated ${id}`);
+      return moves;
+    }
+    const moves = resolveMoves(mapped.moves);
+    const otherPaths = paths.map(path => ({
+      ...path, moves: resolveMoves(path.moves, path.id), findings: findings.filter(finding => finding.path === path.id),
+    }));
+    for (const finding of findings) {
+      const routeMoves = finding.path ? otherPaths.find(path => path.id === finding.path).moves : moves;
+      if (finding.move && !routeMoves.some(move => move.id === finding.move || move.subacts?.some(subact => subact.id === finding.move))) fail(`unknown finding move ${id}/${finding.move}`);
+    }
     const callMoves = moves.filter(move => move.kind === "call");
-    for (const move of callMoves) if (move.call.run && callMoves.some(other => other.call.operation === toolKey(move.call.run))) fail(`wrapper and underlying call duplicated ${id}`);
     const conversation = [];
     let journey;
     if (definition.link) {
@@ -132,7 +222,7 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
       let screens = step.screens ?? [], who = step.who, cast = step.cast ?? flowCast(flow);
       let source = { kind: "authored" };
       if (!hasExchange(screens)) {
-        const hints = unique(moves.flatMap(move => [...move.references, ...(move.kind === "call" ? move.call.references : [])]).filter(ref => ref.kind === "journey" && ref.file === definition.link.file && ref.step === step.id && ref.platform).map(ref => ref.platform));
+        const hints = unique(moves.flatMap(moveReferences).filter(ref => ref.kind === "journey" && ref.file === definition.link.file && ref.step === step.id && ref.platform).map(ref => ref.platform));
         if (hints.length > 1) fail(`conflicting recording references on ${id}`);
         const platforms = unique([...hints, cast, ...Object.keys(flow.observed ?? {})].filter(Boolean));
         let selected;
@@ -168,20 +258,26 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
       else if (entry?.status === "NOT RUN") state = "not run";
       return { ...entry, id: evalId, status: entry?.status ?? null, state, reference: entry?.reference ?? map.evalReferences?.[evalId] };
     });
-    const mainKinds = findings.filter(finding => !finding.path && finding.kind !== "no-journey" && finding.kind !== "no-chat").map(finding => finding.kind);
+    const mainKinds = findings.filter(finding => finding.verification?.status === "holds" && !finding.path && finding.kind !== "no-journey" && finding.kind !== "no-chat").map(finding => finding.kind);
     mainKinds.push(...moves.map(move => move.flowKind).filter(Boolean));
     if (!definition.built || moves.some(move => move.kind === "missing")) mainKinds.push("not-built");
     if (!actionEvals.length) mainKinds.push("no-eval");
     if (conversationHole) mainKinds.push(conversationHole);
     if (["unproven", "local", "hosted"].includes(definition.proof)) mainKinds.push(`proof-${definition.proof}`);
-    const otherPaths = paths.map(path => ({ ...path, couldBe: (path.couldBe ?? []).map(operation) }));
-    const alternativeKinds = unique([...paths.map(path => path.kind).filter(kind => kind !== null), ...findings.filter(finding => finding.path).map(finding => finding.kind)]);
+    const outOfBot = summarizeOutOfBot({ id, moves, otherPaths });
+    if (outOfBot.missingMcpPaths.some(move => move.main)) mainKinds.push("not-reachable");
+    const alternativeKinds = unique([
+      ...otherPaths.flatMap(path => path.moves.map(move => move.flowKind).filter(Boolean)),
+      ...findings.filter(finding => finding.verification?.status === "holds" && finding.path).map(finding => finding.kind),
+      ...otherPaths.flatMap(path => path.moves.some(move => move.kind === "missing") ? ["not-built"] : []),
+      ...outOfBot.missingMcpPaths.filter(move => !move.main).map(move => move.kind),
+    ]);
     const calls = { tools: unique(callMoves.map(move => move.call.tool)), missing: moves.filter(move => move.kind === "missing").map(move => ({ name: move.text, group: id })) };
     const person = moves.find(move => move.kind === "person");
     let surface = "bot";
     if (person?.owner !== "client" && surfaceLabels.has(person?.place)) surface = person.place;
-    byId[id] = { ...definition, surface, actorId: definition.actor, actor: `${actorLabels.get(definition.actor)} · ${surfaceLabels.get(surface) ?? surface}`, opens: true, moves, calls, findings, conversation, conversationHole, otherPaths, evals: actionEvals, ...(journey ? { journey } : {}), mainKinds: unique(mainKinds), alternativeKinds, kindTypes: [] };
-    const refs = [...(definition.link ? [definition.link] : []), ...moves.flatMap(move => [...move.references, ...(move.kind === "call" ? move.call.references : [])].filter(ref => ref.kind === "journey"))];
+    byId[id] = { ...definition, surface, actorId: definition.actor, actor: `${actorLabels.get(definition.actor)} · ${surfaceLabels.get(surface) ?? surface}`, opens: true, moves, calls, findings, conversation, conversationHole, otherPaths, ...outOfBot, evals: actionEvals, ...(journey ? { journey } : {}), mainKinds: unique(mainKinds), alternativeKinds, kindTypes: [] };
+    const refs = [...(definition.link ? [definition.link] : []), ...moves.flatMap(moveReferences).filter(ref => ref.kind === "journey")];
     for (const ref of refs) {
       const { flow, step } = resolveStep(ref);
       byStep[`${flow.id}#${step.id}`] ??= { tools: [], missing: [] };
@@ -207,7 +303,7 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
   const actions = groupModels.flatMap(group => group.items);
   for (const action of actions) for (const finding of action.findings) for (const id of finding.with ?? []) {
     if (!byId[id]) fail(`unknown finding partner ${id}`);
-    if (finding.kind === "merge") {
+    if (finding.verification?.status === "holds" && finding.kind === "merge") {
       const kinds = finding.path ? byId[id].alternativeKinds : byId[id].mainKinds;
       if (!kinds.includes("merge")) kinds.push("merge");
     }
@@ -217,24 +313,43 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
     action.kindTypes = unique([...action.mainKinds, ...action.alternativeKinds]);
   }
   const chipCounts = Object.fromEntries(FLOW_KINDS.map(({ id }) => [id, actions.filter(action => action.kindTypes.includes(id)).length]));
+  const outOfBotCounts = emptyOutOfBotCounts();
+  for (const action of actions) for (const [kind, counts] of Object.entries(action.outOfBotCounts)) {
+    for (const key of Object.keys(counts)) outOfBotCounts[kind][key] += counts[key];
+  }
+  const missingMcpPaths = actions.flatMap(action => action.missingMcpPaths);
   const columnById = new Map(), rows = [];
   const groupByOperation = new Map((catalog.capabilityGroups ?? []).flatMap(group => group.operations.map(key => [key, group])));
   for (const action of actions) {
     const cells = {};
-    for (const move of action.moves) {
+    const missingMoves = new Set(action.missingMcpPaths.map(move => move.move));
+    const routes = [{ moves: action.moves }, ...action.otherPaths];
+    for (const route of routes) for (const move of route.moves) {
       if (move.kind !== "call" && !(move.kind === "person" && move.place && !move.entry)) continue;
+      if (move.kind === "person" && !move.flowKind && !missingMoves.has(move.id)) continue;
       const isCall = move.kind === "call", id = isCall ? move.call.operation : `place:${move.place}`;
       if (!columnById.has(id)) columnById.set(id, isCall
-        ? { id, kind: "call", label: toolLabel(move.call.tool), tool: move.call.tool, group: groupByOperation.get(id), count: 0 }
-        : { id, kind: "place", label: surfaceLabels.get(move.place) ?? move.place, count: 0 });
-      const cell = cells[id] ??= { column: id, count: 0, moves: [], findings: [], kinds: [], state: isCall ? "call" : "person" };
+        ? { id, kind: "call", label: toolLabel(move.call.tool), tool: move.call.tool, group: groupByOperation.get(id), count: 0, main: 0, other: 0 }
+        : { id, kind: "place", label: move.placeLabel, count: 0, main: 0, other: 0 });
+      const cell = cells[id] ??= { column: id, count: 0, main: 0, other: 0, moves: [], moveRefs: [], findings: [], kinds: [], state: isCall ? "call" : "person" };
+      const main = route.id === undefined;
       cell.count++;
       cell.moves.push(move.id);
+      cell.moveRefs.push({ id: move.id, main, ...(main ? {} : { path: route.id }) });
       if (move.flowKind && !cell.kinds.includes(move.flowKind)) cell.kinds.push(move.flowKind);
-      columnById.get(id).count++;
+      if (missingMoves.has(move.id)) {
+        if (!cell.kinds.includes("not-reachable")) cell.kinds.push("not-reachable");
+        cell.state = "missing";
+      }
+      const column = columnById.get(id);
+      column.count++;
+      if (main) { cell.main++; column.main++; }
+      else { cell.other++; column.other++; }
     }
     for (const finding of action.findings) {
-      if (finding.path || !finding.call || !cells[finding.call]) continue;
+      if (finding.verification?.status !== "holds" || !finding.call || !cells[finding.call]) continue;
+      const cell = cells[finding.call];
+      if (!cell.moveRefs.some(move => move.path === finding.path && (!finding.move || move.id === finding.move))) continue;
       cells[finding.call].findings.push(finding);
       cells[finding.call].kinds = unique([...cells[finding.call].kinds, finding.kind]);
       if (["not-reachable", "not-built", "no-journey"].includes(finding.kind)) cells[finding.call].state = "missing";
@@ -246,5 +361,5 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
     return rank(a) - rank(b);
   });
   const matrix = { columns, rows, totals: Object.fromEntries(columns.map(column => [column.id, column.count])) };
-  return { actions, byId, groups: groupModels, stages: groupModels.filter(group => !group.side), sideFlows: groupModels.filter(group => group.side), byStep, totals: measureFlow(actions), chipCounts, matrix, kinds: FLOW_KINDS };
+  return { actions, byId, groups: groupModels, stages: groupModels.filter(group => !group.side), sideFlows: groupModels.filter(group => group.side), byStep, totals: measureFlow(actions), chipCounts, outOfBotCounts, missingMcpPaths, matrix, kinds: FLOW_KINDS };
 }

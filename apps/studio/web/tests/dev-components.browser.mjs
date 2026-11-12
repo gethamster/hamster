@@ -155,6 +155,15 @@ try {
   assert.equal(overviewBoxes.length, Object.keys(MCP_SURFACE.flowMap.actions).length, 'all mapped actions retain their cards');
   assert.ok(JOURNEY_FLOW.actions.every(action => action.opens), 'every mapped action opens, including narrator-only actions');
   const overviewStrips = overview.locator('.overview-strips');
+  for (const box of overviewBoxes) {
+    assert.deepEqual(await overview.locator(`[data-overview-box="${box.id}"] .journey-out-of-bot-mark`).evaluateAll(marks =>
+      marks.map(mark => ({ kind: mark.dataset.kind, main: mark.dataset.main, place: mark.textContent.trim(), accessible: mark.getAttribute('aria-label') }))),
+    STEP_PANELS[box.id].outOfBotMarks.map(mark => ({
+      kind: mark.kind, main: String(mark.main), place: mark.placeLabel,
+      accessible: [JOURNEY_FLOW.kinds.find(kind => kind.id === mark.kind).label, mark.placeLabel,
+        mark.main ? 'Main path' : 'Other path only', ...mark.operations.map(operation => `${operation.server}: ${canonicalLabel(operation)}`)].join(' · '),
+    })), `${box.id}: card marks come only from verified main/other moves`);
+  }
   assert.equal(await overviewStrips.locator('[data-overview-box]').count(), overviewBoxes.length);
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length,
     'only authored strip cards appear; there is no legacy top row');
@@ -566,7 +575,7 @@ try {
   await assertToolCalls(memoryArticle, { tools: [canonicalCreateMemory], missing: [] }, 'authored memory precedence');
   await index.locator('.nav-row').first().click();
   await overview.waitFor();
-  console.log('PASS: all 29 light/dark talk panels and paths, authored exchanges/cards, narrator-only actions, focus, nonmodal interaction, history and authored memory calls');
+  console.log(`PASS: all ${overviewBoxes.length} light/dark panes, verified chart marks, source exchanges/cards, focus, nonmodal interaction, history and authored memory calls`);
   await page.setViewportSize(initialViewport);
   const distinctLinkedSteps = [...new Map(linkedBoxes.map(box => [`${box.link.file}#${box.link.step}`, box.link])).values()];
   const linkedCounts = distinctLinkedSteps.reduce((counts, link) => {

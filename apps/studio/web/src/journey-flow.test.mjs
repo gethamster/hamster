@@ -7,6 +7,7 @@ function fixture() {
   const source = { kind: "source", server: "instance", commit: "pinned", path: "src/tools.rs" };
   const journey = { kind: "journey", file: "sample.json", step: "first" };
   const references = [journey, source];
+  const verification = { status: "holds", reason: "The fixture establishes this fact on the same actor and connection.", references };
   function tool(name, server = "instance") {
     return { server, name, journeySteps: [], availability: [], kind: "read", surface: "tool" };
   }
@@ -14,13 +15,20 @@ function fixture() {
     return { id, kind: "call", actor: "bot", surface: "bot", references, call: { operation, references, payload: { sends: "Thread ID", getsBack: "The question" } } };
   }
   function person(id, place, owner, extra = {}) {
-    return { id, kind: "person", actor: "you", surface: "bot", text: id, references, place, owner, mustBeBrowser: false, mcpPath: null, ...extra };
+    return { id, kind: "person", actor: "you", surface: "bot", text: id, references, verification: { ...verification }, place, owner, mustBeBrowser: false, mcpPath: null, ...extra };
   }
   function action() {
     return { moves: [call()], findings: [], otherPaths: [], evalIds: [] };
   }
   return {
-    map: { actions: { A: action(), B: action(), C: action() }, evalReferences: { runtime: "tests/runtime.rs#scenario" } },
+    map: {
+      actions: { A: action(), B: action(), C: action() },
+      places: [
+        { id: "github", label: "GitHub" }, { id: "studio", label: "Studio · Changes" },
+        { id: "client", label: "Your bot’s settings" }, { id: "client-settings", label: "Their bot’s settings" },
+      ],
+      evalReferences: { runtime: "tests/runtime.rs#scenario" },
+    },
     actions: ["A", "B", "C"].map(id => ({ id, label: id, actor: "you", built: true, link: { file: "sample.json", step: "first" } })),
     groups: [{ id: "first", name: "First", actions: ["A", "B"] }, { id: "side", name: "Side", side: true, actions: ["C"] }],
     actors: ["you", "bot", "system", "teammate"].map(id => ({ id, label: id })),
@@ -28,7 +36,7 @@ function fixture() {
     catalog: { sources: [{ server: "instance", commit: "pinned" }], operations: [tool("show_thread"), tool("read_thread"), tool("inventory"), tool("status", "account")], capabilityGroups: [{ id: "threads", name: "Threads", operations: ["instance:show_thread"] }], stepCoverage: {} },
     flowFiles: { "/flows/sample.json": { id: "sample", steps: [{ id: "first", screens: [{ chat: [{ from: "person", text: "Show the thread" }] }, { card: "thread", data: { title: "Actual thread" } }] }] } },
     evals: [{ id: "passed", status: "PASS" }, { id: "pending", status: "NOT RUN" }],
-    source, journey, references, call, person,
+    source, journey, references, verification, call, person,
   };
 }
 
@@ -71,41 +79,180 @@ test("native authored screens stay whole and partial recordings never replace th
   assert.equal(model.byId.B.journey, undefined);
 });
 
-test("person kinds come only from place, owner, entry, and browser requirement", () => {
-  const { person } = fixture();
+test("person kinds require facts and a named MCP path for by-hand work", () => {
+  const { person, references } = fixture();
+  const mcpPath = { operations: ["instance:show_thread"], available: true, references };
   for (const [move, expected] of [
     [person("chat", null, null), null],
-    [person("entry", "studio", "ours", { entry: true }), null],
+    [person("entry", "studio", "ours", { entry: true, mcpPath }), null],
     [person("client", "client", "client"), "client"],
     [person("outside", "github", "outside"), "direct-link"],
-    [person("manual", "studio", "ours"), "by-hand"],
-    [person("required", "studio", "ours", { mustBeBrowser: true }), "direct-link"],
+    [person("manual", "studio", "ours", { mcpPath }), "by-hand"],
+    [person("missing-call", "studio", "ours"), null],
+    [person("empty-call", "studio", "ours", { mcpPath: { operations: [], available: true, references } }), null],
+    [person("required", "studio", "ours", { mustBeBrowser: true, mcpPath }), "direct-link"],
     [person("unknown", null, null, { classificationNote: "No place established" }), null],
   ]) assert.equal(deriveMoveKind(move), expected);
 });
 
 test("totals and numeric chips agree with independent counts across all cards", () => {
   const input = fixture();
-  input.map.actions.A.moves.unshift(input.person("manual", "studio", "ours"), input.person("paste", null, null));
+  input.map.actions.A.moves.unshift(input.person("manual", "studio", "ours", { mcpPath: { operations: ["instance:show_thread"], available: true, references: input.references } }), input.person("paste", null, null));
   input.map.actions.B.moves.unshift(input.person("external", "github", "outside"));
   input.map.actions.C.moves.unshift(input.person("setup", "client", "client"));
   input.map.actions.A.otherPaths = [
-    { id: "outside", name: "Direct route", kind: "direct-link", references: input.references },
-    { id: "another", name: "Another direct route", kind: "direct-link", references: input.references },
-    { id: "neutral", name: "Already connected", kind: null, references: input.references },
+    { id: "outside", name: "Direct route", references: input.references, moves: [input.person("outside", "github", "outside")] },
+    { id: "another", name: "Another direct route", references: input.references, moves: [input.person("another-outside", "github", "outside")] },
+    { id: "neutral", name: "Already connected", references: input.references, moves: [] },
   ];
   const model = buildJourneyFlow(input), moves = model.actions.flatMap(action => action.moves);
   assert.deepEqual(model.totals, {
     actions: model.actions.length,
     trips: moves.filter(move => move.kind === "person" && move.place && ["ours", "outside"].includes(move.owner) && !move.entry).length,
-    byHand: moves.filter(move => move.kind === "person" && move.place && move.owner === "ours" && !move.mustBeBrowser && !move.entry).length,
+    byHand: moves.filter(move => move.kind === "person" && move.place && move.owner === "ours" && !move.mustBeBrowser && !move.entry && move.mcpPath?.available === true && move.mcpPath.operations.length > 0).length,
     client: moves.filter(move => move.kind === "person" && move.place && move.owner === "client" && !move.entry).length,
     calls: moves.filter(move => move.kind === "call").length,
   });
   assert.deepEqual(measureFlow(model.actions), model.totals);
-  assert.equal(model.byId.A.otherPaths.find(path => path.id === "neutral").kind, null);
+  assert.deepEqual(model.byId.A.otherPaths.find(path => path.id === "neutral").moves, []);
   assert.equal(model.byId.A.kindTypes.includes(null), false);
   for (const kind of model.kinds) assert.equal(model.chipCounts[kind.id], model.actions.filter(action => action.mainKinds.includes(kind.id) || action.alternativeKinds.includes(kind.id)).length);
+  const allMoves = model.actions.flatMap(action => [
+    ...action.moves.map(move => ({ move, main: true, action })),
+    ...action.otherPaths.flatMap(path => path.moves.map(move => ({ move, main: false, action }))),
+  ]);
+  for (const kind of ["direct-link", "by-hand", "client"]) {
+    const main = allMoves.filter(row => row.main && row.move.flowKind === kind);
+    const other = allMoves.filter(row => !row.main && row.move.flowKind === kind);
+    const mainCards = new Set(main.map(row => row.action.id));
+    const cards = new Set([...main, ...other].map(row => row.action.id));
+    assert.deepEqual(model.outOfBotCounts[kind], {
+      main: main.length, other: other.length, cards: cards.size, mainCards: mainCards.size,
+      otherOnlyCards: [...cards].filter(id => !mainCards.has(id)).length,
+    });
+    assert.equal(model.chipCounts[kind], cards.size);
+  }
+  for (const { move, main, action } of allMoves) {
+    if (!move.flowKind) continue;
+    const marks = action.outOfBotMarks.filter(mark => mark.kind === move.flowKind && mark.place === move.place);
+    assert.equal(marks.length, 1);
+    if (main) assert.equal(marks[0].main, true);
+    if (move.flowKind === "by-hand") {
+      assert.equal(move.owner, "ours");
+      assert.equal(move.mustBeBrowser, false);
+      assert.ok(move.mcpPath.operations.length > 0);
+      assert.equal(move.mcpPath.available, true);
+      for (const operation of move.mcpPath.operations) assert.ok(input.catalog.operations.includes(operation));
+    }
+  }
+  assert.equal(model.outOfBotCounts["direct-link"].other, 2);
+  assert.equal(model.byId.A.outOfBotMarks.filter(mark => mark.kind === "direct-link").length, 1);
+});
+
+test("marks dedupe kind and page, retain main precedence, and resolve catalog operations", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves.unshift(input.person("manual", "studio", "ours", {
+    mcpPath: { operations: ["instance:show_thread"], available: true, references },
+  }));
+  input.map.actions.A.otherPaths = [{
+    id: "other", name: "Another route", references, moves: [
+      input.person("manual-other", "studio", "ours", { mcpPath: { operations: ["instance:read_thread", "instance:show_thread"], available: true, references } }),
+      input.person("client-other", "client", "client"),
+      input.person("required-other", "studio", "ours", { mustBeBrowser: true, rule: input.source }),
+    ],
+  }];
+  const model = buildJourneyFlow(input), action = model.byId.A;
+  assert.deepEqual(action.outOfBotMarks, [
+    { kind: "by-hand", place: "studio", placeLabel: "Studio · Changes", main: true, operations: [input.catalog.operations[0], input.catalog.operations[1]] },
+    { kind: "client", place: "client", placeLabel: "Your bot’s settings", main: false, operations: [] },
+    { kind: "direct-link", place: "studio", placeLabel: "Studio · Changes", main: false, operations: [] },
+  ]);
+  assert.equal(action.moves[0].mcpPath.operations[0], input.catalog.operations[0]);
+  assert.equal(action.otherPaths[0].moves[0].mcpPath.operations[0], input.catalog.operations[1]);
+  assert.deepEqual(action.outOfBotCounts["by-hand"], { main: 1, other: 1, cards: 1, mainCards: 1, otherOnlyCards: 0 });
+  assert.deepEqual(action.outOfBotCounts.client, { main: 0, other: 1, cards: 1, mainCards: 0, otherOnlyCards: 1 });
+  assert.equal(action.alternativeKinds.includes("by-hand"), false);
+  assert.equal(action.alternativeKinds.includes("client"), true);
+  assert.deepEqual(action.calls.tools, [input.catalog.operations[0]]);
+});
+
+test("one fact updates marks, move counts, card chips and matrix without inventing calls", () => {
+  const input = fixture(), references = input.references;
+  const person = input.person("manual", "studio", "ours", { mcpPath: { operations: ["instance:read_thread"], available: true, references } });
+  input.map.actions.A.moves.unshift(person);
+  let model = buildJourneyFlow(input);
+  assert.equal(model.byId.A.outOfBotMarks[0].kind, "by-hand");
+  assert.equal(model.outOfBotCounts["by-hand"].main, 1);
+  assert.equal(model.chipCounts["by-hand"], 1);
+  assert.deepEqual(model.matrix.rows[0].cells["place:studio"].kinds, ["by-hand"]);
+  person.mustBeBrowser = true;
+  person.rule = input.source;
+  model = buildJourneyFlow(input);
+  assert.equal(model.byId.A.outOfBotMarks[0].kind, "direct-link");
+  assert.equal(model.outOfBotCounts["by-hand"].main, 0);
+  assert.equal(model.outOfBotCounts["direct-link"].main, 1);
+  assert.equal(model.chipCounts["by-hand"], 0);
+  assert.equal(model.chipCounts["direct-link"], 1);
+  assert.deepEqual(model.matrix.rows[0].cells["place:studio"].kinds, ["direct-link"]);
+  assert.deepEqual(model.byId.A.calls.tools, [input.catalog.operations[0]]);
+  assert.equal(model.matrix.columns.some(column => column.id === "instance:read_thread"), false);
+  input.map.places.find(place => place.id === "studio").label = "Studio · Team settings";
+  model = buildJourneyFlow(input);
+  assert.equal(model.byId.A.outOfBotMarks[0].placeLabel, "Studio · Team settings");
+  assert.equal(model.matrix.columns.find(column => column.id === "place:studio").label, "Studio · Team settings");
+});
+
+test("our page with verified call unavailability reports a missing path, never a by-hand mark", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves = [
+    input.person("entry", "studio", "ours", { entry: true }),
+    input.person("missing", "studio", "ours", { verification: { ...input.verification, available: false } }),
+  ];
+  input.map.actions.A.otherPaths = [{
+    id: "other", name: "Other page work", references,
+    moves: [input.person("empty", "studio", "ours", { mcpPath: { operations: [], available: false, references } })],
+  }];
+  const model = buildJourneyFlow(input), action = model.byId.A;
+  assert.deepEqual(action.outOfBotMarks, []);
+  assert.equal(model.outOfBotCounts["by-hand"].main, 0);
+  assert.equal(model.outOfBotCounts["by-hand"].other, 0);
+  assert.equal(model.chipCounts["by-hand"], 0);
+  assert.equal(action.mainKinds.includes("not-reachable"), true);
+  assert.deepEqual(model.missingMcpPaths.map(({ move, main, path }) => ({ move, main, path })), [
+    { move: "missing", main: true, path: undefined },
+    { move: "empty", main: false, path: "other" },
+  ]);
+  assert.equal(model.matrix.rows[0].cells["place:studio"].state, "missing");
+  assert.deepEqual(model.matrix.rows[0].cells["place:studio"].kinds, ["not-reachable"]);
+  assert.deepEqual(action.calls.tools, []);
+  assert.equal(model.matrix.columns.some(column => column.kind === "call" && column.count > 0 && model.matrix.rows[0].cells[column.id]), false);
+});
+
+test("alternative moves and findings resolve without entering the approved pane call index", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.evalIds = ["passed"];
+  input.map.actions.A.otherPaths = [{
+    id: "other", name: "Other call", references,
+    moves: [input.call("instance:read_thread", "other-read")],
+    findings: [{ id: "other-finding", kind: "repeat-ask", move: "other-read", call: "instance:read_thread", references, verification: input.verification }],
+  }];
+  const model = buildJourneyFlow(input), action = model.byId.A, cell = model.matrix.rows[0].cells["instance:read_thread"];
+  assert.deepEqual(action.calls.tools, [input.catalog.operations[0]]);
+  assert.deepEqual(model.byStep["sample#first"].tools, [input.catalog.operations[0]]);
+  assert.deepEqual(action.evals.map(entry => entry.id), ["passed"]);
+  assert.equal(action.conversation[0].source.kind, "authored");
+  assert.equal(action.findings[0].path, "other");
+  assert.equal(action.mainKinds.includes("repeat-ask"), false);
+  assert.equal(action.alternativeKinds.includes("repeat-ask"), true);
+  assert.equal(cell.main, 0);
+  assert.equal(cell.other, 1);
+  assert.deepEqual(cell.moveRefs, [{ id: "other-read", main: false, path: "other" }]);
+  assert.deepEqual(cell.findings, action.otherPaths[0].findings);
+  input.map.actions.A.otherPaths[0].findings[0].move = "read";
+  assert.throws(() => buildJourneyFlow(input), /unknown finding move/);
+  input.map.actions.A.otherPaths[0].findings = [];
+  input.map.actions.A.otherPaths[0].moves[0].id = "read";
+  assert.throws(() => buildJourneyFlow(input), /duplicate\/missing move/);
 });
 
 test("eval IDs resolve registry state and runtime-only IDs never imply a result", () => {
@@ -130,8 +277,11 @@ test("reference IDs and finding targets must resolve without scanning quotes or 
     [input => { input.map.actions.A.evalIds = ["absent"]; }, /unknown eval/],
     [input => { input.map.actions.A.moves[0].call.operation = "instance:absent"; }, /unknown operation/],
     [input => { input.map.actions.A.findings = [{ id: "claim", kind: "forced", move: "absent", references: input.references }]; }, /unknown finding move/],
-    [input => { input.map.actions.A.findings = [{ id: "claim", kind: "merge", with: ["absent"], references: input.references }]; }, /unknown finding partner/],
+    [input => { input.map.actions.A.findings = [{ id: "claim", kind: "merge", with: ["absent"], references: input.references, verification: input.verification }]; }, /unknown finding partner/],
     [input => { input.map.actions.A.moves.push(input.person("browser", "studio", "ours", { mustBeBrowser: true })); }, /browser rule/],
+    [input => { input.map.actions.A.moves.push(input.person("unknown", "absent", "ours")); }, /unknown place/],
+    [input => { input.map.actions.A.moves.push(input.person("unknown-call", "studio", "ours", { mcpPath: { operations: ["instance:absent"], references: input.references } })); }, /unknown operation/],
+    [input => { input.map.actions.A.otherPaths = [{ id: "old", name: "Old metadata", kind: "by-hand", references: input.references, moves: [] }]; }, /invalid other path/],
   ]) {
     const input = fixture();
     change(input);
@@ -147,6 +297,9 @@ test("person and system moves never carry calls or create invocations", () => {
     input.map.actions.A.moves[0].call = input.call().call;
     assert.throws(() => buildJourneyFlow(input), /non-call move contains call/);
   }
+  const input = fixture();
+  input.map.actions.A.moves[0].actor = "you";
+  assert.throws(() => buildJourneyFlow(input), /call must be bot-facing/);
 });
 
 test("regular calls need journey references; an absent chart link permits source-only calls", () => {
@@ -186,9 +339,14 @@ test("chart memberships resolve every action exactly once in chart order", () =>
 test("matrix ties are bidirectional and column counts are sums of actual moves", () => {
   const input = fixture();
   input.map.actions.A.moves.push(input.person("outside", "github", "outside"), input.call("account:status", "status"));
+  input.map.actions.A.otherPaths = [{
+    id: "alternative", name: "Another route", references: input.references,
+    moves: [input.person("alternative-page", "studio", "ours", { verification: { ...input.verification, available: false } }), input.call("instance:read_thread", "alternative-call")],
+  }];
   const model = buildJourneyFlow(input);
   for (const row of model.matrix.rows) {
-    for (const move of row.action.moves) {
+    const moves = [...row.action.moves, ...row.action.otherPaths.flatMap(path => path.moves)];
+    for (const move of moves) {
       if (move.kind !== "call" && !(move.kind === "person" && move.place && !move.entry)) continue;
       const column = move.kind === "call" ? move.call.operation : `place:${move.place}`;
       assert.ok(row.cells[column].moves.includes(move.id));
@@ -196,15 +354,18 @@ test("matrix ties are bidirectional and column counts are sums of actual moves",
     for (const cell of Object.values(row.cells)) {
       assert.equal(cell.count, cell.moves.length);
       for (const id of cell.moves) {
-        const move = row.action.moves.find(move => move.id === id);
+        const move = moves.find(move => move.id === id);
         assert.equal(cell.column, move.kind === "call" ? move.call.operation : `place:${move.place}`);
       }
+      assert.equal(cell.main + cell.other, cell.count);
+      assert.equal(cell.moveRefs.length, cell.count);
     }
   }
   for (const column of model.matrix.columns) {
     const recount = model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.count ?? 0), 0);
     assert.equal(column.count, recount);
     assert.equal(model.matrix.totals[column.id], recount);
+    assert.equal(column.main + column.other, column.count);
     if (column.tool) assert.equal(toolKey(column.tool), column.id);
   }
   assert.equal(model.matrix.columns[0].tool.server, "account");
@@ -215,9 +376,9 @@ test("only named call findings tint cells; finding-only claims never invent a ca
   const input = fixture();
   input.map.actions.A.moves.push(input.call("instance:read_thread", "other-read"));
   input.map.actions.A.findings = [
-    { id: "card", kind: "merge", with: ["B"], references: input.references },
-    { id: "call", kind: "repeat-ask", call: "instance:show_thread", references: input.references },
-    { id: "source-only", kind: "forced", call: "instance:inventory", findingOnly: true, references: [input.source] },
+    { id: "card", kind: "merge", with: ["B"], references: input.references, verification: input.verification },
+    { id: "call", kind: "repeat-ask", call: "instance:show_thread", references: input.references, verification: input.verification },
+    { id: "source-only", kind: "forced", call: "instance:inventory", findingOnly: true, references: [input.source], verification: input.verification },
   ];
   const model = buildJourneyFlow(input), cells = model.matrix.rows.find(row => row.id === "A").cells;
   assert.deepEqual(cells["instance:show_thread"].findings.map(finding => finding.id), ["call"]);
@@ -235,4 +396,117 @@ test("authored calls precede mapped calls and mapped empty steps suppress invent
   flow.steps[0].screens[0].chat[0].mcp = ["show_thread"];
   index = buildToolIndex(input.catalog, input.flowFiles, { "sample#first": { tools: [input.catalog.operations[1]], missing: [] } });
   assert.deepEqual(index.byStep["sample#first"].tools, [input.catalog.operations[0]]);
+});
+
+test("only holds facts produce out marks, counts, missing states and place matrix entries", () => {
+  for (const status of [undefined, "unproven", "wrong"]) {
+    const input = fixture(), references = input.references;
+    const verification = status === undefined ? undefined : { status, reason: "This branch has not established the claim.", references };
+    input.map.actions.A.moves = [
+      input.person("outside", "github", "outside", { verification }),
+      input.person("client", "client", "client", { verification }),
+      input.person("manual", "studio", "ours", { verification, mcpPath: { operations: ["instance:read_thread"], available: true, references } }),
+      input.person("unavailable", "studio", "ours", { verification, mcpPath: { operations: ["instance:read_thread"], available: false, references } }),
+      input.person("no-call", "studio", "ours", { verification }),
+    ];
+    const model = buildJourneyFlow(input), action = model.byId.A;
+    assert.deepEqual(action.outOfBotMarks, []);
+    assert.deepEqual(action.missingMcpPaths, []);
+    assert.deepEqual(model.missingMcpPaths, []);
+    assert.deepEqual(model.matrix.rows[0].cells, {});
+    assert.equal(model.totals.trips, 0);
+    assert.equal(model.totals.byHand, 0);
+    assert.equal(model.totals.client, 0);
+    for (const kind of ["direct-link", "by-hand", "client"]) {
+      assert.deepEqual(model.outOfBotCounts[kind], { main: 0, other: 0, cards: 0, mainCards: 0, otherOnlyCards: 0 });
+      assert.equal(model.chipCounts[kind], 0);
+    }
+    if (status !== undefined) assert.equal(action.moves[0].verification.reason, verification.reason);
+  }
+});
+
+test("same-actor unavailable calls become missing paths; unknown availability remains neutral", () => {
+  for (const available of [undefined, null, false, true]) {
+    const input = fixture(), references = input.references;
+    input.map.actions.A.moves = [input.person("manual", "studio", "ours", {
+      mcpPath: { operations: ["instance:read_thread"], available, references },
+    })];
+    const model = buildJourneyFlow(input), action = model.byId.A;
+    assert.equal(action.outOfBotMarks.length, Number(available === true));
+    assert.equal(model.outOfBotCounts["by-hand"].main, Number(available === true));
+    assert.equal(model.missingMcpPaths.length, Number(available === false));
+    assert.equal(action.mainKinds.includes("not-reachable"), available === false);
+    assert.equal(Boolean(model.matrix.rows[0].cells["place:studio"]), available === true || available === false);
+    assert.deepEqual(action.calls.tools, []);
+  }
+  const input = fixture();
+  const person = input.person("not-exposed", "studio", "ours", {
+    verification: { ...input.verification, available: false, reason: "The previous by-hand verdict was wrong: no operation exists." },
+  });
+  input.map.actions.A.moves = [person];
+  let model = buildJourneyFlow(input);
+  assert.equal(model.missingMcpPaths.length, 1);
+  assert.deepEqual(model.byId.A.outOfBotMarks, []);
+  person.verification.available = null;
+  model = buildJourneyFlow(input);
+  assert.deepEqual(model.missingMcpPaths, []);
+  assert.deepEqual(model.matrix.rows[0].cells, {});
+});
+
+test("unproven or unverified findings retain reasons without tinting cards, partners or matrix", () => {
+  for (const status of [undefined, "unproven", "wrong", "holds"]) {
+    const input = fixture(), references = input.references;
+    const verification = status === undefined ? undefined : { status, reason: "A verdict on this exact claim.", references };
+    input.map.actions.A.findings = [
+      { id: "round", kind: "merge", with: ["B"], references, verification },
+      { id: "repeat", kind: "repeat-ask", call: "instance:show_thread", references, verification },
+    ];
+    const model = buildJourneyFlow(input), action = model.byId.A, holds = status === "holds";
+    assert.equal(action.mainKinds.includes("merge"), holds);
+    assert.equal(model.byId.B.mainKinds.includes("merge"), holds);
+    assert.equal(model.chipCounts.merge, holds ? 2 : 0);
+    assert.equal(model.chipCounts["repeat-ask"], holds ? 1 : 0);
+    assert.equal(model.matrix.rows[0].cells["instance:show_thread"].findings.length, Number(holds));
+    assert.equal(action.findings.length, 2);
+    if (status !== undefined) assert.equal(action.findings[0].verification.reason, verification.reason);
+    assert.deepEqual(action.calls.tools, [input.catalog.operations[0]]);
+  }
+});
+
+test("compound person subacts preserve references and finding targets without multiplying exits", () => {
+  const input = fixture(), references = input.references;
+  const person = input.person("ceremony", "studio", "ours", {
+    mustBeBrowser: true, rule: input.source,
+    subacts: [
+      { id: "choose-project", text: "Choose the project", references },
+      { id: "consent", text: "Approve access", references },
+    ],
+  });
+  input.map.actions.A.moves = [person];
+  input.map.actions.A.findings = [{
+    id: "picker", kind: "forced", move: "choose-project", references, verification: input.verification,
+  }];
+  const model = buildJourneyFlow(input);
+  assert.equal(model.outOfBotCounts["direct-link"].main, 1);
+  assert.equal(model.byId.A.outOfBotMarks.length, 1);
+  assert.equal(model.matrix.rows[0].cells["place:studio"].count, 1);
+  assert.deepEqual(model.byId.A.moves[0].subacts, person.subacts);
+  person.subacts[0].references = [{ ...input.journey, step: "absent" }];
+  assert.throws(() => buildJourneyFlow(input), /unknown journey/);
+});
+
+test("holds alone never turns an absent or empty MCP path into a missing state", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves = [
+    input.person("no-path", "studio", "ours"),
+    input.person("empty-path", "studio", "ours", { mcpPath: { operations: [], available: true, references } }),
+    input.person("unknown-path", "studio", "ours", { mcpPath: { operations: [], available: null, references } }),
+  ];
+  const model = buildJourneyFlow(input), action = model.byId.A;
+  assert.deepEqual(action.outOfBotMarks, []);
+  assert.deepEqual(action.missingMcpPaths, []);
+  assert.deepEqual(model.matrix.rows[0].cells, {});
+  assert.equal(action.kindTypes.includes("not-reachable"), false);
+  assert.equal(model.chipCounts["not-reachable"], 0);
+  assert.equal(model.outOfBotCounts["by-hand"].main, 0);
 });

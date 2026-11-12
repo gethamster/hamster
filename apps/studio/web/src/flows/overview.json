@@ -128,6 +128,17 @@
           }
         },
         {
+          "id": "B12",
+          "label": "Turn on updates in this chat",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "turn-on-updates-in-this-chat"
+          }
+        },
+        {
           "id": "B7",
           "label": "Save and accept a team rule",
           "actor": "you",
@@ -372,6 +383,10 @@
     {
       "id": "claude",
       "label": "Claude"
+    },
+    {
+      "id": "cursor",
+      "label": "Cursor"
     },
     {
       "id": "email",

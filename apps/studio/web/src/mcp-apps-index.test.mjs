@@ -33,7 +33,16 @@ test("overview label definitions retain stable identities, canonical actors and 
   const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
   const actorIds = new Set(overview.actors.map(actor => actor.id));
   const surfaceIds = new Set(overview.surfaces.map(surface => surface.id));
-  assert.deepEqual([...surfaceIds].sort(), ["account", "bot", "claude", "email", "github", "stripe", "studio"]);
+  assert.equal(surfaceIds.size, overview.surfaces.length, "unique canonical surface IDs");
+  for (const surface of overview.surfaces) {
+    assert.ok(surface.id?.trim(), "surface ID");
+    assert.ok(surface.label?.trim(), `${surface.id}: nonempty surface label`);
+  }
+  for (const [id, action] of Object.entries(map.actions)) {
+    for (const move of [action, ...action.otherPaths].flatMap(route => route.moves)) {
+      if (move.surface) assert.ok(surfaceIds.has(move.surface), `${id}/${move.id}: registered move surface`);
+    }
+  }
   assert.ok(actorIds.has("each-person"));
   const boxes = overview.strips.flatMap(group => group.boxes);
   assert.equal(boxes.length, Object.keys(map.actions).length);
@@ -61,6 +70,15 @@ test("overview label definitions retain stable identities, canonical actors and 
   for (const id of ["B8", "B9", "B10", "B11", "D5", "D8", "E7", "E8", "E9"]) {
     assert.equal(boxes.find(box => box.id === id).proof, "unproven", `${id}: proof is not inferred from wiring`);
   }
+});
+
+test("updates follows coding setup and retains its existing authored journey identity", () => {
+  const boxes = flowFile("overview.json").strips.flatMap(group => group.boxes);
+  const coding = boxes.findIndex(box => box.id === "B10");
+  const updates = boxes.findIndex(box => box.id === "B12");
+  assert.ok(coding >= 0 && updates === coding + 1, "updates follows the coding connection");
+  assert.deepEqual(boxes[updates].link, { file: "2-sign-up.json", step: "turn-on-updates-in-this-chat" });
+  assert.ok(flowFile(boxes[updates].link.file).steps.some(step => step.id === boxes[updates].link.step));
 });
 /** Every platform and bot bots.json names, as a word in our words. */
 const PLATFORM_NAMES = new RegExp(`\\b(${[...new Set(BOTS.platforms.flatMap(platform => [platform.label, platform.bot]))].sort((a, b) => b.length - a.length).join("|")})\\b`);
