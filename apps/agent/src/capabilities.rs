@@ -152,7 +152,7 @@ where
                     if name == "delivery_run" {
                         crate::delivery_run::execute(client, serde_json::from_value(args)?).await
                     } else if name == "coding_session" {
-                        crate::coding::execute(client, serde_json::from_value(args)?).await
+                        crate::coding::supervise(client, serde_json::from_value(args)?).await
                     } else if name == "repository_checkout" {
                         crate::source_checkout::run(client, serde_json::from_value(args)?).await
                     } else if name == "restore_code_checkpoint" {
@@ -520,14 +520,14 @@ pub async fn native_tools(
             "delivery_run",
             "team.coding",
             Collaboration,
-            "Deliver this thread's accepted scope. This is how a thread delivers, and it is the first call for any request for work: one call checks out the project's repositories, gives the coding session (Claude Code or Codex) a task that names the scope's files, waits for the session, runs the checks the session names, and completes the thread when they pass. Pass message: what was asked, word for word. It uses the coding subscription the member has connected; set harness only when the request names one. Do not read the scope, the knowledge tree or the code first, and do not check out, start a session, validate or complete yourself: this call does each of those. It returns state: completed (delivered, validated and published: suspend, then tell the member); running (the session still works: call again with the same operationId and no message); blocked (question is for a member: ask it with team_question); failed (what says what failed and next says the one step to take; never take over the session's work); chooseRepositories (call again with repositories). A member's follow-up is a new call with a new operationId and their words as message. The call is safe to repeat with the same operationId: nothing starts twice."
+            "Deliver this thread's accepted scope. This is how a thread delivers, and it is the first call for any request for work: one call checks out the project's repositories, gives the coding session (Claude Code or Codex) a task that names the scope's files, waits for the session, runs the checks the session names, and completes the thread when they pass. Pass message: what was asked, word for word. It uses the coding subscription the member has connected, and moves to the next connected one when a harness cannot run; set harness only when the request names one, and a harness other than the session's starts a new session on it. Do not read the scope, the knowledge tree or the code first, and do not check out, start a session, validate or complete yourself: this call does each of those. It returns state: completed (delivered, validated and published: suspend, then tell the member); running (the session still works: call again with the same operationId and no message); blocked (question is for a member: ask it with team_question); failed (what says what failed and next says the one step to take; never take over the session's work); chooseRepositories (call again with repositories). A member's follow-up is a new call with a new operationId and their words as message. The call is safe to repeat with the same operationId: nothing starts twice."
         );
         tool!(
             crate::coding::Input,
             "coding_session",
             "team.coding",
             Collaboration,
-            "Supervise this thread's one primary Claude Code or Codex session in the Thread workspace: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
+            "Inspect or cancel this thread's coding session, by the attemptId a delivery_run result named. It does not start or steer a session: delivery_run does, and a request that names another harness is a delivery_run call with harness set. Cancel when a member asks or the work is unsafe. A finished or heartbeating process is not validation or delivery."
         );
     }
     tool!(
