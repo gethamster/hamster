@@ -137,7 +137,8 @@ pub fn payload(change: &str, status: &Value) -> Value {
         "body": status["body"],
         "replyTo": status["replyTo"],
         "sentAt": status["sentAt"],
-        "untrusted": ["from", "to", "body"],
+        "sentIn": status["sentIn"],
+        "untrusted": ["from", "to", "body", "sentIn"],
     });
     if let Some(state) = status["yourState"].as_str() {
         data["yourState"] = json!(state);
@@ -171,7 +172,15 @@ pub fn facts(change: &str, data: &Value) -> (String, bool, String, Option<(&'sta
     let when = sent_ago(&data["sentAt"], Utc::now())
         .map(|ago| format!(" {ago}"))
         .unwrap_or_default();
-    let summary = format!("{from} {verb}{when}: {}", quote(&data["body"], QUOTE_CHARS));
+    // A message sent in another project than the event's names it.
+    let place = match (data["sentIn"]["name"].as_str(), &data["project"]["id"]) {
+        (Some(name), project) if data["sentIn"]["projectId"] != *project => format!(" in {name}"),
+        _ => String::new(),
+    };
+    let summary = format!(
+        "{from} {verb}{place}{when}: {}",
+        quote(&data["body"], QUOTE_CHARS)
+    );
     let answer = (data["yourState"] == "pending").then(|| {
         (
             "answerWith",
@@ -410,14 +419,12 @@ mod tests {
             ),
             ["acknowledged"]
         );
-        let for_ana =
-            team_messages::changed(&pool, &ana, &[ana.project_id], None, before, 10).await?;
+        let for_ana = team_messages::changed(&pool, &ana, None, before, 10).await?;
         assert!(
             for_ana.iter().any(|(_, m, _)| m.to_string() == id),
             "{for_ana:?}"
         );
-        let for_bob =
-            team_messages::changed(&pool, &bob, &[bob.project_id], None, before, 10).await?;
+        let for_bob = team_messages::changed(&pool, &bob, None, before, 10).await?;
         let ids: Vec<String> = for_bob.iter().map(|(_, m, _)| m.to_string()).collect();
         assert!(ids.contains(&id) && ids.contains(&reply_id), "{ids:?}");
         Ok(())
@@ -484,6 +491,93 @@ mod tests {
             ),
             "{data}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_message_from_another_project_reaches_every_connection() -> anyhow::Result<()>
+    {
+        studio_db::test_util::isolated("team_messages_other_project", other_project).await
+    }
+
+    /// Ana sends from a second project. Bob's only connection covers the first one, yet he is
+    /// told of it, reads it, and replies; the reply stays in the second project.
+    async fn other_project(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use super::super::{MESSAGE_UPDATED, settings, tests};
+        use uuid::Uuid;
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = super::super::roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let second = tests::project(&pool, &ana, "Website", "website").await?;
+        let mut tx = pool.begin().await?;
+        for member in [ana.actor_id, bob.actor_id] {
+            state
+                .authz
+                .grant_owner_in_tx(&mut tx, ana.org_id, second, member)
+                .await?;
+        }
+        tx.commit().await?;
+        let (url, callback) = tests::listen(true).await;
+        let webhook = settings::Webhook {
+            url,
+            authorization: None,
+            events: vec![MESSAGE_UPDATED.to_owned()],
+        };
+        settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
+
+        let ana_there = Grant {
+            project_id: second,
+            ..ana.clone()
+        };
+        let sent = run(
+            &state,
+            &ana_there,
+            "messages.send",
+            json!({"operationId": "x", "body": "See the launch page.", "memberId": bob.actor_id}),
+        )
+        .await?;
+        assert_eq!(sent["recipients"][0]["notified"], true, "{sent}");
+        let id = sent["messageId"].clone();
+
+        assert_eq!(team_messages::pending(&pool, &bob).await?, 1);
+        let inbox = run(&state, &bob, "messages.list", json!({})).await?;
+        assert_eq!(inbox["messages"][0]["messageId"], id, "{inbox}");
+        assert_eq!(inbox["messages"][0]["sentIn"]["name"], "Website", "{inbox}");
+
+        tests::sweep_and_settle(&state).await?;
+        let events: Vec<Value> = tests::received(&callback, 2)
+            .await
+            .into_iter()
+            .map(|(_, body, _)| body)
+            .filter(|body| body["name"] == MESSAGE_UPDATED)
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let data = &events[0]["data"];
+        assert_eq!(
+            (&data["change"], &data["messageId"]),
+            (&json!("received"), &id)
+        );
+        assert!(
+            data["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("Ana sent you a message in Website: "),
+            "{data}"
+        );
+
+        let reply = run(
+            &state,
+            &bob,
+            "messages.respond",
+            json!({"operationId": "r", "messageId": id, "body": "Looking now."}),
+        )
+        .await?;
+        let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_messages WHERE id=$1")
+            .bind(Uuid::parse_str(reply["messageId"].as_str().unwrap())?)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(project, second);
         Ok(())
     }
 }

@@ -1661,6 +1661,38 @@ CREATE TABLE public.local_credentials (
 );
 
 --
+-- Name: managed_tenant_activity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.managed_tenant_activity (
+    tenant_id text NOT NULL,
+    last_meaningful_activity_at timestamp with time zone,
+    activity_sequence bigint DEFAULT 0 NOT NULL,
+    mcp_calls bigint DEFAULT 0 NOT NULL,
+    ui_actions bigint DEFAULT 0 NOT NULL,
+    workspace_events bigint DEFAULT 0 NOT NULL,
+    next_report_at timestamp with time zone DEFAULT now() NOT NULL,
+    pending_report jsonb,
+    urgent_report boolean DEFAULT false NOT NULL,
+    delivery_lease_until timestamp with time zone,
+    last_acknowledged_at timestamp with time zone,
+    CONSTRAINT managed_tenant_activity_activity_sequence_check CHECK ((activity_sequence >= 0)),
+    CONSTRAINT managed_tenant_activity_mcp_calls_check CHECK ((mcp_calls >= 0)),
+    CONSTRAINT managed_tenant_activity_ui_actions_check CHECK ((ui_actions >= 0)),
+    CONSTRAINT managed_tenant_activity_workspace_events_check CHECK ((workspace_events >= 0))
+);
+
+--
+-- Name: managed_tenant_activity_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.managed_tenant_activity_events (
+    tenant_id text NOT NULL,
+    event_key text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: mcp_card_approvals; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4014,6 +4046,20 @@ ALTER TABLE ONLY public.local_credentials
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
+
+--
+-- Name: managed_tenant_activity_events managed_tenant_activity_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity_events
+    ADD CONSTRAINT managed_tenant_activity_events_pkey PRIMARY KEY (tenant_id, event_key);
+
+--
+-- Name: managed_tenant_activity managed_tenant_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity
+    ADD CONSTRAINT managed_tenant_activity_pkey PRIMARY KEY (tenant_id);
 
 --
 -- Name: mcp_card_approvals mcp_card_approvals_action_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -6615,6 +6661,13 @@ ALTER TABLE ONLY public.local_auth_grants
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: managed_tenant_activity_events managed_tenant_activity_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity_events
+    ADD CONSTRAINT managed_tenant_activity_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.managed_tenant_activity(tenant_id) ON DELETE CASCADE;
 
 --
 -- Name: mcp_event_observations mcp_event_observations_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

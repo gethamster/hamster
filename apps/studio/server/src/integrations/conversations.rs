@@ -542,6 +542,14 @@ async fn message(
             .await
             .map(|value| Json(value).into_response())
     };
+    crate::tenant_activity::ui_message(
+        &state,
+        user.user_id,
+        id,
+        &input.operation_id,
+        crate::tenant_activity::admitted(&result),
+    )
+    .await;
     tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
         operation_id=%input.operation_id, success=result.is_ok(),
         elapsed_ms=started.elapsed().as_secs_f64()*1000.0);

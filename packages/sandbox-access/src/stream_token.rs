@@ -8,7 +8,7 @@
 //! Sandbox access consumes the frame and never sends it to the gateway.
 use crate::{
     App,
-    identity::ContextClaims,
+    identity::{ContextClaims, IdentityContext},
     policy::Operation,
     recheck::{Answer, ask},
     store::Binding,
@@ -118,7 +118,6 @@ impl Renewal {
     pub(crate) async fn offer(&mut self, offered: String) -> bool {
         let outcome = self.accept(&offered).await;
         let (tenant, sandbox) = (&self.binding.tenant_id, &self.operation.sandbox_ref);
-        let renewals = self.current.renewals();
         match outcome {
             Ok(expires) => {
                 self.current.replace(Held {
@@ -128,35 +127,60 @@ impl Renewal {
                 tracing::debug!(%tenant, %sandbox, renewals = self.current.renewals(), "open stream took a newer token");
                 true
             }
-            Err(Declined::Dropped(reason)) => {
-                tracing::warn!(%tenant, %sandbox, renewals, %reason, "open stream kept its token: the newer one was not accepted");
-                true
-            }
-            Err(Declined::Refused(reason)) => {
-                tracing::warn!(%tenant, %sandbox, renewals, %reason, "open stream ended: Studio refused its newer token");
-                false
-            }
+            Err(Declined::Dropped(_)) => true,
+            Err(Declined::Refused(_)) => false,
         }
     }
 
     /// When the offered token expires, if the stream may take it.
     async fn accept(&mut self, offered: &str) -> Result<Instant, Declined> {
-        let dropped = |reason: &str| Declined::Dropped(reason.to_owned());
+        let dropped = |reason: String| {
+            tracing::warn!(
+                tenant = %self.binding.tenant_id,
+                sandbox = %self.operation.sandbox_ref,
+                renewals = self.current.renewals(),
+                %reason,
+                "open stream kept its token: the newer one was not accepted"
+            );
+            Declined::Dropped(reason)
+        };
         if self
             .attempted
             .replace(Instant::now())
             .is_some_and(|last| last.elapsed() < SPACING)
         {
-            return Err(dropped("it came less than a second after the one before"));
+            return Err(dropped(
+                "it came less than a second after the one before".to_owned(),
+            ));
         }
         let presented = self
             .app
             .identity
             .authenticate_token(&self.app.store, offered)
             .await
-            .map_err(|error| Declined::Dropped(format!("it did not verify ({})", error.1)))?;
+            .map_err(|refusal| {
+                if let Some((site, reason)) = refusal.diagnostic(IdentityContext::Renewal) {
+                    tracing::warn!(
+                        site,
+                        reason,
+                        tenant = %self.binding.tenant_id,
+                        sandbox = %self.operation.sandbox_ref,
+                        operation_id = %self.context.operation_id,
+                        "sandbox_identity_refused"
+                    );
+                }
+                Declined::Dropped(format!("it did not verify ({})", refusal.error.1))
+            })?;
         if presented.principal != self.principal {
-            return Err(dropped("it belongs to another caller"));
+            tracing::warn!(
+                site = "stream_renewal",
+                reason = "renewal_principal_mismatch",
+                tenant = %self.binding.tenant_id,
+                sandbox = %self.operation.sandbox_ref,
+                operation_id = %self.context.operation_id,
+                "sandbox_identity_refused"
+            );
+            return Err(Declined::Dropped("it belongs to another caller".to_owned()));
         }
         let answer = ask(
             &self.app,
@@ -166,19 +190,45 @@ impl Renewal {
             offered,
         )
         .await;
+        if let Some(reason) = renewal_reason(&answer) {
+            tracing::warn!(
+                site = "stream_renewal",
+                reason,
+                tenant = %self.binding.tenant_id,
+                sandbox = %self.operation.sandbox_ref,
+                operation_id = %self.context.operation_id,
+                upstream_status = match &answer {
+                    Answer::Refused { upstream_status, .. }
+                    | Answer::Undecided { upstream_status, .. } => *upstream_status,
+                    Answer::Authorized => None,
+                },
+                "sandbox_identity_refused"
+            );
+        }
         match answer {
             Answer::Authorized => Ok(presented.expires),
             // A 401 is about the offered token alone, and no decision is about nothing.
             Answer::Refused {
                 reason,
                 expired: true,
+                ..
             }
-            | Answer::Undecided { reason } => Err(Declined::Dropped(reason)),
+            | Answer::Undecided { reason, .. } => Err(Declined::Dropped(reason)),
             Answer::Refused {
                 reason,
                 expired: false,
+                ..
             } => Err(Declined::Refused(reason)),
         }
+    }
+}
+
+fn renewal_reason(answer: &Answer) -> Option<&'static str> {
+    match answer {
+        Answer::Authorized => None,
+        Answer::Refused { expired: true, .. } => Some("studio_unauthorized"),
+        Answer::Refused { expired: false, .. } => Some("studio_refused"),
+        Answer::Undecided { .. } => Some("studio_undecided"),
     }
 }
 
@@ -186,6 +236,38 @@ impl Renewal {
 mod tests {
     use super::*;
     use prost::Message;
+
+    #[test]
+    fn renewal_refusals_select_stable_reasons_without_studio_details() {
+        for (answer, reason) in [
+            (Answer::Authorized, None),
+            (
+                Answer::Refused {
+                    reason: "private detail".into(),
+                    expired: true,
+                    upstream_status: Some(401),
+                },
+                Some("studio_unauthorized"),
+            ),
+            (
+                Answer::Refused {
+                    reason: "private detail".into(),
+                    expired: false,
+                    upstream_status: Some(403),
+                },
+                Some("studio_refused"),
+            ),
+            (
+                Answer::Undecided {
+                    reason: "private detail".into(),
+                    upstream_status: Some(503),
+                },
+                Some("studio_undecided"),
+            ),
+        ] {
+            assert_eq!(renewal_reason(&answer), reason);
+        }
+    }
 
     /// The frame as a caller encodes it: one string field with the shared number.
     fn renewal(token: &str) -> Vec<u8> {
@@ -307,12 +389,49 @@ mod tests {
                 .await,
             Err(Declined::Dropped("it belongs to another caller".into()))
         );
-        assert_eq!(
-            stream(&f).accept("not-a-token").await,
-            Err(Declined::Dropped(
-                "it did not verify (invalid_identity)".into()
-            ))
-        );
+    }
+
+    #[tokio::test]
+    async fn invalid_renewals_select_the_actual_identity_reason_and_keep_the_stream_token() {
+        use crate::test_fixture::{fixture, mint};
+        let f = fixture().await;
+        for (token, reason) in [
+            ("not-a-token".into(), "token_payload_missing"),
+            (mint(&f.state, "unregistered"), "registration_missing"),
+            (
+                format!("{}.invalid", mint(&f.state, "tenant:tenant-a")),
+                "invalid_token",
+            ),
+        ] {
+            let refusal = match f
+                .app
+                .identity
+                .authenticate_token(&f.app.store, &token)
+                .await
+            {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("renewal token must be refused"),
+            };
+            assert_eq!(refusal.diagnostic(IdentityContext::Validator), None);
+            assert_eq!(
+                refusal.diagnostic(IdentityContext::Renewal),
+                Some(("stream_renewal", reason)),
+            );
+            let mut stream = stream(&f);
+            assert_eq!(
+                stream.accept(&token).await,
+                Err(Declined::Dropped(
+                    "it did not verify (invalid_identity)".into()
+                )),
+            );
+            stream.attempted = None;
+            assert!(
+                stream.offer(token).await,
+                "invalid renewal keeps the stream open"
+            );
+            assert_eq!(stream.current.get().token, "opening");
+            assert_eq!(stream.current.renewals(), 0);
+        }
     }
 
     /// Studio's refusal of the caller ends the stream. Its 401 is about the offered
