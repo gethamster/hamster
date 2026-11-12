@@ -14,6 +14,8 @@ mod idle_disk;
 mod model;
 #[path = "minion_tests/preview.rs"]
 mod preview;
+#[path = "minion_tests/stall.rs"]
+mod stall;
 
 const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
 
