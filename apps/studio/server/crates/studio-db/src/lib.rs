@@ -71,7 +71,7 @@ impl FromStr for MigrateMode {
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     let history = applied(pool).await?;
     let migrator = migrator(&history)?;
-    validate(&history, &migrator)?;
+    validate(&history, &migrator, Newer::Refused)?;
     let mut conn = pool.acquire().await?;
     // A cancelled migration must not return a connection with an advisory lock or a
     // partially executed transaction to the pool.
@@ -96,9 +96,19 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
 
 /// Versions embedded in this build that the database has not applied.
 pub async fn pending(pool: &PgPool) -> Result<Vec<i64>, Error> {
+    pending_with(pool, Newer::Refused).await
+}
+
+async fn pending_with(pool: &PgPool, newer: Newer) -> Result<Vec<i64>, Error> {
     let applied = applied(pool).await?;
     let migrator = migrator(&applied)?;
-    validate(&applied, &migrator)?;
+    let ahead = validate(&applied, &migrator, newer)?;
+    if !ahead.is_empty() {
+        tracing::warn!(
+            versions = ?ahead,
+            "The database has migrations newer than this build; a newer Studio applied them"
+        );
+    }
     Ok(migrator
         .iter()
         .filter(|migration| migration.migration_type.is_up_migration())
@@ -111,8 +121,12 @@ pub async fn pending(pool: &PgPool) -> Result<Vec<i64>, Error> {
 pub async fn prepare(pool: &PgPool, mode: MigrateMode) -> Result<(), Error> {
     match mode {
         MigrateMode::Auto => migrate(pool).await,
+        // A release migrates the database before it replaces Studio, and holds when a
+        // later step fails. The Studio it has not replaced yet must still be able to
+        // restart: a schema change keeps the previous release working, so migrations
+        // this build does not know are accepted here. `migrate` never applies under them.
         MigrateMode::Verify => {
-            let pending = pending(pool).await?;
+            let pending = pending_with(pool, Newer::Accepted).await?;
             if pending.is_empty() {
                 Ok(())
             } else {
@@ -242,8 +256,29 @@ fn migrator(applied: &[Applied]) -> Result<Migrator, Error> {
     })
 }
 
-fn validate(applied: &[Applied], migrator: &Migrator) -> Result<(), Error> {
+/// What [`validate`] does with applied migrations above this build's newest version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Newer {
+    /// This build is about to change the schema, so it must know all of it.
+    Refused,
+    /// This build only reads the schema a newer build left.
+    Accepted,
+}
+
+/// Checks the applied history against this build. Returns the applied versions above
+/// this build's newest, which [`Newer::Accepted`] lets through unchecked.
+fn validate(applied: &[Applied], migrator: &Migrator, newer: Newer) -> Result<Vec<i64>, Error> {
+    let newest = migrator
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .unwrap_or(0);
+    let mut ahead = Vec::new();
     for (version, success, checksum) in applied {
+        if newer == Newer::Accepted && *version > newest {
+            ahead.push(*version);
+            continue;
+        }
         if !success {
             return Err(MigrateError::Dirty(*version).into());
         }
@@ -255,7 +290,7 @@ fn validate(applied: &[Applied], migrator: &Migrator) -> Result<(), Error> {
             return Err(MigrateError::VersionMismatch(*version).into());
         }
     }
-    Ok(())
+    Ok(ahead)
 }
 
 #[cfg(test)]
@@ -330,13 +365,44 @@ mod tests {
             .collect();
         let history = vec![(1, true, checksum.clone())];
         let selected = migrator(&history).unwrap();
-        validate(&history, &selected).unwrap();
+        validate(&history, &selected, Newer::Refused).unwrap();
         assert_eq!(selected.iter().next().unwrap().checksum.as_ref(), checksum);
         assert!(selected.iter().any(|migration| migration.version == 64));
         let unknown = vec![(1, true, vec![0; 48])];
         assert!(matches!(
             migrator(&unknown),
             Err(Error::Migrate(MigrateError::VersionMismatch(1)))
+        ));
+    }
+
+    /// A held release has migrated the database and not yet replaced Studio. The old
+    /// build may restart in verify mode, and may never migrate under the newer schema.
+    #[test]
+    fn verify_accepts_migrations_newer_than_this_build_and_migrate_does_not() {
+        let mut history: Vec<Applied> = MIGRATOR
+            .iter()
+            .map(|migration| (migration.version, true, migration.checksum.to_vec()))
+            .collect();
+        let selected = migrator(&history).unwrap();
+        let newest = history.iter().map(|row| row.0).max().unwrap();
+        // The newer build's migrations, one of them still running.
+        history.push((newest + 1, true, vec![1; 48]));
+        history.push((newest + 2, false, vec![2; 48]));
+        assert_eq!(
+            validate(&history, &selected, Newer::Accepted).unwrap(),
+            [newest + 1, newest + 2]
+        );
+        assert!(matches!(
+            validate(&history, &selected, Newer::Refused),
+            Err(Error::Migrate(MigrateError::VersionMissing(version))) if version == newest + 1
+        ));
+
+        // History this build does know is still checked in both modes.
+        let mut changed = history.clone();
+        changed[1].2 = vec![0; 48];
+        assert!(matches!(
+            validate(&changed, &selected, Newer::Accepted),
+            Err(Error::Migrate(MigrateError::VersionMismatch(_)))
         ));
     }
 
