@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -50,32 +50,21 @@ test("stale history cannot remove streamed text or change message order",()=>{
   assert.deepEqual(agentMessages(mergeAgentHistory(appendAgentEvent(current,complete),[first,user])).map(message=>message.text),["First","Next","Final"]);
 });
 
-test("an accepted message waits for its own turn, while repeated text remains distinct",()=>{
+test("an accepted message is received only by its own delivery, while repeated text remains distinct",()=>{
   const oldUser={type:"message.received",meta:{id:"old-user"},data:{message:"Again",turnId:"turn_0"}};
   const oldEnd={type:"turn.completed",data:{turnId:"turn_0"}};
   const before=[oldUser,oldEnd];
   const waiting=pendingMessage(before,"Again");
   assert.equal(receivedPendingMessage(before,waiting),false);
-  assert.equal(agentResponsePending(before,waiting),true);
   const active=[...before,{type:"turn.started",data:{turnId:"turn_1"}},{type:"message.received",meta:{id:"new-user"},data:{message:"Again",turnId:"turn_1"}}];
   assert.equal(receivedPendingMessage(active,waiting),true);
-  assert.equal(agentResponsePending(active,waiting),true);
-  assert.equal(agentResponsePending([...active,{type:"turn.completed",data:{turnId:"turn_1"}}],waiting),false);
-  assert.equal(agentResponsePending([...active,{type:"session.failed",data:{}}]),false);
 });
 
-test("progress follows actual events and disappears when visible text starts",()=>{
-  const waiting=pendingMessage([],"Hello");
-  assert.equal(agentResponseStage([],waiting),"Working on it…");
+test("reasoning stays out of the visible conversation",()=>{
   const received={type:"message.received",meta:{id:"user"},data:{turnId:"turn_1",message:"Hello"}};
   const started={type:"step.started",data:{turnId:"turn_1"}};
   const reasoning={type:"reasoning.appended",data:{turnId:"turn_1",reasoningDelta:"private provider reasoning"}};
-  assert.equal(agentResponseStage([received,started],waiting),"Working on it…");
-  assert.equal(agentResponseStage([received,started,reasoning],waiting),"Thinking…");
   assert.equal(agentMessages([received,started,reasoning]).length,1);
-  const reply={type:"message.appended",data:{turnId:"turn_1",messageDelta:"Hi"}};
-  assert.equal(agentResponseStage([received,started,reasoning,reply],waiting),"");
-  assert.equal(agentResponseStage([received,started,reasoning,reply],pendingMessage([received,started,reasoning,reply],"Next")),"Working on it…");
 });
 
 test('stream cursors resume loaded history and reset for a replaced session', async () => {
@@ -252,8 +241,6 @@ const chiefContact={down:false,receivedAt:1_000,accessStatus:null};
 const chiefView=(events,contact=chiefContact,now=1_000)=>chiefResponsePresentation(observeChiefResponse(events),contact,now);
 
 test("Chief work requires an identified runtime turn, not delivery or session allocation",()=>{
-  const pending=pendingMessage([],"hello");
-  assert.equal(agentResponsePending([],pending),true);
   for(const events of [[],[chiefSession],[{type:"message.received",data:{message:"hello"}}],[chiefTurn]]){
     assert.equal(chiefView(events).working,false);
   }
@@ -265,7 +252,6 @@ test("Chief keeps working after assistant text and exposes only actual reasoning
   events.push({type:"reasoning.appended",data:{turnId:"turn:opaque"}});
   assert.equal(chiefView(events).label,"Thinking…");
   events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:"Hello"}});
-  assert.equal(agentResponseStage(events),"");
   assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
   events.push({type:"message.completed",data:{turnId:"turn:opaque",message:"Hello"}});
   assert.equal(chiefView(events).working,true);
@@ -307,7 +293,6 @@ test("an authoritative terminal snapshot wins retained starts and local delivery
   const snapshot=[chiefSession,{type:"turn.completed",data:{turnId:"turn:opaque"}}];
   const reconciled=observeChiefResponse(snapshot,streamed,"chief:session");
   const retained=mergeAgentHistory([chiefSession,chiefTurn],snapshot);
-  assert.equal(agentResponsePending(retained,pendingMessage([],"not received")),true);
   const replayed=observeChiefResponse(retained,reconciled,"chief:session");
   assert.equal(chiefResponsePresentation(replayed,chiefContact,1_000).working,false);
 });

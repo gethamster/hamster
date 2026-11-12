@@ -72,33 +72,6 @@ export function receivedPendingMessage(events:any[],pending:PendingMessage):bool
   const seen=new Set(pending.seen);
   return events.some(event=>event.type==="message.received"&&!event.data?.kind&&event.data?.message===pending.text&&!seen.has(eventKey(event)));
 }
-export function agentResponsePending(events:any[],pending?:PendingMessage):boolean {
-  let session="";const active=new Set<string>();
-  for(const event of events){
-    if(event.$eve)continue;
-    const data=event.data||{};
-    if(event.type==="session.started"){session=data.sessionId||eventKey(event);active.clear();}
-    const turn=`${session}:${data.turnId}`;
-    if(event.type==="turn.started")active.add(turn);
-    if(["turn.completed","turn.failed","turn.cancelled"].includes(event.type))active.delete(turn);
-    if(["session.completed","session.failed","session.cancelled"].includes(event.type))active.clear();
-  }
-  return (!!pending&&!receivedPendingMessage(events,pending))||active.size>0;
-}
-
-/** Progress only: reasoning content stays out of the visible conversation. */
-export function agentResponseStage(events:any[],pending?:PendingMessage):string {
-  if(pending&&!receivedPendingMessage(events,pending))return AGENT_WORKING_LABEL;
-  let stage=AGENT_WORKING_LABEL;
-  for(const event of events){
-    if(event.$eve)continue;
-    if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage=AGENT_WORKING_LABEL;
-    if(['reasoning.appended','reasoning.completed'].includes(event.type))stage='Thinking…';
-    if(['message.appended','message.completed'].includes(event.type)&&(event.data?.messageDelta||event.data?.message))stage='';
-  }
-  return stage;
-}
-
 /** The runtime records its provider/model reference, including the outer router. */
 function modelReference(value:unknown):AgentModel|undefined {
   if(typeof value!=="string"||!value||value==="dynamic"||value.length>512||/[\u0000-\u001f\u007f]/.test(value))return;
