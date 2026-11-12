@@ -611,7 +611,7 @@ export function McpAppsIndex() {
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={setPlatform} /><LayerSwitch flow={flow} platform={platform} splices={view.splices} set={set} /></div>
         <StepThrough view={stepView} platform={platform} set={set} />
       </> : activeArtboard === "overview" ? <div className="overview-with-panel" data-panel-open={panel?.opens || undefined}>
-        <JourneyOverview links={OVERVIEW_LINKS} panels={ACTION_PANELS} selected={panel?.id} onOpen={openOverviewStep} />
+        <JourneyOverview links={OVERVIEW_LINKS} model={FLOW} selected={panel?.id} onOpen={openOverviewStep} />
         {panel?.opens && <OverviewStepPanel panel={panel} onClose={closeOverviewStep} returnFocus={() => latestCard.current} />}
       </div> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
         : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)

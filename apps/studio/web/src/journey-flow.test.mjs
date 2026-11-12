@@ -147,6 +147,10 @@ test("totals and numeric chips agree with independent counts across all cards", 
   }
   assert.equal(model.outOfBotCounts["direct-link"].other, 2);
   assert.equal(model.byId.A.outOfBotMarks.filter(mark => mark.kind === "direct-link").length, 1);
+  assert.deepEqual(model.exitChips, [
+    { id: "off-platform", label: "Off platform", actionIds: ["A", "B", "C"], count: 3 },
+    { id: "on-platform-off-bot", label: "On platform, off bot", actionIds: ["A"], count: 1 },
+  ]);
 });
 
 test("marks dedupe kind and page, retain main precedence, and resolve catalog operations", () => {
@@ -173,7 +177,68 @@ test("marks dedupe kind and page, retain main precedence, and resolve catalog op
   assert.deepEqual(action.outOfBotCounts.client, { main: 0, other: 1, cards: 1, mainCards: 0, otherOnlyCards: 1 });
   assert.equal(action.alternativeKinds.includes("by-hand"), false);
   assert.equal(action.alternativeKinds.includes("client"), true);
+  assert.deepEqual(model.exitChips.find(chip => chip.id === "on-platform-off-bot").actionIds, ["A"]);
+  assert.deepEqual(model.exitChips.find(chip => chip.id === "off-platform").actionIds, ["A"]);
+  assert.equal(action.exitPlaces.filter(place => place.place === "studio").length, 1, "main and other-path exits to one place dedupe");
   assert.deepEqual(action.calls.tools, [input.catalog.operations[0]]);
+});
+
+test("exit ownership includes unavailable calls, dedupes all paths and counts cards rather than places", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves = [input.person("unavailable", "studio", "ours", {
+    mcpPath: { operations: ["instance:show_thread"], available: false, references },
+  })];
+  input.map.actions.A.otherPaths = [{
+    id: "other", name: "Other route", references, moves: [
+      input.person("security", "studio", "ours", { mustBeBrowser: true, rule: input.source }),
+      input.person("outside", "github", "outside"),
+      input.person("client", "client", "client"),
+      input.person("other-client", "client-settings", "client"),
+    ],
+  }];
+  input.map.actions.B.otherPaths = [{
+    id: "no-call", name: "No equivalent call", references, moves: [
+      input.person("no-call", "studio", "ours"),
+      input.person("unproven", "github", "outside", { verification: { status: "unproven", reason: "Not established.", references } }),
+    ],
+  }];
+  input.map.actions.C.moves = [input.person("start", "client", "client", { entry: true })];
+  const model = buildJourneyFlow(input);
+  assert.deepEqual(model.byId.A.exitPlaces.map(({ place, group }) => ({ place, group })), [
+    { place: "studio", group: "on-platform-off-bot" },
+    { place: "github", group: "off-platform" },
+    { place: "client", group: "off-platform" },
+    { place: "client-settings", group: "off-platform" },
+  ]);
+  assert.deepEqual(model.byId.A.exitPlaces[0].pathNames, ["Other route"]);
+  assert.deepEqual(model.byId.A.exitPlaces[0].operations, [input.catalog.operations[0]]);
+  assert.deepEqual(model.byId.B.exitPlaces.map(place => place.place), ["studio"]);
+  assert.deepEqual(model.byId.C.exitPlaces, []);
+  assert.deepEqual(model.exitChips, [
+    { id: "off-platform", label: "Off platform", actionIds: ["A"], count: 1 },
+    { id: "on-platform-off-bot", label: "On platform, off bot", actionIds: ["A", "B"], count: 2 },
+  ]);
+  for (const chip of model.exitChips) assert.equal(chip.count, chip.actionIds.length);
+});
+
+test("compound place metadata expands canonical pages without multiplying move or card counts", () => {
+  const input = fixture();
+  input.map.places.push(
+    { id: "access", label: "Dashboard · Access" },
+    { id: "dashboard-settings", label: "Dashboard", placeIds: ["studio", "access"] },
+  );
+  input.map.actions.A.moves = [
+    input.person("settings", "dashboard-settings", "ours"),
+    input.person("same-page", "studio", "ours"),
+  ];
+  const model = buildJourneyFlow(input), action = model.byId.A;
+  assert.deepEqual(action.exitPlaces.map(({ place, label }) => ({ place, label })), [
+    { place: "studio", label: "Studio · Changes" },
+    { place: "access", label: "Dashboard · Access" },
+  ]);
+  assert.equal(action.moves.length, 2);
+  assert.equal(action.moves[0].place, "dashboard-settings");
+  assert.equal(model.exitChips.find(chip => chip.id === "on-platform-off-bot").count, 1);
 });
 
 test("one fact updates marks, move counts, card chips and matrix without inventing calls", () => {
@@ -411,6 +476,8 @@ test("only holds facts produce out marks, counts, missing states and place matri
     ];
     const model = buildJourneyFlow(input), action = model.byId.A;
     assert.deepEqual(action.outOfBotMarks, []);
+    assert.deepEqual(action.exitPlaces, []);
+    assert.ok(model.exitChips.every(chip => chip.count === 0));
     assert.deepEqual(action.missingMcpPaths, []);
     assert.deepEqual(model.missingMcpPaths, []);
     assert.deepEqual(model.matrix.rows[0].cells, {});

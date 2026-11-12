@@ -356,8 +356,7 @@
   ],
   "catchesTitle": "Where it catches",
   "catches": [
-    "Joining gives access, not permission to approve code.",
-    "A merge is not a deployment."
+    "Joining gives access, not permission to approve code."
   ],
   "surfaces": [
     {
@@ -366,7 +365,7 @@
     },
     {
       "id": "account",
-      "label": "account site"
+      "label": "Dashboard"
     },
     {
       "id": "studio",

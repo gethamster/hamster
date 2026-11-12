@@ -12574,7 +12574,7 @@
                   ],
                   "available": false
                 },
-                "place": "account",
+                "place": "account-team",
                 "owner": "ours",
                 "mustBeBrowser": false,
                 "id": "hosted-instance-only--move-3",
@@ -16130,15 +16130,30 @@
     "places": [
       {
         "id": "account",
-        "label": "Account site"
+        "label": "Dashboard"
       },
       {
         "id": "account-team-access",
-        "label": "Account site · Team / Access"
+        "label": "Dashboard",
+        "placeIds": [
+          "account-team",
+          "account-access"
+        ]
+      },
+      {
+        "id": "account-team",
+        "label": "Dashboard · Team"
+      },
+      {
+        "id": "account-access",
+        "label": "Dashboard · Access"
       },
       {
         "id": "account-pending-invitations",
-        "label": "Account site · Pending invitations"
+        "label": "Dashboard · Team",
+        "placeIds": [
+          "account-team"
+        ]
       },
       {
         "id": "stripe",
@@ -16174,11 +16189,11 @@
       },
       {
         "id": "studio-agents",
-        "label": "Studio · Bot connections"
+        "label": "Studio · Agents"
       },
       {
         "id": "studio-agents-webhook",
-        "label": "Studio · Agents · Webhook"
+        "label": "Studio · Webhook"
       },
       {
         "id": "studio-changes",
@@ -16190,7 +16205,7 @@
       },
       {
         "id": "studio-access",
-        "label": "Studio · Access settings"
+        "label": "Studio · Access"
       },
       {
         "id": "studio-knowledge",

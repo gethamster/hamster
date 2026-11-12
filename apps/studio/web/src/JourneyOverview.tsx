@@ -1,7 +1,8 @@
-import type { CSSProperties, MouseEvent, ReactNode } from "react";
-import { FLOW_KINDS, type NormalizedAction } from "./journey-flow.mjs";
-import { toolLabel } from "./mcp-surface-index.mjs";
-import { getJourneyPart, JourneyTag, MAP_STATE_NAMES, MapLegend, ProofScale } from "./MapLanguage.mjs";
+import { useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { AppWindow, ExternalLink } from "lucide-react";
+import type { ExitGroupId, ExitPlace as ExitPlaceModel, JourneyFlow, NormalizedAction } from "./journey-flow.mjs";
+import { useMountEffect } from "./hooks/useMountEffect";
+import { getJourneyPart, JourneyTag, MapLegend, ProofScale } from "./MapLanguage.mjs";
 import type { JourneyPartId, ProofState } from "./MapLanguage.mjs";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { JourneyArtboard } from "./JourneyArtboard";
@@ -47,18 +48,19 @@ function partStyle(part: JourneyPartId): CSSProperties {
   return { "--map-part": `var(${getJourneyPart(part).token})` } as CSSProperties;
 }
 
-type OutOfBotMarkProps = {
-  mark: NormalizedAction["outOfBotMarks"][number];
-};
+type ExitIconProps = { group: ExitGroupId };
 
-export function OutOfBotMark({ mark }: OutOfBotMarkProps): ReactNode {
-  const kind = FLOW_KINDS.find(kind => kind.id === mark.kind)!;
-  const path = mark.main ? "Main path" : "Other path only";
-  const calls = mark.operations.map(operation => `${operation.server}: ${toolLabel(operation)}`);
-  const description = [kind.label, mark.placeLabel, path, ...calls].join(" · ");
-  return <span className="journey-out-of-bot-mark" data-kind={mark.kind} data-main={mark.main} title={description} role="img" aria-label={description}>
-    <span className="journey-out-of-bot-symbol" aria-hidden="true" />
-    <span>{mark.placeLabel}</span>
+function ExitIcon({ group }: ExitIconProps): ReactNode {
+  const Icon = group === "off-platform" ? ExternalLink : AppWindow;
+  return <Icon className="journey-exit-icon" size={13} strokeWidth={1.5} aria-hidden="true" />;
+}
+
+type ExitPlaceProps = { place: ExitPlaceModel };
+
+export function ExitPlace({ place }: ExitPlaceProps): ReactNode {
+  return <span className="journey-exit-place" data-group={place.group} title={place.label}>
+    <ExitIcon group={place.group} />
+    <span>{place.label}</span>
   </span>;
 }
 
@@ -67,23 +69,25 @@ type OverviewBoxProps = {
   href?: string;
   panel?: NormalizedAction;
   selected?: boolean;
+  matchesFilter?: boolean;
   onOpen?: (id: string, card: HTMLElement) => void;
 };
 
-function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps): ReactNode {
+function OverviewBox({ box, href, panel, selected, matchesFilter, onOpen }: OverviewBoxProps): ReactNode {
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
-  const word = box.optional ? MAP_STATE_NAMES.optional : undefined;
+  const places = panel?.exitPlaces ?? [];
+  const visiblePlaces = places.length > 3 ? places.slice(0, 2) : places;
+  const hiddenPlaces = places.length - visiblePlaces.length;
   const content = <>
     <span className="overview-box-meta"><span className="sr-only">{box.id}</span>
       {box.built && box.proof && <ProofScale state={box.proof} />}
     </span>
     <span className="overview-box-label">{box.label}</span>
     <span className="overview-box-details">
-      <span className="overview-box-actor" title={word ? actor.label : undefined}>
-        {word ? <>{word}<span className="sr-only"> · {actor.label}</span></> : actor.label}
-      </span>
-      {panel && panel.outOfBotMarks.length > 0 && <span className="overview-box-marks">
-        {panel.outOfBotMarks.map(mark => <OutOfBotMark key={`${mark.kind}:${mark.place}`} mark={mark} />)}
+      <span className="overview-box-actor">{actor.label}</span>
+      {places.length > 0 && <span className="overview-box-exits">
+        {visiblePlaces.map(place => <ExitPlace key={place.place} place={place} />)}
+        {hiddenPlaces > 0 && <span className="overview-exit-more" title={places.slice(2).map(place => place.label).join("\n")}>+{hiddenPlaces}</span>}
       </span>}
     </span>
   </>;
@@ -99,6 +103,7 @@ function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps): 
     "aria-haspopup": panel?.opens ? "dialog" as const : undefined,
     "aria-controls": selected ? `overview-step-panel-${box.id}` : undefined,
     "data-selected": selected || undefined,
+    "data-filter-match": matchesFilter,
   };
   return <li data-built={box.built} data-optional={box.optional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined}>
     {href ? <a {...attributes} href={href} onClick={open} onKeyDown={event => {
@@ -107,26 +112,57 @@ function OverviewBox({ box, href, panel, selected, onOpen }: OverviewBoxProps): 
   </li>;
 }
 
-export function JourneyOverview({ links, panels, selected, onOpen }: { links: Record<string, string>; panels: Record<string, NormalizedAction>; selected?: string; onOpen: (id: string, card: HTMLElement) => void }) {
+type JourneyOverviewProps = {
+  links: Record<string, string>;
+  model: JourneyFlow;
+  selected?: string;
+  onOpen: (id: string, card: HTMLElement) => void;
+};
+
+export function JourneyOverview({ links, model, selected, onOpen }: JourneyOverviewProps): ReactNode {
+  const [activeGroup, setActiveGroup] = useState<ExitGroupId | null>(null);
+  useMountEffect(() => {
+    function clearOnEscape(event: KeyboardEvent): void {
+      if (event.key === "Escape") setActiveGroup(null);
+    }
+    window.addEventListener("keydown", clearOnEscape);
+    return () => window.removeEventListener("keydown", clearOnEscape);
+  });
   const boxes = overview.strips.flatMap(strip => strip.boxes);
+  const activeChip = model.exitChips.find(chip => chip.id === activeGroup);
   return <ArtboardCanvas artboardId="overview" label={overview.entryName}>
     <JourneyArtboard id="overview" title={overview.title} story={overview.subtitle}>
       <div className="journeys-overview">
-        <MapLegend present={{
-          proof: boxes.flatMap(box => box.built && box.proof ? [box.proof] : []),
-          notBuilt: boxes.some(box => !box.built),
-        }} />
+        <div className="overview-legends">
+          <div className="overview-exit-legend" role="group" aria-label="Exit ownership" onPointerDown={event => event.stopPropagation()}>
+            {model.exitChips.map(chip => <button
+              key={chip.id}
+              type="button"
+              className="overview-exit-chip"
+              data-group={chip.id}
+              aria-pressed={activeGroup === chip.id}
+              onClick={() => setActiveGroup(activeGroup === chip.id ? null : chip.id)}
+            >
+              <ExitIcon group={chip.id} />
+              <span>{chip.label}</span>
+              <span>{chip.count}</span>
+            </button>)}
+          </div>
+          <MapLegend present={{
+            proof: boxes.flatMap(box => box.built && box.proof ? [box.proof] : []),
+            notBuilt: boxes.some(box => !box.built),
+          }} />
+        </div>
         <div className="overview-strips">
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`} style={partStyle(strip.part)}>
             <header className="overview-strip-heading">
               <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
-              {strip.optional && <span className="overview-strip-boundary" data-overview-strip-optional="true">{MAP_STATE_NAMES.optional}</span>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}
             </header>
             <div className="overview-row-scroll" onPointerDown={event => event.stopPropagation()}>
               <ol className="overview-row" aria-label={getJourneyPart(strip.part).name}>
-                {strip.boxes.map(box => <OverviewBox key={box.id} box={box} href={links[box.id]} panel={panels[box.id]} selected={selected === box.id} onOpen={onOpen} />)}
+                {strip.boxes.map(box => <OverviewBox key={box.id} box={box} href={links[box.id]} panel={model.byId[box.id]} selected={selected === box.id} matchesFilter={activeChip ? activeChip.actionIds.includes(box.id) : undefined} onOpen={onOpen} />)}
               </ol>
             </div>
             {strip.notes && <ul className="overview-strip-notes">{strip.notes.map(note => <li key={note}>{note}</li>)}</ul>}
