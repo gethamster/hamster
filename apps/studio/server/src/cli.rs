@@ -196,6 +196,7 @@ async fn serve() -> anyhow::Result<()> {
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
+    let tenant_activity = crate::tenant_activity::start(state.clone())?;
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
     crate::telemetry::retire_installation_projects(&state).await?;
     let team_state = state.clone();
@@ -300,6 +301,9 @@ async fn serve() -> anyhow::Result<()> {
             tracing::warn!(target: LOG_TARGET, %error, "Final telemetry flush unavailable");
         }
         exporter.abort();
+    }
+    if let Some(reporter) = tenant_activity {
+        reporter.abort();
     }
     team_dispatch.abort();
     chief_dispatch.abort();

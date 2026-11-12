@@ -1777,7 +1777,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     ))
     .await?;
     Box::pin(workspace_conversations_follow_the_current_owner(
-        pool, org, project, chief, &runtime,
+        pool, org, project, chief, runtime,
     ))
     .await?;
     let gen3_key = crate::team_work::workspace::binding_key(SECRET, gen3.binding)?;
