@@ -133,7 +133,9 @@ pub(super) async fn enroll(
     cfg: &config::Config,
     args: &Value,
 ) -> AppResult<Value> {
-    validate_enrollment(args, &cfg.tenant)?;
+    if text(args, "tenant_id", 128)? != cfg.tenant {
+        return Err(AppError::Forbidden);
+    }
     let org = id(args, "organization_id")?;
     let connection = id(args, "connection_id")?;
     let provider = text(args, "provider", 128)?;
@@ -155,33 +157,56 @@ pub(super) async fn enroll(
     if conflict {
         return Err(AppError::Forbidden);
     }
-    let current = sqlx::query("SELECT * FROM model_connections WHERE id=$1 FOR UPDATE")
+    let exchange_verified_at = text(args, "exchange_verified_at", 64)?
+        .parse::<DateTime<Utc>>()
+        .map_err(|_| AppError::Forbidden)?;
+    let inference_verified_at = text(args, "inference_verified_at", 64)?
+        .parse::<DateTime<Utc>>()
+        .map_err(|_| AppError::Forbidden)?;
+    let current = sqlx::query("SELECT *, exchange_verified_at=$2 AND inference_verified_at=$3 AS same_verification_times FROM model_connections WHERE id=$1 FOR UPDATE")
         .bind(connection)
+        .bind(exchange_verified_at)
+        .bind(inference_verified_at)
         .fetch_optional(&mut *tx)
         .await?;
     if let Some(row) = &current {
         if row.get::<Uuid, _>("org_id") != org
             || row.get::<String, _>("tenant_id") != cfg.tenant
-            || row.get::<String, _>("provider") != provider
-            || row.get::<String, _>("ownership") != owner
             || row.get::<String, _>("state") == "revoked"
-            || row.get::<i64, _>("revision") != revision
         {
             return Err(AppError::Forbidden);
         }
+        let same_target = row.get::<String, _>("provider") == provider
+            && row.get::<String, _>("ownership") == owner
+            && row.get::<i64, _>("revision") == revision;
         if row.get::<String, _>("state") == "active" {
+            let same_proof = row.get::<Option<String>, _>("enrollment_id").as_deref()
+                == Some(text(args, "enrollment_id", 128)?)
+                && row.get::<Option<String>, _>("google_subject").as_deref() == Some(subject);
+            if same_target
+                && same_proof
+                && row.get::<Option<bool>, _>("same_verification_times") == Some(true)
+            {
+                let result = projection(row);
+                tx.commit().await?;
+                return Ok(result);
+            }
             return Err(AppError::Conflict(
                 "Enroll a new connection to replace a verified target.".into(),
             ));
         }
+        if !same_target {
+            return Err(AppError::Forbidden);
+        }
     } else if owner != "platform" || revision != 1 {
         return Err(AppError::Forbidden);
     }
+    validate_enrollment(args, &cfg.tenant)?;
     if current.is_none() {
         sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(platform_label(provider)).execute(&mut *tx).await?;
     }
     let row=sqlx::query("UPDATE model_connections SET state='active',enrollment_id=$2,google_subject=$3,exchange_verified_at=$4,inference_verified_at=$5,updated_at=now() WHERE id=$1 RETURNING *")
- .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(text(args,"exchange_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).bind(text(args,"inference_verified_at",64)?.parse::<DateTime<Utc>>().map_err(|_|AppError::Forbidden)?).fetch_one(&mut *tx).await?;
+ .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(exchange_verified_at).bind(inference_verified_at).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(projection(&row))
 }

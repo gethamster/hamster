@@ -111,8 +111,13 @@ The broker/operator must actually verify exchange and inference first. The route
 requires independent broker authority, recent verification timestamps and the
 existing admin-created customer record. It trusts that authority's attestation;
 local fixtures do not verify a real provider. A platform alias can be enrolled by
-that operator authority directly and then selected by an administrator. Replacing
-an active target requires a new connection; revoked connections cannot reactivate.
+that operator authority directly and then selected by an administrator. An exact
+authenticated replay of an active enrollment returns its current connection
+without changing selection, authorization, revision or timestamps, even when its
+stored verification is older than 24 hours. Timestamp identity is evaluated at
+the stored microsecond precision. Changed identity or proof requires a
+new connection; revoked connections cannot reactivate. Fresh verification is
+required for every new activation.
 Customer subjects cannot be reused by another organization or platform billing,
 including historical revoked records. Customer billing requires a dedicated
 provisioner-enrolled tenant Google identity; a shared platform Google identity is
