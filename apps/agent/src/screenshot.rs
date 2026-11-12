@@ -49,6 +49,21 @@ const BROWSER_COMMAND: Duration = Duration::from_secs(90);
 /// How long the app's process group gets to exit after SIGTERM, and after SIGKILL.
 const STOP_WITHIN: Duration = Duration::from_secs(5);
 const KILL_WITHIN: Duration = Duration::from_secs(3);
+/// How long one capture may take once the app answers: the page, the steps, the checks and
+/// the image together. Each browser command has its own limit, but a page with 16 steps
+/// could otherwise hold the turn for half an hour.
+const SHOOT_WITHIN: Duration = Duration::from_secs(240);
+/// How long sending the image to Studio may take.
+const SEND_WITHIN: Duration = Duration::from_secs(120);
+/// Captures refused in a row before the tool stops taking them, and how long that lasts.
+/// The limit is the tool's, so it holds whatever the agent was told and whichever model
+/// runs it.
+///
+/// Foundry, 12 November 2026: a thread whose page needed a signed-in backend spent 150 model
+/// calls in three runs on making a capture work, after its change was committed, pushed and
+/// validated. It never completed, and its model budget ran out.
+const REFUSALS: u32 = 3;
+const REFUSALS_FORGOTTEN: Duration = Duration::from_secs(15 * 60);
 /// The app's own files that failed to load, as a JSON array of URLs: the page itself when it
 /// answered with an error status, a stylesheet that answered with an error status or did not
 /// load (Chrome still gives a 404 stylesheet a `sheet`), a font or image a stylesheet
@@ -177,17 +192,90 @@ async fn png(path: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// How many captures in a row were refused, and when the last one was.
+#[derive(Debug, Default, Clone, Copy)]
+struct Streak {
+    refused: u32,
+    last: Option<std::time::Instant>,
+}
+
+impl Streak {
+    /// The streak at `now`: one whose last refusal is older than [`REFUSALS_FORGOTTEN`] is over.
+    fn at(self, now: std::time::Instant) -> Self {
+        match self.last {
+            Some(last) if now.duration_since(last) < REFUSALS_FORGOTTEN => self,
+            _ => Self::default(),
+        }
+    }
+
+    /// The streak after a capture at `now` that was taken or refused.
+    fn after(self, taken: bool, now: std::time::Instant) -> Self {
+        if taken {
+            return Self::default();
+        }
+        Self {
+            refused: self.at(now).refused + 1,
+            last: Some(now),
+        }
+    }
+
+    /// Refuses another capture while [`REFUSALS`] in a row were refused.
+    fn admit(self, now: std::time::Instant) -> anyhow::Result<()> {
+        ensure!(
+            self.at(now).refused < REFUSALS,
+            "thread_screenshot refused {REFUSALS} captures in a row, so the walkthrough stops \
+             here and nothing was started. Send no more images and do not repair the capture. \
+             Say in progress that the walkthrough could not be taken and why, then continue: a \
+             missing walkthrough does not hold up team_complete."
+        );
+        Ok(())
+    }
+}
+
+static STREAK: std::sync::Mutex<Streak> = std::sync::Mutex::new(Streak {
+    refused: 0,
+    last: None,
+});
+
+fn streak() -> std::sync::MutexGuard<'static, Streak> {
+    STREAK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// `thread_screenshot`: captures one page of the app and sends it to Studio for the thread.
 pub async fn take(client: StudioClient, input: Take) -> anyhow::Result<Value> {
     input.validate()?;
+    let admitted = *streak();
+    admitted.admit(std::time::Instant::now())?;
     let browser = Browser(Box::new(|| crate::sandbox_env::command("agent-browser")));
-    let bytes = capture(&browser, Path::new(SANDBOX), Path::new(SHOTS), &input).await?;
+    let captured = capture(
+        &browser,
+        Path::new(SANDBOX),
+        Path::new(SHOTS),
+        &input,
+        SHOOT_WITHIN,
+    )
+    .await;
+    {
+        let mut streak = streak();
+        *streak = streak.after(captured.is_ok(), std::time::Instant::now());
+    }
+    let bytes = captured?;
     let mut args = json!({"operationId":input.operation_id,"index":input.index,"kind":input.kind,
         "caption":input.caption,"data":base64::engine::general_purpose::STANDARD.encode(bytes)});
     if let Some(side) = input.side {
         args["side"] = json!(side);
     }
-    let result = client.execute(CAPABILITY, args).await?;
+    let result = tokio::time::timeout(SEND_WITHIN, client.execute(CAPABILITY, args))
+        .await
+        .with_context(|| {
+            format!(
+                "Studio did not take the image within {}s. It was captured; call \
+                 thread_screenshot again with the same operationId to send it.",
+                SEND_WITHIN.as_secs()
+            )
+        })??;
     Ok(json!({"screenshot": result.get("screenshot").cloned().unwrap_or(Value::Null)}))
 }
 
@@ -259,13 +347,15 @@ fn fork_point(repository: &Path) -> anyhow::Result<(String, String)> {
     Ok((from, commit))
 }
 
-/// Starts the app from `cwd`, captures its page into `shots`, then closes the browser and
-/// stops the app's process group whether or not the capture succeeded.
+/// Starts the app from `cwd`, captures its page into `shots` within `within` of the app
+/// answering, then closes the browser and stops the app's process group whether or not the
+/// capture succeeded.
 async fn capture(
     browser: &Browser,
     cwd: &Path,
     shots: &Path,
     input: &Take,
+    within: Duration,
 ) -> anyhow::Result<Vec<u8>> {
     let port = input.port;
     ensure!(
@@ -312,7 +402,15 @@ async fn capture(
                 log.display()
             ),
         }
-        browser.shoot(&session, input, &image, &log).await
+        match tokio::time::timeout(within, browser.shoot(&session, input, &image, &log)).await {
+            Ok(shot) => shot,
+            Err(_) => bail!(
+                "The page and its steps did not finish within {}s. No image was sent and the \
+                 app was stopped; its output is in {}.",
+                within.as_secs(),
+                log.display()
+            ),
+        }
     }
     .await;
     if let Err(error) = browser.run(&session, &["close"]).await {
@@ -340,7 +438,8 @@ impl App {
     }
 
     /// Asks the whole group to stop, kills what is left after [`STOP_WITHIN`], and reaps the
-    /// shell that ran the start command.
+    /// shell that ran the start command. It always returns: a shell that cannot be reaped
+    /// within [`KILL_WITHIN`] is killed by its own pid and left to the system.
     async fn stop(mut self) {
         let Some(group) = self.group.take() else {
             return;
@@ -352,7 +451,13 @@ impl App {
                 tracing::warn!(group, "The capture's app group outlived SIGKILL");
             }
         }
-        let _ = self.child.wait().await;
+        if tokio::time::timeout(KILL_WITHIN, self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.start_kill();
+            tracing::warn!(group, "The capture's start command was not reaped");
+        }
     }
 
     /// Whether no process of `group` remains within `within`.
@@ -362,7 +467,11 @@ impl App {
             // Reap the shell, or its zombie would keep the group alive.
             let _ = self.child.try_wait();
             // SAFETY: signal 0 only checks that the group exists; nothing is delivered.
-            if unsafe { libc::kill(-group, 0) } != 0 {
+            // Only "no such process" means the group is gone: a group this process may not
+            // signal still exists.
+            if unsafe { libc::kill(-group, 0) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -818,7 +927,8 @@ http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), App).serve_fore
 "#;
 
     /// A stand-in for agent-browser that records its commands in `calls`. `open` follows
-    /// redirects like a browser and fails unless the page it ends on answers, `wait 500`
+    /// redirects like a browser and fails unless the page it ends on answers, `wait` takes
+    /// 30 s while a `slow` file exists, `wait 500`
     /// moves to the URL in a `later` file when there is one (a redirect the page's script
     /// makes after the load), `eval` returns the JSON in `assets`, and `screenshot` writes a
     /// PNG signature to its last argument.
@@ -837,7 +947,7 @@ case "$1" in
   get) printf '{"success":true,"data":{"url":"%s"}}\n' "$(cat "$dir/url")";;
   errors) echo '{"success":true,"data":{"errors":[]}}';;
   eval) printf '{"success":true,"data":{"result":%s}}\n' "$(cat "$dir/assets")";;
-  wait) if [ "$2" = 500 ] && [ -f "$dir/later" ]; then cp "$dir/later" "$dir/url"; fi; echo '{"success":true,"data":{}}';;
+  wait) if [ -f "$dir/slow" ]; then sleep 30; fi; if [ "$2" = 500 ] && [ -f "$dir/later" ]; then cp "$dir/later" "$dir/url"; fi; echo '{"success":true,"data":{}}';;
   screenshot) for out; do :; done; printf '\211PNG\r\n\032\n' > "$out"; echo '{"success":true,"data":{}}';;
   *) echo '{"success":true,"data":{}}';;
 esac
@@ -915,9 +1025,15 @@ esac
         let port = free_port();
         let browser = fake_browser(&fixture.browser_dir, &[]);
         let input = take(port, &serve(&fixture.site, port, "1"), "/index.html");
-        let image = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap();
+        let image = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap();
         assert!(image.starts_with(PNG));
         let calls = calls(&fixture.browser_dir);
         let position = |command: &str| {
@@ -939,16 +1055,72 @@ esac
     }
 
     #[tokio::test]
+    async fn a_page_that_does_not_finish_is_refused_at_the_limit_and_the_app_still_stops() {
+        // Each browser command has 90 s, so a page with many slow steps could hold the turn
+        // for half an hour; the capture as a whole has one limit.
+        let fixture = fixture();
+        let port = free_port();
+        let browser = fake_browser(&fixture.browser_dir, &[]);
+        std::fs::write(fixture.browser_dir.join("slow"), "").unwrap();
+        let input = take(port, &serve(&fixture.site, port, "0"), "/index.html");
+        let started = std::time::Instant::now();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("did not finish within 1s"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{error}");
+        std::fs::remove_file(fixture.browser_dir.join("slow")).unwrap();
+        assert!(nothing_left(port, &fixture.site).await);
+    }
+
+    #[test]
+    fn three_refused_captures_in_a_row_stop_the_walkthrough_until_one_is_taken_or_time_passes() {
+        let start = std::time::Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let two = Streak::default().after(false, at(0)).after(false, at(60));
+        two.admit(at(61)).unwrap();
+        // A capture that was taken ends the streak.
+        two.after(true, at(90))
+            .after(false, at(100))
+            .admit(at(101))
+            .unwrap();
+        let three = two.after(false, at(120));
+        let refusal = three.admit(at(121)).unwrap_err().to_string();
+        assert!(refusal.contains("3 captures in a row"), "{refusal}");
+        assert!(
+            refusal.contains("does not hold up team_complete"),
+            "{refusal}"
+        );
+        // A later request for a walkthrough is not refused for an old streak.
+        let later = 120 + REFUSALS_FORGOTTEN.as_secs();
+        three.admit(at(later)).unwrap();
+        assert_eq!(three.after(false, at(later)).refused, 1);
+    }
+
+    #[tokio::test]
     async fn a_page_whose_own_assets_failed_is_refused_and_the_app_still_stops() {
         let fixture = fixture();
         let port = free_port();
         let missing = format!("http://127.0.0.1:{port}/app.css");
         let browser = fake_browser(&fixture.browser_dir, std::slice::from_ref(&missing));
         let input = take(port, &serve(&fixture.site, port, "0"), "/");
-        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains(&missing) && error.contains("No image was sent"),
             "{error}"
@@ -971,10 +1143,16 @@ esac
         let port = orphan.local_addr().unwrap().port();
         let browser = fake_browser(&fixture.browser_dir, &[]);
         let input = take(port, &serve(&fixture.site, port, "0"), "/");
-        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("already listens"), "{error}");
         assert!(!fixture.site.join("started").exists());
         assert!(calls(&fixture.browser_dir).is_empty());
@@ -987,10 +1165,16 @@ esac
         let browser = fake_browser(&fixture.browser_dir, &[]);
         let input = take(port, "echo backgrounded; exit 3", "/");
         let started = std::time::Instant::now();
-        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("serve in the foreground instead"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
         let log = std::fs::read_to_string(fixture.shots.join(format!("{port}.log"))).unwrap();
@@ -1011,10 +1195,16 @@ esac
             "390".into(),
             "844".into(),
         ]];
-        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("/login") && error.contains("redirected"),
             "{error}"
@@ -1048,10 +1238,16 @@ esac
             "390".into(),
             "844".into(),
         ]];
-        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("/login") && error.contains("redirected"),
             "{error}"
@@ -1077,7 +1273,13 @@ esac
         let input = take(port, &serve(&fixture.site, port, "0"), "/index.html");
         let image = tokio::time::timeout(
             Duration::from_secs(30),
-            capture(&browser, &fixture.site, &fixture.shots, &input),
+            capture(
+                &browser,
+                &fixture.site,
+                &fixture.shots,
+                &input,
+                SHOOT_WITHIN,
+            ),
         )
         .await
         .expect("readiness takes the captured page's answer, not only /")
@@ -1096,7 +1298,13 @@ esac
         let input = take(port, &serve(&fixture.site, port, "0"), "/missing.html");
         let error = tokio::time::timeout(
             Duration::from_secs(30),
-            capture(&browser, &fixture.site, &fixture.shots, &input),
+            capture(
+                &browser,
+                &fixture.site,
+                &fixture.shots,
+                &input,
+                SHOOT_WITHIN,
+            ),
         )
         .await
         .expect("an app whose / answers is ready")
@@ -1119,10 +1327,16 @@ esac
         let missing = format!("http://127.0.0.1:{port}/app.css");
         let browser = fake_browser(&fixture.browser_dir, std::slice::from_ref(&missing));
         let input = take(port, &serve(&fixture.site, port, "0"), "/");
-        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &input,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         let log = fixture.shots.join(format!("{port}.log"));
         assert!(error.contains(&log.display().to_string()), "{error}");
         assert!(nothing_left(port, &fixture.site).await);
@@ -1154,6 +1368,7 @@ esac
             &fixture.site,
             &fixture.shots,
             &take(port, &serve(&fixture.site, port, "0"), "/broken.html"),
+            SHOOT_WITHIN,
         )
         .await
         .unwrap_err()
@@ -1163,9 +1378,15 @@ esac
         let port = free_port();
         let mut styled = take(port, &serve(&fixture.site, port, "0"), "/styled.html");
         styled.selector = Some("h1".into());
-        let image = capture(&browser, &fixture.site, &fixture.shots, &styled)
-            .await
-            .unwrap();
+        let image = capture(
+            &browser,
+            &fixture.site,
+            &fixture.shots,
+            &styled,
+            SHOOT_WITHIN,
+        )
+        .await
+        .unwrap();
         assert!(image.starts_with(PNG));
         assert!(nothing_left(port, &fixture.site).await);
     }
