@@ -573,8 +573,10 @@ try {
       const backgrounds = [...root.querySelectorAll('.overview-strip')].slice(0, 2).map(strip =>
         getComputedStyle(strip.querySelector('.overview-box')).backgroundColor);
       const panel = getComputedStyle(root.closest('.journey-artboard')).backgroundColor;
-      return backgrounds[0] !== backgrounds[1] && backgrounds.every(background => background !== panel);
-    }), true, `${theme}: different stages have distinct card fills, not the neutral panel`);
+      const offPlatform = getComputedStyle(root.querySelector('.overview-box .journey-exit-place[data-group="off-platform"]')).color;
+      const legend = getComputedStyle(root.closest('.journeys-overview').querySelector('.overview-exit-chip[data-group="off-platform"]')).color;
+      return backgrounds[0] !== backgrounds[1] && backgrounds.every(background => background !== panel) && offPlatform !== legend;
+    }), true, `${theme}: stages have distinct tinted card fills and off-platform card labels differ from the muted legend`);
     for (const { id } of overviewBoxes.filter(box => STEP_PANELS[box.id].opens)) {
       assert.equal(await cardFor(id).getAttribute('href'), OVERVIEW_LINKS[id], `${theme} ${id}: exact pane deep link`);
       await cardFor(id).hover();

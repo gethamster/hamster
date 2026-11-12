@@ -215,8 +215,13 @@
   font-size: var(--text-meta);
 }
 
-.journeys-overview .overview-box-actor {
+.journeys-overview .overview-box-actor,
+.journeys-overview .overview-box .journey-exit-place[data-group="off-platform"],
+.journeys-overview .overview-box .overview-exit-more {
   color: color-mix(in oklab, var(--brand-muted) 70%, var(--brand-ink));
+}
+
+.journeys-overview .overview-box-actor {
   font-size: var(--text-meta);
 }
 
