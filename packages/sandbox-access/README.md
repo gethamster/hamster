@@ -881,6 +881,10 @@ If a sandbox deletion RPC fails, Access re-reads the authorized workspace catalo
 Only the captured sandbox ID's absence or matching `Deleting` state permits `workspace_cleanup_pending`.
 A replacement, ownership mismatch, non-deleting target, or failed re-read preserves the original deletion error.
 This does not confirm completed cleanup; the binding stays until the normal absence checks pass.
+Reconciliation shares at most 12 seconds across all pages, finishing by 22 seconds from request start.
+This reserves 3 seconds within the 25-second response budget, before the caller's 30-second timeout.
+Earlier work consumes this allowance; Access skips proof reads if less than 2 seconds remain.
+Late or incomplete proof preserves the original error. Earlier RPCs retain their existing bounds.
 Without `cascade=true`, nonempty workspaces remain protected. A binding enrolled
 before the policy principal was stored is torn down without re-enrollment: its
 broker is the retired local signer's deterministic subject.

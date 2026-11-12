@@ -116,6 +116,7 @@ pub(crate) struct ServerState {
     pub(crate) header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
     pub(crate) admin_calls: Arc<std::sync::Mutex<Vec<String>>>,
     pub(crate) retain_sandbox_on_delete: Arc<AtomicBool>,
+    pub(crate) sandbox_list_delay: Arc<std::sync::Mutex<Option<Duration>>>,
     initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     authorities: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     pub(crate) members: Arc<
@@ -320,6 +321,7 @@ pub(crate) async fn fixture() -> Fixture {
         header_hold: Default::default(),
         admin_calls: Default::default(),
         retain_sandbox_on_delete: Default::default(),
+        sandbox_list_delay: Default::default(),
         initial_policy: Default::default(),
         authorities: Default::default(),
         members: Default::default(),
@@ -981,6 +983,10 @@ async fn upstream(
             }
             "ListSandboxes" => {
                 let request = v::ListSandboxesRequest::decode(&body[5..]).expect("list sandboxes");
+                let delay = *state.sandbox_list_delay.lock().expect("sandbox list delay");
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
                 let page = state
                     .sandbox_pages
                     .lock()

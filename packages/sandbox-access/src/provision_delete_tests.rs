@@ -2,6 +2,7 @@ use super::*;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
 async fn fixture() -> (crate::test_fixture::Fixture, String) {
@@ -157,6 +158,7 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
         ("replacement", 13),
         ("renamed", 13),
         ("missing_identity", 13),
+        ("empty_captured_id", 13),
         ("missing_metadata", 13),
         ("missing_status", 13),
         ("duplicate_target", 13),
@@ -164,9 +166,24 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
         ("repeated_page", 13),
         ("absent", 13),
         ("deleting", 13),
+        ("deleting_later_page", 13),
         ("absent_later_page", 13),
     ] {
         let (fixture, token) = fixture().await;
+        if case == "empty_captured_id" {
+            fixture
+                .state
+                .sandboxes
+                .lock()
+                .await
+                .get_mut("tenant-a")
+                .expect("rows")[0]
+                .metadata
+                .as_mut()
+                .expect("metadata")
+                .id
+                .clear();
+        }
         fixture
             .state
             .provider_refusals
@@ -197,7 +214,11 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
             "missing_identity" => observed.metadata.as_mut().expect("metadata").id.clear(),
             "missing_metadata" => observed.metadata = None,
             "missing_status" => observed.status = None,
-            "deleting" | "duplicate_target" => {
+            "empty_captured_id" => {
+                observed.metadata.as_mut().expect("metadata").id.clear();
+                observed.status.as_mut().expect("status").phase = SandboxPhase::Deleting as i32;
+            }
+            "deleting" | "deleting_later_page" | "duplicate_target" => {
                 observed.status.as_mut().expect("status").phase = SandboxPhase::Deleting as i32
             }
             "failed_reread" => {
@@ -223,7 +244,7 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
             .insert("tenant-a".into(), rows);
         if matches!(
             case,
-            "retained_later_page" | "repeated_page" | "absent_later_page"
+            "retained_later_page" | "deleting_later_page" | "repeated_page" | "absent_later_page"
         ) {
             let mut pages = fixture.state.sandbox_pages.lock().await;
             pages.insert(
@@ -236,7 +257,7 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
             pages.insert(
                 "tail".into(),
                 ListSandboxesResponse {
-                    sandboxes: if case == "retained_later_page" {
+                    sandboxes: if matches!(case, "retained_later_page" | "deleting_later_page") {
                         vec![observed]
                     } else {
                         vec![]
@@ -251,7 +272,10 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
         }
         release.notify_waiters();
         let first = first.await.expect("cascade");
-        let pending = matches!(case, "absent" | "deleting" | "absent_later_page");
+        let pending = matches!(
+            case,
+            "absent" | "deleting" | "deleting_later_page" | "absent_later_page"
+        );
         assert_eq!(
             first.status(),
             if pending || error_code == 9 {
@@ -275,6 +299,20 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
             },
             "{case}"
         );
+        if case == "empty_captured_id" {
+            assert_eq!(
+                fixture
+                    .state
+                    .admin_calls
+                    .lock()
+                    .expect("calls")
+                    .iter()
+                    .filter(|method| method.as_str() == "ListSandboxes")
+                    .count(),
+                1,
+                "an empty captured ID cannot authorize a proof read"
+            );
+        }
         assert!(
             fixture
                 .app
@@ -371,4 +409,148 @@ async fn a_failed_initial_catalog_read_is_not_cleanup_pending() {
             .expect("binding")
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn slow_reconciliation_uses_the_remaining_request_budget() {
+    let (fixture, token) = fixture().await;
+    *fixture.state.sandbox_list_delay.lock().expect("list delay") = Some(Duration::from_secs(2));
+    fixture
+        .state
+        .provider_refusals
+        .lock()
+        .expect("delete refusal")
+        .insert("DeleteSandbox".into(), 9);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *fixture.state.header_hold.lock().expect("header hold") =
+        Some(crate::test_fixture::HeaderHold {
+            method: "DeleteSandbox",
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+    let app = fixture.app.clone();
+    let started = tokio::time::Instant::now();
+    let first = tokio::spawn(async move { cascade(app, &token).await });
+    entered.notified().await;
+    // The first catalog read spent2s. Each proof page now approaches the10s RPC bound.
+    *fixture.state.sandbox_list_delay.lock().expect("list delay") = Some(Duration::from_secs(9));
+    {
+        let mut pages = fixture.state.sandbox_pages.lock().await;
+        pages.insert(
+            String::new(),
+            ListSandboxesResponse {
+                next_page_token: "second".into(),
+                ..Default::default()
+            },
+        );
+        pages.insert(
+            "second".into(),
+            ListSandboxesResponse {
+                next_page_token: "third".into(),
+                ..Default::default()
+            },
+        );
+        pages.insert(
+            "third".into(),
+            ListSandboxesResponse {
+                sandboxes: vec![sandbox()],
+                ..Default::default()
+            },
+        );
+    }
+    // Return a real conflict just before the delete RPC's bound, not a timeout.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    release.notify_waiters();
+    let cutoff = CASCADE_RESPONSE_BUDGET - CASCADE_RESPONSE_HEADROOM;
+    let first = tokio::time::timeout_at(started + cutoff + Duration::from_secs(1), first)
+        .await
+        .expect("cascade answers within its response budget")
+        .expect("cascade task");
+    let elapsed = started.elapsed();
+    assert!(elapsed >= cutoff - Duration::from_secs(1));
+    assert!(elapsed < cutoff + Duration::from_secs(1));
+    assert_eq!(first.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value =
+        serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
+            .expect("JSON");
+    assert_eq!(
+        body["error"]["code"], "workspace_conflict",
+        "deadline preserves the original delete error, not pending or a generic timeout"
+    );
+    assert_eq!(
+        fixture
+            .state
+            .admin_calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|method| method.as_str() == "ListSandboxes")
+            .count(),
+        3,
+        "initial list and two proof pages; the deadline cancels the second proof read"
+    );
+    assert_eq!(delete_calls(&fixture), 1);
+    assert!(
+        fixture
+            .app
+            .store
+            .binding("tenant-a")
+            .expect("binding")
+            .is_some()
+    );
+    assert!(!fixture.state.templates.lock().await.is_empty());
+    let _guard = tokio::time::timeout(Duration::from_secs(1), fixture.app.store.mutation.lock())
+        .await
+        .expect("deadline releases the unchanged mutex guard");
+}
+
+#[tokio::test]
+async fn reconciliation_is_skipped_when_earlier_work_spent_the_budget() {
+    let (fixture, _) = fixture().await;
+    fixture
+        .state
+        .provider_refusals
+        .lock()
+        .expect("delete refusal")
+        .insert("DeleteSandbox".into(), 9);
+    fixture
+        .state
+        .sandboxes
+        .lock()
+        .await
+        .get_mut("tenant-a")
+        .expect("rows")[0]
+        .status
+        .as_mut()
+        .expect("status")
+        .phase = SandboxPhase::Deleting as i32;
+    let request_started = tokio::time::Instant::now()
+        - (CASCADE_RESPONSE_BUDGET - CASCADE_RESPONSE_HEADROOM - Duration::from_secs(1));
+    let binding = fixture
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("binding")
+        .expect("owned binding");
+    let error = remove_runtime(&fixture.app, &binding, true, request_started)
+        .await
+        .expect_err("no useful reconciliation budget remains");
+    assert_eq!(
+        (error.0, error.1),
+        (StatusCode::CONFLICT, "workspace_conflict")
+    );
+    assert_eq!(
+        fixture
+            .state
+            .admin_calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|method| method.as_str() == "ListSandboxes")
+            .count(),
+        1,
+        "skip the proof instead of extending an almost-expired request"
+    );
+    assert_eq!(delete_calls(&fixture), 1);
 }
