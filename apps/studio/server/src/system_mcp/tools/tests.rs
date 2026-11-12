@@ -320,6 +320,7 @@ fn effect(operation: &str) -> Effect {
         | "invitations.revoke"
         | "grants.create"
         | "grants.remove"
+        | crate::system_mcp::feedback::TOOLS_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -404,6 +405,7 @@ fn search_and_read_split_queries_from_lookups() {
             "grants.create",
             "team.retry",
             "chief.start",
+            crate::system_mcp::feedback::TOOLS_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
             "projects.create",
@@ -1167,6 +1169,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("accept"),
             "knowledge.decide",
             json!({"operationId":"decide-1","id":D,"action":"accept","revision":D}),
+        ),
+        (
+            Verb::Create,
+            "feedback/tools?kind=broken&tool=read%20threads".into(),
+            Some("read threads returned 500."),
+            crate::system_mcp::feedback::TOOLS_OPERATION,
+            json!({"kind":"broken","tool":"read threads","body":"read threads returned 500."}),
         ),
         (
             Verb::Create,

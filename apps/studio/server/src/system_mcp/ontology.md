@@ -9,8 +9,8 @@ ontology is the whole contract: every path that exists, what each verb does on i
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
 are its own. `read` with path `/` returns these rules and an index of the sections at any
 time; `read ontology/<section>` returns one section in full.
-A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
-tools errors, misleads you or lacks what the task needs. A refusal whose `recovery` you can
+When one of these tools errors, misleads you or lacks what the task needs, report it once per
+problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project.
 
@@ -225,6 +225,7 @@ one for the operation in question.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
+| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this Supabuild installation, not to this project. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. In `body`, say what you sent, what came back, the error word for word and what you expected; keep the person's own conversation and any secrets out. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, then `rate_limited`. |
 | create | `feedback?key=<key>[&traceId=<traceId>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
 ## threads
@@ -750,6 +751,6 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
 | `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person the reported automatic retry time, or that an operator must restore the workspace. |
-| `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
+| `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Supabuild couldn't complete the call | Retry with the same path, key and body. |

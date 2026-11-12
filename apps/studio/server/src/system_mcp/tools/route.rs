@@ -207,7 +207,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 80] = [
+pub(super) static ROUTES: [Route; 81] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -324,6 +324,18 @@ pub(super) static ROUTES: [Route; 80] = [
                 },
             ],
             "chief.start",
+        )
+    },
+    // A report about these tools for the people who run this installation. It needs no key:
+    // the same report from the same person within a day is recorded once.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind"), Query::Text("tool", "tool")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("feedback"), Seg::Lit("tools")],
+            crate::system_mcp::feedback::TOOLS_OPERATION,
         )
     },
     Route {

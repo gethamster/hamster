@@ -55,13 +55,17 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
 - Not a `do_x`, `get_x`, `show_x` or `x_action` tool, and not a new `Verb`. A tool name
   is a public contract, and each extra tool costs every client context and routing
   accuracy.
-- The live server still lists tools outside the five. They are drift to fold into
-  paths, not precedent: `delete`, `submit_feedback`, the seven MCP Apps card tools
+- The server still lists tools outside the five. They are drift to fold into paths, not
+  precedent: `delete` and the seven MCP Apps card tools
   (`open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread`,
   `get_guidance`, `show_message`), and the app-only person actions (`decide_proposal`,
   `ChangeAction`). Each card tool already translates to one path call
-  (`Card::request` in `mcp_apps.rs`). Removing any of them changes the public
-  contract: agree it with the person who asked first.
+  (`Card::request` in `mcp_apps.rs`). They stay tools because MCP Apps and the OpenAI
+  Apps SDK bind a card to a whole tool, with no per-result opt-out: on `read`, every read
+  would open a card. Keep their listed definitions small (no output schema).
+  `submit_feedback` is now `create feedback/tools`, still served unlisted for old
+  clients. Removing any tool changes the public contract: agree it with the person who
+  asked first.
 - `mcp_apps::tests::mcp_apps_surface_is_gated` and
   `six_tools_named_by_verb_with_honest_hints` pin the listed tools. A change that makes
   either fail by adding a tool is wrong: use a route instead.

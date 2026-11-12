@@ -558,13 +558,15 @@
     },
     {
       "server": "instance",
-      "name": "submit_feedback",
-      "description": "Reports a problem with Studio’s own tools to the installation operators rather than submitting project feedback. The report identifies the person and grant, and the installation controls its maintenance destination. A report requires a body and a kind of broken, confusing, missing or idea, with optional tool, expected behavior, error or image. Each person may submit 20 reports per hour, and decoded screenshots are limited to 512 KiB. The instance bearer token must be valid, unexpired and unrevoked.",
+      "name": "create feedback/tools?kind=broken|confusing|missing|idea[&tool=<tool and path>]",
+      "description": "Reports a problem with Studio’s own tools to the installation operators rather than submitting project feedback. The report identifies the person and grant, and the installation controls its maintenance destination. A report requires a body and a kind of broken, confusing, missing or idea, with an optional tool. The same report within a day is recorded once. The former submit_feedback tool is still served for older clients but is no longer listed. Each person may submit 20 reports per hour, and decoded screenshots are limited to 512 KiB. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Any authenticated connection may report a problem.",
       "journeySteps": [],
-      "surface": "tool",
+      "surface": "path",
       "cardOnly": false,
+      "verb": "create",
+      "path": "feedback/tools?kind=broken|confusing|missing|idea[&tool=<tool and path>]",
       "availability": []
     },
     {
@@ -3440,7 +3442,7 @@
       "id": "signals-and-incidents",
       "name": "Signals and incidents",
       "operations": [
-        "instance:submit_feedback",
+        "instance:create feedback/tools?kind=broken|confusing|missing|idea[&tool=<tool and path>]",
         "instance:read signals",
         "instance:read signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words-or-trace-id>][&service=<service>][&status=error|ok|unset][&min_duration_ms=<n>][&cursor=<cursor>]",
         "instance:read signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]",

@@ -529,6 +529,9 @@ impl SystemMcp {
                     }
                 }
             }
+            Ok(tools::Resolved::Call(call)) if call.operation() == feedback::TOOLS_OPERATION => {
+                self.feedback(&call.arguments, access, context).await?
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
             }
@@ -1578,12 +1581,12 @@ impl ServerHandler for SystemMcp {
     }
 }
 
-/// The path tools, then `submit_feedback`: what every connection lists.
+/// The path tools: what every connection lists. `submit_feedback` is `create feedback/tools`
+/// now; it is still served, unlisted, for a client that kept the old list.
 fn definitions() -> Vec<Tool> {
     tools::definitions()
         .into_iter()
         .map(|definition| serde_json::from_value(definition).expect("static System MCP tool"))
-        .chain([feedback::definition()])
         .collect()
 }
 
