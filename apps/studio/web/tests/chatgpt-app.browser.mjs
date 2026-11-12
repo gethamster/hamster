@@ -392,7 +392,7 @@ async function checkSurface(token) {
     for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
       assert.equal(typeof tool.annotations?.[hint], 'boolean', `${tool.name} ${hint}`);
     }
-    assert.equal(tool.outputSchema?.type, 'object', `${tool.name} outputSchema`);
+    assert.equal(tool.outputSchema, undefined, `${tool.name} lists no outputSchema`);
   }
   assert.deepEqual(tools.find(tool => tool.name === 'open_decisions')._meta['openai/ui']?.entrypoints, [{ type: 'global' }, { type: 'thread' }]);
   assert.equal(tools.find(tool => tool.name === 'capture').annotations.readOnlyHint, false);
