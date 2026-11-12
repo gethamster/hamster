@@ -108,11 +108,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(listed["providers"], json!([PROVIDER]));
     assert_eq!(listed["configured"], true);
     let create = json!({"operationId":connection,"provider":PROVIDER,"label":"Studio Vertex"});
-    assert!(
-        execute(&state, &cfg, "budget.policy", &json!({"scope":scope}))
-            .await
-            .is_err()
-    );
+    let initial_policy = execute(&state, &cfg, "budget.policy", &json!({"scope":scope})).await?;
+    assert!(initial_policy["connectionId"].as_str().is_some());
     assert_eq!(
         post(&app, &endpoint, create.clone(), None, "", "")
             .await
@@ -171,10 +168,9 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .status(),
         StatusCode::NOT_FOUND
     );
-    assert!(
-        execute(&state, &cfg, "budget.policy", &json!({"scope":scope}))
-            .await
-            .is_err()
+    assert_eq!(
+        execute(&state, &cfg, "budget.policy", &json!({"scope":scope})).await?,
+        initial_policy
     );
     let change = format!("/api/v1/organizations/{org}/model-connections/{connection}");
     assert_eq!(

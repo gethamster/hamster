@@ -38,6 +38,10 @@ pub(super) async fn ensure_platform(
     if known {
         return Ok(false);
     }
+    // Broker enrollment must precede activation; native callers carry their configured binding.
+    if binding.is_none() {
+        return Err(AppError::HostedModelNotEnrolled);
+    }
     let members: Vec<Uuid> = sqlx::query_scalar(
         "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' ORDER BY u.created_at,m.user_id LIMIT 64",
     )

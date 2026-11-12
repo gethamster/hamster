@@ -160,11 +160,52 @@ pub(super) fn enrollment(org: Uuid, id: Uuid, owner: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_google_broker_first_reservation_without_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("google_broker_first_call", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _app, _cookie, session) = seed(pool.clone()).await?;
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let scope = conversation(&state, actor, org).await?;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0);
+        let mut args = reserve(&scope);
+        args["provider"] = json!(vertex::PROVIDER);
+        args["modelId"] = json!(vertex::MODEL);
+        let error = permits::reserve(&state, &config(), &args).await.unwrap_err();
+        assert!(matches!(error, AppError::HostedModelNotEnrolled));
+        let response = axum::response::IntoResponse::into_response(error);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = body(response).await;
+        assert_eq!(response["code"], "hosted_model_not_enrolled");
+        assert_eq!(response["retryable"], false);
+        assert_eq!(
+            response["error"],
+            "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
 async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("google_broker_enrollment", 2).await?;
     let pool = scratch.pool();
     let outcome = async {
-        let (_state, app, cookie, session) = seed(pool.clone()).await?;
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
         let org = id(&session["organizations"][0], "id")?;
         let connection = Uuid::new_v4();
         let mut args = enrollment(org, connection, "platform");
@@ -209,6 +250,13 @@ async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow:
             incomplete.is_err(),
             "an active broker enrollment requires inference proof"
         );
+        let actor = id(&session["user"], "id")?;
+        let scope = conversation(&state, actor, org).await?;
+        let mut args = reserve(&scope);
+        args["provider"] = json!(vertex::PROVIDER);
+        args["modelId"] = json!(vertex::MODEL);
+        let permit = permits::reserve(&state, &config(), &args).await?;
+        assert_eq!(permit["connectionId"], connection.to_string());
         anyhow::Ok(())
     }
     .await;
