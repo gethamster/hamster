@@ -989,8 +989,11 @@ impl Supervisor {
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
-        // Growth of this size is the session's progress; liveness alone is not.
-        let output_bytes = metadata.map_or(0, |m| m.len());
+        // Growth of this size is the session's progress; liveness alone is not. Cursor
+        // (`--output-format json`) prints only when its turn ends, so it gives no size
+        // and System counts each of its reports as progress.
+        let output_bytes =
+            (attempt.harness != Harness::Cursor).then(|| metadata.map_or(0, |m| m.len()));
         if summary.session.is_some() && attempt.native_session_id.is_some() {
             ensure!(
                 summary.session == attempt.native_session_id,

@@ -69,10 +69,10 @@ pub(super) enum Decision {
 /// The signs of work are the newest copied event of the conversation, the newest change
 /// of saved code, the newest coding session progress and the start of the current
 /// generation. A coding report of a live process whose output did not grow, or a
-/// re-commit of unchanged code, is not progress (`progressed_at`). While the
-/// generation's coding session may still be writing, the conversation's events are not
-/// signs either: the minion's turn then only waits on the session (`delivery_run`
-/// returns `running` every 40 minutes), so the session's progress decides. All
+/// re-commit of unchanged code, is not progress (`progressed_at`). While a coding
+/// session of the generation runs, the conversation's events are not signs either: the
+/// minion's turn then only waits on the session (`delivery_run` returns `running` every
+/// 40 minutes), so the session's progress decides. All
 /// are written by Studio when the sandbox reports them, so a Studio or owner restart
 /// only delays them; it does not make a working thread look silent for 45 minutes.
 ///
@@ -80,25 +80,23 @@ pub(super) enum Decision {
 /// where it moves with a start, a readiness report and a delivered message. Under a
 /// suspension request every quiescence look rewrites it (`minion::reconcile_one`), so
 /// there it says nothing about work, and a thread hung for long is in that phase.
-fn signs_query() -> String {
-    format!("SELECT e.generation,
+const SIGNS: &str = "SELECT e.generation,
         EXTRACT(EPOCH FROM now()-COALESCE(GREATEST(
             CASE WHEN e.phase='active' THEN e.updated_at END,
             (SELECT max(b.created_at) FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND b.generation=e.generation),
-            CASE WHEN NOT EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state IN {}) THEN (SELECT recorded_at FROM conversation_events WHERE conversation_id=$2 ORDER BY generation DESC,harness_index DESC LIMIT 1) END,
+            CASE WHEN NOT EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state='running') THEN (SELECT recorded_at FROM conversation_events WHERE conversation_id=$2 ORDER BY generation DESC,harness_index DESC LIMIT 1) END,
             (SELECT max(progressed_at) FROM team_code_checkpoints WHERE thread_id=$1),
             (SELECT max(progressed_at) FROM team_coding_attempts WHERE thread_id=$1)),e.updated_at))::bigint AS silent_seconds,
         (SELECT count(*) FROM team_delivery_recoveries r WHERE r.thread_id=$1 AND r.lost_reason=$3 AND r.lost_at>now()-make_interval(hours=>$4)) AS earlier
     FROM team_delivery_environments e
-    WHERE e.thread_id=$1 AND e.phase IN ('active','suspend_requested')", super::recovery::WRITING)
-}
+    WHERE e.thread_id=$1 AND e.phase IN ('active','suspend_requested')";
 
 async fn signs(
     state: &AppState,
     thread: Uuid,
     conversation: Uuid,
 ) -> AppResult<Option<(i64, i64, i64)>> {
-    Ok(sqlx::query(&signs_query())
+    Ok(sqlx::query(SIGNS)
         .bind(thread)
         .bind(conversation)
         .bind(REASON)

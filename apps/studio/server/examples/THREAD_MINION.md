@@ -42,7 +42,8 @@ completion and preview use or 60 minutes into a preview's hold. It also waits
 70 minutes after the generation's last change of checkpointed code. A live coding
 process reports about once a minute through the existing supervisor watcher,
 independently of checkpoint capture. Each report gives the size of the session's
-output. A coding run's protection is a lease that only progress renews for 70
+output, except for Cursor, which prints only at the end of its turn; each Cursor
+report counts as progress. A coding run's protection is a lease that only progress renews for 70
 minutes: a new turn or state, output that grew, or a checkpoint of changed code.
 A report of a live process whose output did not grow, or a re-commit of unchanged
 code, says that the process is alive. It does not renew the lease. A live run that
@@ -56,8 +57,8 @@ read is not stopped. A thread whose turn is still running is not stopped while
 it shows signs of work; a working turn is never stopped.
 A hung turn does not hold a thread. A thread is silent when it shows no sign of
 work for 45 minutes: no copied history event, no change of saved code and no coding
-progress since the generation started. While the generation's coding session can
-still write, history events do not count: the minion only waits on the session, so
+progress since the generation started. While a coding session of the generation
+runs, history events do not count: the minion only waits on the session, so
 the session's progress decides. When work is running and its thread is silent,
 System records the generation lost. The owner then restarts the same sandbox with
 the installed agent and its files, and the thread continues from the recovery
