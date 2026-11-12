@@ -50,7 +50,7 @@ pub(super) async fn execute(
             .await?;
             invited["sent"] = json!(false);
             invited["guidance"] = json!(
-                "Studio sends no email. Tell the person to send the teammate signInUrl. The teammate signs in there with their existing identity account within seven days."
+                "Supabuild sends no email. Tell the person to send the teammate signInUrl. The teammate signs in there with their existing identity account within seven days."
             );
             Ok(invited)
         }
@@ -85,7 +85,7 @@ async fn identity_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
         .await?;
     if crate::auth::identity::IdentityConfig::from_env()?.is_none() {
         return Err(AppError::NotConfigured(
-            "This installation has no identity service, so Studio holds no invitations. Members sign in with the installation's own sign-in.".into(),
+            "This installation has no identity service, so Supabuild holds no invitations. Members sign in with the installation's own sign-in.".into(),
         ));
     }
     Ok(())

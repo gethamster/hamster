@@ -421,14 +421,14 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                     "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.",
                     "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
                     format!(
-                        "The teammate opens {ORIGIN} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {ORIGIN}/#settings/access (Settings > Access)."
+                        "The teammate opens {ORIGIN} and signs in through SSO. They arrive as a Viewer with read-only access. A Supabuild administrator grants working roles at {ORIGIN}/#settings/access (Settings > Access)."
                     ),
-                    "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
+                    "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
                 ])
             );
             assert_eq!(
                 handoff["agentInstruction"],
-                "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
+                "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Supabuild or the account site for the person. Do not ask for a password."
             );
             assert!(text.contains(&account_origin), "{read}");
             assert!(text.contains("Settings > Team > Invite"), "{read}");
@@ -444,7 +444,7 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             assert!(!text.contains("invite_teammate"), "{read}");
             assert_eq!(
                 handoff["agentInstruction"],
-                "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent."
+                "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
             );
             assert!(
                 text.contains(&format!("{ORIGIN}/#settings/people")),
@@ -1169,7 +1169,7 @@ async fn feedback_reports(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
 
-    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Studio could not complete this request."});
+    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Supabuild could not complete this request."});
     let first = send(text.clone()).await?;
     assert_eq!(first["isError"], false, "{first}");
     let id: uuid::Uuid = serde_json::from_value(first["structuredContent"]["feedbackId"].clone())?;
@@ -1698,7 +1698,7 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let code = cancel["structuredContent"]["error"]["code"].as_str();
     assert!(
         !matches!(code, Some("invalid_input" | "method_not_allowed")),
-        "routed to Studio: {cancel}"
+        "routed to Supabuild: {cancel}"
     );
     let cancels: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.cancel' AND data->>'grantId'=$1",

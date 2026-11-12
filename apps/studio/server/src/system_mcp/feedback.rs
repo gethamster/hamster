@@ -50,7 +50,7 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
-const DESCRIPTION: &str = "Records feedback about Studio's own tools for the people who run this Studio installation: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Studio tool problem blocks the task, or when the person asks to send feedback about Studio or to tell the Studio team about a problem. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. Keep the person's own conversation and any secrets out of the report. One report covers one problem.";
+const DESCRIPTION: &str = "Records feedback about Supabuild's own tools for the people who run this Supabuild installation: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Supabuild tool problem blocks the task, or when the person asks to send feedback about Supabuild or to tell the Supabuild team about a problem. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. Keep the person's own conversation and any secrets out of the report. One report covers one problem.";
 
 fn input_schema() -> Value {
     let text =
@@ -59,9 +59,9 @@ fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: Studio lacks something the task needs. idea: anything else the person or you would improve."},
+            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: Supabuild lacks something the task needs. idea: anything else the person or you would improve."},
             "body": {"type":"string","minLength":1,"maxLength":TEXT_MAX,"pattern":"\\S","description":"What happened, in plain words: what you called it with, what it did, and why that blocked or misled you."},
-            "tool": {"type":"string","maxLength":200,"description":"The Studio tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
+            "tool": {"type":"string","maxLength":200,"description":"The Supabuild tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
             "expected": text("What you expected the tool to do instead."),
             "error": text("The error the tool returned, word for word, if any."),
             "image": {
@@ -85,7 +85,7 @@ pub fn definition() -> Tool {
     let Value::Object(schema) = input_schema() else {
         unreachable!("the feedback input schema is an object")
     };
-    let title = "Send feedback about Studio";
+    let title = "Send feedback about Supabuild";
     let mut tool = Tool::new(NAME, DESCRIPTION, schema)
         .with_title(title)
         // An identical report is recorded once, so a retry changes nothing.
@@ -394,8 +394,8 @@ async fn enqueue_tool_report(
             direction: "inbox".into(),
             kind: INTAKE_KIND.into(),
             payload: json!({
-                "title": "Studio tool feedback",
-                "summary": "A report about a Studio tool.",
+                "title": "Supabuild tool feedback",
+                "summary": "A report about a Supabuild tool.",
                 "evidence": {"feedbackId": id, "body": report.body, "kind": report.kind}
             }),
             connection_id: None,
@@ -412,7 +412,7 @@ fn receipt(id: Uuid, replayed: bool) -> Value {
     json!({
         "feedbackId": id,
         "replayed": replayed,
-        "message": "Recorded for the people who run this Studio installation: one report covers this problem. Carry on with the task.",
+        "message": "Recorded for the people who run this Supabuild installation: one report covers this problem. Carry on with the task.",
     })
 }
 
