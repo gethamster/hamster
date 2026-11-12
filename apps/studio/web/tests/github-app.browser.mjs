@@ -249,6 +249,25 @@ async function run(theme) {
     mixedInstallations = false;
     projectRepositories = [{ ...repositorySelection }];
     await existingDeviceApprovalsReplaceReconnectGuidance();
+    // A deleted binder is claimed by one save, without removing its selection or base branch.
+    mixedInstallations = true;
+    projectRepositories = [{ ...repositorySelection, baseBranch: 'release', binder: null, waiting: 'binder_gone' }];
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    await page.reload();
+    await projectSource.getByText('To bind a repository to yourself, select Choose, keep it selected, then Save;', { exact: false }).waitFor();
+    assert.equal(await projectSource.getByText('remove it, save, then choose it again', { exact: false }).count(), 0);
+    await projectSource.getByRole('button', { name: 'Choose', exact: true }).click();
+    assert.ok(await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).isChecked());
+    const writesBeforeBinderClaim = writes.length;
+    await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
+    await projectSource.getByText('Repositories saved.', { exact: true }).waitFor();
+    assert.equal(writes.length, writesBeforeBinderClaim + 1, 'Claiming a deleted binder sends one save');
+    assert.deepEqual(writes.at(-1), {
+      path: '/api/v1/admin/organizations/org-1/projects/project-1/repositories', method: 'PUT',
+      body: { repositories: [{ installationId: 1, repositoryId: 101, baseBranch: 'release' }] },
+    });
+    mixedInstallations = false;
+    projectRepositories = [{ ...repositorySelection }];
     // An App read failure must not discard the independently loaded installations.
     failNextAppLoad = true;
     await page.goto(`${base}#settings/integrations`);
