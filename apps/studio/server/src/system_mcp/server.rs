@@ -1010,7 +1010,7 @@ impl SystemMcp {
                 )
                 .await?;
                 let member = crate::member_state(&self.state).await?;
-                let outcome = crate::workspace::commands::execute_member(
+                crate::workspace::commands::execute_member(
                     &member,
                     grant.actor_id,
                     thread,
@@ -1021,21 +1021,7 @@ impl SystemMcp {
                         payload: serde_json::json!({"text": message}),
                     },
                 )
-                .await;
-                if matches!(&outcome, Err(AppError::ThreadMessagePermission("execute"))) {
-                    let posted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commands c JOIN workspace_messages m ON m.author_id=c.actor_id AND m.operation_id=c.operation_id AND m.thread_id=$4 WHERE c.org_id=$1 AND c.actor_id=$2 AND c.operation_id=$3 AND c.kind='external:message' AND c.state='undelivered' AND c.result IS NULL AND c.request->>'threadId'=$4::text AND c.request->>'action'='message' AND c.request->'payload'->>'text'=$5)")
-                        .bind(grant.org_id)
-                        .bind(grant.actor_id)
-                        .bind(key)
-                        .bind(thread)
-                        .bind(&message)
-                        .fetch_one(&self.state.pool)
-                        .await?;
-                    if posted {
-                        return Err(AppError::CardThreadCommentPosted);
-                    }
-                }
-                outcome?;
+                .await?;
                 Ok(serde_json::json!({
                     "threadId": thread,
                     "sent": true,

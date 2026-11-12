@@ -104,9 +104,10 @@ async fn execute_as(
         .check_in_tx(&mut tx, actor, org, id, action)
         .await
         .map_err(|error| match error {
-            AppError::Forbidden if input.action == "message" => {
-                AppError::ThreadMessagePermission("comment")
-            }
+            AppError::Forbidden if input.action == "message" => AppError::ThreadMessagePermission {
+                permission: "comment",
+                message_committed: false,
+            },
             error => error,
         })?;
     if input.action == "answer_question" && origin == CommandOrigin::Agent {
@@ -234,7 +235,7 @@ async fn execute_as(
                 if dispatched_action == "message" {
                     mark_undelivered(state, org, actor, &input.operation_id).await;
                 }
-                return Err(error);
+                return Err(committed_dispatch_error(error, dispatched_action));
             }
         };
         projection::record_backend_state(&state.pool, id, &patch).await?;
@@ -271,6 +272,20 @@ async fn execute_as(
     finish_operation(&mut tx, org, actor, &input.operation_id, &json!({"id":id})).await?;
     tx.commit().await?;
     project_thread(state, actor, id).await
+}
+
+// Called only after the message transaction commits; the best-effort delivery marker
+// cannot establish or erase that committed fact.
+fn committed_dispatch_error(error: AppError, action: &str) -> AppError {
+    match error {
+        AppError::ThreadMessagePermission { permission, .. } if action == "message" => {
+            AppError::ThreadMessagePermission {
+                permission,
+                message_committed: true,
+            }
+        }
+        error => error,
+    }
 }
 
 fn permission(action: &str) -> AppResult<&'static str> {

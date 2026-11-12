@@ -829,7 +829,10 @@ pub(crate) async fn takes_composer_message(
     let message = text(&args, "message", 16000)?;
     crate::integrations::operations::validate_operation(op)?;
     if !may_execute {
-        return Err(AppError::ThreadMessagePermission("execute"));
+        return Err(AppError::ThreadMessagePermission {
+            permission: "execute",
+            message_committed: false,
+        });
     }
     // The owner's lapsed client grant is the thread's state, not this member's sign-in.
     queue_follow_up(state, &mut tx, actor, org, None, thread, op, message)
