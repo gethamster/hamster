@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { AppWindow, ExternalLink } from "lucide-react";
 import type { ExitGroupId, ExitPlace as ExitPlaceModel, JourneyFlow, NormalizedAction } from "./journey-flow.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
@@ -73,7 +73,28 @@ type OverviewBoxProps = {
   onOpen?: (id: string, card: HTMLElement) => void;
 };
 
-function OverviewBox({ box, href, panel, selected, matchesFilter, onOpen }: OverviewBoxProps): ReactNode {
+function ActionTrigger({ box, href, panel, selected, matchesFilter, onOpen, children, className = "overview-box" }: OverviewBoxProps & { children: ReactNode; className?: string }): ReactNode {
+  const open = (event: MouseEvent<HTMLElement>) => {
+    if (!onOpen || !panel?.opens || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    onOpen(box.id, event.currentTarget);
+  };
+  const attributes = {
+    className,
+    "data-overview-box": box.id,
+    "aria-expanded": panel?.opens ? Boolean(selected) : undefined,
+    "aria-haspopup": panel?.opens ? "dialog" as const : undefined,
+    "aria-controls": selected ? `overview-step-panel-${box.id}` : undefined,
+    "data-selected": selected || undefined,
+    "data-filter-match": matchesFilter,
+  };
+  return href ? <a {...attributes} href={href} onClick={open} onKeyDown={event => {
+    if (event.key === " " && panel?.opens && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) { event.preventDefault(); onOpen?.(box.id, event.currentTarget); }
+  }}>{children}</a> : panel?.opens ? <button {...attributes} type="button" onClick={open}>{children}</button> : <div {...attributes}>{children}</div>;
+}
+
+function OverviewBox({ box, ...trigger }: OverviewBoxProps): ReactNode {
+  const { panel } = trigger;
   const actor = overview.actors.find(actor => actor.id === box.actor)!;
   const places = panel?.exitPlaces ?? [];
   const visiblePlaces = places.length > 3 ? places.slice(0, 2) : places;
@@ -84,31 +105,15 @@ function OverviewBox({ box, href, panel, selected, matchesFilter, onOpen }: Over
     </span>
     <span className="overview-box-label">{box.label}</span>
     <span className="overview-box-details">
-      <span className="overview-box-actor">{actor.label}</span>
+      <span className="overview-box-actor" title={box.optional ? actor.label : undefined}>{box.optional ? <>{MAP_STATE_NAMES.optional}<span className="sr-only"> · {actor.label}</span></> : actor.label}</span>
       {places.length > 0 && <span className="overview-box-exits">
         {visiblePlaces.map(place => <ExitPlace key={place.place} place={place} />)}
         {hiddenPlaces > 0 && <span className="overview-exit-more" title={places.slice(2).map(place => place.label).join("\n")}>+{hiddenPlaces}</span>}
       </span>}
     </span>
   </>;
-  const open = (event: MouseEvent<HTMLElement>) => {
-    if (!onOpen || !panel?.opens || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-    event.preventDefault();
-    onOpen(box.id, event.currentTarget);
-  };
-  const attributes = {
-    className: "overview-box",
-    "data-overview-box": box.id,
-    "aria-expanded": panel?.opens ? Boolean(selected) : undefined,
-    "aria-haspopup": panel?.opens ? "dialog" as const : undefined,
-    "aria-controls": selected ? `overview-step-panel-${box.id}` : undefined,
-    "data-selected": selected || undefined,
-    "data-filter-match": matchesFilter,
-  };
   return <li data-built={box.built} data-optional={box.optional || undefined} data-outside-path={box.outsidePath || undefined} data-break-before={box.breakBefore || undefined}>
-    {href ? <a {...attributes} href={href} onClick={open} onKeyDown={event => {
-      if (event.key === " " && panel?.opens && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) { event.preventDefault(); onOpen?.(box.id, event.currentTarget); }
-    }}>{content}</a> : panel?.opens ? <button {...attributes} type="button" onClick={open}>{content}</button> : <div {...attributes}>{content}</div>}
+    <ActionTrigger box={box} {...trigger}>{content}</ActionTrigger>
   </li>;
 }
 
@@ -117,23 +122,30 @@ type JourneyOverviewProps = {
   model: JourneyFlow;
   selected?: string;
   onOpen: (id: string, card: HTMLElement) => void;
+  presentation: "path" | "matrix";
+  onPresentation: (presentation: "path" | "matrix") => void;
 };
 
-export function JourneyOverview({ links, model, selected, onOpen }: JourneyOverviewProps): ReactNode {
+export function JourneyOverview({ links, model, selected, onOpen, presentation, onPresentation }: JourneyOverviewProps): ReactNode {
   const [activeGroup, setActiveGroup] = useState<ExitGroupId | null>(null);
+  const [activeColumn, setActiveColumn] = useState<string | null>(null);
   useMountEffect(() => {
     function clearOnEscape(event: KeyboardEvent): void {
-      if (event.key === "Escape") setActiveGroup(null);
+      if (event.key === "Escape") { setActiveGroup(null); setActiveColumn(null); }
     }
     window.addEventListener("keydown", clearOnEscape);
     return () => window.removeEventListener("keydown", clearOnEscape);
   });
   const boxes = overview.strips.flatMap(strip => strip.boxes);
   const activeChip = model.exitChips.find(chip => chip.id === activeGroup);
-  return <ArtboardCanvas artboardId="overview" label={overview.entryName}>
+  const matches = (id: string) => (!activeChip || activeChip.actionIds.includes(id)) && (!activeColumn || Boolean(model.matrix.rows.find(row => row.id === id)?.cells[activeColumn]));
+  return <ArtboardCanvas artboardId={`overview-${presentation}`} label={overview.entryName}>
     <JourneyArtboard id="overview" title={overview.title} story={overview.subtitle}>
-      <div className="journeys-overview">
+      <div className="journeys-overview" data-presentation={presentation}>
         <div className="overview-legends">
+          <div className="overview-view-switch" role="group" aria-label="Overview presentation" onPointerDown={event => event.stopPropagation()}>
+            {(["path", "matrix"] as const).map(mode => <button key={mode} type="button" aria-pressed={presentation === mode} onClick={() => { if (mode === "path") setActiveColumn(null); onPresentation(mode); }}>{mode === "path" ? "Path" : "Matrix"}</button>)}
+          </div>
           <div className="overview-exit-legend" role="group" aria-label="Exit ownership" onPointerDown={event => event.stopPropagation()}>
             {model.exitChips.map(chip => <button
               key={chip.id}
@@ -141,7 +153,7 @@ export function JourneyOverview({ links, model, selected, onOpen }: JourneyOverv
               className="overview-exit-chip"
               data-group={chip.id}
               aria-pressed={activeGroup === chip.id}
-              onClick={() => setActiveGroup(activeGroup === chip.id ? null : chip.id)}
+              onClick={() => { setActiveColumn(null); setActiveGroup(activeGroup === chip.id ? null : chip.id); }}
             >
               <ExitIcon group={chip.id} />
               <span>{chip.label}</span>
@@ -153,7 +165,35 @@ export function JourneyOverview({ links, model, selected, onOpen }: JourneyOverv
             notBuilt: boxes.some(box => !box.built),
           }} />
         </div>
-        <div className="overview-strips">
+        {presentation === "matrix" ? <div className="overview-matrix-scroll" onPointerDown={event => event.stopPropagation()}>
+          <table className="overview-matrix" aria-label="Actions by calls and places">
+            <colgroup><col />{model.matrix.columns.map(column => <col key={column.id} style={column.label.length > 40 ? { width: "2.5rem" } : undefined} />)}</colgroup>
+            <thead><tr><th scope="col">Action</th>{model.matrix.columns.map(column => <th key={column.id} scope="col" data-matrix-column={column.id} data-kind={column.kind} data-group={column.exitGroup}>
+              <button type="button" aria-pressed={activeColumn === column.id} onClick={() => { setActiveGroup(null); setActiveColumn(activeColumn === column.id ? null : column.id); }}>
+                {column.exitGroup && <ExitIcon group={column.exitGroup} />}<span>{column.label.split("/").map((segment, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{segment}</Fragment>)}</span>
+              </button>
+            </th>)}</tr></thead>
+            {overview.strips.map(strip => <tbody key={strip.id} data-matrix-group={strip.id}>
+              <tr className="overview-matrix-group"><th colSpan={model.matrix.columns.length + 1} scope="rowgroup"><JourneyTag part={strip.part} />{strip.optional && <span>{MAP_STATE_NAMES.optional}</span>}</th></tr>
+              {strip.boxes.map(box => {
+                const row = model.matrix.rows.find(row => row.id === box.id)!;
+                return <tr key={box.id} data-matrix-row={box.id} data-filter-match={activeGroup || activeColumn ? matches(box.id) : undefined} data-built={box.built}>
+                  <th scope="row"><ActionTrigger box={box} href={links[box.id]} panel={row.action} selected={selected === box.id} onOpen={onOpen} className="overview-matrix-action">
+                    <span className="sr-only">{box.id} · </span><span>{box.label}</span>
+                    {box.built && box.proof && <ProofScale state={box.proof} />}
+                  </ActionTrigger></th>
+                  {model.matrix.columns.map(column => {
+                    const cell = row.cells[column.id];
+                    return <td key={column.id} data-matrix-cell={cell ? column.id : undefined} data-state={cell?.state} data-other-only={cell ? cell.main === 0 && cell.other > 0 : undefined} title={cell?.title}>
+                      {cell && <span className="overview-matrix-mark" aria-label={cell.title}>{column.exitGroup ? <ExitIcon group={column.exitGroup} /> : <span aria-hidden="true" data-count={cell.count > 1 || undefined}>{cell.count > 1 ? cell.count : null}</span>}</span>}
+                    </td>;
+                  })}
+                </tr>;
+              })}
+            </tbody>)}
+            <tfoot><tr><th scope="row">Actions</th>{model.matrix.columns.map(column => <td key={column.id} data-matrix-total={column.id} title={`${column.main} main-path occurrences · ${column.other} other-path occurrences`}>{column.count}</td>)}</tr></tfoot>
+          </table>
+        </div> : <div className="overview-strips">
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`} style={partStyle(strip.part)}>
             <header className="overview-strip-heading">
               <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
@@ -168,7 +208,7 @@ export function JourneyOverview({ links, model, selected, onOpen }: JourneyOverv
             </div>
             {strip.notes && <ul className="overview-strip-notes">{strip.notes.map(note => <li key={note}>{note}</li>)}</ul>}
           </section>)}
-        </div>
+        </div>}
         <aside className="overview-catches" aria-labelledby="overview-catches-title">
           <h3 id="overview-catches-title">{overview.catchesTitle}</h3>
           <ul>{overview.catches.map(item => <li key={item}>{item}</li>)}</ul>

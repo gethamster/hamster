@@ -570,38 +570,60 @@ test("totals, chip counts and matrix cells recount actual flat moves", () => {
       new Set([...action.mainKinds, ...action.alternativeKinds]).has(kind)).length, kind);
   }
   assert.deepEqual(model.matrix.rows.map(row => row.id), model.actions.map(action => action.id));
+  const definitions = new Map(map.places.map(place => [place.id, place]));
+  function leaves(id) {
+    const place = definitions.get(id);
+    return [...new Set(place.placeIds ? place.placeIds.flatMap(leaves) : [id])];
+  }
   for (const row of model.matrix.rows) {
-    const expected = new Map();
-    for (const route of [{ moves: row.action.moves }, ...row.action.otherPaths]) for (const move of route.moves) {
-      const missing = row.action.missingMcpPaths.some(item => item.move === move.id);
-      const column = move.kind === "call" ? move.call.operation
-        : move.kind === "person" && move.place && !move.entry && (move.flowKind || missing) ? `place:${move.place}` : null;
-      if (column) expected.set(column, [...(expected.get(column) ?? []), { id: move.id, main: route.id === undefined,
-        ...(route.id === undefined ? {} : { path: route.id }) }]);
+    const expected = new Map(), potentials = new Map();
+    const raw = map.actions[row.id];
+    const add = (target, column, ref) => target.set(column, [...(target.get(column) ?? []), ref]);
+    for (const route of [{ moves: raw.moves }, ...(raw.otherPaths ?? [])]) for (const move of route.moves) {
+      const ref = { id: move.id, main: route.id === undefined, ...(route.id === undefined ? {} : { path: route.id }) };
+      if (move.kind === "call") add(expected, move.call.operation, ref);
+      if (move.kind !== "person" || move.entry || !move.place || !move.owner || move.verification?.status !== "holds") continue;
+      for (const leaf of leaves(move.place)) add(expected, `place:${leaf}`, ref);
+      if (move.owner === "ours" && move.actor === cards.find(card => card.id === row.id).actor &&
+        !move.mustBeBrowser && move.verification.available !== false && move.verification.available !== null &&
+        move.mcpPath?.available === true && move.mcpPath.operations.length > 0) {
+        for (const operation of new Set(move.mcpPath.operations)) add(potentials, operation, ref);
+      }
     }
-    assert.deepEqual(Object.keys(row.cells).sort(), [...expected.keys()].sort(), row.id);
+    assert.deepEqual(Object.keys(row.cells).sort(), [...new Set([...expected.keys(), ...potentials.keys()])].sort(), row.id);
     for (const [column, cell] of Object.entries(row.cells)) {
-      assert.deepEqual(cell.moveRefs, expected.get(column), `${row.id}/${column}: exact main/other move ties`);
+      assert.deepEqual(cell.moveRefs, expected.get(column) ?? [], `${row.id}/${column}: raw actual move ties`);
+      assert.deepEqual(cell.potentialRefs, potentials.get(column) ?? [], `${row.id}/${column}: raw available equivalent ties`);
       assert.deepEqual(cell.moves, cell.moveRefs.map(move => move.id));
-      assert.equal(cell.count, cell.moves.length);
+      assert.equal(cell.count, cell.moveRefs.length, "potential crossings never count as invocations");
       assert.equal(cell.main, cell.moveRefs.filter(move => move.main).length);
       assert.equal(cell.other, cell.moveRefs.filter(move => !move.main).length);
       assert.deepEqual(cell.findings, row.action.findings.filter(finding =>
         finding.verification?.status === "holds" && finding.call === column &&
         cell.moveRefs.some(move => move.path === finding.path && (!finding.move || move.id === finding.move))),
-      `${row.id}/${column}: only verified findings targeting an actual cell tie tint it`);
+      `${row.id}/${column}: findings retain only actual move ties`);
       const missing = row.action.missingMcpPaths.some(item => cell.moves.includes(item.move));
-      assert.equal(cell.state, missing || cell.findings.some(finding =>
-        ["not-reachable", "not-built", "no-journey"].includes(finding.kind)) ? "missing"
-        : column.startsWith("place:") ? "person" : "call");
+      assert.equal(cell.state, cell.count === 0 ? "potential"
+        : column.startsWith("place:") ? missing ? "missing" : "person" : "call");
+      if (column.startsWith("place:")) {
+        const placeId = column.slice("place:".length);
+        assert.equal(definitions.get(placeId).placeIds, undefined, "only canonical leaves have columns");
+        assert.ok(row.action.exitPlaces.some(place => place.place === placeId));
+      }
     }
   }
   for (const column of model.matrix.columns) {
-    const count = model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.count ?? 0), 0);
-    assert.equal(column.count, count, column.id);
+    const count = model.matrix.rows.filter(row => (row.cells[column.id]?.count ?? 0) > 0).length;
+    assert.equal(column.count, count, `${column.id}: distinct actions, not occurrences or equivalents`);
     assert.equal(model.matrix.totals[column.id], count, column.id);
     assert.equal(column.main, model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.main ?? 0), 0));
     assert.equal(column.other, model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.other ?? 0), 0));
+    if (column.kind === "place") {
+      assert.equal(column.label, definitions.get(column.id.slice("place:".length)).label);
+      for (const row of model.matrix.rows.filter(row => row.cells[column.id])) {
+        assert.equal(column.exitGroup, row.action.exitPlaces.find(place => `place:${place.place}` === column.id).group);
+      }
+    }
   }
 });
 
@@ -655,6 +677,44 @@ test("verified main and other moves alone supply card marks and independently re
     }
   }
   assert.deepEqual(model.outOfBotCounts, total, "global counts are derived, not hand-maintained totals");
+});
+
+test("ownership exits retain unavailable hosted invitation and Source branches without changing classifications", () => {
+  const model = buildJourneyFlow({
+    map, groups, actions: cards, actors: overview.actors, surfaces: overview.surfaces, catalog: atlas, flowFiles, evals,
+  });
+  for (const [actionId, pathId] of [["C1", "hosted-instance-only"], ["B9", "non-admin"], ["B9", "our-git"]]) {
+    const action = model.byId[actionId];
+    const path = action.otherPaths.find(path => path.id === pathId);
+    assert.ok(path, `${actionId}/${pathId}: authoritative alternative exists`);
+    assert.equal(path.moves.filter(move => move.flowKind === "direct-link").length, 0);
+    assert.equal(path.moves.filter(move => move.flowKind === "by-hand").length, 0);
+    assert.ok(action.exitPlaces.some(place => place.group === "on-platform-off-bot" && place.pathNames.includes(path.name)));
+    assert.ok(model.exitChips.find(chip => chip.id === "on-platform-off-bot").actionIds.includes(actionId));
+    const row = model.matrix.rows.find(row => row.id === actionId);
+    for (const move of path.moves.filter(move => move.kind === "person" && move.place && !move.entry && move.verification?.status === "holds" && move.owner)) {
+      const place = map.places.find(place => place.id === move.place);
+      for (const id of place.placeIds ?? [place.id]) {
+        assert.ok(row.cells[`place:${id}`].moveRefs.some(ref => ref.id === move.id && ref.path === pathId && !ref.main));
+      }
+      for (const cell of Object.values(row.cells)) {
+        assert.equal(cell.potentialRefs.some(ref => ref.path === pathId && ref.id === move.id), false, `${actionId}/${pathId}: unavailable is not potential`);
+        if (!cell.column.startsWith("place:")) assert.equal(cell.moveRefs.some(ref => ref.path === pathId && ref.id === move.id), false);
+      }
+    }
+  }
+  const invitation = model.byId.C1;
+  const privatePath = invitation.otherPaths.find(path => path.id === "self-hosted-private-invitation");
+  assert.equal(privatePath.moves.filter(move => move.flowKind === "direct-link").length, 1);
+  const peoplePlace = invitation.exitPlaces.find(place => place.place === "studio-people");
+  assert.equal(peoplePlace.group, "on-platform-off-bot");
+  assert.deepEqual(peoplePlace.pathNames, [privatePath.name]);
+  assert.equal(invitation.exitPlaces.filter(place => place.place === "studio-people").length, 1);
+  for (const chip of model.exitChips) {
+    const expected = model.actions.filter(action => action.exitPlaces.some(place => place.group === chip.id)).map(action => action.id);
+    assert.deepEqual(chip.actionIds, expected);
+    assert.equal(chip.count, expected.length);
+  }
 });
 
 test("recipient outreach reads do not disclose the sender's result", () => {

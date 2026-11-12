@@ -63,6 +63,10 @@ const assertMissingDetails = async (rows, expected, context) => {
   for (const [index, item] of expected.entries()) {
     const row = rows.nth(index);
     const summary = row.locator('summary');
+    if (!item.description) {
+      assert.equal(await summary.count(), 0, `${context}: no invented missing-call explanation`);
+      continue;
+    }
     assert.equal(await summary.count(), 1, `${context}: missing tool call explains its limitation`);
     assert.equal(await row.evaluate(element => (element.matches('details') ? element : element.querySelector('details')).open),
       false, `${context}: explanation is closed on arrival`);
@@ -124,8 +128,8 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
-await page.route('**/api/**', route => reply(route, []));
-await page.route('**/auth/session', route => reply(route, {
+await page.context().route('**/api/**', route => reply(route, []));
+await page.context().route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
   projects: [], canManageInstance: false,
@@ -156,14 +160,19 @@ try {
   assert.ok(JOURNEY_FLOW.actions.every(action => action.opens), 'every mapped action opens, including narrator-only actions');
   const overviewStrips = overview.locator('.overview-strips');
   for (const box of overviewBoxes) {
-    assert.deepEqual(await overview.locator(`[data-overview-box="${box.id}"] .journey-out-of-bot-mark`).evaluateAll(marks =>
-      marks.map(mark => ({ kind: mark.dataset.kind, main: mark.dataset.main, place: mark.textContent.trim(), accessible: mark.getAttribute('aria-label') }))),
-    STEP_PANELS[box.id].outOfBotMarks.map(mark => ({
-      kind: mark.kind, main: String(mark.main), place: mark.placeLabel,
-      accessible: [JOURNEY_FLOW.kinds.find(kind => kind.id === mark.kind).label, mark.placeLabel,
-        mark.main ? 'Main path' : 'Other path only', ...mark.operations.map(operation => `${operation.server}: ${canonicalLabel(operation)}`)].join(' · '),
-    })), `${box.id}: card marks come only from verified main/other moves`);
+    const places = STEP_PANELS[box.id].exitPlaces;
+    const visiblePlaces = places.length > 3 ? places.slice(0, 2) : places;
+    assert.deepEqual(await overview.locator(`[data-overview-box="${box.id}"] .journey-exit-place`).evaluateAll(marks =>
+      marks.map(mark => ({ group: mark.dataset.group, place: mark.textContent.trim(), icon: mark.querySelector('svg')?.classList.contains(mark.dataset.group === 'off-platform' ? 'lucide-external-link' : 'lucide-app-window') }))),
+    visiblePlaces.map(place => ({ group: place.group, place: place.label, icon: true })),
+    `${box.id}: quiet place labels use only verified ownership exits`);
   }
+  assert.equal(await overview.locator('.journey-out-of-bot-mark').count(), 0, 'classification markers are retired');
+  assert.deepEqual(await overview.locator('.overview-exit-chip').evaluateAll(chips => chips.map(chip => ({
+    group: chip.dataset.group, text: chip.textContent, pressed: chip.getAttribute('aria-pressed'),
+  }))), JOURNEY_FLOW.exitChips.map(chip => ({ group: chip.id, text: `${chip.label}${chip.count}`, pressed: 'false' })));
+  assert.deepEqual(await overview.locator('.overview-catches li').allTextContents(), OVERVIEW.catches);
+  assert.equal(OVERVIEW.catches.filter(line => /deploy/i.test(line)).length, 1, 'one deployment catch, not duplicated per presentation');
   assert.equal(await overviewStrips.locator('[data-overview-box]').count(), overviewBoxes.length);
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length,
     'only authored strip cards appear; there is no legacy top row');
@@ -260,17 +269,22 @@ try {
             const range = document.createRange();
             range.selectNodeContents(label);
             const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
-            const lineTops = [];
-            for (const rect of rects) if (!lineTops.some(top => Math.abs(top - rect.top) < 1)) lineTops.push(rect.top);
             const bounds = label.getBoundingClientRect();
             const card = label.closest('[data-overview-box]');
             return {
               id: card.dataset.overviewBox,
               fontSize: getComputedStyle(label).fontSize,
-              lines: lineTops.length,
+              horizontalOverflow: label.scrollWidth > label.clientWidth + 1,
               unclipped: label.scrollHeight <= label.clientHeight + 1 && label.scrollWidth <= label.clientWidth + 1
                 && contains(card.getBoundingClientRect(), bounds) && rects.every(rect => contains(bounds, rect)),
             };
+          }),
+          exits: [...board.querySelectorAll('.journey-exit-place > span')].map(label => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const tops = [];
+            for (const rect of range.getClientRects()) if (rect.width > 0 && rect.height > 0 && !tops.some(top => Math.abs(top - rect.top) < 1)) tops.push(rect.top);
+            return { text: label.textContent, lines: tops.length, horizontalOverflow: label.scrollWidth > label.clientWidth + 1 };
           }),
         };
       });
@@ -278,14 +292,18 @@ try {
       assert.ok(geometry.rowsFit, `${context}: all overview rows fit without horizontal clipping`);
       for (const label of geometry.labels) {
         assert.equal(label.fontSize, '14px', `${context} ${label.id}: unchanged label font`);
-        assert.ok(label.lines >= 1 && label.lines <= 3, `${context} ${label.id}: ${label.lines} label lines`);
+        assert.equal(label.horizontalOverflow, false, `${context} ${label.id}: no horizontal title overflow`);
         assert.ok(label.unclipped, `${context} ${label.id}: full label fits inside its card`);
+      }
+      for (const exit of geometry.exits) {
+        assert.ok(exit.lines >= 1 && exit.lines <= 2, `${context} ${exit.text}: at most two ownership-label lines`);
+        assert.equal(exit.horizontalOverflow, false, `${context} ${exit.text}: no horizontal ownership-label overflow`);
       }
     }
   }
   await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), initiallyDark);
   await page.setViewportSize({ width: 1440, height: 900 });
-  console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with unclipped 14px labels of at most three lines');
+  console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with full unclipped 14px titles and ownership labels of at most two lines');
   const linkedBoxes = overviewBoxes.filter(box => box.link && !emptyPane(STEP_PANELS[box.id]));
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
   assert.deepEqual([...chartHrefs], overviewBoxes.filter(box => STEP_PANELS[box.id].opens).map(box => [box.id, OVERVIEW_LINKS[box.id]]),
@@ -460,8 +478,17 @@ try {
         `${context}: payload labels contain values, not analysis notes`);
     }
     for (const row of await panel.locator('.mcp-talk-payload > div').evaluateAll(rows => rows.map(row => {
-      const label = row.querySelector('dt')?.getBoundingClientRect();
-      const value = row.querySelector('dd')?.getBoundingClientRect();
+      const label = row.querySelector('dt')?.getClientRects()[0];
+      const walker = document.createTreeWalker(row.querySelector('dd'), NodeFilter.SHOW_TEXT);
+      let text = walker.nextNode();
+      while (text && !text.textContent.trim()) text = walker.nextNode();
+      const range = document.createRange();
+      if (text) {
+        const start = text.textContent.search(/\S/);
+        range.setStart(text, start);
+        range.setEnd(text, start + 1);
+      }
+      const value = range.getClientRects()[0];
       return { sameLine: Boolean(label && value && Math.abs(label.top - value.top) <= 4 && value.left >= label.right) };
     }))) assert.equal(row.sameLine, true, `${context}: payload label and value share one line`);
     assert.notEqual(await panel.getAttribute('aria-modal'), 'true', `${id}: nonmodal dialog`);
@@ -556,6 +583,138 @@ try {
     await overview.waitFor();
     assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined, `${theme}: deep-link Back stays on overview`);
   }
+  const matrixHash = id => indexHash({ ...parseIndexHash('#dev/components'), artboard: 'overview', mapView: 'matrix', ...(id ? { overviewStep: id } : {}) });
+  const presentation = page.getByRole('group', { name: 'Overview presentation', exact: true });
+  const matrix = overview.getByRole('table', { name: 'Actions by calls and places', exact: true });
+  const matrixRow = id => matrix.locator(`[data-overview-box="${id}"]`);
+  for (const theme of ['light', 'dark']) {
+    await page.goto(`${server.resolvedUrls.local[0]}${matrixHash()}`);
+    await matrix.waitFor();
+    await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+    assert.equal(await presentation.getByRole('button', { name: 'Matrix', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await overview.locator('.overview-legends').getByRole('group', { name: 'Overview presentation', exact: true }).count(), 1, 'presentation toggle stays at the upper-left beside the legends');
+    assert.equal(await matrix.locator('caption').count(), 0, 'no explanatory how-to-read copy');
+    assert.equal(await matrix.locator('tfoot th').textContent(), 'Actions');
+    assert.deepEqual(await matrix.locator('[data-matrix-column]').evaluateAll(columns => columns.map(column => ({
+      id: column.dataset.matrixColumn, label: column.textContent, kind: column.dataset.kind, group: column.dataset.group,
+      mono: column.dataset.kind === 'call' ? /mono/i.test(getComputedStyle(column.querySelector('button')).fontFamily) : undefined,
+    }))), JOURNEY_FLOW.matrix.columns.map(column => ({ id: column.id, label: column.label, kind: column.kind, group: column.exitGroup, mono: column.kind === 'call' ? true : undefined })));
+    assert.deepEqual(await matrix.locator('[data-matrix-row]').evaluateAll(rows => rows.map(row => row.dataset.matrixRow)), overviewBoxes.map(box => box.id));
+    assert.deepEqual(await matrix.locator('[data-matrix-total]').allTextContents(), JOURNEY_FLOW.matrix.columns.map(column => String(column.count)));
+    for (const row of JOURNEY_FLOW.matrix.rows) {
+      assert.equal(await matrixRow(row.id).getAttribute('href'), matrixHash(row.id), `${theme} ${row.id}: matrix action deep link`);
+      const states = await matrix.locator(`[data-matrix-row="${row.id}"] [data-matrix-cell]`).evaluateAll(cells =>
+        cells.map(cell => ({ id: cell.dataset.matrixCell, state: cell.dataset.state, title: cell.title, count: cell.querySelector('[data-count="true"]')?.textContent ?? '' })));
+      for (const [id, cell] of Object.entries(row.cells)) {
+        const actual = states.find(candidate => candidate.id === id);
+        assert.equal(actual?.state, cell.state, `${theme} ${row.id}/${id}: real versus potential state`);
+        assert.equal(actual.title, cell.title, 'cell uses the precomputed canonical path tooltip');
+        assert.equal(actual.count, JOURNEY_FLOW.matrix.columns.find(column => column.id === id).kind === 'call' && cell.count > 1 ? String(cell.count) : '', 'repeated actual calls show their computed occurrence count');
+        for (const ref of [...cell.moveRefs, ...cell.potentialRefs].filter(ref => !ref.main)) {
+          assert.ok(actual.title.includes(row.action.otherPaths.find(path => path.id === ref.path).name), 'other-path presence names the canonical authored route');
+        }
+      }
+    }
+    assert.equal(await overview.locator('.map-legend').count(), 1, 'matrix keeps proof legend');
+    assert.deepEqual(await overview.locator('.overview-catches li').allTextContents(), OVERVIEW.catches, 'matrix retains the same catches once');
+    const coreIds = OVERVIEW.strips.filter(strip => !strip.optional).flatMap(strip => strip.boxes.map(box => box.id));
+    const matrixGeometry = await matrix.evaluate((table, coreIds) => {
+      const scroll = table.closest('.overview-matrix-scroll');
+      const viewport = table.closest('.journey-canvas-viewport').getBoundingClientRect();
+      const coreRows = [...table.querySelectorAll('[data-matrix-row]')].filter(row => coreIds.includes(row.dataset.matrixRow));
+      return { noHorizontalScroll: scroll.scrollWidth <= scroll.clientWidth + 1,
+        allColumnsFit: table.getBoundingClientRect().right <= viewport.right + 1,
+        coreRowsFit: coreRows.every(row => row.getBoundingClientRect().bottom <= Math.min(viewport.bottom, scroll.getBoundingClientRect().bottom) + 1) };
+    }, coreIds);
+    assert.deepEqual(matrixGeometry, { noHorizontalScroll: true, allColumnsFit: true, coreRowsFit: true }, `${theme}: core rows and all columns fit at default 1568×1000 zoom`);
+    const newTab = page.context().waitForEvent('page');
+    await matrixRow('C1').click({ button: 'middle' });
+    const modifiedPage = await newTab;
+    await modifiedPage.waitForURL(url => url.hash === matrixHash('C1'));
+    await modifiedPage.locator('[data-overview-step-panel="C1"]').waitFor();
+    assert.equal(parseIndexHash(new URL(modifiedPage.url()).hash).mapView, 'matrix', 'native modified click keeps matrix and opens the real action pane');
+    await modifiedPage.close();
+    const column = JOURNEY_FLOW.matrix.columns.find(column => column.kind === 'call');
+    const columnButton = matrix.locator('[data-matrix-column]').filter({ has: page.getByRole('button', { name: column.label, exact: true }) }).getByRole('button');
+    await columnButton.click();
+    assert.deepEqual(await matrix.locator('[data-matrix-row]').evaluateAll(rows => rows.map(row => ({
+      id: row.dataset.matrixRow, match: row.dataset.filterMatch,
+    }))), JOURNEY_FLOW.matrix.rows.map(row => ({ id: row.id, match: String(Boolean(row.cells[column.id])) })));
+    await columnButton.click();
+    assert.equal(await matrix.locator('[data-filter-match]').count(), 0, 'second column click clears');
+    await columnButton.click();
+    await page.keyboard.press('Escape');
+    assert.equal(await columnButton.getAttribute('aria-pressed'), 'false', 'Escape clears column selection');
+    for (const chip of JOURNEY_FLOW.exitChips) {
+      const button = overview.locator(`.overview-exit-chip[data-group="${chip.id}"]`);
+      await columnButton.click();
+      await button.click();
+      assert.equal(await columnButton.getAttribute('aria-pressed'), 'false', 'ownership selection clears the previous column filter');
+      assert.deepEqual(await matrix.locator('[data-matrix-row]').evaluateAll(rows => rows.map(row => ({
+        id: row.dataset.matrixRow, match: row.dataset.filterMatch,
+      }))), overviewBoxes.map(box => ({ id: box.id, match: String(chip.actionIds.includes(box.id)) })));
+      await presentation.getByRole('button', { name: 'Path', exact: true }).click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'true', 'same ownership filter survives view switching');
+      assert.deepEqual(await overviewStrips.locator('[data-overview-box]').evaluateAll(rows => rows.map(row => ({
+        id: row.dataset.overviewBox, match: row.dataset.filterMatch,
+      }))), overviewBoxes.map(box => ({ id: box.id, match: String(chip.actionIds.includes(box.id)) })));
+      await presentation.getByRole('button', { name: 'Matrix', exact: true }).click();
+      await columnButton.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'false', 'column selection clears the ownership filter');
+      assert.deepEqual(await matrix.locator('[data-matrix-row]').evaluateAll(rows => rows.map(row => ({
+        id: row.dataset.matrixRow, match: row.dataset.filterMatch,
+      }))), JOURNEY_FLOW.matrix.rows.map(row => ({ id: row.id, match: String(Boolean(row.cells[column.id])) })));
+      await columnButton.click();
+    }
+    await columnButton.click();
+    await presentation.getByRole('button', { name: 'Path', exact: true }).click();
+    assert.equal(await overviewStrips.locator('[data-filter-match]').count(), 0, 'Path never retains an invisible matrix column filter');
+    await presentation.getByRole('button', { name: 'Matrix', exact: true }).click();
+    assert.equal(await columnButton.getAttribute('aria-pressed'), 'false', 'leaving Matrix clears its column selection');
+    for (const key of ['Enter', 'Space']) {
+      await matrixRow('B1').focus();
+      await page.keyboard.press(key);
+      await panelFor('B1').waitFor();
+      assert.equal(new URL(page.url()).hash, matrixHash('B1'));
+      const historyLength = await page.evaluate(() => history.length);
+      await matrixRow('C1').click();
+      await panelFor('C1').waitFor();
+      assert.equal(await page.evaluate(() => history.length), historyLength, 'matrix swaps replace the panel entry');
+      await presentation.getByRole('button', { name: 'Path', exact: true }).click();
+      await panelFor('C1').waitFor();
+      assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, 'C1', 'view switching retains selected action');
+      await presentation.getByRole('button', { name: 'Matrix', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await panelFor('C1').waitFor({ state: 'detached' });
+      assert.equal(parseIndexHash(new URL(page.url()).hash).mapView, 'matrix', 'panel-owned Back retains current presentation');
+      assert.ok(await matrixRow('C1').evaluate(row => row === document.activeElement), 'focus returns to matrix row');
+    }
+    await matrixRow('D1').click();
+    await panelFor('D1').waitFor();
+    await page.goBack();
+    await panelFor('D1').waitFor({ state: 'detached' });
+    await page.goForward();
+    await panelFor('D1').waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).mapView, 'matrix');
+    await page.goto(`${server.resolvedUrls.local[0]}${matrixHash('C1')}`);
+    await panelFor('C1').waitFor();
+    await page.reload();
+    await panelFor('C1').waitFor();
+    await page.goBack();
+    await panelFor('C1').waitFor({ state: 'detached' });
+    await matrix.waitFor();
+    assert.equal(parseIndexHash(new URL(page.url()).hash).mapView, 'matrix', 'direct matrix pane reload and Back stay in matrix');
+  }
+  await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
+  await cardFor('B1').click();
+  await panelFor('B1').waitFor();
+  await presentation.getByRole('button', { name: 'Matrix', exact: true }).click();
+  await page.reload();
+  await panelFor('B1').waitFor();
+  await page.goBack();
+  await panelFor('B1').waitFor({ state: 'detached' });
+  await matrix.waitFor();
+  assert.equal(parseIndexHash(new URL(page.url()).hash).mapView, 'matrix', 'presentation change survives pane reload before panel-owned Back');
   await page.evaluate(theme => {
     document.documentElement.classList.toggle('dark', theme.dark);
     document.documentElement.style.colorScheme = theme.colorScheme;

@@ -49,8 +49,11 @@ export type ResolvedScreenRef = ScreenRef & { flow: Flow; screens: StepScreen[];
 export type NormalizedAction = Omit<ActionDefinition, "actor"> & { surface: string; actorId: string; actor: string; opens: true; moves: ResolvedMove[]; calls: ToolCalls; findings: Finding[]; conversation: ResolvedScreenRef[]; conversationHole: "no-journey" | "no-chat" | null; otherPaths: ResolvedOtherPath[]; outOfBotMarks: OutOfBotMark[]; outOfBotCounts: OutOfBotCounts; exitPlaces: ExitPlace[]; missingMcpPaths: MissingMcpPath[]; evals: ResolvedEval[]; journey?: JourneyDestination; mainKinds: Kind[]; alternativeKinds: Kind[]; kindTypes: Kind[] };
 export type GroupModel = FlowGroup & { items: NormalizedAction[] };
 export type FlowTotals = { actions: number; trips: number; byHand: number; client: number; calls: number };
-export type MatrixColumn = { id: string; kind: "call" | "place"; label: string; tool?: ToolRecord; group?: CapabilityGroup; count: number; main: number; other: number };
-export type MatrixCell = { column: string; count: number; main: number; other: number; moves: string[]; moveRefs: { id: string; main: boolean; path?: string }[]; findings: Finding[]; kinds: Kind[]; state: "call" | "person" | "missing" };
+/** count/totals count distinct actions with actual occurrences; main/other count occurrences, never potentials. */
+export type MatrixColumn = { id: string; kind: "call" | "place"; label: string; tool?: ToolRecord; group?: CapabilityGroup; exitGroup?: ExitGroupId; count: number; main: number; other: number };
+export type MatrixMoveRef = { id: string; main: boolean; path?: string };
+/** moveRefs/count/main/other describe actual occurrences only; potentialRefs retain capability-only provenance. */
+export type MatrixCell = { column: string; title: string; count: number; main: number; other: number; moves: string[]; moveRefs: MatrixMoveRef[]; potentialRefs: MatrixMoveRef[]; findings: Finding[]; kinds: Kind[]; state: "call" | "person" | "missing" | "potential" };
 export type MatrixRow = { id: string; action: NormalizedAction; group?: string; cells: Record<string, MatrixCell> };
 export type FlowMatrix = { columns: MatrixColumn[]; rows: MatrixRow[]; totals: Record<string, number> };
 export type JourneyFlow = { actions: NormalizedAction[]; byId: Record<string, NormalizedAction>; groups: GroupModel[]; stages: GroupModel[]; sideFlows: GroupModel[]; byStep: Record<string, ToolCalls>; totals: FlowTotals; exitChips: ExitChip[]; chipCounts: Record<Kind, number>; outOfBotCounts: OutOfBotCounts; missingMcpPaths: MissingMcpPath[]; matrix: FlowMatrix; kinds: KindDescriptor[] };

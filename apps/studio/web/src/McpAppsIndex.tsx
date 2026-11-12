@@ -49,9 +49,9 @@ const FLOW = buildJourneyFlow({
   evals: EVALS,
 });
 const TOOL_CALLS = buildToolIndex(surface as ToolCatalog, FLOW_FILES, FLOW.byStep);
-const OVERVIEW_LINKS = Object.fromEntries(FLOW.actions.map(action => [action.id,
-  indexHash({ tab: "flows", sub: "web", artboard: "overview", flow: "", step: 1, platform: "", splices: false, overviewStep: action.id }),
-]));
+const OVERVIEW_LINKS = Object.fromEntries((["path", "matrix"] as const).map(mapView => [mapView, Object.fromEntries(FLOW.actions.map(action => [action.id,
+  indexHash({ tab: "flows", sub: "web", artboard: "overview", flow: "", step: 1, platform: "", splices: false, mapView, overviewStep: action.id }),
+]))]));
 const ACTION_PANELS = FLOW.byId;
 const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: "default" })["./flows/bots.json"];
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
@@ -509,6 +509,7 @@ export function McpAppsIndex() {
   const content = useRef<HTMLElement>(null);
   const latestCard = useRef<HTMLElement | null>(null);
   const panelEntry = useRef(false);
+  const panelPresentation = useRef<"path" | "matrix" | null>(null);
   useMountEffect(() => {
     const normalize = () => {
       const current = parseIndexHash(window.location.hash);
@@ -523,16 +524,22 @@ export function McpAppsIndex() {
         history.pushState({ ...history.state, overviewStepEntry: true }, "", indexHash({ ...current, sub: "web" }));
       }
       panelEntry.current = true;
+      panelPresentation.current = history.state?.overviewPresentation ?? null;
     };
     normalize();
     const route = () => {
-      const current = parseIndexHash(window.location.hash);
-      if (new URLSearchParams(window.location.hash.split("?")[1]).get("view") === "tools" || current?.overviewStep) normalize();
+      let current = parseIndexHash(window.location.hash);
+      if (new URLSearchParams(window.location.hash.split("?")[1]).get("view") === "tools" || current?.overviewStep) { normalize(); current = parseIndexHash(window.location.hash); }
       if (!parseIndexHash(window.location.hash)?.overviewStep && panelEntry.current) {
         panelEntry.current = false;
+        if (current && panelPresentation.current) {
+          current = { ...current, mapView: panelPresentation.current };
+          history.replaceState({ ...history.state, overviewPresentation: undefined }, "", indexHash(current));
+          panelPresentation.current = null;
+        }
         latestCard.current?.focus({ preventScroll: true });
       }
-      setView(parseIndexHash(window.location.hash));
+      setView(current);
     };
     window.addEventListener("hashchange", route);
     window.addEventListener("popstate", route);
@@ -542,7 +549,7 @@ export function McpAppsIndex() {
     if (!view?.overviewStep) return;
     const card = document.querySelector<HTMLElement>(`[data-overview-box="${CSS.escape(view.overviewStep)}"]`);
     if (card) { latestCard.current = card; card.scrollIntoView({ block: "nearest", inline: "nearest" }); }
-  }, [view?.overviewStep]);
+  }, [view?.overviewStep, view?.mapView]);
   useLayoutEffect(() => { content.current?.scrollTo(0, 0); }, [view?.tab, view?.sub, view?.flow, view?.step, view?.eval]);
   if (!view) return null;
   const flow = FLOWS.find(item => item.id === view.flow);
@@ -554,9 +561,16 @@ export function McpAppsIndex() {
   const matchingFlows = titled.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const set: SetView = patch => {
     const next = { ...view, overviewStep: undefined, ...patch };
+    panelPresentation.current = null;
     panelEntry.current = false;
     setView(next);
     history.replaceState({ ...history.state, overviewStepEntry: false }, "", indexHash(next));
+  };
+  const setPresentation = (mapView: "path" | "matrix") => {
+    const next = { ...view, mapView };
+    if (panelEntry.current) panelPresentation.current = mapView;
+    history.replaceState({ ...history.state, overviewPresentation: panelEntry.current ? mapView : undefined }, "", indexHash(next));
+    setView(next);
   };
   const panel = view.tab === "flows" && !flow && activeArtboard === "overview" && view.overviewStep ? ACTION_PANELS[view.overviewStep] : undefined;
   const openOverviewStep = (id: string, card: HTMLElement) => {
@@ -611,7 +625,7 @@ export function McpAppsIndex() {
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={setPlatform} /><LayerSwitch flow={flow} platform={platform} splices={view.splices} set={set} /></div>
         <StepThrough view={stepView} platform={platform} set={set} />
       </> : activeArtboard === "overview" ? <div className="overview-with-panel" data-panel-open={panel?.opens || undefined}>
-        <JourneyOverview links={OVERVIEW_LINKS} model={FLOW} selected={panel?.id} onOpen={openOverviewStep} />
+        <JourneyOverview links={OVERVIEW_LINKS[view.mapView ?? "path"]} model={FLOW} selected={panel?.id} onOpen={openOverviewStep} presentation={view.mapView ?? "path"} onPresentation={setPresentation} />
         {panel?.opens && <OverviewStepPanel panel={panel} onClose={closeOverviewStep} returnFocus={() => latestCard.current} />}
       </div> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
         : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)

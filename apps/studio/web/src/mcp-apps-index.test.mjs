@@ -118,6 +118,25 @@ test("overview step links round-trip only on the overview chart", () => {
   assert.equal(parseIndexHash("#dev/components?overviewStep=").overviewStep, undefined);
 });
 
+test("matrix presentation round-trips with action deep links and stays scoped to overview", () => {
+  for (const hash of ["#dev/components?view=matrix", "#dev/components?artboard=overview&view=matrix", "#dev/components?view=matrix&overviewStep=C1"]) {
+    const view = parseIndexHash(hash);
+    assert.equal(view.mapView, "matrix");
+    assert.equal(indexHash(view), hash);
+  }
+  const matrix = parseIndexHash("#dev/components?view=matrix&overviewStep=C1");
+  assert.equal(parseIndexHash(indexHash({ ...matrix, mapView: "path" })).mapView, undefined);
+  assert.equal(parseIndexHash(indexHash({ ...matrix, mapView: "path" })).overviewStep, "C1");
+  for (const patch of [{ tab: "evals" }, { tab: "components" }, { tab: "brand" }, { flow: "ship" }, { artboard: "ship" }]) {
+    const hash = indexHash({ ...matrix, ...patch });
+    assert.notEqual(new URLSearchParams(hash.split("?")[1]).get("view"), "matrix");
+    assert.equal(parseIndexHash(hash).mapView, undefined);
+  }
+  for (const query of ["view=matrix&flow=ship", "view=matrix&artboard=ship"]) {
+    assert.equal(parseIndexHash(`#dev/components?${query}`).mapView, undefined);
+  }
+});
+
 test("retired path and filter parameters do not become overview route state", () => {
   for (const query of ["overviewPath=code", "overviewStep=B4&overviewPath=code",
     "overviewStep=B4&filter=by-hand", "overviewStep=B4&kinds=by-hand,no-eval"]) {

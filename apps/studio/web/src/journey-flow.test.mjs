@@ -219,13 +219,19 @@ test("exit ownership includes unavailable calls, dedupes all paths and counts ca
     { id: "on-platform-off-bot", label: "On platform, off bot", actionIds: ["A", "B"], count: 2 },
   ]);
   for (const chip of model.exitChips) assert.equal(chip.count, chip.actionIds.length);
+  assert.equal(model.matrix.rows[1].cells["place:studio"].count, 1, "neutral owned exits remain visible");
+  assert.equal(model.matrix.rows[1].cells["place:github"], undefined, "unproven exits stay excluded");
+  assert.equal(model.matrix.rows[2].cells["place:client"], undefined, "entry is not an exit");
+  assert.equal(model.matrix.columns.find(column => column.id === "place:studio").count, 2, "count distinct actions");
+  assert.equal(model.matrix.columns.find(column => column.id === "place:studio").other, 2, "occurrences retain route counts");
 });
 
 test("compound place metadata expands canonical pages without multiplying move or card counts", () => {
   const input = fixture();
   input.map.places.push(
     { id: "access", label: "Dashboard · Access" },
-    { id: "dashboard-settings", label: "Dashboard", placeIds: ["studio", "access"] },
+    { id: "studio-alias", label: "Changes alias", placeIds: ["studio"] },
+    { id: "dashboard-settings", label: "Dashboard", placeIds: ["studio-alias", "access", "studio"] },
   );
   input.map.actions.A.moves = [
     input.person("settings", "dashboard-settings", "ours"),
@@ -239,6 +245,16 @@ test("compound place metadata expands canonical pages without multiplying move o
   assert.equal(action.moves.length, 2);
   assert.equal(action.moves[0].place, "dashboard-settings");
   assert.equal(model.exitChips.find(chip => chip.id === "on-platform-off-bot").count, 1);
+  const row = model.matrix.rows[0];
+  assert.deepEqual(row.cells["place:studio"].moveRefs, [
+    { id: "settings", main: true }, { id: "same-page", main: true },
+  ]);
+  assert.deepEqual(row.cells["place:access"].moveRefs, [{ id: "settings", main: true }]);
+  assert.equal(row.cells["place:dashboard-settings"], undefined);
+  assert.equal(row.cells["place:studio-alias"], undefined);
+  assert.equal(model.matrix.columns.find(column => column.id === "place:studio").count, 1);
+  assert.equal(model.matrix.columns.find(column => column.id === "place:studio").main, 2);
+  assert.equal(model.matrix.columns.find(column => column.id === "place:studio").exitGroup, "on-platform-off-bot");
 });
 
 test("one fact updates marks, move counts, card chips and matrix without inventing calls", () => {
@@ -250,6 +266,10 @@ test("one fact updates marks, move counts, card chips and matrix without inventi
   assert.equal(model.outOfBotCounts["by-hand"].main, 1);
   assert.equal(model.chipCounts["by-hand"], 1);
   assert.deepEqual(model.matrix.rows[0].cells["place:studio"].kinds, ["by-hand"]);
+  assert.equal(model.matrix.rows[0].cells["instance:read_thread"].state, "potential");
+  assert.equal(model.matrix.rows[0].cells["instance:read_thread"].count, 0);
+  assert.equal(model.matrix.columns.find(column => column.id === "instance:read_thread").count, 0);
+  assert.deepEqual(model.matrix.rows[0].cells["instance:read_thread"].potentialRefs, [{ id: "manual", main: true }]);
   person.mustBeBrowser = true;
   person.rule = input.source;
   model = buildJourneyFlow(input);
@@ -318,6 +338,142 @@ test("alternative moves and findings resolve without entering the approved pane 
   input.map.actions.A.otherPaths[0].findings = [];
   input.map.actions.A.otherPaths[0].moves[0].id = "read";
   assert.throws(() => buildJourneyFlow(input), /duplicate\/missing move/);
+});
+
+test("matrix separates capability provenance from real invocations and counts distinct actions", () => {
+  const input = fixture(), references = input.references;
+  const equivalent = (id, operation = "instance:read_thread", extra = {}) => input.person(id, "studio", "ours", {
+    mcpPath: { operations: [operation], available: true, references }, ...extra,
+  });
+  input.map.actions.A.moves = [
+    equivalent("manual-before", "instance:show_thread"),
+    input.call("instance:show_thread", "first"),
+    input.call("instance:show_thread", "again"),
+    equivalent("manual-after", "instance:show_thread"),
+  ];
+  input.map.actions.A.otherPaths = [{
+    id: "route", name: "Other", references, moves: [
+      equivalent("possible"),
+      input.call("instance:show_thread", "other-call"),
+      equivalent("different-person", "instance:inventory", { actor: "teammate" }),
+    ],
+  }];
+  input.map.actions.B.moves = [equivalent("potential-only")];
+  input.map.actions.A.findings = [{
+    id: "availability-finding", kind: "not-reachable", call: "instance:show_thread", move: "first",
+    references, verification: input.verification,
+  }];
+  input.map.actions.C.moves = [];
+  const model = buildJourneyFlow(input), row = model.matrix.rows[0];
+  const actual = row.cells["instance:show_thread"];
+  assert.equal(actual.state, "call");
+  assert.equal(actual.count, 3);
+  assert.equal(actual.main, 2);
+  assert.equal(actual.other, 1);
+  assert.deepEqual(actual.moveRefs, [
+    { id: "first", main: true }, { id: "again", main: true },
+    { id: "other-call", main: false, path: "route" },
+  ]);
+  assert.deepEqual(actual.potentialRefs, [{ id: "manual-before", main: true }, { id: "manual-after", main: true }]);
+  assert.equal(actual.title, "show_thread\nMain: 2 calls\nOther · Other: 1 call\nPotential · Main: 2 crossings");
+  assert.doesNotMatch(actual.title, /manual-before|manual-after|other-call|route/);
+  const potential = row.cells["instance:read_thread"];
+  assert.equal(potential.state, "potential");
+  assert.deepEqual(potential.moveRefs, []);
+  assert.deepEqual(potential.potentialRefs, [{ id: "possible", main: false, path: "route" }]);
+  assert.deepEqual([potential.count, potential.main, potential.other], [0, 0, 0]);
+  assert.equal(potential.title, "read_thread\nPotential · Other · Other: 1 crossing");
+  assert.equal(row.cells["place:studio"].title, "Studio · Changes\nMain: 2 exits\nOther · Other: 2 exits\nCould be: show_thread, read_thread");
+  assert.equal(row.cells["instance:inventory"], undefined, "another person's work is not an equivalent");
+  const column = model.matrix.columns.find(column => column.id === "instance:show_thread");
+  assert.deepEqual([column.count, column.main, column.other], [1, 2, 1]);
+  assert.equal(model.matrix.totals[column.id], 1);
+  assert.equal(model.matrix.columns.find(column => column.id === "instance:read_thread").count, 0);
+  assert.deepEqual(model.byId.A.calls.tools, [input.catalog.operations[0]]);
+  assert.deepEqual(model.byId.B.calls.tools, []);
+  assert.deepEqual(model.byStep["sample#first"].tools, [input.catalog.operations[0]]);
+  assert.equal(model.totals.calls, 2, "legacy totals remain main-path invocations");
+});
+
+test("unavailable, unknown, unverified and browser-only equivalents never create potential calls", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves = [];
+  input.map.actions.B.moves = [];
+  input.map.actions.C.moves = [];
+  for (const available of [false, null, undefined]) input.map.actions.A.moves.push(
+    input.person(`availability-${available}`, "studio", "ours", {
+      mcpPath: { operations: ["instance:inventory"], available, references },
+    }),
+  );
+  for (const available of [false, null]) input.map.actions.A.moves.push(
+    input.person(`verification-${available}`, "studio", "ours", {
+      verification: { ...input.verification, available },
+      mcpPath: { operations: ["instance:inventory"], available: true, references },
+    }),
+  );
+  for (const status of ["wrong", "unproven"]) input.map.actions.A.moves.push(
+    input.person(status, "github", "outside", {
+      verification: { ...input.verification, status },
+      mcpPath: { operations: ["instance:inventory"], available: true, references },
+    }),
+  );
+  input.map.actions.A.moves.push(input.person("browser", "studio", "ours", {
+    mustBeBrowser: true, rule: input.source,
+    mcpPath: { operations: ["instance:inventory"], available: true, references },
+  }), input.person("empty", "studio", "ours", { mcpPath: { operations: [], available: true, references } }));
+  const model = buildJourneyFlow(input), row = model.matrix.rows[0];
+  assert.equal(model.matrix.columns.some(column => column.kind === "call"), false);
+  assert.equal(row.cells["place:studio"].count, 7);
+  assert.equal(row.cells["place:github"], undefined);
+  assert.deepEqual(model.byId.A.calls.tools, []);
+  assert.equal(model.totals.calls, 0);
+  assert.equal(row.cells["place:studio"].title, "Studio · Changes\nMain: 7 exits\nEquivalent not established");
+});
+
+test("place titles distinguish sourced unavailability from unknown equivalents", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves = [input.person("unavailable-internal-id", "studio", "ours", {
+    mcpPath: { operations: ["instance:inventory"], available: false, references },
+  })];
+  input.map.actions.B.moves = [input.person("unknown-internal-id", "studio", "ours")];
+  input.map.actions.C.moves = [];
+  const model = buildJourneyFlow(input);
+  assert.equal(model.matrix.rows[0].cells["place:studio"].title, "Studio · Changes\nMain: 1 exit\nEquivalent unavailable");
+  assert.equal(model.matrix.rows[1].cells["place:studio"].title, "Studio · Changes\nMain: 1 exit\nEquivalent not established");
+});
+
+test("matrix columns group first-use calls by server then canonical places by ownership", () => {
+  const input = fixture(), references = input.references;
+  input.map.actions.A.moves = [
+    input.person("ours-first", "studio", "ours"),
+    input.call("instance:read_thread", "instance-first"),
+    input.person("possible", "studio", "ours", {
+      mcpPath: { operations: ["account:status"], available: true, references },
+    }),
+    input.call("instance:show_thread", "instance-second"),
+    input.person("outside", "github", "outside"),
+    input.person("settings", "client", "client"),
+  ];
+  input.map.actions.B.moves = [];
+  input.map.actions.C.moves = [];
+  const model = buildJourneyFlow(input);
+  assert.deepEqual(model.matrix.columns.map(column => column.id), [
+    "account:status", "instance:read_thread", "instance:show_thread",
+    "place:github", "place:client", "place:studio",
+  ]);
+  assert.deepEqual(model.matrix.columns.filter(column => column.kind === "place").map(column => column.exitGroup), [
+    "off-platform", "off-platform", "on-platform-off-bot",
+  ]);
+});
+
+test("canonical exit resolution rejects unknown leaves and alias cycles", () => {
+  const input = fixture();
+  input.map.actions.A.moves = [input.person("alias", "studio", "ours")];
+  const place = input.map.places.find(place => place.id === "studio");
+  place.placeIds = ["absent"];
+  assert.throws(() => buildJourneyFlow(input), /unknown exit place absent/);
+  place.placeIds = ["studio"];
+  assert.throws(() => buildJourneyFlow(input), /cyclic exit place studio/);
 });
 
 test("eval IDs resolve registry state and runtime-only IDs never imply a result", () => {
@@ -401,7 +557,7 @@ test("chart memberships resolve every action exactly once in chart order", () =>
   assert.throws(() => buildJourneyFlow(input), /exactly one flow/);
 });
 
-test("matrix ties are bidirectional and column counts are sums of actual moves", () => {
+test("matrix ties are bidirectional and column counts are distinct actions", () => {
   const input = fixture();
   input.map.actions.A.moves.push(input.person("outside", "github", "outside"), input.call("account:status", "status"));
   input.map.actions.A.otherPaths = [{
@@ -427,10 +583,10 @@ test("matrix ties are bidirectional and column counts are sums of actual moves",
     }
   }
   for (const column of model.matrix.columns) {
-    const recount = model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.count ?? 0), 0);
+    const recount = model.matrix.rows.filter(row => (row.cells[column.id]?.count ?? 0) > 0).length;
     assert.equal(column.count, recount);
     assert.equal(model.matrix.totals[column.id], recount);
-    assert.equal(column.main + column.other, column.count);
+    assert.equal(column.main + column.other, model.matrix.rows.reduce((sum, row) => sum + (row.cells[column.id]?.count ?? 0), 0));
     if (column.tool) assert.equal(toolKey(column.tool), column.id);
   }
   assert.equal(model.matrix.columns[0].tool.server, "account");
@@ -503,7 +659,7 @@ test("same-actor unavailable calls become missing paths; unknown availability re
     assert.equal(model.outOfBotCounts["by-hand"].main, Number(available === true));
     assert.equal(model.missingMcpPaths.length, Number(available === false));
     assert.equal(action.mainKinds.includes("not-reachable"), available === false);
-    assert.equal(Boolean(model.matrix.rows[0].cells["place:studio"]), available === true || available === false);
+    assert.equal(Boolean(model.matrix.rows[0].cells["place:studio"]), true, "ownership does not depend on availability");
     assert.deepEqual(action.calls.tools, []);
   }
   const input = fixture();
@@ -517,7 +673,8 @@ test("same-actor unavailable calls become missing paths; unknown availability re
   person.verification.available = null;
   model = buildJourneyFlow(input);
   assert.deepEqual(model.missingMcpPaths, []);
-  assert.deepEqual(model.matrix.rows[0].cells, {});
+  assert.equal(model.matrix.rows[0].cells["place:studio"].state, "person");
+  assert.equal(model.matrix.rows[0].cells["place:studio"].count, 1);
 });
 
 test("unproven or unverified findings retain reasons without tinting cards, partners or matrix", () => {
@@ -572,7 +729,9 @@ test("holds alone never turns an absent or empty MCP path into a missing state",
   const model = buildJourneyFlow(input), action = model.byId.A;
   assert.deepEqual(action.outOfBotMarks, []);
   assert.deepEqual(action.missingMcpPaths, []);
-  assert.deepEqual(model.matrix.rows[0].cells, {});
+  assert.equal(model.matrix.rows[0].cells["place:studio"].state, "person");
+  assert.equal(model.matrix.rows[0].cells["place:studio"].count, 3);
+  assert.equal(model.matrix.columns.some(column => column.kind === "call" && model.matrix.rows[0].cells[column.id]), false);
   assert.equal(action.kindTypes.includes("not-reachable"), false);
   assert.equal(model.chipCounts["not-reachable"], 0);
   assert.equal(model.outOfBotCounts["by-hand"].main, 0);

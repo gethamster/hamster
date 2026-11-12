@@ -24,14 +24,27 @@ const EXIT_GROUPS = [
   { id: "on-platform-off-bot", label: "On platform, off bot" },
 ];
 
+function canonicalPlaceIds(id, placesById, ancestors = []) {
+  const place = placesById.get(id);
+  if (!place) fail(`unknown exit place ${id}`);
+  if (ancestors.includes(id)) fail(`cyclic exit place ${id}`);
+  return place.placeIds
+    ? unique(place.placeIds.flatMap(child => canonicalPlaceIds(child, placesById, [...ancestors, id])))
+    : [id];
+}
+
+function exitGroup(move) {
+  if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds" || !move.owner) return null;
+  return move.owner === "ours" ? "on-platform-off-bot" : "off-platform";
+}
+
 function summarizeExitPlaces(action, placesById) {
   const places = new Map();
   for (const route of [{ moves: action.moves }, ...action.otherPaths]) for (const move of route.moves) {
-    if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds" || !move.owner) continue;
-    const group = move.owner === "ours" ? "on-platform-off-bot" : "off-platform";
-    for (const id of placesById.get(move.place).placeIds ?? [move.place]) {
+    const group = exitGroup(move);
+    if (!group) continue;
+    for (const id of canonicalPlaceIds(move.place, placesById)) {
       const definition = placesById.get(id);
-      if (!definition) fail(`unknown exit place ${id}`);
       const place = places.get(id) ?? { place: id, label: definition.label, group, pathNames: [], operations: [] };
       if (route.name && !place.pathNames.includes(route.name)) place.pathNames.push(route.name);
       place.operations = unique([...place.operations, ...(move.mcpPath?.operations ?? [])]);
@@ -350,40 +363,69 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
     const cells = {};
     const missingMoves = new Set(action.missingMcpPaths.map(move => move.move));
     const routes = [{ moves: action.moves }, ...action.otherPaths];
-    for (const route of routes) for (const move of route.moves) {
-      if (move.kind !== "call" && !(move.kind === "person" && move.place && !move.entry)) continue;
-      if (move.kind === "person" && !move.flowKind && !missingMoves.has(move.id)) continue;
-      const isCall = move.kind === "call", id = isCall ? move.call.operation : `place:${move.place}`;
-      if (!columnById.has(id)) columnById.set(id, isCall
-        ? { id, kind: "call", label: toolLabel(move.call.tool), tool: move.call.tool, group: groupByOperation.get(id), count: 0, main: 0, other: 0 }
-        : { id, kind: "place", label: move.placeLabel, count: 0, main: 0, other: 0 });
-      const cell = cells[id] ??= { column: id, count: 0, main: 0, other: 0, moves: [], moveRefs: [], findings: [], kinds: [], state: isCall ? "call" : "person" };
+    function addCell(id, move, route, { tool, place, potential = false } = {}) {
+      if (!columnById.has(id)) columnById.set(id, tool
+        ? { id, kind: "call", label: toolLabel(tool), tool, group: groupByOperation.get(id), count: 0, main: 0, other: 0 }
+        : { id, kind: "place", label: placesById.get(place).label, exitGroup: exitGroup(move), count: 0, main: 0, other: 0 });
+      const cell = cells[id] ??= { column: id, count: 0, main: 0, other: 0, moves: [], moveRefs: [], potentialRefs: [], findings: [], kinds: [], state: potential ? "potential" : tool ? "call" : "person" };
       const main = route.id === undefined;
+      const ref = { id: move.id, main, ...(main ? {} : { path: route.id }) };
+      if (potential) {
+        cell.potentialRefs.push(ref);
+        return;
+      }
       cell.count++;
       cell.moves.push(move.id);
-      cell.moveRefs.push({ id: move.id, main, ...(main ? {} : { path: route.id }) });
+      cell.moveRefs.push(ref);
+      if (tool) cell.state = "call";
       if (move.flowKind && !cell.kinds.includes(move.flowKind)) cell.kinds.push(move.flowKind);
       if (missingMoves.has(move.id)) {
         if (!cell.kinds.includes("not-reachable")) cell.kinds.push("not-reachable");
         cell.state = "missing";
       }
       const column = columnById.get(id);
-      column.count++;
       if (main) { cell.main++; column.main++; }
       else { cell.other++; column.other++; }
     }
+    for (const route of routes) for (const move of route.moves) {
+      if (move.kind === "call") addCell(move.call.operation, move, route, { tool: move.call.tool });
+      if (!exitGroup(move)) continue;
+      for (const place of canonicalPlaceIds(move.place, placesById)) addCell(`place:${place}`, move, route, { place });
+      if (move.flowKind === "by-hand" && move.actor === action.actorId && move.mcpPath?.available === true) {
+        for (const tool of move.mcpPath.operations) addCell(toolKey(tool), move, route, { tool, potential: true });
+      }
+    }
+    for (const cell of Object.values(cells)) if (cell.count > 0) columnById.get(cell.column).count++;
     for (const finding of action.findings) {
       if (finding.verification?.status !== "holds" || !finding.call || !cells[finding.call]) continue;
       const cell = cells[finding.call];
       if (!cell.moveRefs.some(move => move.path === finding.path && (!finding.move || move.id === finding.move))) continue;
       cells[finding.call].findings.push(finding);
       cells[finding.call].kinds = unique([...cells[finding.call].kinds, finding.kind]);
-      if (["not-reachable", "not-built", "no-journey"].includes(finding.kind)) cells[finding.call].state = "missing";
+    }
+    for (const cell of Object.values(cells)) {
+      const column = columnById.get(cell.column);
+      const lines = [column.label];
+      for (const [refs, prefix, noun] of [[cell.moveRefs, "", column.kind === "call" ? "call" : "exit"], [cell.potentialRefs, "Potential · ", "crossing"]]) {
+        for (const route of routes) {
+          const count = refs.filter(ref => ref.path === route.id).length;
+          if (count) lines.push(`${prefix}${route.id === undefined ? "Main" : `Other · ${route.name}`}: ${count} ${noun}${count === 1 ? "" : "s"}`);
+        }
+      }
+      if (column.kind === "place") {
+        const moves = cell.moveRefs.map(ref => routes.find(route => route.id === ref.path).moves.find(move => move.id === ref.id));
+        const equivalents = unique(moves.filter(move => move.flowKind === "by-hand" && move.actor === action.actorId && move.mcpPath?.available === true)
+          .flatMap(move => move.mcpPath.operations));
+        if (equivalents.length) lines.push(`Could be: ${equivalents.map(toolLabel).join(", ")}`);
+        else if (moves.every(move => move.verification.available === false || move.mcpPath?.available === false)) lines.push("Equivalent unavailable");
+        else lines.push("Equivalent not established");
+      }
+      cell.title = lines.join("\n");
     }
     rows.push({ id: action.id, action, group: membership.get(action.id), cells });
   }
   const columns = [...columnById.values()].sort((a, b) => {
-    const rank = column => column.kind === "place" ? 2 : Number(column.tool.server !== "account");
+    const rank = column => column.kind === "place" ? 2 + EXIT_GROUPS.findIndex(group => group.id === column.exitGroup) : Number(column.tool.server !== "account");
     return rank(a) - rank(b);
   });
   const matrix = { columns, rows, totals: Object.fromEntries(columns.map(column => [column.id, column.count])) };

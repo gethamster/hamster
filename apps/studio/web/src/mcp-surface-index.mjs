@@ -1,5 +1,4 @@
 import { MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
-import { indexHash } from "./mcp-apps-index.mjs";
 
 export function toolKey(operation) {
   return `${operation.server}:${operation.name}`;
@@ -14,14 +13,6 @@ export function toolLabel(operation) {
 export function toolException(operation) {
   if (operation.availability[0]) return MAP_STATE_NAMES[operation.availability[0]];
   return operation.kind === "destructive" || operation.kind === "handoff" ? OPERATION_KINDS[operation.kind] : null;
-}
-
-export function toolHash(operation) {
-  return indexHash({ tab: "tools", sub: "web", flow: "", step: 1, platform: "", splices: false, ...(operation ? { tool: toolKey(operation) } : {}) });
-}
-
-export function groupHash(group, groupScope) {
-  return indexHash({ tab: "tools", sub: "web", flow: "", step: 1, platform: "", splices: false, group, groupScope });
 }
 
 function authoredCalls(screens = []) {

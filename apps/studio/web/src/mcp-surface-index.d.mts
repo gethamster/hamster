@@ -34,6 +34,4 @@ export type ToolCatalog = {
 export function toolKey(operation: Pick<ToolRecord, "server" | "name">): string;
 export function toolLabel(operation: Pick<ToolRecord, "name" | "surface" | "verb" | "path">): string;
 export function toolException(operation: Pick<ToolRecord, "availability" | "kind">): string | null;
-export function toolHash(operation?: Pick<ToolRecord, "server" | "name">): string;
-export function groupHash(group: string, groupScope?: "unreferenced"): string;
 export function buildToolIndex(catalog: Pick<ToolCatalog, "operations" | "stepCoverage">, flowFiles: Record<string, Flow>, mappedByStep?: Record<string, ToolCalls>): { byStep: Record<string, ToolCalls>; byFlow: Record<string, ToolCalls> };
