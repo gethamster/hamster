@@ -122,5 +122,46 @@ class InitializationForwardingTests(unittest.TestCase):
 
 
 
+class PersistentConversationTests(unittest.TestCase):
+    def test_interleaving_preserves_exact_actor_configs_and_member_resume(self):
+        import subprocess
+        from conversation import Conversation
+        terminal = {"type": "result", "subtype": "success", "is_error": False,
+                    "stop_reason": "end_turn", "total_cost_usd": 1}
+        process = subprocess.CompletedProcess([], 0, json.dumps(terminal), "")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("conversation.mcp_shim.Remote") as remote, \
+                patch("conversation.onboarding_eval.subprocess.run", return_value=process) as client:
+            remote.return_value.initialization = {"instructions": "Keep actor identity"}
+            remote.return_value.rpc.return_value = {"tools": []}
+            root = Path(directory)
+            member = Conversation("PERM-08", {"role": "instance", "url": "https://example.test/mcp",
+                                            "token": "member-only"}, root / "member")
+            grantor = Conversation("PERM-08", {"role": "instance", "url": "https://example.test/mcp",
+                                             "token": "grantor-only"}, root / "grantor")
+            member.turn("Ask for access")
+            grantor.turn("Show my messages")
+            member.turn("Check my live rights")
+            member_record, grantor_record = member.finish(), grantor.finish()
+            self.assertNotEqual(member_record["session_id"], grantor_record["session_id"])
+            commands = [invocation.args[0] for invocation in client.call_args_list]
+            self.assertIn("--session-id", commands[0])
+            self.assertIn(member.agent.session, commands[0])
+            self.assertIn("--session-id", commands[1])
+            self.assertIn(grantor.agent.session, commands[1])
+            self.assertIn("--resume", commands[2])
+            self.assertIn(member.agent.session, commands[2])
+            for actor, token in (("member", "member-only"), ("grantor", "grantor-only")):
+                state = root / actor / "connection.json"
+                self.assertEqual(json.loads(state.read_text())["instance"]["token"], token)
+                self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+                config = json.loads((root / actor / "mcp.json").read_text())
+                self.assertEqual(list(config["mcpServers"]), ["hamster-instance"])
+                self.assertIn(str(state.resolve()), config["mcpServers"]["hamster-instance"]["args"])
+            self.assertEqual(len(member_record["turns"]), 2)
+            self.assertEqual(len(grantor_record["turns"]), 1)
+            self.assertTrue(all(turn["completion"]["ok"] for turn in member_record["turns"]))
+
+
 if __name__ == "__main__":
     unittest.main()

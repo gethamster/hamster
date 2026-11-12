@@ -84,6 +84,10 @@ pub struct NetworkEndpoint {
     /// Keep `%2F` in request paths instead of rejecting it (npm scoped packages).
     #[prost(bool, tag = "11")]
     pub allow_encoded_slash: bool,
+    /// Do not scan this credentialed endpoint's bodies and websocket messages for
+    /// OpenShell's reserved reference syntax (a model conversation is free text).
+    #[prost(bool, tag = "25")]
+    pub allow_uninspected_credentials: bool,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct NetworkBinary {
@@ -160,6 +164,8 @@ struct FileEndpoint {
     allowed_ips: Vec<String>,
     #[serde(default)]
     allow_encoded_slash: bool,
+    #[serde(default)]
+    allow_uninspected_credentials: bool,
 }
 
 fn named(value: Option<&str>, names: &[(&str, i32)], what: &str) -> Result<i32> {
@@ -206,6 +212,7 @@ impl SandboxPolicy {
                     allowed_ips: endpoint.allowed_ips,
                     ports: endpoint.ports,
                     allow_encoded_slash: endpoint.allow_encoded_slash,
+                    allow_uninspected_credentials: endpoint.allow_uninspected_credentials,
                 });
             }
             network_policies.insert(
@@ -330,5 +337,44 @@ network_policies:
             .map(|endpoint| endpoint.host.as_str())
             .collect();
         assert_eq!(allowed, ["registry.npmjs.org", "registry.yarnpkg.com"]);
+    }
+
+    /// A model conversation can hold OpenShell's reserved reference text (an agent
+    /// reads source that names it). OpenShell then refuses the request, or closes
+    /// the websocket, unless every rule for the host opts out, so these rules must
+    /// match the fixed-host provider recipes. No other shipped endpoint opts out.
+    #[test]
+    fn shipped_policies_do_not_scan_model_conversations_for_references() {
+        for (policy, hosts) in [
+            (
+                include_str!("../../../../studio/server/examples/thread-minion/policy.yaml"),
+                &[
+                    "api.anthropic.com",
+                    "api2.cursor.sh",
+                    "chatgpt.com",
+                    "openrouter.ai",
+                    "tuara.com",
+                ][..],
+            ),
+            (
+                include_str!("../../../../studio/server/examples/team-workspace/policy.yaml"),
+                &["openrouter.ai", "tuara.com"][..],
+            ),
+        ] {
+            let policy = SandboxPolicy::parse(policy).unwrap();
+            let mut unscanned: Vec<_> = policy
+                .network_policies
+                .values()
+                .flat_map(|rule| &rule.endpoints)
+                .filter(|endpoint| endpoint.allow_uninspected_credentials)
+                .map(|endpoint| {
+                    // Still an inspected REST endpoint: only the content scan is off.
+                    assert_eq!((endpoint.protocol.as_str(), endpoint.tls), ("rest", 0));
+                    endpoint.host.as_str()
+                })
+                .collect();
+            unscanned.sort_unstable();
+            assert_eq!(unscanned, hosts);
+        }
     }
 }

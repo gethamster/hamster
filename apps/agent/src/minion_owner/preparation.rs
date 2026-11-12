@@ -47,7 +47,7 @@ impl Owner {
     ) {
         let started = Instant::now();
         let operation = self.preparation_files(thread, authority, name, id, files, started);
-        match tokio::time::timeout(Duration::from_secs(30), operation).await {
+        match tokio::time::timeout(STARTUP_ALLOWANCE, operation).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(%thread, %error, "dependency artifacts unavailable; using ordinary installation")
@@ -154,16 +154,16 @@ impl Owner {
         self.placement
             .upload_tree(authority, name, id, &root, &format!("{BOOT}/dependencies"))
             .await?;
-        // Reserve one second for committing the two small metadata files. Clone
-        // and checkpoint time is unrelated to the bounded dependency transfer.
-        let remaining = 29.0 - started.elapsed().as_secs_f64();
-        ensure!(
-            remaining > 0.0,
-            "dependency transfer exhausted its startup allowance"
-        );
-        tokio::fs::write(root.join("remaining-seconds"), remaining.to_string()).await?;
+        // Clone and checkpoint time is unrelated to the bounded dependency transfer.
+        let (marker, restore) = commit_budget(started.elapsed())
+            .context("dependency transfer exhausted its startup allowance")?;
+        tokio::fs::write(
+            root.join("remaining-seconds"),
+            restore.as_secs_f64().to_string(),
+        )
+        .await?;
         tokio::fs::write(root.join("index.json"), serde_json::to_vec(&restored)?).await?;
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(marker, async {
             for file in ["remaining-seconds", "index.json"] {
                 self.placement
                     .upload(
@@ -178,11 +178,85 @@ impl Owner {
             Ok::<(), anyhow::Error>(())
         })
         .await
-        .context("dependency commit marker timed out")??;
+        .with_context(|| {
+            format!(
+                "dependency commit marker timed out after {} ms with {} prepared builds",
+                marker.as_millis(),
+                restored.len()
+            )
+        })??;
         Ok(())
     }
 }
 
+/// What the owner's transfer, the commit marker and the sandbox's restore may take together.
+const STARTUP_ALLOWANCE: Duration = Duration::from_secs(30);
+
+/// The most the commit marker may take: two small files, one gateway call each.
+///
+/// Foundry, as read on 12 November 2026: at the last start of 18 thread sandboxes the
+/// two calls took 0.38 to 0.95 seconds together (the files' write times in each
+/// sandbox), and a one-second limit discarded the transfer on two more starts, one of
+/// them on a host that was busy with builds.
+const MARKER_ALLOWANCE: Duration = Duration::from_secs(5);
+
+/// Divides what the transfer left of the startup allowance into the time the commit
+/// marker may take and the time the sandbox may then spend on its restore. The marker
+/// takes at most half of what is left, so a slow transfer still leaves the restore its
+/// share. `None` when the transfer used the whole allowance.
+fn commit_budget(transfer: Duration) -> Option<(Duration, Duration)> {
+    let left = STARTUP_ALLOWANCE
+        .checked_sub(transfer)
+        .filter(|left| !left.is_zero())?;
+    let marker = MARKER_ALLOWANCE.min(left / 2);
+    Some((marker, left - marker))
+}
+
 fn digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MARKER_ALLOWANCE, STARTUP_ALLOWANCE, commit_budget};
+    use std::time::Duration;
+
+    #[test]
+    fn the_marker_gets_its_allowance_and_the_restore_gets_the_rest() {
+        // Foundry's usual transfer of an empty listing: one gateway call.
+        let transfer = Duration::from_millis(300);
+        let (marker, restore) = commit_budget(transfer).unwrap();
+        assert_eq!(marker, MARKER_ALLOWANCE);
+        assert_eq!(restore, Duration::from_millis(24_700));
+        // Two gateway calls of several hundred milliseconds each fit with room to spare.
+        assert!(marker >= Duration::from_secs(3));
+    }
+
+    #[test]
+    fn the_parts_never_exceed_the_startup_allowance() {
+        for millis in [0, 1, 300, 12_000, 20_000, 24_999, 25_000, 27_000, 29_999] {
+            let transfer = Duration::from_millis(millis);
+            let (marker, restore) = commit_budget(transfer).unwrap();
+            assert_eq!(transfer + marker + restore, STARTUP_ALLOWANCE, "{millis}");
+            assert!(marker <= MARKER_ALLOWANCE, "{millis}");
+            // The sandbox refuses an allowance that is not above zero and at most 30.
+            assert!(
+                !restore.is_zero() && restore <= STARTUP_ALLOWANCE,
+                "{millis}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slow_transfer_shares_what_is_left() {
+        let (marker, restore) = commit_budget(Duration::from_secs(27)).unwrap();
+        assert_eq!(marker, Duration::from_millis(1_500));
+        assert_eq!(restore, Duration::from_millis(1_500));
+    }
+
+    #[test]
+    fn a_transfer_that_used_the_allowance_has_no_budget() {
+        assert_eq!(commit_budget(STARTUP_ALLOWANCE), None);
+        assert_eq!(commit_budget(Duration::from_secs(31)), None);
+    }
 }

@@ -197,3 +197,19 @@ fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
     assert!(guide.contains("gh pr create --base"));
     assert!(!guide.contains("from the default branch"));
 }
+
+#[test]
+fn a_private_git_dependency_can_come_from_the_projects_own_checkout() {
+    // Foundry, 12 November 2026: prepared dependencies were missing, `cargo fetch` could not
+    // log in to the private repository `apps/agent` pins, and the session reported itself
+    // blocked. The project had that repository. A local stack on 13 November showed the
+    // same with the dependency's checkout beside the application; with this guide and
+    // Cargo on the `git` command the session fetched from the checkout and delivered.
+    // Each half is useless alone: Cargo's built-in client ignores `url.<base>.insteadOf`.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("cat-file -e <commit>^{commit}"));
+    assert!(guide.contains("git config --global url.\"/sandbox/repos/<repository>\".insteadOf"));
+    assert!(
+        system_agent::sandbox_env::DEFAULTS.contains(&("CARGO_NET_GIT_FETCH_WITH_CLI", "true"))
+    );
+}

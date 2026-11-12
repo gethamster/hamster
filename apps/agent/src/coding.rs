@@ -90,17 +90,31 @@ fn inspect_wait(seconds: Option<u64>) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.unwrap_or(0).min(INSPECT_WAIT_MAX_SECS))
 }
 
+/// The minion's tool. It inspects and cancels; `delivery_run` starts and steers, so a
+/// session always gets its task from code and its harness from the member's request.
 /// Anthropic requires an object root; the tagged enum still validates strictly.
+///
+/// Foundry, 12 November 2026: a minion whose Codex session could not connect started a
+/// Claude session by hand for a member who had no Claude subscription. It failed in seven
+/// seconds, outside the sequence that reports why.
 pub fn tool_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-        "action":{"type":"string","enum":["start","steer","inspect","cancel"]},
-        "operation_id":{"type":"string","description":"Stable ID for start/steer/cancel; retry an uncertain result with the same ID and arguments."},
-        "harness":{"type":"string","enum":["claude","codex","cursor"],"description":"Required for start."},
-        "prompt":{"type":"string","description":"Required for start: the coding task, including the paths of any repository checkouts."},
-        "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
-        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For start, steer and inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."},
-        "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}
+    json!({"type":"object","additionalProperties":false,"required":["action","attempt_id"],"properties":{
+        "action":{"type":"string","enum":["inspect","cancel"]},
+        "operation_id":{"type":"string","description":"Required for cancel: a stable ID; retry an uncertain result with the same ID."},
+        "attempt_id":{"type":"string","description":"The attemptId a delivery_run result named."},
+        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."}
     }})
+}
+
+/// The `coding_session` tool: [`execute`] for the two actions a model may take.
+pub async fn supervise(client: StudioClient, input: Input) -> anyhow::Result<Value> {
+    ensure!(
+        matches!(input, Input::Inspect { .. } | Input::Cancel { .. }),
+        "coding_session only inspects and cancels a session. To start one, to pass on a \
+         member's words, or to use another harness, call delivery_run with a new operationId, \
+         the words as message, and harness when the request names one."
+    );
+    execute(client, input).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1132,7 +1146,19 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
             Some("item.completed") if event["item"]["type"] == "agent_message" => {
                 summary.last_message = text(&event["item"]["text"])
             }
-            Some("turn.completed") => summary.completed = true,
+            // Codex reports a dropped stream as `error` events while it reconnects, and
+            // a turn that then completes recovered from them.
+            //
+            // Foundry, 12 November 2026: Codex lost its websocket mid-turn, wrote
+            // "Reconnecting... 5/5", fell back to HTTPS and finished each turn with a
+            // report that it was blocked on a dependency. Each turn read as failed, so
+            // the report was never read and the thread told its members three harnesses
+            // could not connect.
+            Some("turn.completed") => {
+                summary.completed = true;
+                summary.error = false;
+                said = None;
+            }
             Some("turn.failed" | "error") => {
                 summary.error = true;
                 said = [
@@ -1148,8 +1174,11 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
             _ => {}
         }
     }
-    summary.last_error = said
-        .or_else(|| (!plain.is_empty()).then(|| tail(&Vec::from(plain).join("\n"), ERROR_CHARS)));
+    // What the process printed outside its events explains a turn that did not complete.
+    summary.last_error = said.or_else(|| {
+        (!summary.completed && !plain.is_empty())
+            .then(|| tail(&Vec::from(plain).join("\n"), ERROR_CHARS))
+    });
     Ok(summary)
 }
 
@@ -1453,6 +1482,56 @@ mod tests {
         std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
         assert_eq!(summarize(&path).unwrap().last_error, None);
     }
+    #[test]
+    fn a_turn_that_completes_after_reconnecting_did_not_fail() {
+        use super::summarize;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.jsonl");
+        let reconnecting = "{\"type\":\"error\",\"message\":\"Reconnecting... 5/5 (stream disconnected before completion: websocket closed by server before response.completed)\"}\n";
+        let fell_back = "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"message\":\"Falling back from WebSockets to HTTPS transport.\"}}\n";
+        let said = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Blocked by dependency access.\"}}\n";
+        // What Codex wrote on Foundry: a notice outside its events, the reconnects, the
+        // fallback, the work, and the end of the turn.
+        std::fs::write(
+            &path,
+            format!(
+                "Reading additional input from stdin...\n{{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}}\n{reconnecting}{fell_back}{said}{{\"type\":\"turn.completed\"}}\n"
+            ),
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert!(summary.completed && !summary.error);
+        assert_eq!(summary.last_error, None);
+        assert_eq!(
+            summary.last_message.as_deref(),
+            Some("Blocked by dependency access.")
+        );
+        // A turn that ends on the dropped stream did fail, and says so.
+        std::fs::write(
+            &path,
+            format!("{reconnecting}{{\"type\":\"turn.failed\",\"error\":{{\"message\":\"stream disconnected before completion\"}}}}\n"),
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert!(summary.error && !summary.completed);
+        assert_eq!(
+            summary.last_error.as_deref(),
+            Some("stream disconnected before completion")
+        );
+    }
+
+    #[test]
+    fn the_minions_tool_offers_only_inspect_and_cancel() {
+        let schema = super::tool_schema();
+        assert_eq!(
+            schema["properties"]["action"]["enum"],
+            serde_json::json!(["inspect", "cancel"])
+        );
+        for start_only in ["harness", "prompt", "message"] {
+            assert!(schema["properties"][start_only].is_null(), "{start_only}");
+        }
+    }
+
     #[test]
     fn start_and_steer_accept_a_wait() {
         use super::Input;

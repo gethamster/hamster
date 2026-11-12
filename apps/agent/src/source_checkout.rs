@@ -176,6 +176,13 @@ async fn untouched(directory: &Path) -> bool {
     matches!((ahead.as_deref(), changed.as_deref()), (Ok("0"), Ok("")))
 }
 
+/// Whether the checkout has `commit`, on any branch it fetched.
+pub(crate) async fn has_commit(directory: &Path, commit: &str) -> bool {
+    git(local_git(directory).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]))
+        .await
+        .is_ok()
+}
+
 async fn ensure_repository_published(directory: &Path) -> Result<()> {
     let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
         .await

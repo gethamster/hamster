@@ -251,7 +251,51 @@ fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
     let mut widened = profile;
     widened["binaries"][0]["path"] = json!("/**");
     assert!(update(widened, 1).is_err());
-    assert!(update(recipe("openrouter", "api-key").profile, 1).is_err());
+    // A fixed-host model recipe updates in place; a configured endpoint does not.
+    assert!(update(recipe("openrouter", "api-key").profile, 1).is_ok());
+    let configured = system_provider_library::resolve(
+        "openai-compatible",
+        "api-key",
+        ID,
+        &[("endpoint".into(), "https://models.example.com/v1".into())].into(),
+    )
+    .expect("configured endpoint fixture resolves")
+    .profile;
+    assert!(update(configured, 1).is_err());
+}
+
+/// The sandbox scope is the Kata runtime, whose driver refuses an inspected
+/// endpoint with the scan opt-out. Its Codex recipe is unchanged, so no in-place
+/// update exists there.
+#[test]
+fn codex_profile_keeps_the_scan_and_has_no_upgrade_in_the_sandbox_scope() {
+    use system_provider_library::ExecutionScope;
+    let public = [("accountId".into(), "account-example".into())].into();
+    let resolve = |scope| {
+        system_provider_library::resolve_for_scope("codex", "subscription", ID, &public, scope)
+            .expect("Codex fixture profile resolves")
+            .profile
+    };
+    let update = |profile: Json, scope| {
+        request_for_scope(
+            "UpdateProviderProfiles",
+            json!({"id":profile_name(ID),"expectedResourceVersion":1,
+            "profile":{"profile":profile},"requestId":REQUEST_ID}),
+            Caller::Studio,
+            scope,
+        )
+    };
+    let sandbox = resolve(ExecutionScope::Sandbox);
+    assert!(
+        sandbox["endpoints"][0]
+            .get("allowUninspectedCredentials")
+            .is_none()
+    );
+    assert!(update(sandbox, ExecutionScope::Sandbox).is_err());
+    let process = resolve(ExecutionScope::Process);
+    assert_eq!(process["endpoints"][0]["allowUninspectedCredentials"], true);
+    assert!(update(process.clone(), ExecutionScope::Process).is_ok());
+    assert!(update(process, ExecutionScope::Sandbox).is_err());
 }
 
 #[test]

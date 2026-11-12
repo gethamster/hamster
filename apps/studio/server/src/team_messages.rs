@@ -44,19 +44,41 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
-    // The member must still read the project, checked in the same transaction as the work.
-    state
-        .authz
-        .check_in_tx(
-            &mut tx,
-            grant.actor_id,
-            grant.org_id,
-            grant.project_id,
-            "read",
-        )
-        .await?;
+    let discovery =
+        operation == "teammates.list" && args.get("grantors").is_some_and(|value| !value.is_null());
+    if discovery {
+        // Discovery is advisory: one nonlocking snapshot, never a mutation reservation.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        if state
+            .authz
+            .filter_actors_in_tx(
+                &mut tx,
+                grant.org_id,
+                grant.project_id,
+                vec![grant.actor_id],
+                "read",
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(AppError::Forbidden);
+        }
+    } else {
+        state
+            .authz
+            .check_in_tx(
+                &mut tx,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                "read",
+            )
+            .await?;
+    }
     let result = match operation {
-        "teammates.list" => teammates(&mut tx, grant).await,
+        "teammates.list" => teammates(state, &mut tx, grant, parse(args)?).await,
         "messages.send" => send(&mut tx, grant, parse(args)?).await,
         "messages.list" => list(&mut tx, grant, parse(args)?).await,
         "messages.get" => get(&mut tx, grant, parse::<Get>(args)?.message_id).await,
@@ -72,23 +94,136 @@ fn parse<T: for<'de> Deserialize<'de>>(args: &Value) -> AppResult<T> {
         .map_err(|error| AppError::Invalid(format!("These arguments don't fit: {error}.")))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Teammates {
+    grantors: Option<String>,
+}
+
 /// Teammates the member can message: every other member who reads the project.
-async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id \
-         WHERE {MEMBER} AND u.id<>$3 ORDER BY u.name,u.id LIMIT 200"
-    ))
+async fn teammates(
+    state: &AppState,
+    conn: &mut PgConnection,
+    grant: &Grant,
+    args: Teammates,
+) -> AppResult<Value> {
+    if let Some(action) = &args.grantors
+        && !["approve", "git_merge"].contains(&action.as_str())
+    {
+        return Err(AppError::Invalid(
+            "grantors must be approve or git_merge.".into(),
+        ));
+    }
+    let Some(action) = args.grantors else {
+        let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id \
+             WHERE {MEMBER} AND u.id<>$3 ORDER BY u.name,u.id LIMIT 200"
+        ))
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .bind(grant.actor_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        return Ok(json!({ "teammates": reach(conn, grant.org_id, &ids).await?
+            .iter().map(Reach::json).collect::<Vec<_>>() }));
+    };
+    let roles: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+        "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND builtin \
+         AND name=ANY($3) AND $2=ANY(actions) \
+         ORDER BY cardinality(actions),name,id",
+    )
     .bind(grant.org_id)
-    .bind(grant.project_id)
-    .bind(grant.actor_id)
+    .bind(action)
+    .bind(&crate::authz::SEEDED_ROLE_NAMES[..])
     .fetch_all(&mut *conn)
     .await?;
-    let teammates: Vec<Value> = reach(conn, grant.org_id, &ids)
-        .await?
+    let resource: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',r.id,'kind',r.kind,'name',p.name) \
+         FROM resources r JOIN projects p ON p.id=r.id AND p.org_id=r.org_id \
+         WHERE r.org_id=$1 AND r.id=$2",
+    )
+    .bind(grant.org_id)
+    .bind(grant.project_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let role_ids: Vec<Uuid> = roles.iter().map(|(id, _, _)| *id).collect();
+    let mut own_role = None;
+    let mut selected = Vec::new();
+    let mut cursor: Option<(String, Uuid)> = None;
+    let mut include_own = true;
+    // Page readers, not results: an empty answer considers everyone who is messageable.
+    loop {
+        let page: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+            "SELECT u.id,u.name FROM users u JOIN memberships m ON m.user_id=u.id \
+             WHERE {MEMBER} AND u.id<>$3 \
+             AND ($4::text IS NULL OR (u.name,u.id)>($4,$5)) \
+             ORDER BY u.name,u.id LIMIT 200"
+        ))
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .bind(grant.actor_id)
+        .bind(cursor.as_ref().map(|(name, _)| name.as_str()))
+        .bind(cursor.as_ref().map(|(_, id)| *id))
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut actors: Vec<Uuid> = page.iter().map(|(id, _)| *id).collect();
+        if include_own {
+            actors.push(grant.actor_id);
+        }
+        if actors.is_empty() {
+            break;
+        }
+        let eligible: std::collections::HashSet<(Uuid, Uuid)> = state
+            .authz
+            .delegable_roles_in_tx(conn, grant.org_id, grant.project_id, &actors, &role_ids)
+            .await?
+            .into_iter()
+            .collect();
+        if include_own {
+            own_role = roles
+                .iter()
+                .position(|(id, _, _)| eligible.contains(&(grant.actor_id, *id)));
+            include_own = false;
+        }
+        if page.is_empty() {
+            break;
+        }
+        for (actor, name) in page {
+            if let Some(role) = roles
+                .iter()
+                .position(|(id, _, _)| eligible.contains(&(actor, *id)))
+            {
+                selected.push((actor, role));
+                if selected.len() == 200 {
+                    break;
+                }
+            }
+            cursor = Some((name, actor));
+        }
+        if selected.len() == 200 {
+            break;
+        }
+    }
+    let ids: Vec<Uuid> = selected.iter().map(|(id, _)| *id).collect();
+    let reachable = reach(conn, grant.org_id, &ids).await?;
+    let teammates: Vec<Value> = reachable
         .iter()
-        .map(Reach::json)
+        .zip(&selected)
+        .map(|(teammate, (_, index))| {
+            let (id, name, _) = &roles[*index];
+            let mut value = teammate.json();
+            value["grant"] = json!({"role": {"id": id, "name": name}, "resource": resource});
+            value
+        })
         .collect();
-    Ok(json!({ "teammates": teammates }))
+    let mut result = json!({ "teammates": teammates });
+    if let Some(index) = own_role {
+        let (id, name, actions) = &roles[index];
+        result["you"] = json!({"grant": {
+            "role": {"id": id, "name": name, "actions": actions}, "resource": resource,
+        }});
+    }
+    Ok(result)
 }
 
 /// Whether a member hears about a message, and if not, why, as the sender may know it.

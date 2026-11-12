@@ -1261,6 +1261,9 @@ pub(super) async fn with_model_providers(
         };
         if let std::collections::hash_map::Entry::Vacant(entry) = selected.entry((org, actor)) {
             entry.insert(crate::providers::selected(&state.pool, org, actor).await?);
+            if let Some(actor) = actor {
+                crate::providers::refresh_selected(state, org, actor);
+            }
         }
         let providers = &selected[&(org, actor)];
         environment["modelProviders"] = json!(providers.values().collect::<Vec<_>>());

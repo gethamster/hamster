@@ -508,6 +508,58 @@ impl Authorization {
             .await?;
         Ok(actions)
     }
+    /// Delegable (actor, role) pairs in the caller's read-only policy snapshot. Like audience
+    /// filtering, this batches the SQL policy predicate without enforcers or revision locks.
+    /// Saving a grant must still use `require_delegation_in_tx` under the mutation guard.
+    pub async fn delegable_roles_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        actors: &[Uuid],
+        roles: &[Uuid],
+    ) -> AppResult<Vec<(Uuid, Uuid)>> {
+        if actors.len() > 500 || roles.len() > 500 {
+            return Err(AppError::Invalid(
+                "Authorization batches are limited to 500 actors and roles.".into(),
+            ));
+        }
+        let (project, scope, _, _) = self.query_scopes(org, "manage_access")?;
+        Ok(sqlx::query_as(
+            "WITH requested AS MATERIALIZED (
+                SELECT r.id FROM resources r
+                LEFT JOIN projects p ON p.id=COALESCE(r.project_id,r.id) AND p.org_id=r.org_id
+                WHERE r.org_id=$1 AND r.id=$2 AND r.kind=ANY($5) AND p.archived_at IS NULL
+                  AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project'))
+                  AND ($7::uuid IS NULL OR EXISTS(WITH RECURSIVE a AS (
+                    SELECT r.id,r.parent_id,ARRAY[r.id] seen
+                    UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id
+                    WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128
+                  ) SELECT 1 FROM a WHERE a.id=$7))
+            ), managers AS MATERIALIZED (
+                SELECT actor,r.id AS resource FROM requested r CROSS JOIN unnest($3::uuid[]) actor
+                WHERE authz_permission_valid($1,actor,r.id,'manage_access',false,ARRAY[]::uuid[])
+                  AND authz_permission_valid($1,actor,r.id,'delegate',true,ARRAY[]::uuid[])
+            )
+            SELECT m.actor,role.id FROM managers m
+            JOIN authz_roles role ON role.org_id=$1 AND role.id=ANY($4)
+            WHERE role.actions <@ $8::text[] AND NOT EXISTS (
+                SELECT 1 FROM unnest(role.actions) action
+                WHERE NOT authz_permission_valid($1,m.actor,m.resource,action,true,ARRAY[]::uuid[])
+            )",
+        )
+        .bind(org)
+        .bind(resource)
+        .bind(actors)
+        .bind(roles)
+        .bind(RESOURCE_KINDS)
+        .bind(project)
+        .bind(scope)
+        .bind(ACTIONS)
+        .fetch_all(&mut *conn)
+        .await?)
+    }
+
     pub async fn filter_visible(
         &self,
         actor: Uuid,
@@ -1051,23 +1103,45 @@ fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -
 /// create and edit work, and run agents and builds.
 const INVITED_MEMBER_ROLES: [&str; 2] = ["Editor", "Executor"];
 
+/// User-facing seeded templates, excluding synthetic ownership and cutover roles.
+pub const SEEDED_ROLE_NAMES: [&str; 8] = [
+    "Organization administrator",
+    "Content steward",
+    "Viewer",
+    "Commenter",
+    "Editor",
+    "Reviewer",
+    "Executor",
+    "Release manager",
+];
+
 async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
+    let [
+        administrator,
+        steward,
+        viewer,
+        commenter,
+        editor,
+        reviewer,
+        executor,
+        release_manager,
+    ] = SEEDED_ROLE_NAMES;
     let templates: Vec<(&str, Vec<&str>)> = vec![
-        ("Organization administrator", vec!["manage_org"]),
+        (administrator, vec!["manage_org"]),
         (
-            "Content steward",
+            steward,
             ACTIONS
                 .iter()
                 .copied()
                 .filter(|a| *a != "manage_org")
                 .collect(),
         ),
-        ("Viewer", vec!["read"]),
-        ("Commenter", vec!["read", "comment"]),
-        ("Editor", vec!["read", "comment", "edit", "create"]),
-        ("Reviewer", vec!["read", "comment", "review", "approve"]),
-        ("Executor", vec!["read", "execute"]),
-        ("Release manager", vec!["read", "release"]),
+        (viewer, vec!["read"]),
+        (commenter, vec!["read", "comment"]),
+        (editor, vec!["read", "comment", "edit", "create"]),
+        (reviewer, vec!["read", "comment", "review", "approve"]),
+        (executor, vec!["read", "execute"]),
+        (release_manager, vec!["read", "release"]),
     ];
     for (name, actions) in templates {
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,$3,$4,true) ON CONFLICT(org_id,name) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(name).bind(actions).execute(&mut *conn).await?;

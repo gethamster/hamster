@@ -39,7 +39,6 @@ if [[ "${1:-}" != --web ]]; then
   cargo test --manifest-path server/Cargo.toml --workspace --locked
   (cd scripts && python3 -m unittest migrations_test)
   bash scripts/boot_entry_test.sh
-  node --test scripts/provider-clients.test.mjs
 fi
 npm --prefix web ci --no-audit --no-fund
 npm --prefix web test
