@@ -142,13 +142,14 @@ export const THREAD_WORDS: {
   walkthrough: string; changes: string; moreFiles: (count: number) => string;
   message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
   send: string; sending: string; sent: string; asked: string;
-  closed: { blocked: string; failed: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
+  closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
 };
 export const DELIVERY_LABELS: Record<string, string>;
 export function changeStep(change: SourceChange | null): { act: "" | "submit" | "approve"; note: string };
 export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
+export function changesMerged(card: ThreadCard): boolean;
 export function threadComposer(card: ThreadCard): ThreadComposer;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;

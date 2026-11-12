@@ -159,6 +159,67 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(waiting["count"], 2);
     assert_eq!(waiting["documentIds"], json!(documents));
     assert_eq!(status["attention"]["state"], "Needs you");
+
+    // Failed work asks for a retry while its change is not merged: nothing submitted, then
+    // a submission that waits for its review.
+    sqlx::query("DELETE FROM knowledge_file_proposals WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='failed',progress='Delivery execution failed: the model budget is used up.' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let failed = |status: &Value| {
+        let attention = &status["attention"];
+        assert_eq!(attention["stage"], "Execution failed", "{status}");
+        assert_eq!(attention["state"], "Needs you", "{status}");
+        assert_eq!(attention["waitingFor"]["kind"], "failed", "{status}");
+    };
+    failed(&super::status(&state, actor, org, thread).await?);
+    let (repository, submission) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'attention-contract','our-git','token','attention','organization',$2,'attention','attention','attention','active')")
+        .bind(repository).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/attention','main',true)")
+        .bind(repository).bind(project).execute(&pool).await?;
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'a','b','c',$5)")
+        .bind(submission).bind(project).bind(thread).bind(repository).bind(actor).execute(&pool).await?;
+    failed(&super::status(&state, actor, org, thread).await?);
+
+    // Once that change is merged the thread reads as merged, in its status, its detail and
+    // the thread list, and asks nobody for a retry. The work itself stays failed.
+    sqlx::query("UPDATE source_submissions SET state='merged',merge_sha='d',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1")
+        .bind(submission).bind(actor).execute(&pool).await?;
+    let status = super::status(&state, actor, org, thread).await?;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(
+        status["attention"],
+        json!({"stage":"Merged","state":"Done","waitingFor":null}),
+        "{status}"
+    );
+    let view = crate::workspace::project_thread(&state, actor, thread).await?;
+    assert_eq!(view["stage"], "Merged", "{view}");
+    assert_eq!(view["state"], "Done", "{view}");
+    let mut conn = pool.acquire().await?;
+    let listed = attentions_in_tx(&mut conn, &[thread], actor).await?;
+    assert_eq!(listed[&thread]["stage"], "Merged", "{listed:?}");
+    drop(conn);
+
+    // A later change on the same thread that is not merged asks for the retry again.
+    let later = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,created_at) VALUES($1,$2,$3,$4,'d','e','f',$5,now()+interval '1 second')")
+        .bind(later).bind(project).bind(thread).bind(repository).bind(actor).execute(&pool).await?;
+    failed(&super::status(&state, actor, org, thread).await?);
+    sqlx::query("DELETE FROM source_submissions WHERE id=$1")
+        .bind(later)
+        .execute(&pool)
+        .await?;
+
+    // Work that a member retried after the merge and that failed again asks for a retry:
+    // the merged change is not what that session was doing.
+    sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id,created_at) SELECT $1,$2,'retry-after-merge',id,$3,now()+interval '1 second' FROM team_deliveries WHERE thread_id=$1 LIMIT 1")
+        .bind(thread).bind(actor).bind(grant).execute(&pool).await?;
+    failed(&super::status(&state, actor, org, thread).await?);
     Ok(())
 }
 
@@ -184,6 +245,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         )),
         delivery: None,
         last_delivery: None,
+        change_merged: false,
     };
     let kind = |state: &str| derive(&signals(state), respondent)["waitingFor"]["kind"].clone();
     assert_eq!(kind("waiting"), "question");
@@ -192,4 +254,66 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         derive(&signals("stopped"), respondent)["stage"],
         "Execution stopped"
     );
+}
+
+fn failed(change_merged: bool, subscribed: bool) -> Signals {
+    Signals {
+        state: "failed".into(),
+        progress: "Delivery execution failed: the model budget is used up.".into(),
+        starter: Uuid::new_v4(),
+        subscribed,
+        proposals: vec![],
+        environment: None,
+        lost_reason: None,
+        wake_requested: false,
+        held_for_capacity: false,
+        question: None,
+        delivery: None,
+        last_delivery: Some(Uuid::new_v4()),
+        change_merged,
+    }
+}
+
+/// Foundry, 12 November 2026: a thread's agent pushed and validated its change, then its
+/// last turn ran out of model budget. A member approved the change and it merged, and the
+/// thread still read "Execution failed / Needs you" with a retry prompt.
+#[test]
+fn failed_work_whose_change_is_merged_reads_as_merged() {
+    let viewer = Uuid::new_v4();
+    let merged = json!({"stage":"Merged","state":"Done","waitingFor":null});
+    assert_eq!(derive(&failed(true, true), viewer), merged);
+    // Its starter is not asked to connect a subscription for a session nobody needs.
+    assert_eq!(derive(&failed(true, false), viewer), merged);
+    // Knowledge the thread proposed still waits for its decision.
+    let proposed = Signals {
+        proposals: vec![Uuid::new_v4()],
+        ..failed(true, true)
+    };
+    assert_eq!(
+        derive(&proposed, viewer)["waitingFor"]["kind"],
+        "knowledge_acceptance"
+    );
+}
+
+/// A change that is pending, available, held or absent leaves the retry prompt as it was.
+#[test]
+fn failed_work_whose_change_is_not_merged_asks_for_a_retry() {
+    let signals = failed(false, true);
+    let attention = derive(&signals, Uuid::new_v4());
+    assert_eq!(attention["stage"], "Execution failed");
+    assert_eq!(attention["state"], "Needs you");
+    let waiting = &attention["waitingFor"];
+    assert_eq!(waiting["kind"], "failed");
+    assert_eq!(waiting["actionRequired"], true);
+    assert_eq!(waiting["deliveryId"], json!(signals.last_delivery));
+    assert_eq!(
+        waiting["message"],
+        "Delivery execution failed: the model budget is used up. An authorized teammate can retry it."
+    );
+    // Only failed work reads its change: the signal is not set for any other state.
+    let running = Signals {
+        state: "running".into(),
+        ..failed(false, true)
+    };
+    assert_eq!(derive(&running, Uuid::new_v4())["state"], "Working");
 }
