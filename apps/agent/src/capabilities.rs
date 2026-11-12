@@ -161,15 +161,6 @@ where
                             serde_json::from_value(args)?,
                         )
                         .await
-                    } else if name == "validation_run" {
-                        crate::command_journal::native(ctx.as_ref(), &args, || async {
-                            crate::validation::execute(
-                                client,
-                                serde_json::from_value(args.clone())?,
-                            )
-                            .await
-                        })
-                        .await
                     } else if name == "terminology_check" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
@@ -397,14 +388,14 @@ pub async fn native_tools(
             "repositories_list",
             "team.source.list",
             Collaboration,
-            "List the connected repositories this Thread can access."
+            "List the connected repositories this Thread can access. delivery_run lists and checks out the project's repositories itself: use this only to find a repositoryId for restore_code_checkpoint, or when a delivery_run result asks you to choose repositories."
         );
         tool!(
             crate::source_checkout::Input,
             "repository_checkout",
             "team.source.checkout",
             Collaboration,
-            "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. Call for each repository you need."
+            "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. delivery_run checks out the project's repositories itself: use this only before restore_code_checkpoint in a follow-up thread."
         );
     }
     tool!(
@@ -515,14 +506,7 @@ pub async fn native_tools(
             "team_complete",
             "team.complete",
             Collaboration,
-            "Complete this thread's accepted scope with the actual result. validationRuns cites the operation IDs of passing validation_run records on the current code revision; System refuses a completion without them, with a failed run, or with a missing toolchain, and publishes the recorded commands, exit codes, revisions and environment with the result. System atomically publishes an attributed result into team knowledge with this thread's visibility. Use a stable operationId and retry identical arguments after uncertainty. Do not complete blocked or unvalidated work; this does not approve or release it. After the publication receipt, suspend."
-        );
-        tool!(
-            crate::validation::Run,
-            "validation_run",
-            "team.validation",
-            Collaboration,
-            "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
+            "Complete this thread's accepted scope with the actual result. delivery_run completes a thread itself when its checks pass: call this only when a delivery_run result says to. validationRuns cites the operation IDs of the passing runs delivery_run recorded on the current code revision; System refuses a completion without them, with a failed run, or with a missing toolchain, and publishes the recorded commands, exit codes, revisions and environment with the result. System atomically publishes an attributed result into team knowledge with this thread's visibility. Use a stable operationId and retry identical arguments after uncertainty. Do not complete blocked or unvalidated work; this does not approve or release it. After the publication receipt, suspend."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

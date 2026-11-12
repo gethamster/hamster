@@ -243,9 +243,17 @@ mod delivery_tests {
                 module.logical_path
             );
         }
-        // The minion runs journaled shell commands (#507) but never file tools, child agents,
-        // web fetches or Chief's catalog.
-        for prohibited in ["agent", "read_file", "write_file", "web_fetch", "system"] {
+        // The minion has no shell, file tools, child agents, web fetches or Chief's catalog:
+        // the coding session does all the work on the code. Foundry, 12 November 2026: a
+        // minion told not to work in its shell spent 18 of 26 model calls there.
+        for prohibited in [
+            "bash",
+            "agent",
+            "read_file",
+            "write_file",
+            "web_fetch",
+            "system",
+        ] {
             let path = format!("tools/{prohibited}.rs");
             assert!(
                 !node
