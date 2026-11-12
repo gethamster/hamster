@@ -324,5 +324,32 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse((self.out / "final-report.json").exists())
 
 
+class MultiActorRunnerTests(unittest.TestCase):
+    def test_confirmed_path_alone_stays_pending_even_after_semantic_review(self):
+        for bad_completion in (False, True):
+            with self.subTest(bad_completion=bad_completion), tempfile.TemporaryDirectory() as directory:
+                out = Path(directory)
+                turns = [{"text": f"Reply {index}", "exitCode": 0, "events": [SUCCESS]}
+                         for index in range(6)]
+                if bad_completion:
+                    turns[-1]["exitCode"] = 9
+                recorded = {"turns": turns, "usage": {}, "client": {}, "model": {}, "inventory": {}}
+                def capture(path, model):
+                    path.mkdir()
+                    run.save(path / "conversation.json", recorded)
+                    return recorded
+                fixture = SimpleNamespace(
+                    aliases={}, prompts=[{"actor": actor, "text": "Confirm"}
+                                         for actor in ("member", "member", "grantor", "grantor", "member", "member")],
+                    capture=capture, before={}, observe=lambda: {}, probe=lambda: {},
+                    grade=lambda *args: [{"name": "paired mechanical check", "ok": True}])
+                with patch.object(run, "converse", side_effect=AssertionError("Must use paired capture")):
+                    report = run.run_prepared(fixture, {"case": "PERM-08"}, out)
+                self.assertEqual(report["status"], "FAIL" if bad_completion else "PENDING")
+                self.assertIsNone(report["semanticReview"])
+                final = run.finalize(out, "approved", "Read the retained paired conversation", "unit reviewer")
+                self.assertEqual(final["status"], "FAIL" if bad_completion else "PENDING")
+
+
 if __name__ == "__main__":
     unittest.main()

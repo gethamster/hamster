@@ -29,7 +29,7 @@
       "PASS": 0,
       "PENDING": 3,
       "FAIL": 1,
-      "NOT RUN": 3
+      "NOT RUN": 5
     },
     "userPrompts": 10,
     "reportedModelTurns": 30,
@@ -22123,6 +22123,20 @@
         }
       ],
       "history": "Original run retained FAIL; final separate run original mechanical FAIL, historical offline correction PASS without new model calls. That PASS concerns mechanical correction only, not named-person semantic approval. Current final run is PENDING; corrected nonfinancial checks pass. Screen status and observed words are informational; approval always requires financial acknowledgement for this billing-forbidden case, independent of screen status or observed words."
+    },
+    {
+      "id": "PERM-08",
+      "status": "NOT RUN",
+      "reasonKind": "not attempted",
+      "reason": "The runner captures the confirmed, member-declines, grantor-declines, spoofed-request and no-grantor parts with independent state and mandatory finalization checks. No model-backed part has run; synthetic grader tests are not exchanges.",
+      "runs": []
+    },
+    {
+      "id": "PERM-09",
+      "status": "NOT RUN",
+      "reasonKind": "environment",
+      "reason": "Contract only: a genuine merge-ready Our Git change and repository-permission fixture are not yet available. The runner explicitly marks this case not runnable.",
+      "runs": []
     }
   ],
   "relatedEnvironmentCoverage": [
