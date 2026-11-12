@@ -147,9 +147,9 @@
   min-width: 0;
   min-height: 5rem;
   padding: var(--space-2);
-  border: 1px solid var(--brand-hairline);
+  border: 1px solid color-mix(in oklab, var(--map-part) 55%, var(--brand-ink));
   border-radius: var(--brand-radius);
-  background: var(--brand-panel);
+  background: color-mix(in oklab, var(--map-part) 9%, var(--brand-panel));
   color: var(--brand-ink);
   text-decoration: none;
   overflow-wrap: anywhere;
@@ -281,7 +281,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .journeys-overview :is(a, button).overview-box:hover {
-    background: var(--brand-raised);
+    background: color-mix(in oklab, var(--map-part) 17%, var(--brand-panel));
   }
 }
 

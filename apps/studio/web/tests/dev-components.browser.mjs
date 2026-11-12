@@ -569,6 +569,12 @@ try {
       document.documentElement.classList.toggle('dark', theme === 'dark');
       document.documentElement.style.colorScheme = theme;
     }, theme);
+    assert.equal(await overviewStrips.evaluate(root => {
+      const backgrounds = [...root.querySelectorAll('.overview-strip')].slice(0, 2).map(strip =>
+        getComputedStyle(strip.querySelector('.overview-box')).backgroundColor);
+      const panel = getComputedStyle(root.closest('.journey-artboard')).backgroundColor;
+      return backgrounds[0] !== backgrounds[1] && backgrounds.every(background => background !== panel);
+    }), true, `${theme}: different stages have distinct card fills, not the neutral panel`);
     for (const { id } of overviewBoxes.filter(box => STEP_PANELS[box.id].opens)) {
       assert.equal(await cardFor(id).getAttribute('href'), OVERVIEW_LINKS[id], `${theme} ${id}: exact pane deep link`);
       await cardFor(id).hover();
