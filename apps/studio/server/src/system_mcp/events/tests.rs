@@ -2061,3 +2061,267 @@ async fn covered_later(pool: PgPool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_teammate_grantors_delegate_and_member_approves() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("teammate_grantors", teammate_grantors).await
+}
+
+async fn grantor_actor(
+    state: &AppState,
+    project: &Grant,
+    name: &str,
+    roles: &[(&str, bool, Uuid)],
+) -> anyhow::Result<Grant> {
+    let actor = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(actor)
+        .bind(name)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(project.org_id)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
+    for (role, delegable, resource) in roles {
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',$5 FROM authz_roles WHERE org_id=$2 AND name=$6")
+            .bind(Uuid::new_v4()).bind(project.org_id).bind(resource).bind(actor)
+            .bind(delegable).bind(role).execute(&state.pool).await?;
+    }
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        ..project.clone()
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour')")
+        .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id)
+        .bind(name).bind(Uuid::new_v4().to_string()).execute(&state.pool).await?;
+    Ok(grant)
+}
+
+async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    // Literal seed definition retained from origin/main, independent of the shared templates.
+    let expected = json!([
+        ["Organization administrator", ["manage_org"]],
+        [
+            "Content steward",
+            [
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "git_read",
+                "git_write",
+                "git_merge",
+                "manage_access",
+                "delegate"
+            ]
+        ],
+        ["Viewer", ["read"]],
+        ["Commenter", ["read", "comment"]],
+        ["Editor", ["read", "comment", "edit", "create"]],
+        ["Reviewer", ["read", "comment", "review", "approve"]],
+        ["Executor", ["read", "execute"]],
+        ["Release manager", ["read", "release"]]
+    ]);
+    assert_eq!(
+        serde_json::to_value(crate::authz::SEEDED_ROLE_NAMES)?,
+        Value::Array(
+            expected
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r[0].clone())
+                .collect()
+        )
+    );
+    let seeded: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+        "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name")
+        .bind(owner.org_id).fetch_all(&pool).await?;
+    let mut expected_rows: Vec<(String, Vec<String>)> = serde_json::from_value(expected)?;
+    expected_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        seeded
+            .iter()
+            .map(|(_, n, a)| (n.clone(), a.clone()))
+            .collect::<Vec<_>>(),
+        expected_rows
+    );
+
+    let project = owner.project_id;
+    let caller = grantor_actor(&state, &owner, "Member", &[("Editor", false, project)]).await?;
+    let admin = grantor_actor(
+        &state,
+        &owner,
+        "Admin",
+        &[
+            ("Organization administrator", false, owner.org_id),
+            ("Viewer", false, project),
+        ],
+    )
+    .await?;
+    let steward = grantor_actor(
+        &state,
+        &owner,
+        "Steward",
+        &[("Content steward", true, project)],
+    )
+    .await?;
+    let _reviewer =
+        grantor_actor(&state, &owner, "Reviewer", &[("Reviewer", false, project)]).await?;
+    let _unreachable = grantor_actor(
+        &state,
+        &owner,
+        "Unreachable admin",
+        &[("Organization administrator", false, owner.org_id)],
+    )
+    .await?;
+    let no_read = grantor_actor(&state, &owner, "No read", &[]).await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['read','manage_access','delegate','approve'])")
+        .bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+    let _manager = grantor_actor(
+        &state,
+        &owner,
+        "Access manager",
+        &[("Access manager", true, project)],
+    )
+    .await?;
+    // Both are narrower than the real templates, but neither is a candidate.
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$3,'Foundry cutover: git_merge',ARRAY['git_merge'],true),($2,$3,'Custom approver',ARRAY['approve'],false)")
+        .bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
+    for (action, role) in [("approve", "Reviewer"), ("git_merge", "Content steward")] {
+        let listed = crate::team_messages::execute(
+            &state,
+            &caller,
+            "teammates.list",
+            &json!({"grantors": action}),
+        )
+        .await?;
+        let entries = listed["teammates"].as_array().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Admin", "Owner", "Steward"],
+            "{listed}"
+        );
+        for entry in entries {
+            assert_eq!(entry["grant"]["role"]["name"], role, "{listed}");
+            assert_eq!(
+                entry["grant"]["resource"],
+                json!({"id": project, "kind": "project", "name": "Events"})
+            );
+            let mut fields: Vec<&str> = entry
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            fields.sort_unstable();
+            let expected_fields = vec![
+                "connected",
+                "grant",
+                "memberId",
+                "name",
+                "notified",
+                "reason",
+                "tellSender",
+            ];
+            assert_eq!(fields, expected_fields, "{entry}");
+            assert_eq!(entry["grant"].as_object().unwrap().len(), 2);
+            assert_eq!(entry["grant"]["role"].as_object().unwrap().len(), 2);
+            assert_eq!(entry["grant"]["resource"].as_object().unwrap().len(), 3);
+        }
+    }
+    assert!(matches!(
+        crate::team_messages::execute(
+            &state,
+            &caller,
+            "teammates.list",
+            &json!({"grantors":"manage_org"})
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        crate::team_messages::execute(
+            &state,
+            &no_read,
+            "teammates.list",
+            &json!({"grantors":"approve"})
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
+    let proposal = propose(&state, &owner, "grantor-request", "Access request").await?;
+    let read = knowledge(&state, &caller, "knowledge.get", json!({"id": proposal})).await?;
+    let denied = crate::knowledge_files::acceptance::decide_as_member(
+        &state,
+        &caller,
+        "mcp-app:approve-before",
+        crate::knowledge_files::acceptance::Decide {
+            file_id: proposal,
+            revision: serde_json::from_value(read["revision"].clone())?,
+            action: "accept".into(),
+            rationale: "Accept this proposal".into(),
+        },
+        crate::knowledge_files::acceptance::Channel::McpApp,
+    )
+    .await;
+    assert!(matches!(denied, Err(AppError::Forbidden)));
+    let listed = crate::team_messages::execute(
+        &state,
+        &caller,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    let selected = listed["teammates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["memberId"] == json!(admin.actor_id))
+        .unwrap();
+    let granted = crate::system_mcp::people::execute(
+        &state,
+        &admin,
+        crate::system_mcp::people::GRANT,
+        &json!({
+            "memberId":caller.actor_id,
+            "roleId":selected["grant"]["role"]["id"],
+            "resourceId":selected["grant"]["resource"]["id"]
+        }),
+        false,
+    )
+    .await?;
+    assert_eq!(granted["created"], true);
+    decide(&state, &caller, proposal, "accept").await?;
+    let accepted = knowledge(&state, &caller, "knowledge.get", json!({"id": proposal})).await?;
+    assert_eq!(accepted["document"]["standing"], "accepted", "{accepted}");
+
+    // Live delegation and reachability, not a cached role or an administrator label.
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=ANY($2)")
+        .bind(owner.org_id)
+        .bind(&[owner.actor_id, admin.actor_id, steward.actor_id][..])
+        .execute(&pool)
+        .await?;
+    let empty = crate::team_messages::execute(
+        &state,
+        &caller,
+        "teammates.list",
+        &json!({"grantors":"approve"}),
+    )
+    .await?;
+    assert_eq!(empty["teammates"], json!([]));
+    Ok(())
+}

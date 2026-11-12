@@ -662,7 +662,10 @@ pub(super) static ROUTES: [Route; 80] = [
         ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
     },
     // Direct messages between members, word for word: no agent turn and no thread.
-    base(&[Seg::Lit("teammates")], "teammates.list"),
+    Route {
+        query: &[Query::Text("grantors", "grantors")],
+        ..base(&[Seg::Lit("teammates")], "teammates.list")
+    },
     Route {
         verb: Verb::Message,
         key: Some("operationId"),

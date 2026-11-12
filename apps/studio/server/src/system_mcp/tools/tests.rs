@@ -2332,3 +2332,42 @@ fn a_lost_subscription_sign_in_says_to_start_again() {
         );
     }
 }
+
+#[test]
+fn teammate_grantors_query_routes_to_the_live_project_read() {
+    for action in ["approve", "git_merge"] {
+        let resolved = call(Verb::Read, &format!("teammates?grantors={action}"), None);
+        assert_eq!(resolved.operation(), "teammates.list");
+        assert_eq!(resolved.arguments, json!({"grantors": action}));
+    }
+}
+
+#[test]
+fn approval_refusals_offer_a_permission_message_without_reconnecting() {
+    for (path, body, action) in [
+        (
+            format!("knowledge/{D}/decision?key=accept&revision={I}"),
+            Some("accept"),
+            "approve",
+        ),
+        (
+            format!("changes/submission:{D}/approval?key=merge&head={HEAD}"),
+            None,
+            "git_merge",
+        ),
+    ] {
+        let result = outcome(&call(Verb::Update, &path, body), Err(AppError::Forbidden));
+        let recovery = result["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap();
+        assert!(
+            recovery.contains(&format!("teammates?grantors={action}")),
+            "{recovery}"
+        );
+        assert!(recovery.contains("yes"), "{recovery}");
+        assert!(
+            !recovery.contains("reconnect the System connector"),
+            "{recovery}"
+        );
+    }
+}

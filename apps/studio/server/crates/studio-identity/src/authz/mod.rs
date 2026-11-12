@@ -1051,23 +1051,45 @@ fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -
 /// create and edit work, and run agents and builds.
 const INVITED_MEMBER_ROLES: [&str; 2] = ["Editor", "Executor"];
 
+/// User-facing seeded templates, excluding synthetic ownership and cutover roles.
+pub const SEEDED_ROLE_NAMES: [&str; 8] = [
+    "Organization administrator",
+    "Content steward",
+    "Viewer",
+    "Commenter",
+    "Editor",
+    "Reviewer",
+    "Executor",
+    "Release manager",
+];
+
 async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
+    let [
+        administrator,
+        steward,
+        viewer,
+        commenter,
+        editor,
+        reviewer,
+        executor,
+        release_manager,
+    ] = SEEDED_ROLE_NAMES;
     let templates: Vec<(&str, Vec<&str>)> = vec![
-        ("Organization administrator", vec!["manage_org"]),
+        (administrator, vec!["manage_org"]),
         (
-            "Content steward",
+            steward,
             ACTIONS
                 .iter()
                 .copied()
                 .filter(|a| *a != "manage_org")
                 .collect(),
         ),
-        ("Viewer", vec!["read"]),
-        ("Commenter", vec!["read", "comment"]),
-        ("Editor", vec!["read", "comment", "edit", "create"]),
-        ("Reviewer", vec!["read", "comment", "review", "approve"]),
-        ("Executor", vec!["read", "execute"]),
-        ("Release manager", vec!["read", "release"]),
+        (viewer, vec!["read"]),
+        (commenter, vec!["read", "comment"]),
+        (editor, vec!["read", "comment", "edit", "create"]),
+        (reviewer, vec!["read", "comment", "review", "approve"]),
+        (executor, vec!["read", "execute"]),
+        (release_manager, vec!["read", "release"]),
     ];
     for (name, actions) in templates {
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,$3,$4,true) ON CONFLICT(org_id,name) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(name).bind(actions).execute(&mut *conn).await?;

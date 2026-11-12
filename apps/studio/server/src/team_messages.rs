@@ -55,7 +55,7 @@ pub(crate) async fn execute(
         )
         .await?;
     let result = match operation {
-        "teammates.list" => teammates(&mut tx, grant).await,
+        "teammates.list" => teammates(state, &mut tx, grant, parse(args)?).await,
         "messages.send" => send(&mut tx, grant, parse(args)?).await,
         "messages.list" => list(&mut tx, grant, parse(args)?).await,
         "messages.get" => get(&mut tx, grant, parse::<Get>(args)?.message_id).await,
@@ -71,8 +71,26 @@ fn parse<T: for<'de> Deserialize<'de>>(args: &Value) -> AppResult<T> {
         .map_err(|error| AppError::Invalid(format!("These arguments don't fit: {error}.")))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Teammates {
+    grantors: Option<String>,
+}
+
 /// Teammates the member can message: every other member who reads the project.
-async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
+async fn teammates(
+    state: &AppState,
+    conn: &mut PgConnection,
+    grant: &Grant,
+    args: Teammates,
+) -> AppResult<Value> {
+    if let Some(action) = &args.grantors
+        && !["approve", "git_merge"].contains(&action.as_str())
+    {
+        return Err(AppError::Invalid(
+            "grantors must be approve or git_merge.".into(),
+        ));
+    }
     let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id \
          WHERE {MEMBER} AND u.id<>$3 ORDER BY u.name,u.id LIMIT 200"
@@ -82,11 +100,57 @@ async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
     .bind(grant.actor_id)
     .fetch_all(&mut *conn)
     .await?;
-    let teammates: Vec<Value> = reach(conn, grant.org_id, &ids)
-        .await?
-        .iter()
-        .map(Reach::json)
-        .collect();
+    let reachable = reach(conn, grant.org_id, &ids).await?;
+    let Some(action) = args.grantors else {
+        return Ok(json!({ "teammates": reachable.iter().map(Reach::json).collect::<Vec<_>>() }));
+    };
+    let roles: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+        "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND builtin \
+         AND name=ANY($3) AND $2=ANY(actions) \
+         ORDER BY cardinality(actions),name,id",
+    )
+    .bind(grant.org_id)
+    .bind(action)
+    .bind(&crate::authz::SEEDED_ROLE_NAMES[..])
+    .fetch_all(&mut *conn)
+    .await?;
+    let resource: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',r.id,'kind',r.kind,'name',p.name) \
+         FROM resources r JOIN projects p ON p.id=r.id AND p.org_id=r.org_id \
+         WHERE r.org_id=$1 AND r.id=$2",
+    )
+    .bind(grant.org_id)
+    .bind(grant.project_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let mut teammates = Vec::new();
+    for teammate in reachable {
+        for (id, name, actions) in &roles {
+            match state
+                .authz
+                .require_delegation_in_tx(
+                    conn,
+                    teammate.id,
+                    grant.org_id,
+                    grant.project_id,
+                    actions,
+                )
+                .await
+            {
+                Ok(()) => {
+                    let mut value = teammate.json();
+                    value["grant"] = json!({
+                        "role": {"id": id, "name": name},
+                        "resource": resource,
+                    });
+                    teammates.push(value);
+                    break;
+                }
+                Err(AppError::Forbidden) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     Ok(json!({ "teammates": teammates }))
 }
 
