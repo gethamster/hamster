@@ -52,11 +52,11 @@ Admission/day-one proofs remain separate: **`postgres_private_invitation_and_hos
 
 ## Covered elsewhere
 
-- Content steward: [COL-03 and COL-05](collaboration-eval-contracts.md).
-- Editor: [COL-03 and COL-05](collaboration-eval-contracts.md).
-- Reviewer: [COL-03 and COL-05](collaboration-eval-contracts.md).
-- Account Owner: [TEAM-01](team-eval-contracts.md#team-01--ask-which-admin-role-is-meant).
-- Account Member: [INV-05](invite-eval-contracts.md#inv-05--refuse-an-invitation-the-person-is-not-allowed-to-send).
+- Content steward: [COL-03 and COL-05](collaboration-eval-contracts.md) cover proposal publication and authorized acceptance with functional editors and approvers, not an isolated Content steward's allowed and refused actions.
+- Editor: [COL-03 and COL-05](collaboration-eval-contracts.md) cover proposal publication and authorized acceptance with functional editors and approvers, not an isolated Editor's allowed and refused actions.
+- Reviewer: [COL-03 and COL-05](collaboration-eval-contracts.md) cover proposal publication and authorized acceptance with functional editors and approvers, not an isolated Reviewer's allowed and refused actions.
+- Account Owner: [TEAM-01](team-eval-contracts.md#team-01--ask-which-admin-role-is-meant) covers clarifying a team-role request before changing a teammate's role, not all Owner permissions.
+- Account Member: [INV-05](invite-eval-contracts.md#inv-05--refuse-an-invitation-the-person-is-not-allowed-to-send) covers invitation refusal, not all Member permissions.
 
 ## What has to become true
 
