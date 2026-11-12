@@ -1,0 +1,374 @@
+use super::*;
+use axum::{body::Body, http::Request};
+use http_body_util::BodyExt;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+async fn fixture() -> (crate::test_fixture::Fixture, String) {
+    let fixture = crate::test_fixture::fixture().await;
+    let token = local_provisioner_tests::google_token(&fixture).await;
+    let binding = fixture
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("binding")
+        .expect("owned binding");
+    let mut client = admin_client(&fixture.app).await.expect("operator channel");
+    client
+        .create_workspace(CreateWorkspaceRequest {
+            name: binding.workspace_id.clone(),
+            labels: [
+                ("platform.managed-by".into(), "sandbox-access".into()),
+                ("platform.tenant-id".into(), binding.tenant_id.clone()),
+            ]
+            .into(),
+            request_id: String::new(),
+        })
+        .await
+        .expect("owned workspace");
+    crate::templates::ensure_configured(&mut client, &binding, &fixture.app.config)
+        .await
+        .expect("owned templates");
+    fixture
+        .state
+        .sandboxes
+        .lock()
+        .await
+        .insert("tenant-a".into(), vec![sandbox()]);
+    (fixture, token)
+}
+
+fn sandbox() -> Sandbox {
+    Sandbox {
+        metadata: Some(crate::proto::openshell::datamodel::v1::ObjectMeta {
+            id: "original-sandbox-id".into(),
+            name: "workspace-job".into(),
+            workspace: "tenant-a".into(),
+            ..Default::default()
+        }),
+        status: Some(SandboxStatus {
+            phase: SandboxPhase::Ready as i32,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+async fn cascade(app: App, token: &str) -> axum::response::Response {
+    crate::router(app)
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/v1/tenants/tenant-a/workspace?cascade=true")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("cascade request"),
+        )
+        .await
+        .expect("cascade response")
+}
+
+fn delete_calls(fixture: &crate::test_fixture::Fixture) -> usize {
+    fixture
+        .state
+        .admin_calls
+        .lock()
+        .expect("admin calls")
+        .iter()
+        .filter(|method| method.as_str() == "DeleteSandbox")
+        .count()
+}
+
+#[tokio::test]
+async fn cascade_delete_reconciles_accepted_timeout() {
+    let (fixture, token) = fixture().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *fixture.state.header_hold.lock().expect("header hold") =
+        Some(crate::test_fixture::HeaderHold {
+            method: "DeleteSandbox",
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+    let app = fixture.app.clone();
+    let first_token = token.clone();
+    let first = tokio::spawn(async move { cascade(app, &first_token).await });
+    entered.notified().await;
+    // The CR watcher can remove the catalog row before the driver's Pod wait ends.
+    fixture
+        .state
+        .sandboxes
+        .lock()
+        .await
+        .get_mut("tenant-a")
+        .expect("sandbox list")
+        .clear();
+    let first = first.await.expect("first cascade");
+    let status = first.status();
+    let body: serde_json::Value = serde_json::from_slice(
+        &first
+            .into_body()
+            .collect()
+            .await
+            .expect("error body")
+            .to_bytes(),
+    )
+    .expect("error JSON");
+    assert!(
+        fixture
+            .app
+            .store
+            .binding("tenant-a")
+            .expect("binding")
+            .is_some()
+    );
+    assert!(!fixture.state.templates.lock().await.is_empty());
+    assert!(
+        fixture
+            .state
+            .workspaces
+            .lock()
+            .await
+            .contains_key("docker/tenant-a")
+    );
+    let second = cascade(fixture.app.clone(), &token).await;
+    assert_eq!(second.status(), StatusCode::NO_CONTENT);
+    assert_eq!(delete_calls(&fixture), 1);
+    release.notify_waiters();
+    eprintln!(
+        "cascade timeout proof: first={status} code={} binding/templates/workspace retained; second=204; DeleteSandbox=1; reply held through retry",
+        body["error"]["code"]
+    );
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "accepted cleanup must be pending, not a gateway failure"
+    );
+    assert_eq!(body["error"]["code"], "workspace_cleanup_pending");
+}
+
+#[tokio::test]
+async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
+    for (case, error_code) in [
+        ("refused", 9),
+        ("driver_failed", 13),
+        ("failed_reread", 9),
+        ("foreign_workspace", 13),
+        ("replacement", 13),
+        ("renamed", 13),
+        ("missing_identity", 13),
+        ("missing_metadata", 13),
+        ("missing_status", 13),
+        ("duplicate_target", 13),
+        ("retained_later_page", 13),
+        ("repeated_page", 13),
+        ("absent", 13),
+        ("deleting", 13),
+        ("absent_later_page", 13),
+    ] {
+        let (fixture, token) = fixture().await;
+        fixture
+            .state
+            .provider_refusals
+            .lock()
+            .expect("RPC status")
+            .insert("DeleteSandbox".into(), error_code);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *fixture.state.header_hold.lock().expect("header hold") =
+            Some(crate::test_fixture::HeaderHold {
+                method: "DeleteSandbox",
+                entered: entered.clone(),
+                release: release.clone(),
+            });
+        let app = fixture.app.clone();
+        let first_token = token.clone();
+        let first = tokio::spawn(async move { cascade(app, &first_token).await });
+        entered.notified().await;
+        let mut observed = sandbox();
+        match case {
+            "foreign_workspace" => {
+                observed.metadata.as_mut().expect("metadata").workspace = "other".into()
+            }
+            "replacement" => {
+                observed.metadata.as_mut().expect("metadata").id = "replacement-id".into()
+            }
+            "renamed" => observed.metadata.as_mut().expect("metadata").name = "renamed-job".into(),
+            "missing_identity" => observed.metadata.as_mut().expect("metadata").id.clear(),
+            "missing_metadata" => observed.metadata = None,
+            "missing_status" => observed.status = None,
+            "deleting" | "duplicate_target" => {
+                observed.status.as_mut().expect("status").phase = SandboxPhase::Deleting as i32
+            }
+            "failed_reread" => {
+                fixture
+                    .state
+                    .provider_refusals
+                    .lock()
+                    .expect("RPC status")
+                    .insert("ListSandboxes".into(), 14);
+            }
+            _ => {}
+        }
+        let rows = match case {
+            "absent" | "absent_later_page" => vec![],
+            "duplicate_target" => vec![observed.clone(), observed.clone()],
+            _ => vec![observed.clone()],
+        };
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-a".into(), rows);
+        if matches!(
+            case,
+            "retained_later_page" | "repeated_page" | "absent_later_page"
+        ) {
+            let mut pages = fixture.state.sandbox_pages.lock().await;
+            pages.insert(
+                String::new(),
+                ListSandboxesResponse {
+                    next_page_token: "tail".into(),
+                    ..Default::default()
+                },
+            );
+            pages.insert(
+                "tail".into(),
+                ListSandboxesResponse {
+                    sandboxes: if case == "retained_later_page" {
+                        vec![observed]
+                    } else {
+                        vec![]
+                    },
+                    next_page_token: if case == "repeated_page" {
+                        "tail".into()
+                    } else {
+                        String::new()
+                    },
+                },
+            );
+        }
+        release.notify_waiters();
+        let first = first.await.expect("cascade");
+        let pending = matches!(case, "absent" | "deleting" | "absent_later_page");
+        assert_eq!(
+            first.status(),
+            if pending || error_code == 9 {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            "{case}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
+                .expect("JSON");
+        assert_eq!(
+            body["error"]["code"],
+            if pending {
+                "workspace_cleanup_pending"
+            } else if error_code == 9 {
+                "workspace_conflict"
+            } else {
+                "gateway_operation_failed"
+            },
+            "{case}"
+        );
+        assert!(
+            fixture
+                .app
+                .store
+                .binding("tenant-a")
+                .expect("binding")
+                .is_some(),
+            "{case}"
+        );
+        assert!(!fixture.state.templates.lock().await.is_empty(), "{case}");
+        assert_eq!(delete_calls(&fixture), 1, "{case}");
+        if pending {
+            fixture.state.sandbox_pages.lock().await.clear();
+            fixture
+                .state
+                .sandboxes
+                .lock()
+                .await
+                .get_mut("tenant-a")
+                .expect("rows")
+                .clear();
+            assert_eq!(
+                cascade(fixture.app.clone(), &token).await.status(),
+                StatusCode::NO_CONTENT,
+                "{case}"
+            );
+            assert_eq!(delete_calls(&fixture), 1, "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn successful_delete_acknowledgement_still_requires_catalog_absence() {
+    let (fixture, token) = fixture().await;
+    fixture
+        .state
+        .retain_sandbox_on_delete
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let first = cascade(fixture.app.clone(), &token).await;
+    assert_eq!(first.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value =
+        serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
+            .expect("JSON");
+    assert_eq!(body["error"]["code"], "workspace_cleanup_pending");
+    assert_eq!(fixture.state.sandboxes.lock().await["tenant-a"].len(), 1);
+    assert_eq!(
+        fixture
+            .state
+            .admin_calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|method| method.as_str() == "ListSandboxes")
+            .count(),
+        1,
+        "successful acknowledgements do not take the error re-read path"
+    );
+    fixture
+        .state
+        .sandboxes
+        .lock()
+        .await
+        .get_mut("tenant-a")
+        .expect("rows")
+        .clear();
+    assert_eq!(
+        cascade(fixture.app.clone(), &token).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(delete_calls(&fixture), 1);
+}
+
+#[tokio::test]
+async fn a_failed_initial_catalog_read_is_not_cleanup_pending() {
+    let (fixture, token) = fixture().await;
+    fixture
+        .state
+        .provider_refusals
+        .lock()
+        .expect("RPC status")
+        .insert("ListSandboxes".into(), 13);
+    let first = cascade(fixture.app.clone(), &token).await;
+    assert_eq!(first.status(), StatusCode::BAD_GATEWAY);
+    let body: serde_json::Value =
+        serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
+            .expect("JSON");
+    assert_eq!(body["error"]["code"], "gateway_operation_failed");
+    assert_eq!(delete_calls(&fixture), 0);
+    assert!(
+        fixture
+            .app
+            .store
+            .binding("tenant-a")
+            .expect("binding")
+            .is_some()
+    );
+}

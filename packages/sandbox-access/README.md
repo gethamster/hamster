@@ -877,6 +877,10 @@ The provisioner verifies workspace ownership, revokes its workload memberships,
 and queues deletion of at most 100 owned sandboxes per request. It returns
 `workspace_cleanup_pending` until the gateway reports no remaining sandboxes;
 retries then remove the template, memberships, workspace and stored binding.
+If a sandbox deletion RPC fails, Access re-reads the authorized workspace catalog.
+Only the captured sandbox ID's absence or matching `Deleting` state permits `workspace_cleanup_pending`.
+A replacement, ownership mismatch, non-deleting target, or failed re-read preserves the original deletion error.
+This does not confirm completed cleanup; the binding stays until the normal absence checks pass.
 Without `cascade=true`, nonempty workspaces remain protected. A binding enrolled
 before the policy principal was stored is torn down without re-enrollment: its
 broker is the retired local signer's deterministic subject.

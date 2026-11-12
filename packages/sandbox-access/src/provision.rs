@@ -2,7 +2,7 @@
 use crate::{
     ApiError, App,
     proto::openshell::{
-        datamodel::v1::{WorkspaceSelector, workspace_selector},
+        datamodel::v1::{ObjectMeta, WorkspaceSelector, workspace_selector},
         v1::*,
     },
     store::Binding,
@@ -32,6 +32,10 @@ pub(crate) use membership::{expected_members, verify_members};
 #[cfg(test)]
 #[path = "provision_membership_tests.rs"]
 mod membership_tests;
+
+#[cfg(test)]
+#[path = "provision_delete_tests.rs"]
+mod delete_tests;
 
 /// The body tenant-manager sends to `PUT /v1/tenants/{id}/workspace`. A renamed
 /// field breaks enrollment while the two run different revisions; follow the
@@ -442,20 +446,32 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
                 if !cascade {
                     return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
                 }
-                let names = cleanup_names(binding, &list)?;
-                for name in names {
-                    client
+                let sandboxes = list
+                    .sandboxes
+                    .iter()
+                    .map(|sandbox| cleanup_metadata(binding, sandbox))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for sandbox in sandboxes {
+                    let result = client
                         .delete_sandbox(request(
                             app,
                             DeleteSandboxRequest {
                                 workspace_scope: scope(&binding.workspace_id),
-                                name,
+                                name: sandbox.name.clone(),
                                 allow_missing: true,
                                 request_id: String::new(),
                             },
                         )?)
-                        .await
-                        .map_err(remote)?;
+                        .await;
+                    if let Err(error) = result {
+                        if cleanup_pending_after_error(&mut client, binding, sandbox).await {
+                            return Err(ApiError(
+                                StatusCode::CONFLICT,
+                                "workspace_cleanup_pending",
+                            ));
+                        }
+                        return Err(remote(error));
+                    }
                 }
                 // The gateway owns asynchronous cleanup. A later retry must
                 // observe an empty list before templates or workspace are removed.
@@ -539,20 +555,70 @@ pub async fn verify_removed(
     Ok(Json(json!({"tenant_id":tenant,"deleted":true})))
 }
 
-fn cleanup_names(binding: &Binding, list: &ListSandboxesResponse) -> Result<Vec<String>, ApiError> {
-    list.sandboxes
-        .iter()
-        .map(|sandbox| {
-            let metadata = sandbox
-                .metadata
-                .as_ref()
-                .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
-            if metadata.workspace != binding.workspace_id || metadata.name.is_empty() {
-                return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
+fn cleanup_metadata<'a>(
+    binding: &Binding,
+    sandbox: &'a Sandbox,
+) -> Result<&'a ObjectMeta, ApiError> {
+    let metadata = sandbox
+        .metadata
+        .as_ref()
+        .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
+    if metadata.workspace != binding.workspace_id || metadata.name.is_empty() {
+        return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
+    }
+    Ok(metadata)
+}
+
+/// A failed acknowledgement is pending only with independent, exact-target proof.
+async fn cleanup_pending_after_error(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    expected: &ObjectMeta,
+) -> bool {
+    if expected.id.is_empty() {
+        return false;
+    }
+    let mut page_token = String::new();
+    let mut pages = std::collections::BTreeSet::new();
+    let mut found = false;
+    loop {
+        let Ok(response) = client
+            .list_sandboxes(ListSandboxesRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                page_size: 100,
+                page_token,
+                label_selector: String::new(),
+            })
+            .await
+        else {
+            return false;
+        };
+        let list = response.into_inner();
+        for sandbox in &list.sandboxes {
+            let Ok(metadata) = cleanup_metadata(binding, sandbox) else {
+                return false;
+            };
+            if metadata.id == expected.id {
+                if found
+                    || metadata.name != expected.name
+                    || sandbox.status.as_ref().map(|status| status.phase)
+                        != Some(SandboxPhase::Deleting as i32)
+                {
+                    return false;
+                }
+                found = true;
+            } else if metadata.name == expected.name {
+                return false;
             }
-            Ok(metadata.name.clone())
-        })
-        .collect()
+        }
+        page_token = list.next_page_token;
+        if page_token.is_empty() {
+            return true;
+        }
+        if !pages.insert(page_token.clone()) {
+            return false;
+        }
+    }
 }
 
 /// Check whether a preserved workspace has no sandboxes, without enrolling or deleting it.
