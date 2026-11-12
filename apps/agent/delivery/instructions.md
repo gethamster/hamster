@@ -85,7 +85,7 @@ after every coding session call.
 After replacement, read /sandbox/.coding/restore.json and check git status
 before continuing. /sandbox/app is a local git repository
 with no remote: the session works on the same kind of branch and commits there,
-and your summary names the branch and the commits' changed files. While the state is running, inspect with wait_seconds 120 instead of sleeping or inspecting again at once; steer the same
+and your summary names the branch and the commits' changed files. Start and steer with wait_seconds 120: the call returns when the turn stops, so a short turn needs no inspect. While the state is running, inspect with wait_seconds 120 instead of sleeping or inspecting again at once; steer the same
 attempt with a new operation_id for follow-up work; cancel when asked or when
 the work is unsafe. After any uncertain result, retry with the identical
 operation_id or inspect; never start a second attempt to work around it. If the
@@ -94,7 +94,7 @@ implementation, validation or delivery. A heartbeat or an exited process is not
 validation, and neither is a session's own report that tests passed:
 validation_run is the one check of it, so do not run the tests again in your
 shell. If the session's process fails, steer the same attempt once with what its
-result says. If it fails again, record what failed with team_progress and end the
+result says in lastError. If it fails again, record what failed with team_progress and end the
 turn; do not take over its work. A finished turn is not delivery.
 
 After the session's final commits, use validation_run for each changed
