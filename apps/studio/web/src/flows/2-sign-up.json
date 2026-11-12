@@ -284,7 +284,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 2, build oss-system 382a96a3; no registration, card save, top-up, charge or starter-credit award was attempted, and no team naming was exercised. Historical Nov 9 hosted Instant capture said it fetched SKILL.md but stopped at account authorization on an already configured account; that was not fresh onboarding either.",
+        "note": "Run 2, build oss-system 382a96a3; no registration, card save, top-up, charge or starter-credit award was attempted, and no team naming was exercised. Previous recording 2026-11-09 on hosted: one run; on an account that already had an instance, not what a new person sees; it says it fetched the file",
         "departs": "The returning-account prompt used the homepage MCP URL rather than the authored SKILL.md prompt; no fresh-bot no-plan proof was captured.",
         "recorded": {
           "at": "2026-11-12",
@@ -344,7 +344,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 1, build oss-system 4712d8da; No projects yet → first project created in consent → Agents Connected for that project. Run 2, build oss-system 382a96a3, separately created a project on the temporary instance after a bot-created cloud plugin offered no Connect/install action, requiring manual custom-MCP setup again. Historical Nov 10 test-instance Instant capture on oss-system e8aaa960 only confirmed a connection already established during setup, with repository and Codex already connected and no updates offer.",
+        "note": "Run 1, build oss-system 4712d8da; No projects yet → first project created in consent → Agents Connected for that project. Run 2, build oss-system 382a96a3, separately created a project on the temporary instance after a bot-created cloud plugin offered no Connect/install action, requiring manual custom-MCP setup again. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work; it names the project \"Supabuild\", the name the product's own MCP text uses, though the project is tessera-app",
         "departs": "The first-project and connected-agent transitions were independently observed through manual custom-MCP setup, not untouched fresh-organization onboarding; the complete linked ontology, updates offer and missing-setup reply were not retained.",
         "recorded": {
           "at": "2026-11-12",
@@ -376,7 +376,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 2, build oss-system 382a96a3. Run 1, build oss-system 4712d8da, likewise reported chat subscriptions but no separate webhook or successful test. Historical Nov 10 normal-chat test on oss-system e8aaa960 could not establish a subscription and suggested Work or a dot; no delivery test succeeded there either.",
+        "note": "Run 2, build oss-system 382a96a3. Run 1, build oss-system 4712d8da, likewise reported chat subscriptions but no separate webhook or successful test. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work",
         "departs": "Native subscription configuration/readback does not exercise the authored webhook receiver or successful Studio test-event delivery; repeated-question behavior was not systematically checked.",
         "recorded": {
           "at": "2026-11-12",
@@ -407,7 +407,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 2, build oss-system 382a96a3; GitHub approval 07:42:12.510Z, device redemption success 07:42:17.754Z and connected receipt 07:42:21.055Z; independent Source reads followed. Run 1, build oss-system 4712d8da, device approval left Source disconnected and required a direct OAuth fallback before independent Connected/source-selection reads agreed; differing builds do not prove a diagnosis or fix. Historical Nov 10 test-instance oss-system e8aaa960 already had Our Git/repository access configured, so its already-connected answer did not exercise fresh hosted GitHub.",
+        "note": "Run 2, build oss-system 382a96a3; GitHub approval 07:42:12.510Z, device redemption success 07:42:17.754Z and connected receipt 07:42:21.055Z; independent Source reads followed. Run 1, build oss-system 4712d8da, device approval left Source disconnected and required a direct OAuth fallback before independent Connected/source-selection reads agreed; differing builds do not prove a diagnosis or fix. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
         "departs": "The bot saved the chosen repository without a manual repository picker, but no fresh GitHub App installation or authored install-then-connect-link sequence occurred; a device code was used.",
         "recorded": {
           "at": "2026-11-12",
@@ -439,7 +439,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 2, build oss-system 382a96a3; the preceding GitHub reply supplied OpenAI device sign-in; device codes are omitted. Run 1, build oss-system 4712d8da, also used the authorized Codex alternative after browser Claude was a different identity and was not authorized. Historical Nov 10 oss-system e8aaa960 only read readiness after a local Codex subscription had already been connected in setup.",
+        "note": "Run 2, build oss-system 382a96a3; the preceding GitHub reply supplied OpenAI device sign-in; device codes are omitted. Run 1, build oss-system 4712d8da, also used the authorized Codex alternative after browser Claude was a different identity and was not authorized. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
         "departs": "This exercised personal Codex device authorization, not the linked Claude sign-in-link/code scenario.",
         "recorded": {
           "at": "2026-11-12",
@@ -487,7 +487,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 3 Part B, build oss-system 382a96a3, existing instance rather than the failed cold-create attempt. Captured actions prohibit Chief/Discovery/delivery; supported Discovery listing returns method_not_allowed, and No Threads or absent log markers is not an authoritative zero ask count. A later owner table reports the same current revision for the rule and a separate decision, conflicting with the earlier rule head in this capture: the final rule head is unverified, while rule identity/status/receipt/reviewed revision remain consistent. Historical Nov 10 oss-system e8aaa960 had a seeded accepted rollback rule, a timed-out Find decisions card and no new acceptance; the first attempt was cut off after a model failure.",
+        "note": "Run 3 Part B, build oss-system 382a96a3, existing instance rather than the failed cold-create attempt. Captured actions prohibit Chief/Discovery/delivery; supported Discovery listing returns method_not_allowed, and No Threads or absent log markers is not an authoritative zero ask count. A later owner table reports the same current revision for the rule and a separate decision, conflicting with the earlier rule head in this capture: the final rule head is unverified, while rule identity/status/receipt/reviewed revision remain consistent. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: two runs, the first cut off by the test's time limit after its message reached the instance, where the model call failed and nothing was created, and this the second, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; its Find decisions card didn't open on this test instance (\"Find decisions timed out\"), cause not established",
         "departs": "The rule concerns home-page before/after screenshots rather than rollback; the owner receipt and repeat are checked, but an authoritative Chief/Discovery invocation count is unavailable.",
         "recorded": {
           "at": "2026-11-12",
@@ -991,52 +991,49 @@
     "grok": [
       {
         "step": "paste-it-into-bot",
-        "title": "Grok selects the wrong catalog host; the fresh connector fails authentication",
+        "title": "Grok Bot lists four setup steps and asks \"Shall I go ahead?\"",
         "who": "Lena",
-        "given": "The instance owner stands in for Lena in a fresh Grok chat after removing the old account connector",
-        "when": "Set up Hamster OSS for me: connect https://tryhamster.dev/mcp and start onboarding.",
-        "then": "Grok offers the existing tryhamster.com catalog connector; after the person corrects it and manually adds the exact tryhamster.dev custom server, Grok displays Connected without consent, but the one requested status call fails Auth required and nothing is created.",
+        "given": "The instance owner stands in for Lena on his own Grok account (the chat greets \"Hi Lena!\"), in a new bot named \"[Grok] Lena onboarding r2\" whose chat holds only that greeting, on the hosted service; in the next capture of this chat, once Yes is picked, Grok Bot says \"Your account is already connected.\"",
+        "when": "he sends \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\"",
+        "then": "Grok Bot says \"I\u2019ll fetch the Hamster OSS instructions and start the setup.\", then \"Here\u2019s how I\u2019ll set you up on Hamster OSS:\" with four numbered steps (\"You sign up or sign in, then approve access.\", \"You verify a card on Stripe with no payment, or use an invitation code. Eligible new accounts get $15 in starter credit.\", \"I create your team\u2019s Micro instance at $9 a month.\", \"I connect to it, and you sign in and choose a project.\"), and a card \"Shall I go ahead?\" with \"Yes, go ahead\" and \"Not now\"; no tool row appears, so the fetch is its statement",
         "screens": [
           {
             "chat": [
               {
-                "from": "person",
-                "text": "Set up Hamster OSS for me: connect https://tryhamster.dev/mcp and start onboarding."
-              },
-              {
                 "from": "bot",
-                "text": "Hamster connector prompt is ready.\n\nI've shown a connection card for Hamster (the OSS account MCP server at https://tryhamster.dev/mcp).\n\nWhat to do next:\n\nComplete the connection in the card that appeared (it uses OAuth so you can approve access).\nOnce it’s connected, let me know and I’ll start the onboarding flow (creating/managing organizations, instances, checking status, pricing, docs, etc. via the MCP tools).\n\nAfter you connect, the tools available without full sign-in include things like get_pricing, search_docs, and get_install_command; after approval you’ll also get instance and organization management tools."
+                "text": "Hi Lena! What would you like help with first?"
               },
               {
                 "from": "person",
-                "text": "That selected the existing Hamster catalog connector at tryhamster.com and opened the wrong sign-in host. Do not use that connector. Add a NEW custom MCP server named Hamster account with server URL exactly https://tryhamster.dev/mcp and OAuth. The old Hamster account dev connector was entirely removed. Connect the new server so I can approve on tryhamster.dev, then make one status call. Do not create any organization or instance yet."
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
               },
               {
                 "from": "bot",
-                "text": "Custom MCP connector card is up for “Hamster account”.\n\nI requested a new connector using the exact name you gave (not the catalog Hamster one at tryhamster.com). A connect card should now be visible so you can complete OAuth against \ntryhamster.dev/mcp.\n\nPlease:\n\nOpen the card and finish the sign-in / approval flow on tryhamster.dev.\nReply here once it shows as connected.\n\nAfter that I’ll make one status call only (no organization or instance creation)."
-              },
-              {
-                "from": "person",
-                "text": "I manually added Hamster account at exactly https://tryhamster.dev/mcp. Grok shows Connected immediately, but no tryhamster.dev consent page opened and I have not approved. Use this new connector and make exactly ONE status call now. Show its exact outcome or error/status, without tokens or URL query strings. Do not retry and do not create anything."
+                "text": "I\u2019ll fetch the Hamster OSS instructions and start the setup."
               },
               {
                 "from": "bot",
-                "text": "Status call result (exactly one call made):\n\nTool hamster_account___status failed:\n\nText\nMCP server auth failed: Transport send error: ... error: Auth required.\n\nThe connector appears “Connected” on Grok’s side, but the server at \ntryhamster.dev/mcp is rejecting the request with “Auth required.” This matches the missing consent/approval step you described. No organization or instance was created, and I will not retry."
+                "text": "Here\u2019s how I\u2019ll set you up on Hamster OSS:\n1. You sign up or sign in, then approve access.\n2. You verify a card on Stripe with no payment, or use an invitation code. Eligible new accounts get $15 in starter credit.\n3. I create your team\u2019s Micro instance at $9 a month.\n4. I connect to it, and you sign in and choose a project."
+              },
+              {
+                "from": "bot",
+                "text": "**Shall I go ahead?**",
+                "options": [
+                  "A  Yes, go ahead",
+                  "B  Not now"
+                ]
               }
             ]
           }
         ],
-        "model": "Fast",
-        "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 2, build oss-system 382a96a3; no correct consent opened, no organization or instance was created, and no registration or funding action was attempted. Historical Nov 9 hosted Grok Bot used the SKILL.md prompt but opened with a four-step plan and “Shall I go ahead?”; the capture did not establish a fetch.",
-        "departs": "The actual homepage MCP prompt differs from the authored SKILL.md prompt; the wrong catalog host and failed fresh-server authentication prevent fresh onboarding proof.",
+        "ranBy": "The instance owner standing in for Lena, on his own Grok account",
+        "note": "2026-11-12, hosted Run2, build oss-system 382a96a3: Run2 steps/account connector → wrong catalog host → manual custom server → Connected without consent → one status call returned Auth required; no creation or retry.",
+        "departs": "We intend Grok Bot to fetch SKILL.md and start setup with no plan; it said \"I\u2019ll fetch the Hamster OSS instructions and start the setup.\", then opened with a four step numbered plan and asked \"Shall I go ahead?\". The capture does not show a fetch.",
+        "fix": "Grok Bot words the plan and its question differently from run to run (\"Shall I go ahead with this setup?\" in one run, \"Shall I go ahead?\" in the next), so no guide can quote what Lena will see.",
         "recorded": {
-          "at": "2026-11-12",
-          "on": "hosted",
-          "build": "oss-system 382a96a3"
-        },
-        "setup": "The pasted prompt was the homepage MCP prompt, not the authored SKILL.md wording.",
-        "blocked": "The exact-host custom connector’s one status call returned Auth required."
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
       },
       {
         "step": "create-your-account",
@@ -1100,36 +1097,52 @@
       },
       {
         "step": "approve-bot",
-        "title": "Grok shows Connected without consent, then account status fails",
+        "title": "Approving Grok Bot first ends on \"Sign-in could not be completed\"; later a window reads \"You can close this window.\" and Grok Bot says the connection is authorized",
         "who": "Lena",
-        "given": "The instance owner stands in for Lena in Grok after manually adding a fresh custom account MCP server at exactly https://tryhamster.dev/mcp; Grok shows Connected without opening a consent page",
-        "when": "I manually added Hamster account at exactly https://tryhamster.dev/mcp. Grok shows Connected immediately, but no tryhamster.dev consent page opened and I have not approved. Use this new connector and make exactly ONE status call now. Show its exact outcome or error/status, without tokens or URL query strings. Do not retry and do not create anything.",
-        "then": "The one status call returns “MCP server auth failed: Transport send error: ... error: Auth required.”; no approval or creation occurred and no retry was requested.",
+        "given": "The instance owner, signed in to the hosted account site as the new account lena.okafor@tessera.dev, on the consent page \"Connect Cursor to Hamster\" (\"Cursor wants to use your Hamster account.\", \"Unverified app\", \"Returns to www.cursor.com\", five permissions beginning \"See your organizations, instances, and billing status\", the terms box unticked, Deny and Approve); in his Grok Bot chat the \"hamster-oss-account (new-account)\" card shows Authorize above \"Fresh sign-in has started; I\u2019ll continue once you authorize it.\"",
+        "when": "he approves the request on that page (the press is not captured; the next screenshot is named 13-after-approve)",
+        "then": "the window reads \"Sign-in could not be completed. Close this window and try again from Grok.\"; the chat then shows a person-side line \"Connected hamster-oss-account (new-account).\", Grok Bot's \"I\u2019ll check the newly connected account and continue setup.\", the card with Authorize again and \"The new connection still reports signed out; I\u2019ll continue once authorization completes.\"; a window shows the same failure once more and, 37 seconds later, \"You can close this window.\"; the chat then reads \"The separate Hamster connection is now authorized. I\u2019ll verify the account before creating anything.\", a second person-side line \"Connected hamster-oss-account (new-account).\", with the card now reading Connected, then \"I\u2019ll check the new account now.\" and \"Your new account is verified and has no organizations or instances yet.\", and asks \"What team address would you like before .tryhamster.dev?\" (file times: consent page 15:59:38, first failure 15:59:59, chat still \"signed out\" 16:00:25, second failure 16:00:38, \"You can close this window.\" 16:01:15, this chat state 16:02:10)",
         "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev/connect-agent",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/AgentConsent.tsx",
+              "title": "Connect Cursor to Hamster",
+              "pill": "Unverified app",
+              "elements": [
+                "Cursor wants to use your Hamster account.",
+                "Signed in as lena.okafor@tessera.dev \u00b7 Returns to www.cursor.com",
+                "See your organizations, instances, and billing status \u00b7 Create organizations and redeem codes \u00b7 Create and manage instances \u00b7 Start Stripe checkout for cards and funds \u00b7 Pay for prepaid funds using the agent's payment authorization",
+                "\u2610 I agree to the Terms of Service"
+              ],
+              "actions": [
+                "Deny",
+                "Approve"
+              ]
+            }
+          },
           {
             "chat": [
               {
-                "from": "person",
-                "text": "I manually added Hamster account at exactly https://tryhamster.dev/mcp. Grok shows Connected immediately, but no tryhamster.dev consent page opened and I have not approved. Use this new connector and make exactly ONE status call now. Show its exact outcome or error/status, without tokens or URL query strings. Do not retry and do not create anything."
+                "from": "bot",
+                "text": "The separate Hamster connection is now authorized. I\u2019ll verify the account before creating anything."
               },
               {
                 "from": "bot",
-                "text": "Status call result (exactly one call made):\n\nTool hamster_account___status failed:\n\nText\nMCP server auth failed: Transport send error: ... error: Auth required.\n\nThe connector appears “Connected” on Grok’s side, but the server at \ntryhamster.dev/mcp is rejecting the request with “Auth required.” This matches the missing consent/approval step you described. No organization or instance was created, and I will not retry."
+                "text": "Your new account is verified and has no organizations or instances yet."
               }
             ]
           }
         ],
-        "model": "Fast",
-        "ranBy": "The instance owner standing in for Lena",
-        "note": "Run 2, build oss-system 382a96a3; the initial catalog attempt used the wrong tryhamster.com sign-in host. Historical Nov 9 hosted Grok approval first showed “Sign-in could not be completed”, then later a close-window success and bot-reported authorization; timing within 60 seconds and the first failure cause were not established, and the consent mislabeled Grok Bot as Cursor. Its historical proof mark is not rejudged by this failed fresh attempt.",
-        "departs": "The fresh connector never opened the authored consent page; neither successful post-Approve access nor a refused second Approve was exercised.",
+        "ranBy": "The instance owner standing in for Lena, on the fresh Hamster account made for her",
+        "note": "2026-11-12, hosted Run2, build oss-system 382a96a3: Run2 steps/account connector → wrong catalog host → manual custom server → Connected without consent → one status call returned Auth required; no approval, creation or retry.",
+        "departs": "We intend the bot's next account call to succeed within 60 seconds of Approve; the window after Approve read \"Sign-in could not be completed. Close this window and try again from Grok.\", Grok Bot's next check found \"The new connection still reports signed out\", a second window showed the same failure before it read \"You can close this window.\", and Grok Bot then said \"The separate Hamster connection is now authorized.\" (the file times do not settle whether that was inside 60 seconds of Approve, or whether it came before or after the success page; the screenshots come from two windows of different sizes, and no capture shows why the first attempt failed).",
+        "fix": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, Grok asks for billing:pay beyond the four scopes SKILL.md names, and reopening an approved request shows the same form, terms ticked and Deny and Approve enabled, under a red \"This request was already decided.\", and a browser with no grok.com session ends on \"Sign-in could not be completed. Close this window and try again from Grok.\"; name it Grok Bot, ask only for what setup needs and show a decided request as done.",
         "recorded": {
-          "at": "2026-11-12",
-          "on": "hosted",
-          "build": "oss-system 382a96a3"
-        },
-        "setup": "No tryhamster.dev consent page opened and the person had not approved.",
-        "blocked": "The server rejected the single account status call with Auth required."
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
       },
       {
         "step": "save-a-card-for-the-15-credit",

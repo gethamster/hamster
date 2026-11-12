@@ -240,7 +240,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "A separate member test account for Marcus",
-        "note": "Run 3 Part B; independent consent, Connected row and authenticated session-to-connection-to-project receipts establish the actual member, not an owner stand-in. Initial MCP self-introspection was unavailable, not inferred from the connector label. Earlier Nov 10 test-instance capture had connected during setup 38 minutes before and showed only a capability answer, with no new tool use.",
+        "note": "Run 3 Part B; independent consent, Connected row and authenticated session-to-connection-to-project receipts establish the actual member, not an owner stand-in. Initial MCP self-introspection was unavailable, not inferred from the connector label. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work; the plugin was made in setup through Plugins, Add custom MCP server and Create as a plugin, and connected as Marcus",
         "departs": null,
         "setup": "The owner created an instance-local recovery identity for Marcus and explicitly granted Reviewer with Approve only on Tessera; no organization invitation, email, invitation acceptance or account-site sign-up was exercised.",
         "recorded": {
@@ -272,7 +272,7 @@
         ],
         "model": "GPT-6.1 Sol Light",
         "ranBy": "A separate member test account for Marcus",
-        "note": "Run 3 Part B; no Chief or delivery action appears in the captured driver actions, but the server invocation count is unverified. Earlier Nov 9 hosted capture used the owner standing in for Marcus and rendered a Guidance card containing overlapping Frankfurt holds; that was not this separate-member run.",
+        "note": "Run 3 Part B; no Chief or delivery action appears in the captured driver actions, but the server invocation count is unverified. Previous recording 2026-11-09 on hosted: one run",
         "departs": "The actual member gets screenshot-rule text and a link, not the authored rollback rule and guidance card, and no authoritative no-Discovery count was available.",
         "setup": "The accepted rule concerns before-and-after home-page screenshots rather than rollback, and Marcus uses a separately authenticated local recovery member with an explicit project grant.",
         "recorded": {
