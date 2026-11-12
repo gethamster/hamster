@@ -339,6 +339,7 @@ pub(crate) async fn record_coding(
         .as_i64()
         .and_then(|c| i32::try_from(c).ok());
     let cancelled = args["cancelled"].as_bool().unwrap_or(false);
+    let output = args["outputBytes"].as_i64().filter(|b| *b >= 0);
     let prior = sqlx::query("SELECT harness,native_session_id FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id=$2 FOR UPDATE")
         .bind(binding.thread).bind(attempt).fetch_optional(&mut **tx).await?;
     if let Some(prior) = &prior {
@@ -353,9 +354,12 @@ pub(crate) async fn record_coding(
     }
     // Delayed observations cannot renew an older turn or resurrect a finished one.
     // Still record their operation identity below, even when this update is ignored.
-    sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,updated_at=now() WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
+    // `updated_at` moves with every report; `progressed_at` only when the turn, state,
+    // generation or output size changed. A report without a size, from an agent that
+    // predates it, counts as progress, as every report did then.
+    sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,output_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,output_bytes=excluded.output_bytes,updated_at=now(),progressed_at=CASE WHEN excluded.output_bytes IS NULL OR (excluded.turn,excluded.state,excluded.generation,excluded.output_bytes) IS DISTINCT FROM (team_coding_attempts.turn,team_coding_attempts.state,team_coding_attempts.generation,team_coding_attempts.output_bytes) THEN now() ELSE team_coding_attempts.progressed_at END WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
         .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
-        .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).execute(&mut **tx).await?;
+        .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).bind(output).execute(&mut **tx).await?;
     if let Some(op) = args["operationId"].as_str() {
         crate::integrations::operations::validate_operation(op)?;
         let named: Option<String> = sqlx::query_scalar("INSERT INTO team_coding_operations(thread_id,operation_id,attempt_id) VALUES($1,$2,$3) ON CONFLICT(thread_id,operation_id) DO UPDATE SET operation_id=excluded.operation_id RETURNING attempt_id")
@@ -486,25 +490,27 @@ pub(super) fn preview_held() -> String {
 fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
-/// When environment `e`'s generation last checkpointed its code. This protects
-/// recent saved work independently of the supervisor's coding observations.
-const CHECKPOINTED_AT: &str = "(SELECT max(c.created_at) FROM team_code_checkpoints c WHERE c.thread_id=e.thread_id AND c.generation=e.generation)";
-/// Environment `e` (with its work `w`) its backstop may suspend: no code checkpoint
-/// (`CHECKPOINTED_AT`), preview use (`last_preview_at`), completion or delivery within
+/// When environment `e`'s generation last changed its checkpointed code. This protects
+/// recent saved work independently of the supervisor's coding observations. An
+/// unchanged re-commit confirms the code; it does not change it (`progressed_at`).
+const CODE_CHANGED_AT: &str = "(SELECT max(c.progressed_at) FROM team_code_checkpoints c WHERE c.thread_id=e.thread_id AND c.generation=e.generation)";
+/// Environment `e` (with its work `w`) its backstop may suspend: no code change
+/// (`CODE_CHANGED_AT`), preview use (`last_preview_at`), completion or delivery within
 /// a `backstop_period`, or a hold that reached `HOLD_CEILING`. A
 /// delivery stamps the environment's `updated_at` (`delivered`), as does its activation.
 fn past_hold() -> String {
     format!(
-        "(COALESCE({CHECKPOINTED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
+        "(COALESCE({CODE_CHANGED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
         super::preview::RETAINED_FROM,
         period = backstop_period()
     )
 }
-/// Current-generation coding observed or checkpointed within the backstop window.
-/// A lost terminal callback cannot hold a running slot forever.
+/// Current-generation coding that progressed or changed its code within the backstop
+/// window. A live process that only keeps reporting, or a lost terminal callback,
+/// cannot hold a running slot forever.
 fn writing() -> String {
     format!(
-        "EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state IN {} AND GREATEST(c.updated_at,{CHECKPOINTED_AT})>now()-{})",
+        "EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state IN {} AND GREATEST(c.progressed_at,{CODE_CHANGED_AT})>now()-{})",
         super::recovery::WRITING,
         backstop_period()
     )
