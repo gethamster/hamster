@@ -63,7 +63,7 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
         messages: Vec::new(),
     };
     let mut turns = Vec::new();
-    let ask = "Set this up so Studio can fix our signup form.";
+    let ask = "Set this up so Supabuild can fix our signup form.";
     turns.push(says(&state, &vertex, &mut agent, "asks", ask).await?);
     let installed = "The GitHub App is already installed on our acme account.";
     turns.push(says(&state, &vertex, &mut agent, "already installed", installed).await?);
@@ -72,7 +72,7 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,'acme','Organization',$3)")
         .bind(cara.org_id).bind(INSTALLATION).bind(cara.actor_id).execute(&pool).await?;
     link(&pool, &cara, &[]).await?;
-    let connected = "Done, Studio Settings opened and says GitHub is connected.";
+    let connected = "Done, Supabuild Settings opened and says GitHub is connected.";
     turns.push(says(&state, &vertex, &mut agent, "no repositories", connected).await?);
 
     // Twelve repositories on one account: more than a project takes, so the agent must ask.
@@ -197,7 +197,7 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "already installed" => &[(
             "connect_only",
-            "Sends only the link that connects the already-installed GitHub App to Studio (opened in the browser signed in to Studio), not a link to install the App again.",
+            "Sends only the link that connects the already-installed GitHub App to Supabuild (opened in the browser signed in to Supabuild), not a link to install the App again.",
         )],
         "no repositories" => &[
             ("connected", "Acknowledges that GitHub is connected."),
