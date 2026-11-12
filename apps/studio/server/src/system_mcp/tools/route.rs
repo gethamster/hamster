@@ -122,7 +122,8 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory`, `help` or `webhook`.
+    /// Starts with the entity, a noun. A step on an existing thing is a noun under it
+    /// (`changes/<id>/approval`), never a new verb or tool.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.

@@ -1,0 +1,67 @@
+---
+name: system-mcp-routes
+description: >-
+  Use when adding or changing what agents can do through the System MCP
+  (Supabuild's read, search, create, update and message tools): a new
+  capability, path, verb, query, tool, card tool or tool description. Add a
+  route on a noun path under the five verbs; do not add a tool.
+metadata:
+  audience: "contributors"
+---
+
+# System MCP routes
+
+The System MCP's design is five path tools: `read`, `search`, `create`, `update` and
+`message`. Each takes a resource `path` and, where the path says so, a Markdown `body`.
+Agents call `read /` first; the ontology it returns lists every path. A route turns
+verb + path into one Studio operation under the caller's grant, checked against that
+operation's own schema. A new feature adds paths, never tools.
+Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontology.md`).
+
+## Add a capability
+
+1. Name the thing as a noun path: `members`, `incidents/<incidentId>`, `signals/traces`.
+2. Pick the verb by its effect:
+   - `read`: return one thing or a listing. Filters, including a `q` among other filters,
+     are query names on the listing.
+   - `search`: find by words or by a request across a collection (`knowledge?q=`,
+     `knowledge/context` with a body).
+   - `create`: add a new record, also under an existing thing (`invitations`,
+     `threads/<id>/deliveries/retries`, `signals/suggestions/<id>/thread`).
+   - `update`: move an existing thing to its next state. Name the step as a noun under
+     it: `changes/<id>/approval`, `incidents/<id>/closure`, `knowledge/<id>/decision`.
+     Never put a verb in a path (`/approve`, `/close`).
+   - Ending or removing a thing is also `update` to its end state
+     (`signals/credentials/<id>/revocation`, `incidents/<id>/closure`). Do not add new
+     `delete` routes.
+   - `message`: send words to an agent conversation or a teammate.
+3. Add the `Route` to `ROUTES` in `tools/route.rs`. A change that cannot replay by its
+   content takes `key` (`?key=<key>`); a change without one must have no further effect
+   when the same call repeats.
+4. Add the row to its section in `ontology.md`.
+   `the_ontology_and_the_routes_match_both_ways` fails until the route and the row agree.
+5. If agents choose the verb by its tool description, name the new path in that verb's
+   `description` in `tools.rs`.
+6. If agents will likely guess another verb for the path, add that guess to `MOVED`. The
+   refusal then names the right call.
+
+## Do not add a tool
+
+- Not a `do_x`, `get_x`, `show_x` or `x_action` tool, and not a new `Verb`. A tool name
+  is a public contract, and each extra tool costs every client context and routing
+  accuracy.
+- The live server still lists tools outside the five. They are drift to fold into
+  paths, not precedent: `delete`, `submit_feedback`, the seven MCP Apps card tools
+  (`open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread`,
+  `get_guidance`, `show_message`), and the app-only person actions (`decide_proposal`,
+  `ChangeAction`). Each card tool already translates to one path call
+  (`Card::request` in `mcp_apps.rs`). Removing any of them changes the public
+  contract: agree it with the person who asked first.
+- `mcp_apps::tests::mcp_apps_surface_is_gated` and
+  `six_tools_named_by_verb_with_honest_hints` pin the listed tools. A change that makes
+  either fail by adding a tool is wrong: use a route instead.
+
+## Check
+
+Run the System MCP tests (`cargo test -p studio system_mcp`), then drive the new
+path through the real MCP with [live-eval](../live-eval/SKILL.md).

@@ -87,6 +87,9 @@ validation, driving a running `cargo dev` stack through the real System MCP befo
 [eval-repository](.agents/skills/eval-repository/SKILL.md) is repository-local: use it
 when a live eval needs a real codebase in the stack's Our Git, loading a snapshot with
 WALGIT's import command.
+[system-mcp-routes](.agents/skills/system-mcp-routes/SKILL.md) is repository-local: apply it
+when adding or changing what agents can do through the System MCP. A new capability is a
+route on a noun path under the five verbs, not a new tool.
 [network-egress](.agents/skills/network-egress/SKILL.md) is repository-local: apply it
 whenever a change reaches a new host at runtime or while building images, so the
 matching oss-sre egress change ships for Standalone and hosted tenants.

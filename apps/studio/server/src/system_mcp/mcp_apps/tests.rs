@@ -1019,7 +1019,11 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 18);
+    assert_eq!(
+        listed.len(),
+        18,
+        "a new capability is a path route, not a tool (.agents/skills/system-mcp-routes)"
+    );
     assert_eq!(
         listed[7..14],
         tools_json()[..],

@@ -13,16 +13,25 @@ tools errors, misleads you or lacks what the task needs. A refusal whose `recove
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project.
 
-- `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
+- `create` makes something new: a Discovery ask, a knowledge document, a retry of a delivery,
+  a suggested thread started, a project, an invitation, a role grant, feedback, or a private fact.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
-- `update` changes something that exists: answers a question, corrects a private fact, or
-  submits, approves or rejects a Source change.
+- `update` changes something that exists: answers a question or a message, corrects a private
+  fact, records a decision, moves a Source change or an incident to its next step, revokes a
+  credential, or changes this connection's setup.
 - `delete` removes or ends something: stopping a delivery thread's work, the cancel call for a
-  Discovery ask, or forgetting a private fact.
-- `search` finds published knowledge by words or by a feature request, or your private facts
-  by words. It changes nothing.
+  Discovery ask, revoking an invitation or a grant, forgetting a private fact, or stopping the
+  webhook.
+- `search` finds by words or by a request: published knowledge, the team's terms, or your
+  private facts. It changes nothing.
 - `message` sends a message to an agent conversation (a delivery thread or a Discovery ask),
   or word for word to teammates.
+
+The verbs are the only actions. A step on something that exists is a noun under it, not a new
+verb: `update changes/<changeId>/approval` approves, `update incidents/<incidentId>/closure`
+closes, and `create threads/<threadId>/deliveries/retries` adds a retry. `update` moves a thing
+to its next state; `create` adds a new record under it. A `q` that is one filter of a listing,
+as in `signals/traces`, stays on `read`; `search` is for finding by words across a collection.
 
 ## How to call
 
@@ -33,11 +42,12 @@ person asks to share feedback with this project.
   `delete` take none.
 - A path or query that holds `?`, `#`, `&` or `%` as text percent-encodes it (`%3F`, `%23`,
   `%26`, `%25`); `+` is a plus sign, not a space. Give each query name once.
-- Every `create` and `message`, `update` on a thread question, a fact or a change's step,
-  and `delete` of a thread or a fact, needs `?key=<id>`: a stable
+- A change whose path below shows `?key=<key>` needs one: a stable
   ID you make up for that one change, 1 to 128 letters, digits, `.`, `:`, `_` or `-`. After an
   uncertain result, call again with the **same** path, key and body: the change applies at
   most once. A new key is a new change; the same key with a different body is a `conflict`.
+  A change whose path shows no key is safe to repeat as it is: the same call again has no
+  further effect.
 - Results are JSON. A refusal is `{error:{code, status, message, retryable, recovery}}`:
   follow `recovery`. A wrong path or verb also returns `allow` (the verbs that path takes)
   and `ontology` (the part of this file that applies).
