@@ -40,12 +40,12 @@ function useAction(initial: { error?: string; notice?: string } = {}) {
   return { busy, error, notice, setError, setNotice, act, mounted, pending };
 }
 
-function isWaitingForGitHub(step?: GitHubNextStep | null) {
-  return step?.action === 'wait_for_device_approval' && (!step.codeExpiresAt || Date.parse(step.codeExpiresAt) > Date.now());
+function isWaitingForGitHub(step: GitHubNextStep | null | undefined, now: number) {
+  return step?.action === 'wait_for_device_approval' && (!step.codeExpiresAt || Date.parse(step.codeExpiresAt) > now);
 }
 
-function nextGitHubExpiry(steps: (GitHubNextStep | null | undefined)[]) {
-  const expiries = steps.filter(isWaitingForGitHub).flatMap(step => step?.codeExpiresAt ? [Date.parse(step.codeExpiresAt)] : []);
+function nextGitHubExpiry(steps: (GitHubNextStep | null | undefined)[], now: number) {
+  const expiries = steps.filter(step => isWaitingForGitHub(step, now)).flatMap(step => step?.codeExpiresAt ? [Date.parse(step.codeExpiresAt)] : []);
   return expiries.length ? Math.min(...expiries) : undefined;
 }
 
@@ -58,8 +58,8 @@ function GitHubCodeExpiry({ expiresAt, onExpire }: { expiresAt?: number; onExpir
   return null;
 }
 
-function GitHubWaitingApprovals({ authorizations }: { authorizations?: GitHubWaitingAuthorization[] }) {
-  return authorizations?.filter(item => isWaitingForGitHub(item.githubNextStep)).map(({ organizationId, githubNextStep, githubNextStepAdvice }) => <div key={organizationId} role="status" className="grid gap-2 text-sm">
+function GitHubWaitingApprovals({ authorizations, now }: { authorizations?: GitHubWaitingAuthorization[]; now: number }) {
+  return authorizations?.filter(item => isWaitingForGitHub(item.githubNextStep, now)).map(({ organizationId, githubNextStep, githubNextStepAdvice }) => <div key={organizationId} role="status" className="grid gap-2 text-sm">
     <p className="text-muted-foreground">{organizationId}</p>
     <p>{githubNextStepAdvice}</p>
     <div className="flex flex-wrap items-center gap-3">
@@ -102,7 +102,8 @@ export function GitHubAccount() {
       document.removeEventListener('visibilitychange', load);
     };
   });
-  const expiresAt = nextGitHubExpiry(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? []);
+  const now = Date.now();
+  const expiresAt = nextGitHubExpiry(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? [], now);
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     <PanelContentHeader title="Source" />
@@ -112,7 +113,7 @@ export function GitHubAccount() {
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
       <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
-      <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} />
+      <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
       {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
@@ -327,9 +328,10 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
   }
   const appUrl = data?.installUrl?.endsWith('/installations/new') ? data.installUrl.slice(0, -'/installations/new'.length) : undefined;
   const appName = appData?.app?.own === false ? 'the Hamster GitHub App' : appData?.app?.own === true ? 'your GitHub App' : 'the GitHub App';
-  const waiting = !!data?.githubWaitingAuthorizations?.some(item => item.organizationId === orgId && isWaitingForGitHub(item.githubNextStep));
-  const expiresAt = nextGitHubExpiry([...(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? []), ...(data?.projectRepositories.map(item => item.nextStep) ?? [])]);
-  const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep)) ?? [];
+  const now = Date.now();
+  const waiting = !!data?.githubWaitingAuthorizations?.some(item => item.organizationId === orgId && isWaitingForGitHub(item.githubNextStep, now));
+  const expiresAt = nextGitHubExpiry([...(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? []), ...(data?.projectRepositories.map(item => item.nextStep) ?? [])], now);
+  const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'ghost' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
     {!waiting && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>}
@@ -342,7 +344,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
     {!data && !error && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
-      <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} />
+      <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {!projectId && <>
       {!waiting && <p className="text-sm text-muted-foreground">Install {appName} on GitHub, then connect it here.</p>}
       <div className="grid gap-2">
