@@ -64,6 +64,9 @@ pub enum AppError {
     SourceGitHubReach(String),
     #[error("{0}")]
     Conflict(String),
+    /// A conflict whose body also names the call that resolves it (`recovery`).
+    #[error("{message}")]
+    ConflictWithRecovery { message: String, recovery: String },
     #[error(
         "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
     )]
@@ -118,7 +121,9 @@ impl IntoResponse for AppError {
             Self::Invalid(message) | Self::SourceGitHubReach(message) => {
                 (StatusCode::BAD_REQUEST, message.clone())
             }
-            Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
+            Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
+                (StatusCode::CONFLICT, message.clone())
+            }
             Self::HostedModelNotEnrolled
             | Self::ProviderNotSupportedOnHostedTransport
             | Self::HostedProviderTransportNotConfigured => {
@@ -153,6 +158,9 @@ impl IntoResponse for AppError {
         if matches!(self, Self::HostedProviderTransportNotConfigured) {
             body["code"] = json!("hosted_provider_transport_not_configured");
             body["retryable"] = json!(false);
+        }
+        if let Self::ConflictWithRecovery { recovery, .. } = &self {
+            body["recovery"] = json!(recovery);
         }
         if matches!(self, Self::ReauthenticationRequired) {
             body["code"] = json!("reauthentication_required");
