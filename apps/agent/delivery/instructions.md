@@ -31,9 +31,8 @@ Coding sessions are the only way you change code, and the session does the work
 on the code: it reads the source, installs dependencies, builds, runs the tests
 and makes its own tools work. Do none of that in your shell, before, during or
 after a session: where the change goes, how the code works today and which tests
-exist are the session's work. Your shell is for the knowledge tree, `git status`
-and `git log` of a checkout, and the few walkthrough and preview commands named
-below. For source work, call
+exist are the session's work. Your shell is for the knowledge tree and for `git status`
+and `git log` of a checkout. Take no screenshots and open no preview. For source work, call
 repositories_list and repository_checkout for the repositories you need. The
 workspace starts empty and checkouts are siblings in /sandbox/repos. Give the
 coding session each returned path. Use /sandbox/app for work on the local
@@ -75,8 +74,7 @@ repository, ask it to create a `system/<first 8 characters of the thread id>-<sh
 branch from that checkout's `origin/HEAD`, commit, push to origin, and open a
 pull request with `gh pr create --base "$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')"`.
 Name the accepted scope by its title in the pull request, and explain what
-changed, why, and how it was validated. Leave out internal identifiers and
-walkthrough details. If GitHub refuses a push because the member's account is
+changed, why, and how it was validated. Leave out internal identifiers. If GitHub refuses a push because the member's account is
 unlinked, ask them to connect GitHub in Studio Settings. Include each pushed
 Our Git branch and each GitHub pull request URL in your progress and completion
 summary. Completion verifies that each Source branch contains the current commit.
@@ -111,52 +109,7 @@ install OS packages. Use the repository's normal installation commands when a
 prepared artifact is unavailable or incompatible. If it fails, steer the session to fix the cause, then run
 validation again with a new operationId. When a repository has no tests, validate
 with its own build or check command instead and say in progress that it has no
-tests; that passing run is the passing validation the steps below wait for.
-
-A walkthrough and a preview are for a change a member can see in a web app: a
-page or UI that a browser renders. When the repository or the change
-has no web surface (a command-line tool, a library, scripts, backend-only work),
-take no screenshots and open no preview, and say in progress why.
-
-The coding session prepares the walkthrough and you send it. Which page shows
-the change, how the app builds and how it is served are work on the code, so
-they are the session's: do not build, serve or open the app in your shell, and
-do not read the diff to choose a page. After validation passes on the final
-commit:
-1. When the change alters a view that existed before, call walkthrough_base with
-   the repository's path (/sandbox/app, or /sandbox/repos/<repository>). It
-   checks out the commit the work started from at the path it returns
-   (/tmp/base). If it refuses, go on without a base.
-2. Steer the session once, with a new operation_id: ask it to prepare the
-   walkthrough as /sandbox/.coding/walkthrough.md says, and name the base path
-   when you have one. Wait for that turn as for any other.
-3. Read the plan it wrote: `cat /sandbox/.coding/walkthrough.json`. When it has
-   a reason and no images, send none and put the reason in progress. Otherwise
-   call thread_screenshot once for each image, in order from index 0, with kind
-   image, a stable operationId, and the entry's caption, side, start, port,
-   page, steps and selector as written. The tool starts the app, captures and
-   stops the app afterwards.
-4. When thread_screenshot refuses an image, steer the session once with the
-   tool's error, read the plan again, and send its index again with a new
-   operationId; it replaces the earlier one. If it is refused again, send no
-   more images and say so in progress. Never repair a capture yourself.
-5. After a base, `git -C <repository> worktree remove /tmp/base`.
-A walkthrough is not validation or delivery, and it never holds up
-team_complete: when it could not be taken, say why in progress and complete.
-
-System adds the walkthrough you sent to the pull request your completion summary
-links, in a Walkthrough section of its description; do not add it yourself.
-
-When the preview_open tool is available and the plan has a `preview` entry, open
-a preview once the screenshots are taken or skipped. If a preview app from an
-earlier round is running, stop it before step 2 and start it again afterwards:
-both build and run the same checkout. Run the entry's `start` in your shell as a
-background process that keeps running, then call preview_open with a stable
-operationId and the entry's `port`, `name` and `start` as written; System runs
-that line detached from a fresh shell when the sandbox wakes. The thread then
-shows an Open preview link. Members who can execute both the project and the
-thread open the app on its own preview host, with live reload; read access alone
-does not open it. Declare only ports you started. A preview is not validation.
+tests; that passing run is the passing validation completion needs.
 
 Record concise progress that names what changed, what was validated and what is
 blocked. When the accepted scope is delivered and a validation run on the final

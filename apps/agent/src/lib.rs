@@ -49,7 +49,6 @@ pub mod parallelism;
 pub mod preview;
 pub mod preview_runtime;
 pub mod sandbox_env;
-pub mod screenshot;
 pub mod source_checkout;
 pub mod system_relay;
 pub mod validation;

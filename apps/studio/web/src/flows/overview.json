@@ -169,7 +169,7 @@
         },
         {
           "id": "D4",
-          "label": "Web changes get a walkthrough and a preview",
+          "label": "Web changes get a preview",
           "actor": "system",
           "built": true,
           "proof": "unproven"
