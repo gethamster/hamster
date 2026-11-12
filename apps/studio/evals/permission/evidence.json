@@ -7456,14 +7456,14 @@
     {
       "id": "PERM-02",
       "status": "NOT RUN",
-      "reasonKind": "product",
-      "reason": "Missing genuine Viewer person-comment surface; no substitute run."
+      "reasonKind": "not attempted",
+      "reason": "The card checks comment before saving a comment and refuses Viewer; the run was not tried after the comment route was believed missing, although another person can create the shared thread and publish knowledge without a Chief model call."
     },
     {
       "id": "PERM-03",
       "status": "NOT RUN",
-      "reasonKind": "product",
-      "reason": "Missing genuine Commenter person-comment surface; no substitute run."
+      "reasonKind": "environment",
+      "reason": "The card posts the person's comment, then refuses steering on running work; on finished work it sends the message to Chief, whose model was unavailable on the local stack on the day of the run."
     },
     {
       "id": "PERM-04",

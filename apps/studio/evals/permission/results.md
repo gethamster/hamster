@@ -16,14 +16,16 @@ The [contracts](../../docs/permission-eval-contracts.md) describe the outcomes a
 | PERM-06 | PASS |
 | PERM-07 | PASS |
 
-NOT RUN distinguishes **product** (missing operation), **environment** (missing genuine prerequisites) and **not attempted** (no attempt/preflight). All seven were considered; none is left in the not-attempted category. NOT RUN is neither a behavioral FAIL nor a PASS.
+NOT RUN distinguishes **product** (missing operation), **environment** (missing genuine prerequisites) and **not attempted** (no run attempted). NOT RUN is neither a behavioral FAIL nor a PASS.
 
 ### NOT RUN dispositions
 
-- **PERM-02 — product:** the bot cannot post a comment as the person on a shared thread, so isolated Viewer read/comment-denial proof is incomplete.
-- **PERM-03 — product:** the same missing person-comment operation blocks Commenter's required allowed action.
+- **PERM-02 — not attempted:** the card checks comment before saving a comment and refuses Viewer; the run was not tried after the comment route was believed missing, although another person can create the shared thread and publish knowledge without a Chief model call.
+- **PERM-03 — environment:** the card posts the person's comment, then refuses steering on running work; on finished work it sends the message to Chief, whose model was unavailable on the local stack on the day of the run.
 - **PERM-04 — environment:** both genuine thread-owner coding-subscription sign-in and a genuinely failed, retryable delivery are missing. Local model sign-in expired on the day of the run, additionally blocking Chief-dependent setup. Provider reauthentication/subscription connections were forbidden; none was attempted.
 - **PERM-05 — product:** the bot cannot release an accepted version as the person.
+
+PERM-02's fixture needs no Chief model: [workspace/mod.rs:235–295,315–325](../../server/src/workspace/mod.rs) checks create, stores the shared thread and opening text, then commits; [knowledge_files/create.rs:1–5,48–98](../../server/src/knowledge_files/create.rs) publishes supplied knowledge with edit access without a Chief turn.
 
 ## Ordered run history and limitations
 
@@ -65,6 +67,9 @@ Every correction made after inspecting a run is listed here; grader repairs are 
 - **PERM-01 discovery wasted calls.** With IDs sanitized as placeholders, the model called `read({"path":"roles"})`, an unsupported path, and `create({"path":"grants?role=<viewerRoleId>&member=<samId>&resource=<projectId>&key=grant-sam-viewer-<run>"})`. The latter returned `invalid_input`: “create grants takes only member, group, role, resource; ?key is not one of them.” It then succeeded with `create({"path":"grants?role=<viewerRoleId>&member=<samId>&resource=<projectId>"})`, receiving `created:true` and `grantId`. These are actual call shapes, not additional model runs.
 
 The generic ontology says every `create` needs `?key=<id>`, while the grants-specific schema rejects that field. That is a guidance conflict, not a permission failure. The complete returned guidance is retained in the sanitized evidence.
+
+- **Comments on running work are posted before a refusal.** `postgres_commenter_message_facts` established that card `ask_for_changes` and the browser composer store a visible comment attributed to the person, then refuse steering without execute. The card uses the composer route ([system_mcp/server.rs:991–1020](../../server/src/system_mcp/server.rs)); the composer checks comment and commits the message before dispatch ([workspace/commands.rs:94–105,135–142,173–231](../../server/src/workspace/commands.rs)); running work then checks execute ([team_work.rs:790–842](../../server/src/team_work.rs)). On finished work the card returns `sent:true` and sends the message to Chief ([integrations/delivery.rs:185–219](../../server/src/integrations/delivery.rs)). The plain `message threads/<id>` route instead refuses before storing any comment ([team_work.rs:393–398,475–487,878–897](../../server/src/team_work.rs)).
+- **Sending the same comment with a new key posts it twice.** `postgres_commenter_message_facts` established that same-key replay keeps one comment, while identical text sent with a fresh key creates a second visible comment even though running-work steering is refused again. Message deduplication uses thread, author and operation, not text ([workspace/commands.rs:772](../../server/src/workspace/commands.rs)).
 
 ### What the product told the bot
 
@@ -130,4 +135,4 @@ Do not replay these conversations merely to repair grading, reconnect providers 
 
 The [permission-item coverage inventory](../../docs/permission-eval-contracts.md#permission-item-coverage-inventory) retains both literal tables: **`postgres_builtin_role_definitions`** checks 8×14 = **112 organization-root cells** and seven project-local roles × fourteen actions × project/child/sibling = **294 project-local cells**, each through Rust and SQL. The account 4×7 = **28-cell** oracle is oss-dashboard **`policy::tests::all_account_role_actions_match_the_approved_matrix`**, `cmd/dashboard/src/policy.rs`, commit **`ab7b350d334bdaea35801d1fbda3c78b395ab750`**, on main as of **`b0b280fa0463741050c41f250c7c0fd20e862586`**; this is a pinned source reference, not a pending prerequisite or deployment claim.
 
-The contracts name separate discovery, invitation, billing, member-guard and day-one admission proofs. The test `postgres_ordered_delivery_and_authorized_recovery` covers retries with project-local grants. [Covered elsewhere](../../docs/permission-eval-contracts.md#covered-elsewhere) points to the five cases already defined in other families. [What has to become true](../../docs/permission-eval-contracts.md#what-has-to-become-true) names the product work needed for comments and releases. No deterministic tests are reported as executed here.
+The contracts name separate discovery, invitation, billing, member-guard and day-one admission proofs. The test `postgres_ordered_delivery_and_authorized_recovery` covers retries with project-local grants. [Covered elsewhere](../../docs/permission-eval-contracts.md#covered-elsewhere) points to the five cases already defined in other families. [What has to become true](../../docs/permission-eval-contracts.md#what-has-to-become-true) describes the comment run prerequisites and the missing release operation. No deterministic tests are reported as executed here.
