@@ -262,6 +262,18 @@ fn admission_counts_product_failures_but_excludes_authentication_and_input_refus
         AppError::LoginExpired,
         AppError::ReauthenticationRequired,
         AppError::Forbidden,
+        AppError::ThreadMessagePermission {
+            permission: "comment",
+            message_committed: false,
+        },
+        AppError::ThreadMessagePermission {
+            permission: "execute",
+            message_committed: false,
+        },
+        AppError::ThreadMessagePermission {
+            permission: "execute",
+            message_committed: true,
+        },
         AppError::NotFound,
         AppError::Invalid("bad input".into()),
     ] {
