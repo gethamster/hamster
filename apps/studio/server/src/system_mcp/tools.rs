@@ -1091,6 +1091,7 @@ pub fn with_message_delivery(result: &mut Value, help: &Value) {
 
 /// Tell the agent how many teammate messages await the person's answer. When delivery is
 /// missing or failing, add `messageDeliveryNextStep.waiting` facts and a first-say notice before the offer.
+/// Pending answers and current delivery health are separate facts, not delivery history.
 /// Zero waiting messages and healthy delivery keep their existing text and next-step shape.
 pub fn with_messages(result: &mut Value, pending: &crate::team_messages::PendingMessages) {
     let count = pending.count;
@@ -1107,8 +1108,14 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
             .as_ref()
             .expect("a pending message has a sent time")
             .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+        let delivery_fact =
+            if result["structuredContent"]["messageDelivery"]["connection"] == "failing" {
+                "Separately say that the last delivery attempt to this bot had an error."
+            } else {
+                "Separately say that this bot is not receiving message updates now."
+            };
         let instruction = format!(
-            "First tell the person, in one plain sentence, how many messages from teammates waited without this bot being told and since when. Give the time in the person's terms, such as how long ago or the day and time. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
+            "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. {delivery_fact} These are separate facts; do not infer past delivery from the pending count. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
         );
         let step = &mut result["structuredContent"]["messageDeliveryNextStep"];
         step["waiting"] = json!({"count": count, "oldestSentAt": oldest});

@@ -580,6 +580,63 @@ fn receiving_messages_preserve_the_existing_count_text() {
 }
 
 #[test]
+fn pending_answer_notice_keeps_current_delivery_as_a_separate_fact() {
+    let oldest = "2026-11-02T09:00:00Z";
+    for (connection, delivery_fact) in [
+        (
+            "none",
+            "Separately say that this bot is not receiving message updates now.",
+        ),
+        (
+            "failing",
+            "Separately say that the last delivery attempt to this bot had an error.",
+        ),
+    ] {
+        let mut result = ontology(None);
+        let help = json!({
+            "messageDelivery": {"connection": connection, "member": connection},
+            "suggestion": {"action": "repair_message_subscription", "ask": "Existing single offer"},
+        });
+        with_message_delivery(&mut result, &help);
+        with_messages(
+            &mut result,
+            &crate::team_messages::PendingMessages {
+                count: 2,
+                oldest_sent_at: Some(oldest.parse().unwrap()),
+            },
+        );
+        with_suggestion(&mut result, &help["suggestion"]);
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["waiting"],
+            json!({
+                "count": 2, "oldestSentAt": oldest,
+            })
+        );
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["detail"],
+            format!(
+                "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. {delivery_fact} These are separate facts; do not infer past delivery from the pending count. Waiting facts: count=2; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
+            )
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("## Messages from teammates").count(), 1);
+        for unsupported in [
+            "without me being told",
+            "without this bot being told",
+            "missed",
+            "unread",
+        ] {
+            assert!(
+                !result["structuredContent"]["messageDeliveryNextStep"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains(unsupported)
+            );
+        }
+    }
+}
+
+#[test]
 fn read_root_is_the_ontology() {
     for path in ["/", ""] {
         assert!(matches!(

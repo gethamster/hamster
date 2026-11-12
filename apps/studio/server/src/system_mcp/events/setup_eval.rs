@@ -131,22 +131,10 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
     };
     let call = match tools::route(verb, input) {
         Ok(tools::Resolved::Ontology) => {
-            let mut result = tools::ontology(None);
-            let readiness = source::readiness(state, grant).await;
-            if let Ok(readiness) = readiness {
-                tools::with_source(&mut result, &readiness);
-            }
-            let help = settings::help(state, grant).await;
-            if let Ok(help) = &help {
-                tools::with_message_delivery(&mut result, help);
-            }
-            if let Ok(pending) = crate::team_messages::pending(&state.pool, grant).await {
-                tools::with_messages(&mut result, &pending);
-            }
-            if let Ok(help) = help {
-                tools::with_suggestion(&mut result, &help["suggestion"]);
-            }
-            return tools::for_era(result, true);
+            return match crate::system_mcp::tests::root_for_eval(state, grant).await {
+                Ok(result) => result,
+                Err(error) => tools::result(json!({"error": error.to_string()}), true),
+            };
         }
         Ok(tools::Resolved::Call(call)) => call,
         Err(_) => return run_tool(state, grant, name, input).await,

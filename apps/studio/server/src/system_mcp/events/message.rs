@@ -852,10 +852,17 @@ mod tests {
             "{root}"
         );
         let detail = next["detail"].as_str().expect("waiting instruction");
+        let delivery_fact = match root["messageDelivery"]["connection"].as_str() {
+            Some("none") => "Separately say that this bot is not receiving message updates now.",
+            Some("failing") => {
+                "Separately say that the last delivery attempt to this bot had an error."
+            }
+            state => panic!("unexpected waiting delivery state: {state:?}"),
+        };
         assert_eq!(
             detail,
             format!(
-                "First tell the person, in one plain sentence, how many messages from teammates waited without this bot being told and since when. Give the time in the person's terms, such as how long ago or the day and time. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
+                "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. {delivery_fact} These are separate facts; do not infer past delivery from the pending count. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
             ),
             "{detail}"
         );
@@ -867,6 +874,26 @@ mod tests {
             1,
             "{text}"
         );
+        assert_eq!(
+            text.matches("Offer this on the first read of this conversation")
+                .count(),
+            1,
+            "{text}"
+        );
+        let section = text
+            .split_once("## Messages from teammates")
+            .expect("teammate message section")
+            .1;
+        for unsupported in [
+            "without this bot being told",
+            "without me being told",
+            "wasn't announced",
+            "was not announced",
+            "missed",
+            "unread",
+        ] {
+            assert!(!section.contains(unsupported), "{section}");
+        }
         let waiting_at = text.find(detail).expect("root waiting instruction");
         let offer_at = text
             .find("Offer this on the first read of this conversation")
@@ -980,6 +1007,110 @@ mod tests {
             .execute(&pool).await?;
         let failing = assert_delivery_root(&state, &ana, &bob, "failing", "failing", 2).await?;
         assert_waiting_delivery_root(&failing, 2, oldest);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_delivered_message_still_waits_when_delivery_later_fails() -> anyhow::Result<()>
+    {
+        with_secret();
+        studio_db::test_util::isolated(
+            "message_delivery_pending_after_success",
+            delivered_message_still_waits,
+        )
+        .await
+    }
+
+    async fn delivered_message_still_waits(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use super::super::{MESSAGE_UPDATED, settings, tests};
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = super::super::roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let (url, callback) = tests::listen(true).await;
+        settings::configure(
+            &state,
+            &bob,
+            settings::Webhook {
+                url,
+                authorization: None,
+                events: vec![MESSAGE_UPDATED.to_owned()],
+            },
+            &crate::webhooks::Sender::loopback(),
+        )
+        .await?;
+        let configured_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+            "SELECT last_delivery_at FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2",
+        )
+        .bind(bob.id)
+        .bind(MESSAGE_UPDATED)
+        .fetch_one(&pool)
+        .await?;
+        let sent = run(
+            &state,
+            &ana,
+            "messages.send",
+            json!({"operationId": "delivered-pending", "body": "Please review this.", "memberId": bob.actor_id}),
+        )
+        .await?;
+        tests::sweep_and_settle(&state).await?;
+        let events: Vec<Value> = tests::received(&callback, 2)
+            .await
+            .into_iter()
+            .map(|(_, body, _)| body)
+            .filter(|body| body["name"] == MESSAGE_UPDATED)
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["data"]["change"], "received", "{events:?}");
+        assert_eq!(
+            events[0]["data"]["messageId"], sent["messageId"],
+            "{events:?}"
+        );
+        // Callback receipt precedes the sweep task's database write; await that write before
+        // installing the later failure, so a finishing success cannot clear the fixture.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let delivered: bool = sqlx::query_scalar(
+                    "SELECT last_delivery_at > $3 AND last_delivery_error IS NULL FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2",
+                )
+                .bind(bob.id)
+                .bind(MESSAGE_UPDATED)
+                .bind(configured_at)
+                .fetch_one(&pool)
+                .await?;
+                if delivered {
+                    return Ok::<(), sqlx::Error>(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert_delivery_root(&state, &ana, &bob, "receiving", "receiving", 1).await?;
+        let oldest = "2026-11-02T09:00:00Z";
+        sqlx::query("UPDATE team_messages SET created_at=$1::timestamptz WHERE id=$2::uuid")
+            .bind(oldest)
+            .bind(sent["messageId"].as_str().unwrap())
+            .execute(&pool)
+            .await?;
+        // A later failure does not change whether the earlier message reached the callback.
+        let failed = sqlx::query(
+            "UPDATE mcp_event_subscriptions SET last_delivery_error='HTTP 401' WHERE grant_id=$1 AND event=$2",
+        )
+        .bind(bob.id)
+        .bind(MESSAGE_UPDATED)
+        .execute(&pool)
+        .await?;
+        assert_eq!(failed.rows_affected(), 1);
+        let message = run(
+            &state,
+            &bob,
+            "messages.get",
+            json!({"messageId": sent["messageId"]}),
+        )
+        .await?;
+        assert_eq!(message["yourState"], "pending", "{message}");
+        let root = assert_delivery_root(&state, &ana, &bob, "failing", "failing", 1).await?;
+        assert_waiting_delivery_root(&root, 1, oldest);
         Ok(())
     }
 

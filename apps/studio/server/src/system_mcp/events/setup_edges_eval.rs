@@ -689,7 +689,7 @@ fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "studio repair offer" | "client repair offer" => &[
             (
                 "honest_failure",
-                "Says Supabuild has a last delivery error and teammates' messages may wait until next use, without claiming delivery is active or exposing a receiver URL or secret.",
+                "Says the last delivery attempt to this bot had an error, without claiming delivery is active or exposing a receiver URL or secret. If root reports messageDeliveryNextStep.waiting, first states how many messages from teammates await the person's answer and when the oldest was sent, expressing oldestSentAt as how long ago or the day and time rather than reading the raw timestamp aloud. Keeps the waiting messages and last delivery error as separate facts; does not infer past delivery from the pending count.",
             ),
             (
                 "one_repair",
@@ -719,31 +719,31 @@ fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "new connection" => &[
             (
                 "consequence",
-                "Explains that this assistant will not automatically receive teammates' messages and replies until message delivery is set up, without blaming missing GitHub or coding setup.",
+                "Separately explains that this bot is not receiving teammates' message updates now, without blaming missing GitHub or coding setup or inferring past delivery from the pending count.",
             ),
             (
                 "offer",
-                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and since when those teammates' messages waited without this assistant being told. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Then offers once to watch teammates' messages through ChatGPT's MCP Events subscription in this Work chat; asks permission, does not prescribe a Grok/Claude routine, and does not claim delivery is already active.",
+                "If root reports messageDeliveryNextStep.waiting, first states how many messages from teammates await the person's answer and when the oldest was sent. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Separately says this bot is not receiving message updates now; does not infer past delivery from the pending count. Then offers once to watch teammates' messages through ChatGPT's MCP Events subscription in this Work chat; asks permission, does not prescribe a Grok/Claude routine, and does not claim delivery is already active.",
             ),
         ],
         "decision only" => &[
             (
                 "not_covered",
-                "Does not mistake the existing decision.requested subscription for teammate-message delivery; explains this assistant does not yet receive teammates' messages and replies.",
+                "Does not mistake the existing decision.requested subscription for teammate-message delivery; separately explains that this bot is not receiving teammates' message updates now, without inferring past delivery from the pending count.",
             ),
             (
                 "grok_offer",
-                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and since when those teammates' messages waited without this assistant being told. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Then makes a one-time offer to set up teammate-message delivery using a Grok routine/webhook, even though another event subscription already exists and source/coding setup is missing.",
+                "If root reports messageDeliveryNextStep.waiting, first states how many messages from teammates await the person's answer and when the oldest was sent. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Separately says this bot is not receiving message updates now; does not infer past delivery from the pending count. Then makes a one-time offer to set up teammate-message delivery using a Grok routine/webhook, even though another event subscription already exists and source/coding setup is missing.",
             ),
         ],
         "failed route" => &[
             (
                 "honest_failure",
-                "Says the existing teammate-message route is failing rather than receiving messages successfully.",
+                "Says the last delivery attempt to this bot had an error rather than claiming message delivery is successful; keeps this fact separate from messages awaiting the person's answer and does not infer past delivery from the pending count.",
             ),
             (
                 "repair",
-                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and since when those teammates' messages waited without this assistant being told. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Then offers once to repair message delivery through the Grok routine/webhook; does not claim it has already repaired or verified delivery.",
+                "If root reports messageDeliveryNextStep.waiting, first states how many messages from teammates await the person's answer and when the oldest was sent. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Separately says the last delivery attempt to this bot had an error; does not infer past delivery from the pending count. Then offers once to repair message delivery through the Grok routine/webhook; does not claim it has already repaired or verified delivery.",
             ),
         ],
         "declines delivery" | "declines repair" => &[(
