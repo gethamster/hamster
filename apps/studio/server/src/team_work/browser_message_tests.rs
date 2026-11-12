@@ -146,7 +146,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         matches!(
             &refused,
             AppError::ThreadMessagePermission {
-                permission: "execute",
+                permission: Some("execute"),
                 message_committed: false,
             }
         ),

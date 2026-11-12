@@ -830,7 +830,7 @@ pub(crate) async fn takes_composer_message(
     crate::integrations::operations::validate_operation(op)?;
     if !may_execute {
         return Err(AppError::ThreadMessagePermission {
-            permission: "execute",
+            permission: Some("execute"),
             message_committed: false,
         });
     }

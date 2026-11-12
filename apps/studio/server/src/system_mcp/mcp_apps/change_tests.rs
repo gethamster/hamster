@@ -532,6 +532,14 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &["read", "comment"],
     )
     .await?;
+    let projection_failure = member(
+        &pool,
+        org,
+        project,
+        "Projection failure commenter",
+        &["read", "comment", "execute"],
+    )
+    .await?;
     sqlx::query("CREATE FUNCTION reject_card_undelivered_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture rejects delivery marker'; END; $$")
         .execute(&pool)
         .await?;
@@ -549,11 +557,12 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let mut permission_results = Vec::new();
     // Comment access stores a comment; execute access is also needed to send it to live work.
-    for (grant, missing, reject_marker) in [
-        (&commenter, "execute", false),
-        (&marker_failure, "execute", true),
-        (&executor, "comment", false),
-        (&blind, "comment", false),
+    for (grant, missing, reject_marker, reject_projection) in [
+        (&commenter, "execute", false, false),
+        (&marker_failure, "execute", true, false),
+        (&projection_failure, "read", false, true),
+        (&executor, "comment", false, false),
+        (&blind, "comment", false, false),
     ] {
         let binding = approvals::ask_binding(&thread.to_string());
         let approval =
@@ -568,9 +577,32 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .execute(&pool)
             .await?;
         }
+        let projection_deny = Uuid::new_v4();
+        if reject_projection {
+            // Precommit checks pass; the inserted comment revokes access for the first projection.
+            sqlx::query(&format!(
+                "CREATE FUNCTION refuse_card_postcommit_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT '{projection_deny}'::uuid,org_id,'{project}'::uuid,'user',NEW.author_id,role_id,'deny' FROM authz_grants WHERE org_id='{org}'::uuid AND subject_type='user' AND subject_id=NEW.author_id AND effect='allow' LIMIT 1; RETURN NEW; END; $$"
+            ))
+            .execute(&pool)
+            .await?;
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse_card_postcommit_projection AFTER INSERT ON workspace_messages FOR EACH ROW WHEN (NEW.author_id='{}'::uuid) EXECUTE FUNCTION refuse_card_postcommit_projection()",
+                grant.actor_id
+            ))
+            .execute(&pool)
+            .await?;
+        }
         let card = call(grant, "ask_for_changes", ask(thread, operation, &approval)).await;
         if reject_marker {
             sqlx::query("DROP TRIGGER reject_card_undelivered_marker ON commands")
+                .execute(&pool)
+                .await?;
+        }
+        if reject_projection {
+            sqlx::query("DROP TRIGGER refuse_card_postcommit_projection ON workspace_messages")
+                .execute(&pool)
+                .await?;
+            sqlx::query("DROP FUNCTION refuse_card_postcommit_projection()")
                 .execute(&pool)
                 .await?;
         }
@@ -583,9 +615,12 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(grant.actor_id)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(stored_messages, i64::from(missing == "execute"));
+        assert_eq!(
+            stored_messages,
+            i64::from(missing == "execute" || reject_projection)
+        );
         assert_eq!(commands(grant.actor_id).await?, stored_messages);
-        if missing == "execute" {
+        if missing == "execute" || reject_projection {
             let stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('request',request,'state',state,'result',result) FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:message'")
                 .bind(org)
                 .bind(grant.actor_id)
@@ -594,7 +629,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .await?;
             assert_eq!(
                 stored["state"],
-                if reject_marker {
+                if reject_marker || reject_projection {
                     "pending"
                 } else {
                     "undelivered"
@@ -618,7 +653,9 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
             assert_eq!(comments.len(), 1, "{viewed}");
             assert_eq!(
                 comments[0]["author"],
-                if reject_marker {
+                if reject_projection {
+                    "Projection failure commenter"
+                } else if reject_marker {
                     "Marker failure commenter"
                 } else {
                     "Commenter"
@@ -633,7 +670,21 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
         .await?;
         let after_path = delivery().await?;
-        permission_results.push((missing, card, path, before, after_card, after_path));
+        if reject_projection {
+            sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+                .bind(projection_deny)
+                .execute(&pool)
+                .await?;
+        }
+        permission_results.push((
+            missing,
+            reject_projection,
+            card,
+            path,
+            before,
+            after_card,
+            after_path,
+        ));
     }
     sqlx::query("DROP FUNCTION reject_card_undelivered_marker()")
         .execute(&pool)
@@ -642,7 +693,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(thread)
         .execute(&pool)
         .await?;
-    for (missing, card, path, before, after_card, after_path) in permission_results {
+    for (missing, reject_projection, card, path, before, after_card, after_path) in permission_results {
         assert_eq!(after_card, before, "card refusal missing {missing}: {card}");
         assert_eq!(after_path, before, "path refusal missing {missing}: {path}");
         assert_eq!(
@@ -663,7 +714,9 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 "status": 403,
                 "message": "You do not have access to this action.",
                 "retryable": false,
-                "recovery": if missing == "execute" {
+                "recovery": if reject_projection {
+                    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.".to_owned()
+                } else if missing == "execute" {
                     "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.".to_owned()
                 } else {
                     format!("You need {missing} access on this thread.")
@@ -794,7 +847,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let audited_asks: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='mcp_apps.ask_for_changes'")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(audited_asks, 9, "each ask is audited, refused or not");
+    assert_eq!(audited_asks, 10, "each ask is audited, refused or not");
 
     // (g) The same steps by path, which the model calls itself: no card and no approval, on
     // the member's own Git permissions. The thread's branch gets a new commit on the merged

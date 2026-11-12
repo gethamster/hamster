@@ -46,11 +46,12 @@ pub enum AppError {
     ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
-    /// The thread composer's failed comment or execute check, for card recovery text.
+    /// A thread message permission refusal, for card recovery text.
     /// Its transport status and message remain the same as `Forbidden`.
     #[error("You do not have access to this action.")]
     ThreadMessagePermission {
-        permission: &'static str,
+        /// `None` when a post-commit refusal does not identify the missing permission.
+        permission: Option<&'static str>,
         /// Only the command owner sets this after committing the thread message.
         message_committed: bool,
     },

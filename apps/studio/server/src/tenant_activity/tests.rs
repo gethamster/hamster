@@ -263,15 +263,15 @@ fn admission_counts_product_failures_but_excludes_authentication_and_input_refus
         AppError::ReauthenticationRequired,
         AppError::Forbidden,
         AppError::ThreadMessagePermission {
-            permission: "comment",
+            permission: Some("comment"),
             message_committed: false,
         },
         AppError::ThreadMessagePermission {
-            permission: "execute",
+            permission: Some("execute"),
             message_committed: false,
         },
         AppError::ThreadMessagePermission {
-            permission: "execute",
+            permission: Some("execute"),
             message_committed: true,
         },
         AppError::NotFound,

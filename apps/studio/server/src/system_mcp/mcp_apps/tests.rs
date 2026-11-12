@@ -720,24 +720,31 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
     for (error, recovery) in [
         (
             AppError::ThreadMessagePermission {
-                permission: "execute",
+                permission: Some("execute"),
                 message_committed: false,
             },
             "You need execute access on this thread.",
         ),
         (
             AppError::ThreadMessagePermission {
-                permission: "comment",
+                permission: Some("comment"),
                 message_committed: false,
             },
             "You need comment access on this thread.",
         ),
         (
             AppError::ThreadMessagePermission {
-                permission: "execute",
+                permission: Some("execute"),
                 message_committed: true,
             },
             "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
+        ),
+        (
+            AppError::ThreadMessagePermission {
+                permission: None,
+                message_committed: true,
+            },
+            "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
         ),
     ] {
         let refused = ChangeAction::AskForChanges.outcome(false, Err(error));

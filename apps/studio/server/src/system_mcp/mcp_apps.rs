@@ -644,11 +644,14 @@ impl ChangeAction {
                 "You need merge access to Git on this project to approve it."
             }
             (ChangeAction::AskForChanges, "forbidden") => match message_permission {
-                Some(("execute", true)) => {
+                Some((Some("execute"), true)) => {
                     "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again."
                 }
-                Some(("comment", _)) => "You need comment access on this thread.",
-                Some(("execute", false)) => "You need execute access on this thread.",
+                Some((_, true)) => {
+                    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again."
+                }
+                Some((Some("comment"), false)) => "You need comment access on this thread.",
+                Some((Some("execute"), false)) => "You need execute access on this thread.",
                 _ => "You do not have access to send this message.",
             },
             (ChangeAction::AskForChanges, "conflict") => {
