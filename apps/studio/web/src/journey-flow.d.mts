@@ -60,6 +60,8 @@ export type GroupModel = FlowGroup & { items: NormalizedAction[] };
 export type FlowTotals = { actions: number; trips: number; byHand: number; client: number; calls: number };
 /** count/totals count distinct actions with actual occurrences; main/other count occurrences, never potentials. */
 export type MatrixColumn = { id: string; kind: "call" | "place"; label: string; tool?: ToolRecord; group?: CapabilityGroup; exitGroup?: ExitGroupId; count: number; main: number; other: number };
+export type MatrixCallMarkId = "actual" | "potential";
+export type MatrixCallMarkDescriptor = { id: MatrixCallMarkId; label: string };
 export type MatrixMoveRef = { id: string; main: boolean; path?: string };
 /** moveRefs/count/main/other describe actual occurrences only; potentialRefs retain capability-only provenance. */
 export type MatrixCell = { column: string; title: string; count: number; main: number; other: number; moves: string[]; moveRefs: MatrixMoveRef[]; potentialRefs: MatrixMoveRef[]; findings: Finding[]; kinds: Kind[]; state: "call" | "person" | "missing" | "potential" };
@@ -67,6 +69,7 @@ export type MatrixRow = { id: string; action: NormalizedAction; group?: string; 
 export type FlowMatrix = { columns: MatrixColumn[]; rows: MatrixRow[]; totals: Record<string, number> };
 export type JourneyFlow = { actions: NormalizedAction[]; byId: Record<string, NormalizedAction>; groups: GroupModel[]; stages: GroupModel[]; sideFlows: GroupModel[]; byStep: Record<string, ToolCalls>; totals: FlowTotals; exitChips: ExitChip[]; chipCounts: Record<Kind, number>; outOfBotCounts: OutOfBotCounts; missingMcpPaths: MissingMcpPath[]; matrix: FlowMatrix; kinds: KindDescriptor[] };
 export const FLOW_KINDS: KindDescriptor[];
+export const MATRIX_CALL_MARKS: MatrixCallMarkDescriptor[];
 export function deriveMoveKind(move: Move | ResolvedMove): PersonKind | null;
 export function isOutMove(move: Move | ResolvedMove): boolean;
 export function measureFlow(actions: NormalizedAction[]): FlowTotals;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildJourneyFlow, deriveMoveKind, measureFlow } from "./journey-flow.mjs";
+import { buildJourneyFlow, deriveMoveKind, MATRIX_CALL_MARKS, measureFlow } from "./journey-flow.mjs";
 import { buildToolIndex, toolKey } from "./mcp-surface-index.mjs";
 
 function fixture() {
@@ -52,6 +52,13 @@ function fixture() {
     source, journey, references, verification, call, person,
   };
 }
+
+test("matrix call key labels distinguish invocations from available person-move equivalents", () => {
+  assert.deepEqual(MATRIX_CALL_MARKS, [
+    { id: "actual", label: "The bot makes this call here" },
+    { id: "potential", label: "The bot has this call; a person opens our page instead" },
+  ]);
+});
 
 test("flat actions resolve catalog objects and exact authored screens once", () => {
   const input = fixture(), model = buildJourneyFlow(input), action = model.byId.A;
@@ -396,8 +403,11 @@ test("matrix separates capability provenance from real invocations and counts di
   assert.deepEqual(potential.potentialRefs, [{ id: "possible", main: false, path: "route" }]);
   assert.deepEqual([potential.count, potential.main, potential.other], [0, 0, 0]);
   assert.equal(potential.title, "read_thread\nPotential · Other · Other: 1 crossing");
-  assert.equal(row.cells["place:studio"].title, "Studio · Changes\nMain: 2 exits\nOther · Other: 2 exits\nCould be: show_thread, read_thread");
-  assert.equal(row.cells["instance:inventory"], undefined, "another person's work is not an equivalent");
+  assert.equal(row.cells["place:studio"].title, "Studio · Changes\nMain: 2 exits\nOther · Other: 2 exits\nCould be: show_thread, read_thread, inventory");
+  assert.deepEqual(row.cells["instance:inventory"].potentialRefs, [{ id: "different-person", main: false, path: "route" }],
+    "the verified move's authority, not the summary actor, establishes its equivalent");
+  assert.equal(row.cells["instance:inventory"].state, "potential");
+  assert.equal(row.cells["instance:inventory"].count, 0);
   const column = model.matrix.columns.find(column => column.id === "instance:show_thread");
   assert.deepEqual([column.count, column.main, column.other], [1, 2, 1]);
   assert.equal(model.matrix.totals[column.id], 1);

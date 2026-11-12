@@ -7,7 +7,7 @@ import { BROWSER, SURFACES, fillBot, flowCast, indexHash, lane, parseIndexHash, 
 import { parseEvalCatalog } from '../src/eval-catalog.mjs';
 import { JOURNEY_PARTS, getJourneyPart, MAP_STATE_NAMES, OPERATION_KINDS, PROOF_STATES } from '../src/MapLanguage.mjs';
 import { buildToolIndex } from '../src/mcp-surface-index.mjs';
-import { buildJourneyFlow } from '../src/journey-flow.mjs';
+import { buildJourneyFlow, MATRIX_CALL_MARKS } from '../src/journey-flow.mjs';
 
 // The flow files, in the page's order, and our journey's words as the page reads them with no platform selected.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -587,35 +587,61 @@ try {
   const presentation = page.getByRole('group', { name: 'Overview presentation', exact: true });
   const matrix = overview.getByRole('table', { name: 'Actions by calls and places', exact: true });
   const matrixRow = id => matrix.locator(`[data-overview-box="${id}"]`);
+  const matrixKey = overview.getByRole('group', { name: 'Matrix call marks', exact: true });
   for (const theme of ['light', 'dark']) {
     await page.goto(`${server.resolvedUrls.local[0]}${matrixHash()}`);
     await matrix.waitFor();
     await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
     assert.equal(await presentation.getByRole('button', { name: 'Matrix', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.equal(await overview.locator('.overview-legends').getByRole('group', { name: 'Overview presentation', exact: true }).count(), 1, 'presentation toggle stays at the upper-left beside the legends');
+    assert.deepEqual(await matrixKey.locator('.overview-matrix-key-item > span:last-child').allTextContents(), MATRIX_CALL_MARKS.map(mark => mark.label), 'Matrix key uses the shared call meanings');
+    const keyMarks = await matrixKey.locator('[data-call-mark]').evaluateAll(marks => marks.map(mark => {
+      const style = getComputedStyle(mark.firstElementChild);
+      return { id: mark.dataset.callMark, label: mark.getAttribute('aria-label'),
+        style: { width: style.width, height: style.height, border: style.border, borderRadius: style.borderRadius, backgroundColor: style.backgroundColor } };
+    }));
+    assert.deepEqual(keyMarks.map(({ id, label }) => ({ id, label })), MATRIX_CALL_MARKS, 'key has one actual and one potential mark');
     assert.equal(await matrix.locator('caption').count(), 0, 'no explanatory how-to-read copy');
     assert.equal(await matrix.locator('tfoot th').textContent(), 'Actions');
     assert.deepEqual(await matrix.locator('[data-matrix-column]').evaluateAll(columns => columns.map(column => ({
       id: column.dataset.matrixColumn, label: column.textContent, kind: column.dataset.kind, group: column.dataset.group,
       mono: column.dataset.kind === 'call' ? /mono/i.test(getComputedStyle(column.querySelector('button')).fontFamily) : undefined,
-    }))), JOURNEY_FLOW.matrix.columns.map(column => ({ id: column.id, label: column.label, kind: column.kind, group: column.exitGroup, mono: column.kind === 'call' ? true : undefined })));
+      orientation: getComputedStyle(column.querySelector('button > span')).textOrientation,
+    }))), JOURNEY_FLOW.matrix.columns.map(column => ({ id: column.id, label: column.label, kind: column.kind, group: column.exitGroup, mono: column.kind === 'call' ? true : undefined, orientation: 'sideways' })), 'full canonical labels rotate punctuation with the rest of the text');
+    assert.ok(JOURNEY_FLOW.matrix.columns.some(column => column.label.includes('’')), 'rotated canonical place labels retain their curly apostrophes');
     assert.deepEqual(await matrix.locator('[data-matrix-row]').evaluateAll(rows => rows.map(row => row.dataset.matrixRow)), overviewBoxes.map(box => box.id));
     assert.deepEqual(await matrix.locator('[data-matrix-total]').allTextContents(), JOURNEY_FLOW.matrix.columns.map(column => String(column.count)));
     for (const row of JOURNEY_FLOW.matrix.rows) {
       assert.equal(await matrixRow(row.id).getAttribute('href'), matrixHash(row.id), `${theme} ${row.id}: matrix action deep link`);
       const states = await matrix.locator(`[data-matrix-row="${row.id}"] [data-matrix-cell]`).evaluateAll(cells =>
-        cells.map(cell => ({ id: cell.dataset.matrixCell, state: cell.dataset.state, title: cell.title, count: cell.querySelector('[data-count="true"]')?.textContent ?? '' })));
+        cells.map(cell => ({ id: cell.dataset.matrixCell, state: cell.dataset.state, title: cell.title,
+          count: cell.querySelector('[data-count="true"]')?.textContent ?? '',
+          marks: [...cell.querySelectorAll('[data-call-mark]')].map(mark => {
+            const style = getComputedStyle(mark.firstElementChild);
+            return { id: mark.dataset.callMark, label: mark.getAttribute('aria-label'), counted: mark.firstElementChild.dataset.count === 'true',
+              style: { width: style.width, height: style.height, border: style.border, borderRadius: style.borderRadius, backgroundColor: style.backgroundColor } };
+          }) })));
       for (const [id, cell] of Object.entries(row.cells)) {
         const actual = states.find(candidate => candidate.id === id);
         assert.equal(actual?.state, cell.state, `${theme} ${row.id}/${id}: real versus potential state`);
         assert.equal(actual.title, cell.title, 'cell uses the precomputed canonical path tooltip');
         assert.equal(actual.count, JOURNEY_FLOW.matrix.columns.find(column => column.id === id).kind === 'call' && cell.count > 1 ? String(cell.count) : '', 'repeated actual calls show their computed occurrence count');
+        const isCall = JOURNEY_FLOW.matrix.columns.find(column => column.id === id).kind === 'call';
+        const expectedMarks = MATRIX_CALL_MARKS.filter(mark => isCall && (
+          (mark.id === 'actual' && cell.count > 0) || (mark.id === 'potential' && cell.potentialRefs.length > 0)));
+        assert.deepEqual(actual.marks.map(({ id, label }) => ({ id, label })), expectedMarks, `${theme} ${row.id}/${id}: actual and available marks coexist, including calls made only on another path`);
+        for (const mark of actual.marks) {
+          if (mark.id === 'actual') assert.notEqual(mark.style.backgroundColor, 'rgba(0, 0, 0, 0)', 'every actual call stays filled, regardless of path');
+          else assert.equal(mark.style.backgroundColor, 'rgba(0, 0, 0, 0)', 'only an available equivalent is hollow');
+          if (!mark.counted) assert.deepEqual(mark.style, keyMarks.find(key => key.id === mark.id).style, 'grid and key use the same mark rendering');
+        }
         for (const ref of [...cell.moveRefs, ...cell.potentialRefs].filter(ref => !ref.main)) {
           assert.ok(actual.title.includes(row.action.otherPaths.find(path => path.id === ref.path).name), 'other-path presence names the canonical authored route');
         }
       }
     }
     assert.equal(await overview.locator('.map-legend').count(), 1, 'matrix keeps proof legend');
+    assert.equal(await matrix.locator('[data-call-mark="potential"]').count(), JOURNEY_FLOW.matrix.rows.reduce((count, row) => count + Object.values(row.cells).filter(cell => cell.potentialRefs.length > 0).length, 0), 'every potential crossing is visible, including mixed cells');
     assert.deepEqual(await overview.locator('.overview-catches li').allTextContents(), OVERVIEW.catches, 'matrix retains the same catches once');
     const coreIds = OVERVIEW.strips.filter(strip => !strip.optional).flatMap(strip => strip.boxes.map(box => box.id));
     const matrixGeometry = await matrix.evaluate((table, coreIds) => {
@@ -655,6 +681,7 @@ try {
       }))), overviewBoxes.map(box => ({ id: box.id, match: String(chip.actionIds.includes(box.id)) })));
       await presentation.getByRole('button', { name: 'Path', exact: true }).click();
       assert.equal(await button.getAttribute('aria-pressed'), 'true', 'same ownership filter survives view switching');
+      assert.equal(await matrixKey.count(), 0, 'call-mark key is Matrix-only');
       assert.deepEqual(await overviewStrips.locator('[data-overview-box]').evaluateAll(rows => rows.map(row => ({
         id: row.dataset.overviewBox, match: row.dataset.filterMatch,
       }))), overviewBoxes.map(box => ({ id: box.id, match: String(chip.actionIds.includes(box.id)) })));

@@ -1,6 +1,6 @@
 import { Fragment, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { AppWindow, ExternalLink } from "lucide-react";
-import type { ExitGroupId, ExitPlace as ExitPlaceModel, JourneyFlow, NormalizedAction } from "./journey-flow.mjs";
+import { MATRIX_CALL_MARKS, type ExitGroupId, type ExitPlace as ExitPlaceModel, type JourneyFlow, type MatrixCallMarkDescriptor, type NormalizedAction } from "./journey-flow.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { getJourneyPart, JourneyTag, MAP_STATE_NAMES, MapLegend, ProofScale } from "./MapLanguage.mjs";
 import type { JourneyPartId, ProofState } from "./MapLanguage.mjs";
@@ -117,6 +117,17 @@ function OverviewBox({ box, ...trigger }: OverviewBoxProps): ReactNode {
   </li>;
 }
 
+type MatrixCallMarkProps = {
+  mark: MatrixCallMarkDescriptor;
+  count?: number;
+};
+
+function MatrixCallMark({ mark, count = 0 }: MatrixCallMarkProps): ReactNode {
+  return <span className="overview-matrix-mark" data-call-mark={mark.id} role="img" aria-label={mark.label}>
+    <span aria-hidden="true" data-count={count > 1 || undefined}>{count > 1 ? count : null}</span>
+  </span>;
+}
+
 type JourneyOverviewProps = {
   links: Record<string, string>;
   model: JourneyFlow;
@@ -160,6 +171,11 @@ export function JourneyOverview({ links, model, selected, onOpen, presentation, 
               <span>{chip.count}</span>
             </button>)}
           </div>
+          {presentation === "matrix" && <div className="overview-matrix-key" role="group" aria-label="Matrix call marks">
+            {MATRIX_CALL_MARKS.map(mark => <span key={mark.id} className="overview-matrix-key-item">
+              <MatrixCallMark mark={mark} /><span>{mark.label}</span>
+            </span>)}
+          </div>}
           <MapLegend present={{
             proof: boxes.flatMap(box => box.built && box.proof ? [box.proof] : []),
             notBuilt: boxes.some(box => !box.built),
@@ -185,7 +201,14 @@ export function JourneyOverview({ links, model, selected, onOpen, presentation, 
                   {model.matrix.columns.map(column => {
                     const cell = row.cells[column.id];
                     return <td key={column.id} data-matrix-cell={cell ? column.id : undefined} data-state={cell?.state} data-other-only={cell ? cell.main === 0 && cell.other > 0 : undefined} title={cell?.title}>
-                      {cell && <span className="overview-matrix-mark" aria-label={cell.title}>{column.exitGroup ? <ExitIcon group={column.exitGroup} /> : <span aria-hidden="true" data-count={cell.count > 1 || undefined}>{cell.count > 1 ? cell.count : null}</span>}</span>}
+                      {cell && column.kind === "call" && <span className="overview-matrix-call-marks">
+                        {MATRIX_CALL_MARKS.map(mark => {
+                          if (mark.id === "actual" && cell.count === 0) return null;
+                          if (mark.id === "potential" && cell.potentialRefs.length === 0) return null;
+                          return <MatrixCallMark key={mark.id} mark={mark} count={mark.id === "actual" ? cell.count : undefined} />;
+                        })}
+                      </span>}
+                      {cell && column.exitGroup && <span className="overview-matrix-mark" aria-label={cell.title}><ExitIcon group={column.exitGroup} /></span>}
                     </td>;
                   })}
                 </tr>;
