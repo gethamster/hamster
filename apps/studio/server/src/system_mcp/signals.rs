@@ -246,6 +246,48 @@ fn credential(record: &Value) -> Value {
 mod tests {
     use super::{ENDPOINT_PARITY, OPERATIONS, Parity, VIEW_PARITY};
 
+    async fn run_in_child(test: &str) -> anyhow::Result<bool> {
+        const CHILD: &str = "STUDIO_SIGNALS_PERMISSION_TEST_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return Ok(false);
+        }
+        let output = tokio::process::Command::new(std::env::current_exe()?)
+            .args([test, "--exact", "--ignored", "--nocapture"])
+            .env(CHILD, test)
+            .env_remove("STUDIO_BACKEND_CREDENTIALS_JSON")
+            .env_remove("STUDIO_SIGNALS_URL")
+            .output()
+            .await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(true)
+    }
+
+    fn configure_signals(org: uuid::Uuid, project: uuid::Uuid) {
+        let credentials = serde_json::json!({"project-events":{
+            "organizationId":org,"tenantId":"tenant-events",
+            "signalsConnection":{
+                "studioProjectId":project,
+                "url":"http://untrusted.example.test/",
+                "token":"platform-operator"
+            }
+        }});
+        // SAFETY: each probe runs alone in its own child process.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", credentials.to_string());
+            std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "signals-permission-fixture-secret-long-enough",
+            );
+        }
+    }
+
     /// The Signals page's endpoint paths, after `/projects/{project}/telemetry`, read from
     /// the router sources so a new endpoint cannot be missed.
     fn page_endpoints() -> Vec<String> {
@@ -316,5 +358,256 @@ mod tests {
         let shown = super::credential(&record);
         assert_eq!(shown["name"], "api");
         assert!(!shown.to_string().contains("secret") && shown.get("token").is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_starting_a_suggested_thread_requires_create() -> anyhow::Result<()> {
+        use crate::error::AppError;
+        use crate::system_mcp::events::tests::{member, state_for};
+        use serde_json::{Value, json};
+        use uuid::Uuid;
+
+        if run_in_child(
+            "system_mcp::signals::tests::postgres_starting_a_suggested_thread_requires_create",
+        )
+        .await?
+        {
+            return Ok(());
+        }
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+
+        studio_db::test_util::isolated("signals_permissions", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Suggestion owner").await?;
+            configure_signals(owner.org_id, owner.project_id);
+            let other = member(&state, "Other project owner").await?;
+            for (label, roles, may_read, may_create) in [
+                ("viewer", &["Viewer"][..], true, false),
+                ("commenter", &["Commenter"][..], true, false),
+                ("executor", &["Executor"][..], true, false),
+                ("editor", &["Editor"][..], true, true),
+                ("administrator", &["Organization administrator"][..], false, false),
+            ] {
+                let actor = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(actor).bind(label).execute(&pool).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(owner.org_id).bind(actor).execute(&pool).await?;
+                for role in roles {
+                    let resource = if *role == "Organization administrator" {
+                        owner.org_id
+                    } else {
+                        owner.project_id
+                    };
+                    let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                        .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
+                        .bind(actor).bind(role).execute(&pool).await?;
+                    assert_eq!(inserted.rows_affected(), 1, "{label}: {role}");
+                }
+                let grant = crate::agent_access::Grant {
+                    id: Uuid::new_v4(),
+                    actor_id: actor,
+                    ..owner.clone()
+                };
+                if label == "administrator" {
+                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
+                }
+                let suggestion = Uuid::new_v4();
+                let incident = Uuid::new_v4();
+                let foreign = Uuid::new_v4();
+                for (id, org, project, kind) in [
+                    (suggestion, owner.org_id, owner.project_id, "trace"),
+                    (incident, owner.org_id, owner.project_id, "incident"),
+                    (foreign, other.org_id, other.project_id, "trace"),
+                ] {
+                    sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,$4,'Investigate timeout','Inspect the recorded timeout','{\"scope\":\"product\",\"traceId\":\"0123456789abcdef0123456789abcdef\"}'::jsonb,'suggested')")
+                        .bind(id).bind(org).bind(project).bind(kind).execute(&pool).await?;
+                }
+                let snapshot = || async {
+                    sqlx::query_scalar::<_, Value>(
+                        "SELECT jsonb_build_object(
+                            'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM signals_discovery_jobs j),
+                            'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM workspace_threads t),
+                            'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r),
+                            'commands',(SELECT jsonb_agg(to_jsonb(c) ORDER BY org_id,actor_id,operation_id) FROM commands c),
+                            'messages',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM workspace_messages m)
+                        )",
+                    ).fetch_one(&pool).await
+                };
+                let before_read = snapshot().await?;
+                let read = super::execute(&state, &grant, super::SUGGESTIONS, &json!({})).await;
+                if may_read {
+                    let read = read?;
+                    let items = read["items"].as_array().expect("suggestions list");
+                    assert!(items.iter().any(|item| item["id"] == suggestion.to_string()), "{label}: {read}");
+                    assert!(items.iter().all(|item| item["kind"] != "incident"), "{label}: {read}");
+                    assert!(!items.iter().any(|item| item["id"] == foreign.to_string()), "{label}: {read}");
+                } else {
+                    assert!(matches!(read, Err(AppError::Forbidden)), "{label}: {read:?}");
+                }
+                assert_eq!(snapshot().await?, before_read, "{label}: listing is read-only");
+
+                let before_start = snapshot().await?;
+                let args = json!({"suggestionId":suggestion});
+                let started = super::execute(&state, &grant, super::START, &args).await;
+                if may_create {
+                    let started = started?;
+                    assert_eq!(started["id"], suggestion.to_string(), "{label}: {started}");
+                    assert_eq!(started["status"], "started", "{label}: {started}");
+                    let thread: Uuid = serde_json::from_value(started["thread_id"].clone())?;
+                    let persisted: (String, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+                        "SELECT state,start_actor_id,thread_id FROM signals_discovery_jobs WHERE id=$1",
+                    ).bind(suggestion).fetch_one(&pool).await?;
+                    assert_eq!(persisted, ("started".into(), Some(actor), Some(thread)), "{label}");
+                    let saved: (Uuid, Uuid, String) = sqlx::query_as(
+                        "SELECT r.project_id,r.creator_id,t.brief FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE r.id=$1",
+                    ).bind(thread).fetch_one(&pool).await?;
+                    assert_eq!(saved.0, owner.project_id, "{label}");
+                    assert_eq!(saved.1, actor, "{label}");
+                    assert!(saved.2.contains(&suggestion.to_string()), "{label}: {saved:?}");
+                    let after_start = snapshot().await?;
+                    let replay = super::execute(&state, &grant, super::START, &args).await?;
+                    assert_eq!(replay, started, "{label}: replay");
+                    assert_eq!(snapshot().await?, after_start, "{label}: replay creates nothing");
+                    let foreign_start = super::execute(&state, &grant, super::START, &json!({"suggestionId":foreign})).await;
+                    assert!(matches!(foreign_start, Err(AppError::NotFound)), "{label}: {foreign_start:?}");
+                    assert_eq!(snapshot().await?, after_start, "{label}: foreign suggestion is unchanged");
+                } else {
+                    let after_start = snapshot().await?;
+                    assert!(
+                        matches!(started, Err(AppError::Forbidden)),
+                        "{label}: signals.start returned {started:?}; before={before_start}; after={after_start}"
+                    );
+                    assert_eq!(after_start, before_start, "{label}: refusal changes nothing");
+                }
+            }
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_signals_routes_enforce_read_and_management_permissions() -> anyhow::Result<()>
+    {
+        use crate::error::AppError;
+        use crate::system_mcp::events::tests::{member, state_for};
+        use serde_json::{Value, json};
+        use uuid::Uuid;
+
+        if run_in_child("system_mcp::signals::tests::postgres_signals_routes_enforce_read_and_management_permissions").await? {
+            return Ok(());
+        }
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        studio_db::test_util::isolated("signals_routes", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Signals owner").await?;
+            configure_signals(owner.org_id, owner.project_id);
+            super::require_signals(&state, &owner).await?;
+            let credential = Uuid::new_v4();
+            let issue = Uuid::new_v4();
+            let incident = Uuid::new_v4();
+            let trace_id = "0123456789abcdef0123456789abcdef";
+            let suggestion = Uuid::new_v4();
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{\"scope\":\"product\",\"traceId\":\"0123456789abcdef0123456789abcdef\"}','suggested')")
+                .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+            for (label, role, may_read, may_manage) in [
+                ("administrator", "Organization administrator", false, false),
+                ("viewer", "Viewer", true, false),
+                ("steward", "Content steward", true, true),
+            ] {
+                let actor = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(actor).bind(label).execute(&pool).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(owner.org_id).bind(actor).execute(&pool).await?;
+                let resource = if role == "Organization administrator" {
+                    owner.org_id
+                } else {
+                    owner.project_id
+                };
+                let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                    .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
+                    .bind(actor).bind(role).execute(&pool).await?;
+                assert_eq!(inserted.rows_affected(), 1, "{label}");
+                let grant = crate::agent_access::Grant {
+                    id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
+                };
+                if role == "Organization administrator" {
+                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
+                }
+                let snapshot = || async {
+                    sqlx::query_scalar::<_, Value>(
+                        "SELECT jsonb_build_object(
+                            'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM signals_discovery_jobs j),
+                            'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r),
+                            'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM workspace_threads t),
+                            'commands',(SELECT jsonb_agg(to_jsonb(c) ORDER BY org_id,actor_id,operation_id) FROM commands c),
+                            'backend_operations',(SELECT jsonb_agg(to_jsonb(b) ORDER BY to_jsonb(b)::text) FROM backend_operations b),
+                            'messages',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM workspace_messages m)
+                        )",
+                    ).fetch_one(&pool).await
+                };
+                // Provider-backed rows stop at local transport validation, not provider success.
+                for (operation, args, manages) in [
+                    (super::REVOKE, json!({"credentialId":credential,"operationId":format!("revoke-{actor}")}), true),
+                    (super::CLOSE, json!({"incidentId":incident,"operationId":format!("close-{actor}"),"reason":"Resolved the permission fixture."}), true),
+                    (super::SOURCES, json!({}), false),
+                    (super::TRACES, json!({"scope":"product","environment":"permissions"}), false),
+                    (super::TRACE, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
+                    (super::METRICS, json!({"scope":"product","environment":"permissions"}), false),
+                    (super::SERIES, json!({"name":"http.duration","type":"gauge","unit":"1","aggregation":"avg","scope":"product","environment":"permissions"}), false),
+                    (super::ERRORS, json!({"scope":"product","environment":"permissions"}), false),
+                    (super::INFERENCE, json!({}), false),
+                    (super::ISSUES, json!({}), false),
+                    (super::ISSUE, json!({"issueId":issue}), false),
+                    (super::CREDENTIALS, json!({}), false),
+                    (super::SUGGESTIONS, json!({}), false),
+                    (super::START, json!({"suggestionId":suggestion}), false),
+                    (super::INCIDENTS, json!({}), false),
+                    (super::INCIDENT, json!({"incidentId":incident}), false),
+                ] {
+                    if may_read && operation == super::START {
+                        continue;
+                    }
+                    let before = snapshot().await?;
+                    let result = super::execute(&state, &grant, operation, &args).await;
+                    let after = snapshot().await?;
+                    if (manages && !may_manage) || !may_read {
+                        assert!(matches!(result, Err(AppError::Forbidden)),
+                            "{label}: {operation} returned {result:?}; before={before}; after={after}");
+                    } else {
+                        match operation {
+                            super::REVOKE => assert!(
+                                matches!(&result, Err(AppError::Conflict(message))
+                                    if message == "This project receives telemetry from a platform source. Choose a local project to add an application."),
+                                "{label}: {operation}: {result:?}"
+                            ),
+                            super::CREDENTIALS => {
+                                let result = result?;
+                                let mut expected = crate::telemetry::endpoints(&state)?;
+                                expected["items"] = json!([]);
+                                assert_eq!(result, expected, "{label}: {operation}");
+                                assert!(result.get("token").is_none(), "{label}: {result}");
+                                assert!(!result.to_string().contains("platform-operator"), "{label}: {result}");
+                            }
+                            super::SUGGESTIONS => {
+                                let result = result?;
+                                let items = result["items"].as_array().expect("suggestions list");
+                                assert_eq!(items.len(), 1, "{label}: {operation}: {result}");
+                                assert_eq!(items[0]["id"], suggestion.to_string(), "{label}: {result}");
+                            }
+                            _ => assert!(
+                                matches!(&result, Err(AppError::Unavailable(message))
+                                    if message == "Backend transport must be HTTPS or private loopback."),
+                                "{label}: {operation}: {result:?}"
+                            ),
+                        }
+                    }
+                    assert_eq!(after, before, "{label}: {operation} changes nothing");
+                }
+            }
+            Ok(())
+        }).await
     }
 }

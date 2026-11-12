@@ -527,9 +527,18 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
                 (project, "approve", administrator, "knowledge_files/acceptance.rs:165-176 / approve decision"),
                 (project, "git_merge", administrator, "source/submissions.rs:248,264 / approve and merge source"),
                 (org, "manage_org", administrator, "source/changes/github.rs:564 and authz/admin_overview.rs:20 / Source administration; People, Groups and Roles settings"),
+                (project, "review", administrator, "project review"),
+                (project, "git_read", administrator, "project Git read"),
+                (project, "git_write", administrator, "project Git write"),
                 (project, "manage_access", administrator, "authz/admin.rs:300-425 / project Access settings"),
             ];
-            for (resource, action, expected, handler) in gates {
+            let invitation_gates = [
+                (project, "release", false, "invited contributor project release"),
+                (project, "delegate", false, "invited contributor project delegation"),
+            ];
+            for (resource, action, expected, handler) in gates.into_iter().chain(
+                invitation_gates.into_iter().filter(|_| actor == invited),
+            ) {
                 let allowed = match state.authz.check(actor, org, resource, action).await {
                     Ok(()) => true,
                     Err(AppError::Forbidden) => false,

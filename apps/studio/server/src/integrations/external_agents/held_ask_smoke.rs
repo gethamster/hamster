@@ -257,3 +257,237 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and local harness, no model calls"]
+async fn postgres_discovery_completed_cancel_noop_and_active_refusals() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("discovery_permissions", ownership_boundaries).await
+}
+
+async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _environment = Environment::capture();
+    let state = AppState {
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool: pool.clone(),
+        config: Arc::new(config()),
+    };
+    let owner = member(&state).await?;
+    let mut connections = Vec::new();
+    for role in [Some("Viewer"), Some("Viewer"), None] {
+        let actor = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Discovery member')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(owner.org_id)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(role) = role {
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.project_id)
+                .bind(actor).bind(role).execute(&mut *tx).await?;
+        }
+        let grant = Grant {
+            id: Uuid::new_v4(),
+            actor_id: actor,
+            ..owner.clone()
+        };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Discovery member',$5,now()+interval '1 hour')")
+            .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id)
+            .bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        connections.push(grant);
+    }
+    let viewer = &connections[0];
+    let stranger = &connections[1];
+    let unreadable = &connections[2];
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    // SAFETY: database smokes run one at a time; Environment restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({owner.org_id.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let invoke = |grant: &Grant, operation: &'static str, args: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            perform(&state, guard, &grant, operation, &args).await
+        }
+    };
+    let first = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-create","message":"Plan the launch."}),
+    )
+    .await?;
+    harness.emit(
+        "session-1",
+        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+    );
+    let first = invoke(
+        viewer,
+        "chief.get",
+        json!({"invocationId":first["invocationId"]}),
+    )
+    .await?;
+    assert_eq!(first["status"], "completed", "{first}");
+    assert_eq!(first["result"]["text"], "Echo: Plan the launch.");
+    let invocation: Uuid = first["invocationId"].as_str().unwrap().parse()?;
+    let stored: (Uuid, bool) = sqlx::query_as("SELECT c.creator_id,r.private FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1")
+        .bind(invocation).fetch_one(&pool).await?;
+    assert_eq!(stored, (viewer.actor_id, true));
+    let continued = invoke(viewer, "chief.start", json!({"idempotencyKey":"viewer-continue","message":"Continue the launch.","continueInvocationId":invocation})).await?;
+    assert_eq!(continued["invocationId"], first["invocationId"]);
+    harness.emit(
+        "session-1",
+        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+    );
+    let continued = invoke(viewer, "chief.get", json!({"invocationId":invocation})).await?;
+    assert_eq!(continued["status"], "completed", "{continued}");
+    assert_eq!(continued["result"]["text"], "Echo: Continue the launch.");
+    assert_eq!(harness.created.lock().unwrap().len(), 1);
+    assert_eq!(harness.messages.lock().unwrap().len(), 2);
+    let sent: Vec<String> = sqlx::query_scalar("SELECT request->>'text' FROM backend_operations WHERE resource_id=$1 AND actor_id=$2 AND action='agent_message' AND state='complete' ORDER BY request->>'text'")
+        .bind(invocation).bind(viewer.actor_id).fetch_all(&pool).await?;
+    assert_eq!(sent, vec!["Continue the launch.", "Plan the launch."]);
+
+    harness
+        .scripted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-running","message":"Wait for my answer."}),
+    )
+    .await?;
+    assert_eq!(running["status"], "working", "{running}");
+    let running_id: Uuid = running["invocationId"].as_str().unwrap().parse()?;
+    let delivery = harness.events("session-2")[0]["meta"]["deliveryIds"].clone();
+    harness.emit("session-2", json!({"type":"input.requested","meta":{"id":"viewer-question","deliveryIds":delivery},"data":{"requests":[{"requestId":"launch-date","kind":"question","prompt":"When should we launch?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":"launch-date","input":{}}}]}}));
+    let waiting = invoke(viewer, "chief.get", json!({"invocationId":running_id})).await?;
+    assert_eq!(waiting["status"], "input_required", "{waiting}");
+    assert_eq!(
+        waiting["inputRequests"]["launch-date"]["prompt"],
+        "When should we launch?"
+    );
+    let active = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-active","message":"Keep working."}),
+    )
+    .await?;
+    assert_eq!(active["status"], "working", "{active}");
+    let active_id: Uuid = active["invocationId"].as_str().unwrap().parse()?;
+    let snapshot = "SELECT jsonb_build_object('conversations',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM agent_conversations c),'operations',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.org_id,o.actor_id,o.operation_id) FROM backend_operations o),'inputs',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM intelligence_native_inputs i),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.conversation_id,e.generation,e.harness_index) FROM conversation_events e),'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM resources r))";
+
+    for (label, grant, operation, args, expected) in [
+        (
+            "owner read",
+            viewer,
+            "chief.get",
+            json!({"invocationId":invocation}),
+            None,
+        ),
+        (
+            "owner completed cancellation noop",
+            viewer,
+            "chief.cancel",
+            json!({"invocationId":invocation}),
+            None,
+        ),
+        (
+            "unreadable create",
+            unreadable,
+            "chief.start",
+            json!({"idempotencyKey":"unreadable-create","message":"Plan the launch."}),
+            Some("forbidden"),
+        ),
+        (
+            "foreign continuation",
+            stranger,
+            "chief.start",
+            json!({"idempotencyKey":"foreign-continue","message":"Continue the launch.","continueInvocationId":invocation}),
+            Some("not_found"),
+        ),
+        (
+            "foreign requests",
+            stranger,
+            "chief.get",
+            json!({"invocationId":running_id}),
+            Some("not_found"),
+        ),
+        (
+            "foreign request",
+            stranger,
+            "chief.get",
+            json!({"invocationId":running_id,"requestId":"launch-date"}),
+            Some("not_found"),
+        ),
+        (
+            "foreign response",
+            stranger,
+            "chief.update",
+            json!({"invocationId":running_id,"responses":[{"requestId":"launch-date","text":"Friday"}]}),
+            Some("not_found"),
+        ),
+        (
+            "foreign cancel",
+            stranger,
+            "chief.cancel",
+            json!({"invocationId":invocation}),
+            Some("not_found"),
+        ),
+        (
+            "owner pending-input cancel",
+            viewer,
+            "chief.cancel",
+            json!({"invocationId":running_id}),
+            Some("conflict"),
+        ),
+        (
+            "owner running cancel",
+            viewer,
+            "chief.cancel",
+            json!({"invocationId":active_id}),
+            Some("conflict"),
+        ),
+    ] {
+        let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        let messages = harness.messages.lock().unwrap().len();
+        let result = invoke(grant, operation, args).await;
+        match expected {
+            None => {
+                let result = result?;
+                assert_eq!(result["invocationId"], json!(invocation), "{label}");
+                assert_eq!(result["status"], "completed", "{label}");
+                assert_eq!(
+                    result, continued,
+                    "{label} changed the completed invocation"
+                );
+            }
+            Some(expected) => {
+                assert!(
+                    matches!(
+                        (&result, expected),
+                        (Err(AppError::Forbidden), "forbidden")
+                            | (Err(AppError::NotFound), "not_found")
+                            | (Err(AppError::Conflict(_)), "conflict")
+                    ),
+                    "{label}: {result:?}"
+                );
+            }
+        }
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(after, before, "{label} changed stored state");
+        assert_eq!(harness.messages.lock().unwrap().len(), messages, "{label}");
+    }
+    server.abort();
+    Ok(())
+}

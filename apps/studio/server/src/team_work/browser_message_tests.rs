@@ -141,7 +141,28 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     // A member who may only comment is refused and queues nothing.
     let refused = send(commenter, json!({"text":"Ship it as is."}), "steer-2").await;
-    assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+    let refused = refused.expect_err("a commenter cannot steer the delivery agent");
+    assert!(
+        matches!(
+            &refused,
+            AppError::ThreadMessagePermission {
+                permission: Some("execute"),
+                message_committed: false,
+            }
+        ),
+        "{refused:?}"
+    );
+    use axum::response::IntoResponse;
+    assert_eq!(refused.to_string(), AppError::Forbidden.to_string());
+    let response = refused.into_response();
+    let forbidden = AppError::Forbidden.into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), forbidden.status());
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), usize::MAX).await?,
+        axum::body::to_bytes(forbidden.into_body(), usize::MAX).await?,
+        "typed permission context must not change the public error body"
+    );
     assert_eq!(deliveries(pool, thread).await?.len(), 1);
 
     // A discussion message still goes to Chief, which this fixture has not configured,

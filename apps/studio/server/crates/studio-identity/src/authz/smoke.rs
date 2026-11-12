@@ -1016,6 +1016,21 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
         ("Executor", &["read", "execute"]),
         ("Release manager", &["read", "release"]),
     ];
+    const OWNER_ROLES: [(&str, &[&str]); 13] = [
+        ("Owner: read", &["read"]),
+        ("Owner: create", &["create"]),
+        ("Owner: comment", &["comment"]),
+        ("Owner: edit", &["edit"]),
+        ("Owner: review", &["review"]),
+        ("Owner: approve", &["approve"]),
+        ("Owner: execute", &["execute"]),
+        ("Owner: release", &["release"]),
+        ("Owner: git_read", &["git_read"]),
+        ("Owner: git_write", &["git_write"]),
+        ("Owner: git_merge", &["git_merge"]),
+        ("Owner: manage_access", &["manage_access"]),
+        ("Owner: delegate", &["delegate"]),
+    ];
 
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
@@ -1159,6 +1174,41 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
             "{role}/project-local grant on project {project} must hold only its single seeded role"
         );
         actors.push((role, allowed_actions, actor, "project-local", project));
+    }
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind,active) VALUES($1,$2,'member',true)")
+        .bind(org)
+        .bind(creator)
+        .execute(&mut *tx)
+        .await?;
+    authz
+        .grant_owner_in_tx(&mut tx, org, child, creator)
+        .await?;
+    let owner_role_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM authz_roles WHERE org_id=$1 AND name LIKE 'Owner: %'",
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(owner_role_count, 13, "only the thirteen owner roles exist");
+    for (role, allowed_actions) in OWNER_ROLES {
+        let (stored_actions, builtin): (Vec<String>, bool) =
+            sqlx::query_as("SELECT actions,builtin FROM authz_roles WHERE org_id=$1 AND name=$2")
+                .bind(org)
+                .bind(role)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert!(builtin, "{role} must be a built-in role");
+        for action in ACTIONS_TO_CHECK {
+            assert_eq!(
+                stored_actions.iter().any(|stored| stored == action),
+                allowed_actions.contains(&action),
+                "{role}/{action}: stored owner action must match its literal definition"
+            );
+        }
+        assert_eq!(
+            stored_actions, allowed_actions,
+            "{role} must store exactly its singleton action"
+        );
     }
     tx.commit().await?;
     let admin = actors[0].2;

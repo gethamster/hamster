@@ -717,6 +717,49 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
     .collect();
     let id = Uuid::new_v4();
     let head = "a".repeat(40);
+    for (error, recovery) in [
+        (
+            AppError::ThreadMessagePermission {
+                permission: Some("execute"),
+                message_committed: false,
+            },
+            "You need execute access on this thread.",
+        ),
+        (
+            AppError::ThreadMessagePermission {
+                permission: Some("comment"),
+                message_committed: false,
+            },
+            "You need comment access on this thread.",
+        ),
+        (
+            AppError::ThreadMessagePermission {
+                permission: Some("execute"),
+                message_committed: true,
+            },
+            "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
+        ),
+        (
+            AppError::ThreadMessagePermission {
+                permission: None,
+                message_committed: true,
+            },
+            "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
+        ),
+    ] {
+        let refused = ChangeAction::AskForChanges.outcome(false, Err(error));
+        assert_eq!(
+            refused["structuredContent"]["error"],
+            json!({
+                "code": "forbidden",
+                "status": 403,
+                "message": "You do not have access to this action.",
+                "retryable": false,
+                "recovery": recovery
+            }),
+            "{refused}"
+        );
+    }
     for action in ChangeAction::ALL {
         let tool = serde_json::to_value(action.definition()).unwrap();
         assert_eq!(tool["name"], action.name());
@@ -761,7 +804,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
         let forbidden = match action {
             ChangeAction::Submit => "You need write access to Git on this project to submit it.",
             ChangeAction::Approve => "You need merge access to Git on this project to approve it.",
-            ChangeAction::AskForChanges => "You need comment access on this thread.",
+            ChangeAction::AskForChanges => "You do not have access to send this message.",
         };
         let conflict = match action {
             ChangeAction::AskForChanges => "That message conflicts with an earlier one. Try again.",
