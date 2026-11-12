@@ -20,6 +20,10 @@ struct Fake {
     unrunnable: Mutex<VecDeque<&'static str>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
+    /// Steers the session takes and System does not record, answered before `sessions`.
+    unrecorded: Mutex<u32>,
+    /// What the supervisor answers every steer after `unrecorded` with instead of taking it.
+    steer_refusal: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
     subscriptions: Option<Vec<Harness>>,
     progress: Mutex<Progress>,
@@ -128,6 +132,18 @@ impl Effects for Fake {
         });
         if matches!(input, Session::Cancel { .. }) {
             return Ok(json!({"state":"cancelled"}));
+        }
+        if matches!(input, Session::Steer { .. }) {
+            let mut unrecorded = self.unrecorded.lock().unwrap();
+            if *unrecorded > 0 {
+                *unrecorded -= 1;
+                return Err(anyhow::Error::msg(crate::coding::Applied(
+                    "Studio answered 503".into(),
+                )));
+            }
+            if let Some(refusal) = self.steer_refusal {
+                anyhow::bail!(refusal);
+            }
         }
         self.sessions
             .lock()
@@ -1180,4 +1196,98 @@ fn the_guide_is_written_where_the_task_names_it() {
     ] {
         assert!(GUIDE.contains(needle), "{needle}");
     }
+}
+
+fn steered(unrecorded: u32) -> Fake {
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        unrecorded: Mutex::new(unrecorded),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        operation_id: "round-1".into(),
+        attempt_id: Some("att-1".into()),
+        turns: 3,
+        ..Progress::default()
+    };
+    fake
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steered_turn_system_did_not_record_is_reported_again_not_replaced() {
+    let fake = steered(1);
+    let follow_up = input("round-2", Some("Also cover the back button."));
+    let result = run(&fake, &follow_up, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:round-2:turn:1:"), 2, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steered_turn_that_stays_unrecorded_is_waited_on_and_never_given_again() {
+    let fake = steered(RECORD_RETRIES + 1);
+    let follow_up = input("round-2", Some("Also cover the back button."));
+    let error = run(&fake, &follow_up, LONG).await.unwrap_err();
+    assert!(error.is::<crate::coding::Applied>(), "{error:#}");
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(
+        fake.count("steer:round-2:turn:1:"),
+        RECORD_RETRIES as usize + 1
+    );
+    assert_eq!(fake.load().turns, 1, "the turn the session took is saved");
+    // The same call again waits on that turn instead of giving it again.
+    let result = run(&fake, &follow_up, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:"), RECORD_RETRIES as usize + 1);
+    assert_eq!(fake.count("inspect"), 1);
+    assert_eq!(fake.count("start:"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steer_the_session_took_is_never_replaced_when_its_replay_fails() {
+    let fake = Fake {
+        steer_refusal: Some("The coding state could not be locked"),
+        ..steered(1)
+    };
+    let error = run(
+        &fake,
+        &input("round-2", Some("Also cover the back button.")),
+        LONG,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("could not be locked"),
+        "{error:#}"
+    );
+    assert_eq!(fake.count("steer:round-2:turn:1:"), 2);
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.load().turns, 1, "the turn the session took is saved");
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_steered_is_replaced_by_a_new_one() {
+    let fake = Fake {
+        steer_refusal: Some("The native session has not been established; inspect before steering"),
+        ..steered(0)
+    };
+    let result = run(
+        &fake,
+        &input("round-2", Some("Also cover the back button.")),
+        LONG,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:round-2:turn:1:"), 1);
+    assert_eq!(
+        fake.count("start:round-2:start:1:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
 }

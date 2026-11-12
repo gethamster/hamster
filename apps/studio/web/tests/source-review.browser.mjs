@@ -14,7 +14,8 @@ const reply = (route, value, status = 200) => route.fulfill({ status, contentTyp
 const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
 const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
-let change = available;
+let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
+  latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
 let held = {...available,id:'thread:thread-2',title:'Clarify the README',branch:'threads/thread-2',headSha:'f'.repeat(40),threadId:'thread-2',state:'held',canReview:false,canReject:true,
   blockers:['This thread conflicts with the current main in README.md. Ask the thread to merge main, resolve the conflicts and push again, or reject the change.'],
@@ -51,7 +52,8 @@ await page.route('**/releases/changes**', route => {
     change={...change,state:'merged',mergeSha:'e'.repeat(40),canApprove:false};
     return reply(route,change);
   }
-  return reply(route,path.endsWith('/changes')?{changes:[change,held]}:change);
+  if (path.endsWith(`/changes/${available.id}`)) change = available;
+  return reply(route,path.endsWith('/changes')?{changes:[change,held],errors:change.latestChangeId?['Some delivery branches could not be read. Refresh to try again.']:[]}:change);
 });
 await page.route('**/source/our-git/imports/current', route => reply(route, imported));
 await page.route('**/source/our-git/imports', route => {
@@ -70,7 +72,11 @@ try {
   await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
   await page.getByRole('button',{name:/Fix login/}).click();
   await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
-  assert.equal(submitted.length,0,'opening the discovered diff does not submit a moving branch');
+  assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0,'a stale submission cannot be approved');
+  await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
+  await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
+  assert.match(page.url(),/change=thread%3Athread-1/);
+  assert.equal(submitted.length,0,'opening the current diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
   await page.getByRole('button',{name:'Accept',exact:true}).click();
   const approve=page.getByRole('button',{name:'Approve and merge',exact:true});

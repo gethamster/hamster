@@ -481,17 +481,6 @@ mod tests {
     }
 
     async fn legacy_replay(pool: sqlx::PgPool) -> anyhow::Result<()> {
-        use hmac::{Hmac, Mac};
-        use sha2::{Digest, Sha256};
-
-        fn current_digest(content: &[u8]) -> String {
-            let mut key = Hmac::<Sha256>::new_from_slice("m".repeat(48).as_bytes()).unwrap();
-            key.update(b"studio team-messages digest v1");
-            let mut mac = Hmac::<Sha256>::new_from_slice(&key.finalize().into_bytes()).unwrap();
-            mac.update(content);
-            hex::encode(mac.finalize().into_bytes())
-        }
-
         let state = super::super::tests::state_for(pool.clone()).await?;
         let ana = super::super::tests::member(&state, "Ana").await?;
         let bob = super::super::roleplay_eval::teammate(&state, &ana, "Bob").await?;
@@ -499,10 +488,9 @@ mod tests {
         let mut recipients = vec![bob.actor_id, cara.actor_id];
         recipients.sort_unstable();
         let body = " Please check the retained receipt. ";
-        // Exact parent storage contract, not an execution of the historical binary.
+        // The rows earlier releases wrote, not an execution of their binaries.
         let content = json!([recipients, body, null]).to_string();
-        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
-        let hmac = current_digest(content.as_bytes());
+        // A plain body with an unkeyed SHA256 digest, from before bodies were sealed.
         let old: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO team_messages(org_id,project_id,sender_id,body,operation_id,digest) VALUES($1,$2,$3,$4,'legacy-send',$5) RETURNING id",
         )
@@ -510,23 +498,27 @@ mod tests {
         .bind(ana.project_id)
         .bind(ana.actor_id)
         .bind(body)
-        .bind(&digest)
+        .bind(team_messages::legacy_digest(content.as_bytes()))
         .fetch_one(&pool)
         .await?;
+        // A sealed body with the keyed digest, from before digests carried a version.
+        let sealed_old = uuid::Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])",
+            "INSERT INTO team_messages(id,org_id,project_id,sender_id,body_sealed,key_version,operation_id,digest) VALUES($1,$2,$3,$4,$5,$6,'sealed-send',$7)",
         )
-        .bind(old)
-        .bind(&recipients)
+        .bind(sealed_old)
+        .bind(ana.org_id)
+        .bind(ana.project_id)
+        .bind(ana.actor_id)
+        .bind(team_messages::seal_body(sealed_old, body)?)
+        .bind(team_messages::KEY_VERSION)
+        .bind(team_messages::digest(content.as_bytes())?)
         .execute(&pool)
         .await?;
-        let retained_hmac: uuid::Uuid = sqlx::query_scalar(
-            "INSERT INTO team_messages(org_id,project_id,sender_id,body,operation_id,digest) VALUES($1,$2,$3,$4,'retained-hmac',$5) RETURNING id",
-        )
-        .bind(ana.org_id).bind(ana.project_id).bind(ana.actor_id).bind(body).bind(&hmac)
-        .fetch_one(&pool).await?;
-        sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])")
-            .bind(retained_hmac).bind(&recipients).execute(&pool).await?;
+        for id in [old, sealed_old] {
+            sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])")
+                .bind(id).bind(&recipients).execute(&pool).await?;
+        }
         let before: Vec<Value> =
             sqlx::query_scalar("SELECT to_jsonb(t) FROM team_messages t ORDER BY id")
                 .fetch_all(&pool)
@@ -551,55 +543,58 @@ mod tests {
                 .fetch_all(&pool)
                 .await?;
         assert_eq!(versions, [0, 0]);
+        let migrated: Vec<Value> =
+            sqlx::query_scalar("SELECT to_jsonb(t) FROM team_messages t ORDER BY id")
+                .fetch_all(&pool)
+                .await?;
 
         let send = json!({
             "operationId": "legacy-send", "body": body,
             "recipientIds": [recipients[1], recipients[0], recipients[1]]
         });
-        // Revoke this sender before the exact replay: authority must precede promotion.
+        let mut sealed_send = send.clone();
+        sealed_send["operationId"] = json!("sealed-send");
+        // Revoke this sender before the exact replays: authority precedes replay.
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
             .bind(ana.org_id)
             .bind(ana.actor_id)
             .execute(&pool)
             .await?;
-        assert!(matches!(
-            run(&state, &ana, "messages.send", send.clone()).await,
-            Err(AppError::Forbidden)
-        ));
-        let unchanged: Vec<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(t)-'digest_version' FROM team_messages t ORDER BY id",
-        )
-        .fetch_all(&pool)
-        .await?;
-        assert_eq!(unchanged, before);
-        let versions: Vec<i64> =
-            sqlx::query_scalar("SELECT digest_version FROM team_messages ORDER BY id")
-                .fetch_all(&pool)
-                .await?;
-        assert_eq!(versions, [0, 0]);
+        for retry in [&send, &sealed_send] {
+            assert!(matches!(
+                run(&state, &ana, "messages.send", retry.clone()).await,
+                Err(AppError::Forbidden)
+            ));
+        }
         sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2")
             .bind(ana.org_id)
             .bind(ana.actor_id)
             .execute(&pool)
             .await?;
-        let mut changed = send.clone();
-        changed["body"] = json!(body.trim());
-        assert!(matches!(
-            run(&state, &ana, "messages.send", changed).await,
-            Err(AppError::Conflict(_))
-        ));
-        let mut changed = send.clone();
-        changed["recipientIds"] = json!([bob.actor_id]);
-        assert!(matches!(
-            run(&state, &ana, "messages.send", changed).await,
-            Err(AppError::Conflict(_))
-        ));
-        let replay = run(&state, &ana, "messages.send", send.clone()).await?;
-        assert_eq!(replay["messageId"], old.to_string());
-        assert_eq!(replay["replayed"], true);
-        let again = run(&state, &ana, "messages.send", send.clone()).await?;
-        assert_eq!(again["messageId"], replay["messageId"]);
-        assert_eq!(again["replayed"], true);
+        for retry in [&send, &sealed_send] {
+            let mut changed = retry.clone();
+            changed["body"] = json!(body.trim());
+            assert!(matches!(
+                run(&state, &ana, "messages.send", changed).await,
+                Err(AppError::Conflict(_))
+            ));
+            let mut changed = retry.clone();
+            changed["recipientIds"] = json!([bob.actor_id]);
+            assert!(matches!(
+                run(&state, &ana, "messages.send", changed).await,
+                Err(AppError::Conflict(_))
+            ));
+        }
+        for (retry, id) in [(&send, old), (&sealed_send, sealed_old)] {
+            let replay = run(&state, &ana, "messages.send", retry.clone()).await?;
+            assert_eq!(replay["messageId"], id.to_string());
+            assert_eq!(replay["replayed"], true);
+            let again = run(&state, &ana, "messages.send", retry.clone()).await?;
+            assert_eq!(again["messageId"], replay["messageId"]);
+            assert_eq!(again["replayed"], true);
+            let read = run(&state, &bob, "messages.get", json!({"messageId": id})).await?;
+            assert_eq!(read["body"], body);
+        }
 
         let counts: (i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM team_messages), (SELECT count(*) FROM team_message_recipients)",
@@ -607,33 +602,13 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(counts, (2, 4));
-        let read = run(&state, &bob, "messages.get", json!({"messageId": old})).await?;
-        assert_eq!(read["body"], body);
-        let mut retained = send.clone();
-        retained["operationId"] = json!("retained-hmac");
-        let replay = run(&state, &ana, "messages.send", retained).await?;
-        assert_eq!(replay["messageId"], retained_hmac.to_string());
-        assert_eq!(replay["replayed"], true);
-        let promoted: Vec<(String, i64)> =
-            sqlx::query_as("SELECT digest,digest_version FROM team_messages ORDER BY id")
+        let unchanged: Vec<Value> =
+            sqlx::query_scalar("SELECT to_jsonb(t) FROM team_messages t ORDER BY id")
                 .fetch_all(&pool)
                 .await?;
-        assert_eq!(promoted, [(hmac.clone(), 1), (hmac.clone(), 1)]);
-        let after: Vec<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(t)-'digest'-'digest_version' FROM team_messages t ORDER BY id",
-        )
-        .fetch_all(&pool)
-        .await?;
-        let retained_fields: Vec<Value> = before
-            .into_iter()
-            .map(|mut row| {
-                row.as_object_mut().unwrap().remove("digest");
-                row
-            })
-            .collect();
         assert_eq!(
-            after, retained_fields,
-            "only digest metadata changes on replay"
+            unchanged, migrated,
+            "replay changes no row, digest or digest version"
         );
         let after_recipients: Vec<Value> = sqlx::query_scalar(
             "SELECT to_jsonb(r) FROM team_message_recipients r ORDER BY message_id,recipient_id",
@@ -655,80 +630,45 @@ mod tests {
         .await?;
         assert_eq!(sealed.0, None);
         assert!(!sealed.1.is_empty());
-        assert_eq!((&sealed.2, sealed.3), (&hmac, 1));
+        assert_eq!(
+            (&sealed.2, sealed.3),
+            (
+                &team_messages::digest(content.as_bytes())?,
+                team_messages::DIGEST_VERSION
+            )
+        );
         let read = run(&state, &bob, "messages.get", json!({"messageId": fresh_id})).await?;
         assert_eq!(read["body"], body);
         let replay = run(&state, &ana, "messages.send", fresh.clone()).await?;
         assert_eq!(replay["messageId"], sent["messageId"]);
         assert_eq!(replay["replayed"], true);
-
-        // A retained sealed HMAC receipt also promotes without changing its ciphertext.
-        sqlx::query("UPDATE team_messages SET digest_version=0 WHERE id=$1")
-            .bind(fresh_id)
-            .execute(&pool)
-            .await?;
-        let replay = run(&state, &ana, "messages.send", fresh.clone()).await?;
-        assert_eq!(replay["messageId"], sent["messageId"]);
-        assert_eq!(replay["replayed"], true);
-        let after_sealed: (Option<String>, Vec<u8>, String, i64) = sqlx::query_as(
-            "SELECT body,body_sealed,digest,digest_version FROM team_messages WHERE id=$1",
-        )
-        .bind(fresh_id)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(after_sealed, sealed);
-
-        // Version 1 cannot use the SHA256 fallback, even for identical content.
-        sqlx::query("UPDATE team_messages SET digest=$2 WHERE id=$1")
-            .bind(fresh_id)
-            .bind(&digest)
-            .execute(&pool)
-            .await?;
+        let mut changed = fresh.clone();
+        changed["body"] = json!(body.trim());
         assert!(matches!(
-            run(&state, &ana, "messages.send", fresh.clone()).await,
+            run(&state, &ana, "messages.send", changed).await,
             Err(AppError::Conflict(_))
         ));
-        let tagged: (String, i64) =
-            sqlx::query_as("SELECT digest,digest_version FROM team_messages WHERE id=$1")
-                .bind(fresh_id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(tagged, (digest, 1));
 
-        // An overlapping old writer omits the tag. Replies use null recipients.
+        // An overlapping pre-seal writer omits the version. Replies use null recipients.
         let reply_body = " A retained reply. ";
-        let reply_digest = format!(
-            "{:x}",
-            Sha256::digest(json!([null, reply_body, old]).to_string().as_bytes())
-        );
+        let reply_digest =
+            team_messages::legacy_digest(json!([null, reply_body, old]).to_string().as_bytes());
         let reply: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO team_messages(org_id,project_id,sender_id,reply_to,body,operation_id,digest) VALUES($1,$2,$3,$4,$5,'legacy-reply',$6) RETURNING id",
         ).bind(ana.org_id).bind(ana.project_id).bind(bob.actor_id).bind(old).bind(reply_body).bind(&reply_digest)
             .fetch_one(&pool).await?;
         sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])")
             .bind(reply).bind(vec![ana.actor_id, cara.actor_id]).execute(&pool).await?;
-        let version: i64 =
-            sqlx::query_scalar("SELECT digest_version FROM team_messages WHERE id=$1")
-                .bind(reply)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(version, 0);
         let answer = json!({"operationId": "legacy-reply", "messageId": old, "body": reply_body});
         let replay = run(&state, &bob, "messages.respond", answer.clone()).await?;
         assert_eq!(replay["messageId"], reply.to_string());
         assert_eq!(replay["replayed"], true);
-        let promoted_reply: (String, i64) =
+        let stored_reply: (String, i64) =
             sqlx::query_as("SELECT digest,digest_version FROM team_messages WHERE id=$1")
                 .bind(reply)
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!(
-            promoted_reply,
-            (
-                current_digest(json!([null, reply_body, old]).to_string().as_bytes()),
-                1
-            )
-        );
+        assert_eq!(stored_reply, (reply_digest, 0));
         let mut changed_target = answer.clone();
         changed_target["messageId"] = json!(fresh_id);
         let mut changed_body = answer;
