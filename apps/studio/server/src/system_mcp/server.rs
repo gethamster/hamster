@@ -90,7 +90,7 @@ pub(super) fn invitation_handoff(
             format!("An organization administrator opens {account}, then Settings > Team > Invite, selects this instance ({origin}) in the Instance field if that field is available, and sends an email invitation."),
             "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.".into(),
             "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
-            format!("The teammate opens {origin} and signs in through SSO. They arrive as a Viewer with read-only access. A Supabuild administrator grants working roles at {origin}/#settings/access (Settings > Access)."),
+            format!("The teammate opens {origin} and signs in through SSO. With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles, which a Supabuild administrator grants at {origin}/#settings/access (Settings > Access)."),
             "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
         ]
     } else {
