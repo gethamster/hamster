@@ -7,14 +7,47 @@ System owns its current resource authorization.
 
 ## Deployment
 
-Run exactly one replica with a **Recreate** update strategy and a dedicated,
-encrypted persistent volume mounted at `/data`; use `/data/state` as the owned state subdirectory. The process must run as an
-unprivileged user. Its per-sandbox in-memory read/write fences protect name
-replacement during active calls; multiple replicas require a distributed fence
-and shared transactional store before they can be enabled.
+Run one replica on a dedicated, encrypted persistent volume mounted at `/data`;
+use `/data/state` as the owned state subdirectory. The process must run as an
+unprivileged user.
+
+During a release, the next instance may start and serve beside the instance it
+replaces, on the same state directory and on the same host, until that instance
+ends. Two locks make this safe, and a handover time closes the gap:
+
+- Every change of the durable store holds an exclusive lock on the file
+  `mutation.lock` in the state directory, as well as the lock inside the process.
+  So one instance changes the store at a time, and each reads the files again
+  under the lock. A starting instance takes the same lock before it rewrites
+  anything. Reads take no lock; every file is published by a rename.
+- The per-sandbox fence that protects name replacement during active calls is a
+  read/write lock inside the process and also a lock on one file for each name in
+  `fences/`: shared for a call, exclusive for `CreateSandbox` and `DeleteSandbox`.
+  So a name is not replaced while the other instance has a live call on it. The
+  last holder removes the file.
+- When `SANDBOX_ACCESS_HANDOVER_SECONDS` is set (at most 60), a stop request
+  first leaves the instance serving as before for that time, hosted model calls
+  included. In that time the next instance starts and the platform sends new
+  connections to it. Then the instance stops as described below. Set the variable
+  only where the platform starts the next instance at about the time it asks the
+  old one to stop (a Kubernetes rolling update with a surge). Where one instance
+  stops before the next starts (systemd, **Recreate**), leave it unset: the time
+  would only delay the restart. A proxy in front of the instance must keep
+  accepting connections for a shorter time than this, and no longer.
+
+The locks are advisory file locks (`flock`), so both instances must see the same
+filesystem: a volume that one host mounts for both. This is for the handover of a
+release, not for scale. Rate budgets, a device authorization in progress and
+open streams belong to one instance: a stream on the old instance ends when that
+instance exits, and its caller opens it again on the new one. More than one
+replica as a steady state still needs a shared transactional store. An instance
+built before these locks takes none of them, so the release that brings them must
+stop the old instance before it starts the new one (**Recreate**); start instances
+side by side only when every instance that can run has the locks.
 
 Give the process more than 45 seconds to stop (`terminationGracePeriodSeconds: 60` on
-Kubernetes, `TimeoutStopSec=120` on a Standalone unit) and stop it with SIGTERM. On
+Kubernetes, `TimeoutStopSec=120` on a Standalone unit) and stop it with SIGTERM. With
+`SANDBOX_ACCESS_HANDOVER_SECONDS`, add that time. On
 SIGTERM the service keeps serving every caller until the hosted model calls in progress
 have their responses, for at most 45 seconds, then exits. The lifecycle owner tells it
 about each call: `POST /v1/owner/model-calls` (an enrolled caller's token) answers 200

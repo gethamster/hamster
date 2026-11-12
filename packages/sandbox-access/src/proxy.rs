@@ -237,7 +237,11 @@ pub async fn forward(
     let fence = app
         .fences
         .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
-        .await;
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "the sandbox fence is unavailable");
+            ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
+        })?;
     authorize(&app, &binding, &context, &operation, &token)
         .await
         .map_err(|error| {

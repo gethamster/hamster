@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeStep, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
+  changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -406,7 +406,7 @@ test("the card's composer: an open thread's agent takes a message, a finished on
   for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });
   assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
-  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
+  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
   // A member stopped it for good: its delivery agent takes no messages, and it isn't a thread that hasn't started. Studio's
   // own composer still sends a message to Chief (`integrations/delivery.rs` `dispatch_as`), which the card can't.
   assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
@@ -415,7 +415,27 @@ test("the card's composer: an open thread's agent takes a message, a finished on
   // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
   assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
   // Failed work refuses the answer too, until a retry requeues it, so the card points to the retry instead.
-  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
+  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
+
+test("a failed thread whose change is merged says so and asks for no retry", () => {
+  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "failed", sourceChanges: changes, ...extra }));
+  const merged = { mode: "closed", note: "This change is merged." };
+  const retry = { mode: "closed", note: "This thread failed. To retry it, ask in this chat." };
+  assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
+  assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
+  // A host that sends only the one change still reads it.
+  assert.deepEqual(threadComposer(delivered(change("merged"), { state: "failed" })), merged);
+  // Its open question waits for nobody, as on any failed thread.
+  assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
+  for (const state of ["available", "pending", "approved", "held"]) assert.deepEqual(at([change(state)]), retry, state);
+  assert.deepEqual(at([]), retry);
+  // Two repositories: both changes must be merged.
+  assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), retry);
+  assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
+  // Only a failed thread: a merged change on other work keeps that work's composer.
+  assert.deepEqual(threadComposer(delivered(change("merged"))), { mode: "ask", note: "" });
+  assert.equal(changesMerged(delivered(null)), false);
+});
 });
 
 test("a change action's refusal reads in the thread card's words", () => {

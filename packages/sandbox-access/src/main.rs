@@ -22,30 +22,39 @@ async fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .context("SANDBOX_ACCESS_CONFIG must name the private configuration file")?;
     let config = Config::load(&path)?;
+    let handover = system_sandbox_access::handover::time(
+        std::env::var(system_sandbox_access::handover::VARIABLE)
+            .ok()
+            .as_deref(),
+    )?;
     let ca = std::fs::read(&config.private_ca_file).context("read private CA")?;
     let http = reqwest::Client::builder()
         .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
+    // The store makes the state directory private before anything else is put in it.
+    let store = Store::open_for_profile(
+        &config.state_dir,
+        config.deployment_profile,
+        config.instance_id.as_deref(),
+    )?;
+    let fences = system_sandbox_access::fences::Fences::across(&config.state_dir.join("fences"))
+        .context("open the sandbox fences in the state directory")?;
     let app = App {
-        store: Store::open_for_profile(
-            &config.state_dir,
-            config.deployment_profile,
-            config.instance_id.as_deref(),
-        )?,
+        store,
         identity: Identity::load(&config)?,
         http,
         upstream: Upstream::new(&ca)?,
         config: Arc::new(config),
         limits: Default::default(),
-        fences: Default::default(),
+        fences,
         github_apps: Default::default(),
         device_flows: Default::default(),
         drain: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
-    system_sandbox_access::serve(listener, app, stop).await?;
+    system_sandbox_access::serve_handing_over(listener, app, stop, handover).await?;
     Ok(())
 }
 

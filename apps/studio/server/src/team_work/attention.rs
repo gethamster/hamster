@@ -24,6 +24,13 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
+    /// Failed work whose change is merged: in each Our Git repository the thread submitted
+    /// to, its latest submission is merged, and nobody retried the work after that merge.
+    /// Read only for failed work, the one state it changes. The stored submission is the
+    /// evidence, as `source::changes::our_git_change` reads it, so the thread list, a
+    /// thread's detail and its status agree without reading Git. A GitHub pull request's
+    /// merge is stored nowhere and stays unseen here.
+    change_merged: bool,
 }
 
 struct Delivery {
@@ -40,7 +47,8 @@ const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
- (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id \
+ (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
+ CASE WHEN w.state='failed' THEN (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l) END AS change_merged \
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
@@ -120,6 +128,7 @@ async fn signals(
                 question,
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
+                change_merged: r.get::<Option<bool>, _>("change_merged") == Some(true),
             },
         );
     }
@@ -211,6 +220,13 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     }
     if s.state == "stopped" {
         return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
+    }
+    // A member may approve a change whose session failed (Foundry, 12 November 2026: the
+    // agent pushed and validated its change, then its last turn ran out of model budget).
+    // The work stays `failed`, which is true of the session; the thread reads as its merged
+    // change and asks nobody for a retry.
+    if s.state == "failed" && s.change_merged {
+        return json!({"stage":"Merged","state":"Done","waitingFor":null});
     }
     if !s.subscribed {
         return action(

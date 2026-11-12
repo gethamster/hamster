@@ -150,7 +150,6 @@ async fn main() -> anyhow::Result<()> {
     }
     refresh_local_git_address(&pool, &root).await?;
     seed_logins(&pool, &root).await?;
-    seed_vertex_connection(&pool, &saved_path).await?;
     // `cargo dev` opts in so a developer's retained grants outlive a restart;
     // qualification candidates keep the original fixed expiry.
     if std::env::var("SYSTEM_TEAM_RENEW_GRANTS").as_deref() == Ok("1") {
@@ -265,41 +264,6 @@ async fn main() -> anyhow::Result<()> {
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.
-    Ok(())
-}
-
-/// With native Vertex configured, the organization gets the default Vertex connection an
-/// administrator would otherwise add on the Models page, authorized by the founder. Without
-/// it Studio cannot give a Chief conversation a bounded Vertex budget. A changed binding
-/// (another Google Cloud project) revokes the old default and adds a new one.
-async fn seed_vertex_connection(pool: &PgPool, clients: &std::path::Path) -> anyhow::Result<()> {
-    let Some(config) = studio_core::model_access_vertex_config::from_env()? else {
-        return Ok(());
-    };
-    let provider = studio_core::model_access_vertex_config::PROVIDER;
-    let binding = config.binding.value()?;
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(clients)?)?;
-    let org: Uuid = saved["organization"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing fixture organization"))?
-        .parse()?;
-    let mut tx = pool.begin().await?;
-    let current: Option<serde_json::Value> = sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE org_id=$1 AND provider=$2 AND tenant_id=$3 AND is_default AND state='active' FOR UPDATE")
-        .bind(org).bind(provider).bind(&config.admission.tenant).fetch_optional(&mut *tx).await?.flatten();
-    if current.as_ref() == Some(&binding) {
-        return Ok(());
-    }
-    let founder: Uuid =
-        sqlx::query_scalar("SELECT id FROM users WHERE google_subject='smoke:team-founder'")
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,updated_at=now() WHERE org_id=$1 AND provider=$2 AND is_default")
-        .bind(org).bind(provider).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,$3,$4,'platform','Local Vertex','active',$5,$6,true)")
-        .bind(Uuid::new_v4()).bind(org).bind(&config.admission.tenant).bind(provider).bind(&binding).bind(founder)
-        .execute(&mut *tx).await?;
-    tx.commit().await?;
-    println!("Seeded the default Vertex model connection.");
     Ok(())
 }
 
