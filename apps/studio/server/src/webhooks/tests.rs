@@ -156,6 +156,66 @@ async fn serve(statuses: Vec<u16>) -> (String, Receiver) {
     (format!("http://{address}/hook"), receiver)
 }
 
+#[tokio::test]
+async fn currency_read_errors_retry_without_sending_until_verified() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for fail_at in [0, 1] {
+        let (url, receiver) = serve(vec![]).await;
+        let checks = AtomicUsize::new(0);
+        let current = || async {
+            let check = checks.fetch_add(1, Ordering::SeqCst);
+            if check == fail_at {
+                assert!(receiver.seen.lock().unwrap().is_empty());
+                Err(crate::error::AppError::Unavailable(
+                    "currency storage unavailable".into(),
+                ))
+            } else {
+                Ok(true)
+            }
+        };
+        let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([4u8; 32]))).unwrap();
+        assert_eq!(
+            Sender::loopback()
+                .deliver_if(&url, "currency_retry", &secret, &[], b"{}", &current)
+                .await,
+            Some(Delivery::Delivered),
+        );
+        assert_eq!(checks.load(Ordering::SeqCst), fail_at + 3);
+        assert_eq!(receiver.seen.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn exhausted_currency_read_errors_record_failure_without_sending() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for fail_before_post in [false, true] {
+        let (url, receiver) = serve(vec![]).await;
+        let checks = AtomicUsize::new(0);
+        let current = || async {
+            let check = checks.fetch_add(1, Ordering::SeqCst);
+            if fail_before_post && check % 2 == 0 {
+                Ok(true)
+            } else {
+                Err(crate::error::AppError::Unavailable(
+                    "currency storage unavailable".into(),
+                ))
+            }
+        };
+        let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([4u8; 32]))).unwrap();
+        assert_eq!(
+            Sender::loopback()
+                .deliver_if(&url, "currency_exhausted", &secret, &[], b"{}", &current)
+                .await,
+            Some(Delivery::Failed(Failure::Refused)),
+        );
+        assert_eq!(
+            checks.load(Ordering::SeqCst),
+            if fail_before_post { 8 } else { 4 }
+        );
+        assert!(receiver.seen.lock().unwrap().is_empty());
+    }
+}
+
 /// A 2xx answer whose body stalls past the request timeout is a timeout, not a bad answer.
 #[tokio::test]
 async fn a_stalled_2xx_body_is_a_timeout() {

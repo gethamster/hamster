@@ -16,6 +16,7 @@ pub(crate) async fn delivery(
     origin: &str,
     org: Uuid,
     project: Uuid,
+    app: &AppResult<&crate::github::GitHubApp>,
 ) -> AppResult<Value> {
     let studio_url = settings_url(origin, project);
     let our_git: Vec<(String, String, bool)> = sqlx::query_as(
@@ -47,8 +48,7 @@ pub(crate) async fn delivery(
     }
     // A shared callback that cannot return here, or a sandbox access that can't
     // answer yet, makes the App unusable, not missing.
-    let app = crate::github::GitHubApp::current().await;
-    let unusable = crate::github::app::unusable(&app);
+    let unusable = app.as_ref().ok().and_then(|app| app.callback_problem());
     // Sandbox access can't say which App it holds yet: whether one is configured
     // is unknown, and nothing needs setting up.
     let unavailable = matches!(&app, Err(error) if !matches!(error, AppError::NotConfigured(_)));
@@ -69,8 +69,10 @@ pub(crate) async fn delivery(
     .fetch_all(pool)
     .await?;
     let mut missing = missing_steps(connected, !linked.is_empty());
-    if let Some(problem) = &unusable {
-        missing.insert(0, problem.as_str());
+    if let Some(problem) = unusable {
+        missing.insert(0, problem);
+    } else if unavailable {
+        missing.insert(0, GITHUB_UNAVAILABLE);
     } else if !app_configured {
         missing.insert(0, APP_MISSING);
     }
@@ -80,6 +82,12 @@ pub(crate) async fn delivery(
         "provider": "github",
         "githubConnected": connected,
         "appConfigured": if unavailable { Value::Null } else { json!(app_configured) },
+        "githubAppMissing": matches!(app, Err(AppError::NotConfigured(_))),
+        "githubAppManagement": if crate::github::app::GitHub::get().is_ok_and(|github| github.access().is_some()) {
+            "browser_check"
+        } else {
+            "operator"
+        },
         "githubUnavailable": unavailable,
         "repositories": repositories(linked),
         "missing": [],
@@ -107,68 +115,82 @@ pub(crate) async fn with_subscription(
     Ok(())
 }
 
-/// While GitHub is not connected, adds `githubConnectLink`: the state of this member's
-/// newest connect link (`redirectUrl`) for the organization. A used link is deleted, so
-/// `none` means no link was requested, or the last one was opened and failed.
-/// `unopened` and `expired` mean the person did not open the link: installing the App
-/// on GitHub alone does not connect it.
+/// Adds this member's device-code progress independently of connected installations.
+/// While GitHub is not connected, also reports the newest browser connect link.
 pub(crate) async fn with_connect_link(
     pool: &sqlx::PgPool,
     org: Uuid,
     actor: Uuid,
     readiness: &mut Value,
 ) -> AppResult<()> {
-    if readiness["githubConnected"] != false {
+    if readiness["provider"] != "github" {
         return Ok(());
     }
-    // ponytail: expired rows are purged when anyone starts a flow, so `expired` can read as `none`.
-    let open: Option<bool> = sqlx::query_scalar(
-        "SELECT expires_at>now() FROM github_flows WHERE user_id=$1 AND org_id=$2 AND purpose='install' ORDER BY expires_at DESC LIMIT 1",
-    )
-    .bind(actor)
-    .bind(org)
-    .fetch_optional(pool)
-    .await?;
-    readiness["githubConnectLink"] = json!(match open {
-        Some(true) => "unopened",
-        Some(false) => "expired",
-        None => "none",
-    });
+    if readiness["githubConnected"] == false {
+        // ponytail: expired rows are purged when anyone starts a flow, so `expired` can read as `none`.
+        let open: Option<bool> = sqlx::query_scalar(
+            "SELECT expires_at>now() FROM github_flows WHERE user_id=$1 AND org_id=$2 AND purpose='install' ORDER BY expires_at DESC LIMIT 1",
+        )
+        .bind(actor)
+        .bind(org)
+        .fetch_optional(pool)
+        .await?;
+        readiness["githubConnectLink"] = json!(match open {
+            Some(true) => "unopened",
+            Some(false) => "expired",
+            None => "none",
+        });
+    }
+    with_device_progress(pool, org, actor, readiness).await?;
+    Ok(())
+}
+
+pub(crate) async fn with_device_progress(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+    readiness: &mut Value,
+) -> AppResult<()> {
     use crate::github::device::Progress;
-    readiness["githubDeviceCode"] = json!(match crate::github::device::progress(pool, org, actor)
-        .await?
-    {
-        Some(Progress::Waiting) => "waiting",
-        Some(Progress::Expired) => "expired",
-        Some(Progress::Failed(detail)) => {
+    let Some((progress, expires_at)) =
+        crate::github::device::authorization(pool, org, actor).await?
+    else {
+        readiness["githubDeviceCode"] = json!("none");
+        return Ok(());
+    };
+    readiness["codeExpiresAt"] = json!(expires_at);
+    readiness["githubDeviceCode"] = json!(match progress {
+        Progress::Waiting => "waiting",
+        Progress::Expired => "expired",
+        Progress::Failed(detail) => {
             readiness["githubDeviceDetail"] = json!(detail);
             "failed"
         }
-        None => "none",
     });
     Ok(())
 }
 
-/// What an admin hears about the connect link while GitHub is not connected.
-fn connect_link_step(readiness: &Value) -> Option<&'static str> {
-    // The device code is the newer way: while one is out, it is the one to follow.
-    match readiness["githubDeviceCode"].as_str() {
-        Some("waiting") => return Some(DEVICE_CODE_WAITING),
-        Some("expired") => return Some(DEVICE_CODE_EXPIRED),
-        Some("failed") => return Some(DEVICE_CODE_FAILED),
-        _ => {}
-    }
-    match readiness["githubConnectLink"].as_str()? {
-        "unopened" => Some(CONNECT_LINK_UNOPENED),
-        "expired" => Some(CONNECT_LINK_EXPIRED),
-        _ => None,
-    }
+pub(crate) async fn github_waiting_authorizations(
+    pool: &sqlx::PgPool,
+    member: Uuid,
+) -> AppResult<Vec<Value>> {
+    Ok(crate::github::device::waiting_authorizations(pool, member)
+        .await?
+        .into_iter()
+        .map(|(org, expires_at)| {
+            let progress = json!({
+                "githubDeviceCode": "waiting",
+                "codeExpiresAt": expires_at,
+            });
+            let recovery = github_pending_step(&progress, false, "member_not_authorized");
+            json!({
+                "organizationId": org,
+                "githubNextStep": recovery.step,
+                "githubNextStepAdvice": recovery.advice,
+            })
+        })
+        .collect())
 }
-const DEVICE_CODE_WAITING: &str = "githubDeviceCode is waiting: the person has not approved userCode on GitHub yet. Without a webhook or events subscription, call read source?wait=github, which returns as soon as they approve, for about 2 minutes in all; do not ask them to tell you when they are done";
-const DEVICE_CODE_EXPIRED: &str = "githubDeviceCode is expired: the person did not approve userCode in time. Call update github/installations again and send the new userCode with verificationUri";
-const DEVICE_CODE_FAILED: &str = "githubDeviceCode is failed: the person approved the code, but GitHub did not connect. Follow githubDeviceDetail, which says the next step";
-const CONNECT_LINK_UNOPENED: &str = "githubConnectLink is unopened: the person has not opened redirectUrl yet. Tell them the App install on GitHub is not enough, and send only redirectUrl again";
-const CONNECT_LINK_EXPIRED: &str = "githubConnectLink is expired: the person did not open redirectUrl within 10 minutes. Tell them the App install on GitHub is not enough, call update github/installations again, and send only the new redirectUrl";
 
 /// The in-chat sign-in comes first. The Settings page is the fallback when this connection
 /// cannot start one. Without a known origin the fallback names the page and gives no link: a
@@ -184,8 +206,8 @@ const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this ch
 /// Studio posts `setup.updated` when the sign-in connects, here or in Settings.
 const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, send the authorizationUrl, and for claude or codex ask them to paste back the code it shows, then give it to update providers/subscription/code. Cursor has no code: read the attempt after they sign in.";
 
-/// Studio can't reach GitHub at all until an operator configures its GitHub App.
-pub(crate) const APP_MISSING: &str = "Supabuild's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
+/// App ownership is an installation-admin browser action, not an organization MCP permission.
+pub(crate) const APP_MISSING: &str = "This installation has no GitHub App configured.";
 /// Studio can't learn its GitHub App right now; it asks again by itself.
 const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
 const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Supabuild.";
@@ -199,12 +221,178 @@ fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
 fn missing_steps(github_connected: bool, has_repositories: bool) -> Vec<&'static str> {
     let mut steps = Vec::new();
     if !github_connected {
-        steps.push("Connect GitHub: install the GitHub App on the account that owns the code.");
+        steps.push("GitHub is not connected.");
     }
     if !has_repositories {
         steps.push("Choose the repositories available to this project.");
     }
     steps
+}
+
+/// Authorization instructions and their machine-readable action have one owner.
+pub(crate) struct GitHubRecovery {
+    pub step: Value,
+    pub advice: String,
+}
+
+/// Foreign binders pass no actor progress: their authorization is not this member's attempt.
+pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) -> GitHubRecovery {
+    let retry = || {
+        let path = if admin && matches!(
+            reason,
+            "refresh" | "github_unavailable" | "installation_not_connected" | "installation_gone"
+        ) {
+            "source/repositories"
+        } else {
+            "source"
+        };
+        GitHubRecovery {
+            step: json!({"actor": "bot", "tool": "read", "path": path, "retryable": true}),
+            advice: if readiness["githubUnavailable"] == true {
+                GITHUB_UNAVAILABLE.to_owned()
+            } else {
+                format!("GitHub did not confirm this member's authorization. Retry read {path} when GitHub answers.")
+            },
+        }
+    };
+    if readiness.get("githubMemberAuthorized").is_some_and(Value::is_null)
+        || (readiness.get("githubMemberAuthorized").is_none()
+            && readiness["githubUnavailable"] == true)
+    {
+        return retry();
+    }
+    let context = match reason {
+        "binder_not_linked" => "The member who chose this repository has not linked GitHub.",
+        "binder_must_reconnect" => {
+            "The member who chose this repository is not authorized where the GitHub key is held."
+        }
+        "installation_not_connected" => "This GitHub installation is not connected.",
+        "installation_gone" => "GitHub no longer has the App installed on this account.",
+        "member_not_authorized" if readiness["githubMemberAuthorized"] == true =>
+            "This member is already linked to GitHub.",
+        "member_not_authorized" | "github_unavailable" =>
+            "This member has not authorized GitHub.",
+        "refresh" => "The available repositories reflect the member's last GitHub authorization.",
+        _ => reason,
+    };
+    let (step, instruction) = if readiness["githubAuthorizationContextUnknown"] == true {
+        if readiness["githubAuthorizationNotification"] == true {
+            (
+                json!({"actor": "member", "action": "authorization_state_changed", "page": "source"}),
+                "GitHub authorization state changed; the current step is in Source.".to_owned(),
+            )
+        } else {
+            (
+                json!({"actor": "bot", "tool": "read", "path": "source", "action": "check_current_github_authorization"}),
+                "Read source and follow its githubNextStep for the current member and organization. The current authorization context could not be identified; do not choose an authorization to replace.".to_owned(),
+            )
+        }
+    } else if readiness["githubDeviceCode"] == "waiting" {
+        let expiry = readiness["codeExpiresAt"]
+            .as_str()
+            .map(|expires_at| format!(" This attempt expires at {expires_at}."))
+            .unwrap_or_default();
+        (
+            json!({
+                "actor": "bot", "tool": "read", "path": "source?wait=github",
+                "action": "wait_for_device_approval",
+                "codeExpiresAt": readiness["codeExpiresAt"],
+            }),
+            format!("GitHub device approval is still pending, but the original code and verification link were not retained for this attempt.{expiry} If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back."),
+        )
+    } else if reason == "github_unavailable"
+        && readiness["githubMemberAuthorized"] != false
+    {
+        return retry();
+    } else if readiness["githubMemberAuthorized"] == true
+        && readiness["githubConnected"] == true
+        && matches!(reason, "member_not_authorized" | "refresh")
+    {
+        return GitHubRecovery {
+            step: Value::Null,
+            advice: "This member is already linked to GitHub. Choose from the available repositories.".to_owned(),
+        };
+    } else if !admin {
+        (
+            json!({
+                "actor": "member", "action": "link_own_github_identity",
+                "page": "#settings/github", "toolAvailable": false, "readAfter": "source",
+            }),
+            "This member must connect their own identity in personal GitHub settings; no personal-link MCP operation exists.".to_owned(),
+        )
+    } else if readiness["githubConnectLink"] == "unopened"
+        && readiness["githubDeviceCode"] != "expired"
+        && readiness["githubDeviceCode"] != "failed"
+    {
+        (
+            json!({"actor": "organization_admin", "action": "open_existing_connect_link", "readAfter": "source"}),
+            "githubConnectLink is unopened: the person has not opened redirectUrl yet. The App install on GitHub is not enough; send only the existing redirectUrl again.".to_owned(),
+        )
+    } else {
+        let detail = if readiness["githubDeviceCode"] == "failed" {
+            format!(
+                " The previous device authorization failed: {}.",
+                readiness["githubDeviceDetail"]
+                    .as_str()
+                    .unwrap_or("GitHub did not connect")
+            )
+        } else if readiness["githubDeviceCode"] == "expired" {
+            " The previous device code expired before approval.".to_owned()
+        } else if readiness["githubConnectLink"] == "expired" {
+            " The previous browser connect link expired.".to_owned()
+        } else {
+            String::new()
+        };
+        (
+            json!({
+                "actor": "organization_admin", "tool": "update", "path": "github/installations",
+                "browserAction": "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+                "readAfter": "source/repositories",
+            }),
+            format!(
+                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this Supabuild; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
+            ),
+        )
+    };
+    GitHubRecovery {
+        step,
+        advice: format!("{context} {instruction}"),
+    }
+}
+
+/// Binding identity selects whose authorization progress can repair a repository.
+pub(crate) fn github_repository_recovery(
+    why: crate::github::repositories::Waiting,
+    binder_id: Option<uuid::Uuid>,
+    caller_id: uuid::Uuid,
+    readiness: &Value,
+    admin: bool,
+) -> GitHubRecovery {
+    use crate::github::repositories::Waiting;
+    match why {
+        Waiting::BinderGone => GitHubRecovery {
+            advice: "The member who chose it is no longer in Supabuild; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
+            step: json!({
+                "actor": "organization_admin_with_push_access",
+                "tool": "update", "path": "source/repositories",
+                "action": "name_repository_again",
+            }),
+        },
+        Waiting::BinderNotLinked | Waiting::BinderMustReconnect
+            if binder_id != Some(caller_id) =>
+        {
+            let admin = github_pending_step(&json!({}), true, why.code());
+            let member = github_pending_step(&json!({}), false, why.code());
+            GitHubRecovery {
+                advice: format!("The repository binder must act, not the member reading this response. If the binder is an organization admin: {} Otherwise: {}", admin.advice, member.advice),
+                step: json!({
+                    "actor": "repository_binder", "action": "authorize_github",
+                    "ifOrganizationAdmin": admin.step, "otherwise": member.step,
+                }),
+            }
+        },
+        _ => github_pending_step(readiness, admin, why.code()),
+    }
 }
 
 fn source_steps(readiness: &Value) -> String {
@@ -233,6 +421,28 @@ const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is set u
 /// them: an admin sets it up themselves, anyone else asks an admin.
 pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     readiness["canConfigure"] = json!(admin);
+    if readiness["provider"] == "github" {
+        if readiness["githubUnavailable"] == true {
+            readiness["githubNextStep"] =
+                github_pending_step(readiness, admin, "member_not_authorized").step;
+        } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
+            readiness["githubNextStep"] = json!({
+                "actor": "operator", "action": "repair_github_callback",
+                "toolAvailable": false, "readAfter": "source",
+            });
+        } else if readiness["appConfigured"] == false {
+            readiness["githubNextStep"] = json!({
+                "actor": if readiness["githubAppManagement"] == "operator" { "operator" } else { "installation_admin" },
+                "action": if readiness["githubAppManagement"] == "operator" { "configure_github_app" } else { "check_own_app_support_in_browser" },
+                "page": if readiness["githubAppManagement"] == "operator" { Value::Null } else { json!("#settings/integrations") },
+                "toolAvailable": false,
+                "readAfter": "source",
+            });
+        } else {
+            readiness["githubNextStep"] =
+                github_pending_step(readiness, admin, "member_not_authorized").step;
+        }
+    }
     let url = readiness["studioUrl"].as_str().unwrap_or_default();
     if readiness["sourceReady"] != false && readiness["codingSubscription"] != false {
         readiness["nextStep"] = json!(DONE_STEP);
@@ -295,35 +505,41 @@ fn source_in_chat(readiness: &Value, admin: bool) -> bool {
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
     if readiness["githubUnavailable"] == true {
-        format!("{GITHUB_UNAVAILABLE} Continue with the coding subscription.")
-    } else if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
         format!(
-            "an organization admin can connect Our Git in Supabuild at {url}. {APP_MISSING} Tell the person once, and continue with the coding subscription."
+            "{} Continue with the coding subscription.",
+            github_pending_step(readiness, admin, "member_not_authorized").advice
+        )
+    } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
+        format!(
+            "{} An operator must correct the GitHub callback or this Supabuild's public address. Continue with the coding subscription.",
+            source_steps(readiness)
         )
     } else if readiness["appConfigured"] == false {
-        format!("{APP_MISSING} Tell the person once, and continue with the coding subscription.")
+        let app_step = if readiness["githubAppManagement"] == "operator" {
+            "An operator must configure the GitHub App in this installation's settings."
+        } else {
+            "An installation administrator must sign in to Supabuild and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+        };
+        let alternative = if super::our_git::installation_base().is_ok() {
+            format!(" An organization admin can connect Our Git at {url}.")
+        } else {
+            String::new()
+        };
+        format!(
+            "{APP_MISSING} {app_step}{alternative} Tell the person once, and continue with the coding subscription."
+        )
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Supabuild at {url}.")
     } else if admin {
-        let mut how = Vec::new();
-        if let Some(step) = connect_link_step(readiness) {
-            how.push(step.to_owned());
-        } else if readiness["githubConnected"] == false {
-            how.push(
-                "call update github/installations. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if they say it is already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself once they approve: without a webhook or events subscription, call read source?wait=github right after, which returns as soon as they approve, for about 2 minutes in all. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Supabuild there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
-            );
-        }
+        let mut how =
+            vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
         if readiness["repositories"]
             .as_array()
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                "choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If none is available, stop: they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
+                "choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. Only when the complete list is empty do they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
             );
-        }
-        if how.is_empty() {
-            // Connected and chosen, but something else is missing (a repository GitHub stopped granting).
-            how.push(source_steps(readiness));
         }
         format!(
             "tell the person what is missing ({}), then, as an organization admin, they can set it up now: {}.",
@@ -332,7 +548,8 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
         )
     } else {
         format!(
-            "an organization admin can set up source in Supabuild at {url}. {}",
+            "{} The responsible repository binder or organization admin must address the source access described here: {}",
+            github_pending_step(readiness, admin, "member_not_authorized").advice,
             source_steps(readiness)
         )
     }
@@ -343,10 +560,164 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_member_authorization_precedes_device_history() {
+        for admin in [false, true] {
+            for progress in ["none", "waiting", "expired", "failed"] {
+                let mut status = json!({
+                    "provider": "github", "sourceReady": false, "codingSubscription": true,
+                    "appConfigured": true, "githubConnected": true, "githubMemberAuthorized": null,
+                    "githubDeviceCode": progress, "repositories": [], "sourceMissing": ["Choose repositories."],
+                });
+                for_member(&mut status, admin);
+                assert_eq!(status["githubNextStep"]["path"], "source");
+                assert_eq!(status["githubNextStep"]["retryable"], true);
+                let next = status["nextStep"].as_str().unwrap();
+                assert!(next.contains("Retry read source when GitHub answers."), "{next}");
+                assert!(!next.contains("update github/installations"), "{next}");
+                assert!(!next.contains("personal GitHub settings"), "{next}");
+                for reason in ["refresh", "github_unavailable", "installation_gone"] {
+                    let recovery = github_pending_step(&status, admin, reason);
+                    assert_eq!(recovery.step["path"], if admin { "source/repositories" } else { "source" });
+                    assert_eq!(recovery.step["retryable"], true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn authorized_member_waits_but_does_not_restart_for_history() {
+        for admin in [false, true] {
+            for progress in ["none", "waiting", "expired", "failed"] {
+                let status = json!({
+                    "githubUnavailable": true,
+                    "githubConnected": true, "githubMemberAuthorized": true,
+                    "githubDeviceCode": progress, "codeExpiresAt": "2026-11-12T12:00:00Z",
+                });
+                for reason in ["member_not_authorized", "refresh"] {
+                    let recovery = github_pending_step(&status, admin, reason);
+                    if progress == "waiting" {
+                        assert_eq!(recovery.step["action"], "wait_for_device_approval");
+                        assert!(recovery.advice.contains("2026-11-12T12:00:00Z"));
+                    } else {
+                        assert!(recovery.step.is_null());
+                        assert!(recovery.advice.contains("already linked"));
+                    }
+                }
+                assert!(!github_pending_step(&status, admin, "installation_gone").step.is_null());
+                let foreign_binder = github_repository_recovery(
+                    crate::github::repositories::Waiting::BinderNotLinked,
+                    Some(Uuid::new_v4()),
+                    Uuid::new_v4(),
+                    &status,
+                    admin,
+                );
+                assert_eq!(foreign_binder.step["actor"], "repository_binder");
+            }
+        }
+    }
+
+    #[test]
+    fn authorized_nonadmin_does_not_repeat_personal_authorization() {
+        let mut status = json!({
+            "provider": "github", "sourceReady": false, "codingSubscription": true,
+            "appConfigured": true, "githubConnected": true, "githubMemberAuthorized": true,
+            "repositories": [], "sourceMissing": ["Choose repositories."],
+        });
+        for_member(&mut status, false);
+        let next = status["nextStep"].as_str().unwrap();
+        assert!(!next.contains("personal GitHub settings"), "{next}");
+        assert!(next.contains("organization admin"), "{next}");
+        assert!(next.contains("Choose repositories."), "{next}");
+    }
+
+    #[test]
+    fn app_setup_respects_the_installation_boundary() {
+        for admin in [false, true] {
+            let mut status = json!({
+                "provider": "github", "sourceReady": false, "codingSubscription": true,
+                "appConfigured": false, "githubAppManagement": "browser_check",
+                "sourceMissing": [APP_MISSING], "studioUrl": "https://studio.test/#settings/projects/p/source",
+            });
+            for_member(&mut status, admin);
+            assert_eq!(status["githubNextStep"]["actor"], "installation_admin");
+            assert_eq!(status["githubNextStep"]["toolAvailable"], false);
+            let next = status["nextStep"].as_str().unwrap();
+            assert!(next.contains("Create your own App"));
+            assert!(next.contains("operator"));
+            assert!(!next.contains("Settings cannot create"));
+            status["githubAppManagement"] = json!("operator");
+            for_member(&mut status, admin);
+            assert_eq!(status["githubNextStep"]["actor"], "operator");
+            assert!(
+                !status["nextStep"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Create your own App")
+            );
+        }
+    }
+
+    #[test]
+    fn member_authorization_is_not_organization_installation() {
+        for admin in [false, true] {
+            let mut status = json!({
+                "provider": "github", "sourceReady": false, "codingSubscription": true,
+                "appConfigured": true, "githubConnected": true, "githubMemberAuthorized": false,
+                "repositories": [], "sourceMissing": ["Choose repositories."], "studioUrl": "https://studio.test/#settings/projects/p/source",
+            });
+            for_member(&mut status, admin);
+            assert_eq!(
+                status["githubNextStep"],
+                github_pending_step(&status, admin, "member_not_authorized").step
+            );
+            if admin {
+                assert_eq!(
+                    status["githubNextStep"]["browserAction"],
+                    "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
+                );
+            }
+            assert!(status["nextStep"].as_str().unwrap().contains(if admin {
+                "redirectUrl"
+            } else {
+                "no personal-link MCP operation"
+            }));
+        }
+    }
+
+    #[test]
+    fn unknown_app_and_unusable_callback_do_not_offer_authorization() {
+        let mut status = json!({
+            "provider": "github", "sourceReady": false, "codingSubscription": true,
+            "appConfigured": null, "githubUnavailable": true, "githubMemberAuthorized": null,
+            "sourceMissing": [GITHUB_UNAVAILABLE], "studioUrl": "https://studio.test/#settings/projects/p/source",
+        });
+        for_member(&mut status, true);
+        assert_eq!(status["githubNextStep"]["tool"], "read");
+        assert_eq!(status["githubNextStep"]["path"], "source");
+        assert!(
+            !status["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("update github/installations")
+        );
+        status["githubUnavailable"] = json!(false);
+        status["appConfigured"] = json!(false);
+        status["githubAppMissing"] = json!(false);
+        status["sourceMissing"] = json!(["The shared callback cannot return to this Supabuild."]);
+        for_member(&mut status, true);
+        assert_eq!(status["githubNextStep"]["actor"], "operator");
+        assert_eq!(status["githubNextStep"]["action"], "repair_github_callback");
+        let next = status["nextStep"].as_str().unwrap();
+        assert!(next.contains("shared callback"));
+        assert!(!next.contains(APP_MISSING));
+        assert!(!next.contains("Create your own App"));
+    }
+
+    #[test]
     fn steps_name_what_is_missing_in_order() {
         assert_eq!(missing_steps(true, true), Vec::<&str>::new());
         assert_eq!(missing_steps(false, false).len(), 2);
-        assert!(missing_steps(false, true)[0].starts_with("Connect GitHub"));
+        assert_eq!(missing_steps(false, true)[0], "GitHub is not connected.");
         assert!(missing_steps(true, false)[0].starts_with("Choose the repositories"));
         let without_source = json!({
             "ready": true, "sourceReady": false, "codingSubscription": true,
@@ -359,7 +730,7 @@ mod tests {
         assert!(
             next.starts_with(&format!("{REPOSITORIES_WHEN_NEEDED} {SAVE_WAITING}"))
                 && !next.contains("coding session")
-                && next.contains("tell the person what is missing (Connect GitHub")
+                && next.contains("tell the person what is missing (GitHub is not connected")
                 && next.contains("update source/repositories")
                 && next.contains("Save without asking")
                 && next.contains("Never send an empty update")
@@ -371,16 +742,14 @@ mod tests {
         );
         assert!(!next.contains(OWN_SUBSCRIPTION_ONLY), "{next}");
         // An unopened or expired connect link gets its own step, not the install-first one.
-        for (link, step) in [
-            ("unopened", CONNECT_LINK_UNOPENED),
-            ("expired", CONNECT_LINK_EXPIRED),
-        ] {
+        for link in ["unopened", "expired"] {
             let mut stale = without_source.clone();
             stale["githubConnectLink"] = json!(link);
             for_member(&mut stale, true);
             let next = stale["nextStep"].as_str().unwrap();
+            let step = github_pending_step(&stale, true, "member_not_authorized").advice;
             assert!(
-                next.contains(step) && !next.contains("Send installUrl first"),
+                next.contains(&step) && !next.contains("Send installUrl first"),
                 "{next}"
             );
         }
@@ -393,13 +762,13 @@ mod tests {
                 .unwrap()
                 .contains("organization admin")
         );
-        let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "studioUrl": "u", "sourceMissing": [APP_MISSING]});
+        let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "githubAppManagement": "operator", "studioUrl": "u", "sourceMissing": [APP_MISSING]});
         for_member(&mut no_app, true);
         let blocked = no_app["nextStep"].as_str().unwrap();
         assert!(
             blocked.contains("operator")
                 && blocked.contains("coding subscription")
-                && blocked.contains("Settings cannot create it.")
+                && blocked.contains("installation's settings")
                 // No Our Git is configured here, so it is not offered.
                 && !blocked.contains("Our Git"),
             "{blocked}"

@@ -1,9 +1,5 @@
-//! Connecting GitHub from the person's agent with a device code. The person installs
-//! the App and enters the code on GitHub. Nothing redirects back to Studio, so their
-//! browser needs no Studio sign-in. Studio asks GitHub, through whoever holds the App's
-//! key, until they approve it or the code expires, then connects the installations
-//! they can push in, as the browser callback does. The pending codes live in the
-//! database, so a replaced Studio pod does not lose them.
+//! Device authorizations survive pod replacement in shared SQL storage.
+//! Only the App holder sees GitHub's secret device code; Studio stores its handle.
 use super::{
     GitHubApp,
     device_store::{self, Ended},
@@ -13,33 +9,52 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-pub(crate) use device_store::progress;
+pub(crate) use device_store::{authorization, progress, waiting_authorizations};
 
-/// How the newest device code of a member, for one organization, stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
-    /// Not approved on GitHub yet.
     Waiting,
-    /// It expired, or GitHub no longer answers it: the person starts again.
     Expired,
-    /// It was approved, but connecting failed. The detail says the next step.
     Failed(String),
 }
 
-/// Start a device code for `member` to connect `org`'s installations. It is kept in
-/// the database, and [`run`] asks GitHub until they approve it or it expires.
-/// `None` when the App's holder cannot start one (device flow off on the App, or a
-/// sandbox access older than device codes): the connect link is then the only way.
+/// Advice is current only while its matching row, state, and expiry remain.
+pub(crate) struct Notification {
+    org: Uuid,
+    member: Uuid,
+    observation: Option<(String, Progress, DateTime<Utc>)>,
+}
+
+impl Notification {
+    pub(super) async fn capture(pool: &PgPool, org: Uuid, member: Uuid) -> AppResult<Self> {
+        let observation = device_store::observation(pool, org, member).await?;
+        Ok(Self {
+            org,
+            member,
+            observation,
+        })
+    }
+
+    pub(crate) async fn is_current(&self, pool: &PgPool) -> AppResult<bool> {
+        Ok(self.observation.is_some()
+            && device_store::observation(pool, self.org, self.member).await? == self.observation)
+    }
+}
+
 pub(super) async fn start(
     state: &AppState,
     app: &GitHubApp,
     member: Uuid,
     org: Uuid,
 ) -> Option<Value> {
+    // Anchor expiry before the network request, not when its response arrives.
+    let requested_at = Utc::now();
     let started = match app.authority.device_start(member).await {
         Ok(started) => started,
         Err(error) => {
@@ -47,7 +62,7 @@ pub(super) async fn start(
             return None;
         }
     };
-    // ponytail: GitHub's interval plus its 5-second slow_down step, so one pace suits both answers.
+    let expires_at = requested_at + chrono::Duration::seconds(started.expires_in as i64);
     let pace = started.interval.max(5) + 5;
     if let Err(error) = device_store::begin(
         &state.pool,
@@ -66,30 +81,34 @@ pub(super) async fn start(
         "userCode": started.user_code,
         "verificationUri": started.verification_uri,
         "codeExpiresInMinutes": started.expires_in / 60,
+        "codeExpiresAt": expires_at,
     }))
 }
 
-/// How long `read source?wait=github` holds the call: under the shortest client
-/// timeouts, which give up at about 60 seconds.
 const WAIT: Duration = Duration::from_secs(45);
 
-/// Hold until the member's device code for `org` stops waiting (approved, expired or
-/// failed) or [`WAIT`] passes. Returns at once when no code is waiting.
-pub(crate) async fn until_settled(state: &AppState, org: Uuid, member: Uuid) {
-    let deadline = Instant::now() + WAIT;
-    while matches!(
-        progress(&state.pool, org, member).await,
-        Ok(Some(Progress::Waiting))
-    ) && Instant::now() < deadline
-    {
-        // ponytail: polls the table each 250 ms; a Notify if many agents wait at once.
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+pub(crate) async fn until_settled(state: &AppState, org: Uuid, member: Uuid) -> AppResult<()> {
+    until_settled_within(&state.pool, org, member, WAIT).await
 }
 
-/// Ask GitHub about every device code that is due, on every Studio pod. A pod
-/// claims a row before it asks, so a code is asked once per pace however many
-/// pods run, and a code a replaced pod left is finished by the next pod.
+async fn until_settled_within(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+    limit: Duration,
+) -> AppResult<()> {
+    let deadline = Instant::now() + limit;
+    while progress(pool, org, member).await? == Some(Progress::Waiting) && Instant::now() < deadline
+    {
+        tokio::time::sleep(
+            Duration::from_millis(250).min(deadline.saturating_duration_since(Instant::now())),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// Each pod claims due rows; only one pod polls a code per pace.
 pub async fn run(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -129,17 +148,19 @@ async fn poll(state: AppState, code: device_store::Due) {
     settle(&state, org, member, &handle, result).await;
 }
 
-/// Record how the code ended and tell the member's agent, as the callback does.
-/// Only the pod that ends the newest code tells them.
 async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result: AppResult<()>) {
-    let detail = result
-        .as_ref()
-        .err()
-        .map(|error| flows::failure_detail(flows::failure_code(error)));
-    let ended = match (&result, &detail) {
-        (Ok(()), _) => Ended::Connected,
-        (Err(AppError::LoginExpired), _) => Ended::Expired,
-        (Err(_), detail) => Ended::Failed(detail.as_deref().unwrap_or_default()),
+    let progress = result.as_ref().err().map(|error| {
+        if matches!(error, AppError::LoginExpired) {
+            Progress::Expired
+        } else {
+            Progress::Failed(flows::failure_cause(flows::failure_code(error)).to_owned())
+        }
+    });
+    let ended = match &progress {
+        None => Ended::Connected,
+        Some(Progress::Expired) => Ended::Expired,
+        Some(Progress::Failed(detail)) => Ended::Failed(detail),
+        Some(Progress::Waiting) => unreachable!(),
     };
     match device_store::end(&state.pool, org, member, handle, ended).await {
         Ok(true) => {}
@@ -148,22 +169,235 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
             tracing::warn!(%error, %member, "a GitHub device code end was not recorded");
             return;
         }
-    }
-    match (&result, detail) {
-        (Ok(()), _) => {
+    };
+    match result {
+        Ok(()) => {
             tracing::info!(%member, "connected GitHub with a device code");
-            crate::system_mcp::setup::notify(state, member, "github", true, "connected").await;
-        }
-        (Err(error), detail) => {
-            tracing::info!(%member, %error, "a GitHub device code did not connect");
-            crate::system_mcp::setup::notify(
+            crate::system_mcp::setup::notify_github_current(
                 state,
                 member,
-                "github",
-                false,
-                &detail.unwrap_or_default(),
+                Some(org),
+                true,
+                "connected",
+                None,
             )
             .await;
         }
+        Err(error) => {
+            let delivery = match Notification::capture(&state.pool, org, member).await {
+                Ok(delivery)
+                    if delivery.observation.as_ref().is_some_and(|(current, state, _)| {
+                        current == handle && Some(state) == progress.as_ref()
+                    }) => delivery,
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub failure currency could not be read");
+                    return;
+                }
+            };
+            tracing::info!(%member, %error, "a GitHub device code did not connect");
+            let detail = recovery(
+                state,
+                flows::FlowPurpose::Installation(org),
+                member,
+                "The GitHub device authorization did not finish.",
+            )
+            .await;
+            crate::system_mcp::setup::notify_github_current(
+                state,
+                member,
+                Some(org),
+                false,
+                &detail,
+                Some(&delivery),
+            )
+            .await;
+        }
+    }
+}
+
+async fn recovery(
+    state: &AppState,
+    purpose: flows::FlowPurpose,
+    member: Uuid,
+    reason: &str,
+) -> String {
+    let mut readiness = json!({"provider": "github", "githubConnected": false});
+    let mut admin = false;
+    if let flows::FlowPurpose::Installation(org) = purpose {
+        match state.authz.check(member, org, org, "manage_org").await {
+            Ok(()) => admin = true,
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => {
+                tracing::warn!(%error, %member, "GitHub notification could not read current permissions");
+                readiness["githubAuthorizationContextUnknown"] = json!(true);
+            }
+        }
+        if let Err(error) =
+            crate::source::readiness::with_connect_link(&state.pool, org, member, &mut readiness)
+                .await
+        {
+            tracing::warn!(%error, %member, "GitHub notification could not read current authorization");
+            readiness["githubAuthorizationContextUnknown"] = json!(true);
+        }
+    } else if matches!(purpose, flows::FlowPurpose::Unknown) {
+        readiness["githubAuthorizationContextUnknown"] = json!(true);
+    }
+    crate::source::readiness::github_pending_step(&readiness, admin, reason).advice
+}
+
+pub(super) async fn browser_failed(
+    state: &AppState,
+    purpose: flows::FlowPurpose,
+    member: Uuid,
+    reason: &str,
+) -> String {
+    let org = purpose.organization();
+    let (detail, delivery) = loop {
+        let before = match org {
+            Some(org) => match Notification::capture(&state.pool, org, member).await {
+                Ok(notification) => Some(notification),
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub notification cannot be planned: currency could not be read");
+                    return uncertain_recovery();
+                }
+            },
+            None => None,
+        };
+        let detail = recovery(state, purpose, member, reason).await;
+        if let Some(notification) = &before {
+            if notification.observation.is_none() {
+                break (detail, None);
+            }
+            match notification.is_current(&state.pool).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub notification cannot be planned: currency could not be read");
+                    return uncertain_recovery();
+                }
+            }
+        }
+        break (detail, before);
+    };
+    let state = state.clone();
+    let delivery_detail = if matches!(purpose, flows::FlowPurpose::Unknown)
+        || (org.is_some() && delivery.is_none())
+    {
+        uncertain_recovery()
+    } else {
+        detail.clone()
+    };
+    tokio::spawn(async move {
+        crate::system_mcp::setup::notify_github_current(
+            &state,
+            member,
+            org,
+            false,
+            &delivery_detail,
+            delivery.as_ref(),
+        )
+        .await;
+    });
+    detail
+}
+
+fn uncertain_recovery() -> String {
+    crate::source::readiness::github_pending_step(
+        &json!({
+            "githubAuthorizationContextUnknown": true,
+            "githubAuthorizationNotification": true,
+        }),
+        false,
+        "",
+    )
+    .advice
+    .trim()
+    .to_owned()
+}
+
+#[cfg(test)]
+pub(crate) async fn set_progress_for_test(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+    progress: Option<Progress>,
+) -> AppResult<()> {
+    device_store::begin(pool, org, member, "fixture", 900, 10).await?;
+    match progress {
+        Some(Progress::Waiting) => {}
+        Some(Progress::Expired) => {
+            device_store::end(pool, org, member, "fixture", Ended::Expired).await?;
+        }
+        Some(Progress::Failed(detail)) => {
+            device_store::end(pool, org, member, "fixture", Ended::Failed(&detail)).await?;
+        }
+        None => {
+            device_store::end(pool, org, member, "fixture", Ended::Connected).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn settle_for_test(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    handle: &str,
+    result: AppResult<()>,
+) {
+    settle(state, org, member, handle, result).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn holding_lasts_only_while_the_code_waits_and_never_past_the_limit() -> anyhow::Result<()>
+    {
+        studio_db::test_util::isolated("device_wait", |pool| async move {
+            let (org, member) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Device org',$2)")
+                .bind(org)
+                .bind(format!("device-{}", org.simple()))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Device member')")
+                .bind(member)
+                .execute(&pool)
+                .await?;
+            let limit = Duration::from_secs(2);
+            let start = Instant::now();
+            until_settled_within(&pool, org, member, limit).await?;
+            assert!(
+                start.elapsed() < Duration::from_millis(50),
+                "no code: returns at once"
+            );
+            set_progress_for_test(&pool, org, member, Some(Progress::Waiting)).await?;
+            let settled_pool = pool.clone();
+            let settlement = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                set_progress_for_test(&settled_pool, org, member, None).await
+            });
+            let start = Instant::now();
+            until_settled_within(&pool, org, member, limit).await?;
+            assert!(
+                start.elapsed() < Duration::from_millis(1200),
+                "approved: returns soon after"
+            );
+            settlement.await??;
+            set_progress_for_test(&pool, org, member, Some(Progress::Waiting)).await?;
+            let start = Instant::now();
+            until_settled_within(&pool, org, member, limit).await?;
+            assert!(
+                start.elapsed() >= limit,
+                "still waiting: holds to the limit"
+            );
+            Ok(())
+        })
+        .await
     }
 }

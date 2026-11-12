@@ -14,10 +14,10 @@ import { RepositoryPicker, type PickedRepository } from './components/Repository
 import { Field, FormSection, formValue } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
 import {
-  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage, gitHubErrorMessage,
+  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage,
   linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, returnToHamsterGitHubApp, saveOwnGitHubApp,
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
-  type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData,
+  type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
 } from './github';
 import { userMessage } from "./api-errors.mjs";
 
@@ -37,25 +37,70 @@ function useAction(initial: { error?: string; notice?: string } = {}) {
     catch (failure) { if (mounted.current) setError(userMessage(failure)); }
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
-  return { busy, error, notice, setError, setNotice, act, mounted };
+  return { busy, error, notice, setError, setNotice, act, mounted, pending };
+}
+
+function isWaitingForGitHub(step: GitHubNextStep | null | undefined, now: number) {
+  return step?.action === 'wait_for_device_approval' && (!step.codeExpiresAt || Date.parse(step.codeExpiresAt) > now);
+}
+
+function nextGitHubExpiry(steps: (GitHubNextStep | null | undefined)[], now: number) {
+  const expiries = steps.filter(step => isWaitingForGitHub(step, now)).flatMap(step => step?.codeExpiresAt ? [Date.parse(step.codeExpiresAt)] : []);
+  return expiries.length ? Math.min(...expiries) : undefined;
+}
+
+function GitHubCodeExpiry({ expiresAt, onExpire }: { expiresAt?: number; onExpire: () => void }) {
+  useMountEffect(() => {
+    if (expiresAt === undefined) return;
+    const timer = window.setTimeout(onExpire, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  });
+  return null;
+}
+
+function GitHubWaitingApprovals({ authorizations, now }: { authorizations?: GitHubWaitingAuthorization[]; now: number }) {
+  return authorizations?.filter(item => isWaitingForGitHub(item.githubNextStep, now)).map(({ organizationId, githubNextStepAdvice }) => <div key={organizationId} role="status" className="grid gap-2 text-sm">
+    <p className="text-muted-foreground">{organizationId}</p>
+    <p>{githubNextStepAdvice}</p>
+  </div>);
 }
 
 /** Personal: link the member's GitHub account so their threads push as them. */
 export function GitHubAccount() {
   const [data, setData] = useState<GitHubAccountData | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
-  const { busy, error, notice, setError, setNotice, act, mounted } = useAction();
+  const { busy, error, notice, setError, setNotice, act, mounted, pending } = useAction();
+  const loading = useRef<AbortController | null>(null);
+  const refresh = async () => {
+    loading.current?.abort();
+    const controller = new AbortController();
+    loading.current = controller;
+    try {
+      const next = await loadGitHubAccount(controller.signal);
+      if (mounted.current && !controller.signal.aborted) setData(next);
+    } catch (failure) {
+      if (!controller.signal.aborted) throw failure;
+    }
+  };
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
     if (result?.connected) setNotice('GitHub connected.');
-    if (result?.error) setError(gitHubErrorMessage(result.error));
-    const controller = new AbortController();
-    loadGitHubAccount(controller.signal).then(next => { if (mounted.current) setData(next); })
-      .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
-    return () => controller.abort();
+    const load = () => {
+      if (document.visibilityState === 'visible' && !pending.current) void refresh().catch(failure => { if (mounted.current) setError(userMessage(failure)); });
+    };
+    load();
+    window.addEventListener('focus', load);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      loading.current?.abort();
+      window.removeEventListener('focus', load);
+      document.removeEventListener('visibilitychange', load);
+    };
   });
-  const refresh = async () => { const next = await loadGitHubAccount(); if (mounted.current) setData(next); };
+  const now = Date.now();
+  const expiresAt = nextGitHubExpiry(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? [], now);
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
+    <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     <PanelContentHeader title="Source" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -63,6 +108,7 @@ export function GitHubAccount() {
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
       <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
+      <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
       {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
@@ -214,23 +260,39 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
   const [editing, setEditing] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<number | null>(null);
   const [appCallback, setAppCallback] = useState<GitHubAppCallback | null>(null);
-  const { busy, error, notice, setError, setNotice, act, mounted } = useAction();
-  const refresh = async (signal?: AbortSignal) => {
-    await Promise.all([
-      loadGitHubOrganization(orgId, signal).then(next => { if (mounted.current && !signal?.aborted) setData(next); }),
-      !projectId && manageApp
-        ? loadGitHubApp(signal).then(next => { if (mounted.current && !signal?.aborted) setAppData(next); })
-        : Promise.resolve(),
-    ]);
+  const { busy, error, notice, setError, setNotice, act, mounted, pending } = useAction();
+  const loading = useRef<AbortController | null>(null);
+  const refresh = async () => {
+    loading.current?.abort();
+    const controller = new AbortController();
+    loading.current = controller;
+    const signal = controller.signal;
+    try {
+      await Promise.all([
+        loadGitHubOrganization(orgId, signal).then(next => { if (mounted.current && !signal.aborted) setData(next); }),
+        !projectId && manageApp
+          ? loadGitHubApp(signal).then(next => { if (mounted.current && !signal.aborted) setAppData(next); })
+          : Promise.resolve(),
+      ]);
+    } catch (failure) {
+      if (!signal.aborted) throw failure;
+    }
   };
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
     if (result?.connected) setNotice(result.organization ? 'GitHub installations connected. Return to the chat where you started setup and say connected.' : 'Your GitHub account is connected.');
-    if (result?.error) setError(`${gitHubErrorMessage(result.error)}${result.organization ? ' Return to the chat and say what this page showed.' : ''}`);
     if (result?.appCreated || result?.appError) setAppCallback({ created: result.appCreated, error: result.appError });
-    const controller = new AbortController();
-    refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
-    return () => controller.abort();
+    const load = () => {
+      if (document.visibilityState === 'visible' && !pending.current) void refresh().catch(failure => { if (mounted.current) setError(userMessage(failure)); });
+    };
+    load();
+    window.addEventListener('focus', load);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      loading.current?.abort();
+      window.removeEventListener('focus', load);
+      document.removeEventListener('visibilitychange', load);
+    };
   });
 
   const selected = (project: string) => data?.projectRepositories.filter(r => r.projectId === project) ?? [];
@@ -260,19 +322,25 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
   }
   const appUrl = data?.installUrl?.endsWith('/installations/new') ? data.installUrl.slice(0, -'/installations/new'.length) : undefined;
   const appName = appData?.app?.own === false ? 'the Hamster GitHub App' : appData?.app?.own === true ? 'your GitHub App' : 'the GitHub App';
+  const now = Date.now();
+  const waiting = !!data?.githubWaitingAuthorizations?.some(item => item.organizationId === orgId && isWaitingForGitHub(item.githubNextStep, now));
+  const expiresAt = nextGitHubExpiry([...(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? []), ...(data?.projectRepositories.map(item => item.nextStep) ?? [])], now);
+  const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'ghost' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
-    <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>
+    {!waiting && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>}
   </div>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
+    <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     {!hideHeader && <PanelContentHeader title="GitHub" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
+      <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {!projectId && <>
-      <p className="text-sm text-muted-foreground">Install {appName} on GitHub, then connect it here.</p>
+      {!waiting && <p className="text-sm text-muted-foreground">Install {appName} on GitHub, then connect it here.</p>}
       <div className="grid gap-2">
         <h3 className="text-sm font-medium">Installations</h3>
         {data.installations.length === 0 && <SettingsStatus label="No GitHub accounts connected" />}
@@ -288,18 +356,18 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
       </>}
       {projectId && <>
       {!data.projects.some(project => project.id === projectId) && <SettingsStatus label="Project unavailable" />}
-      {data.installations.length === 0 && <div className="grid gap-2">
-        <p className="text-sm text-muted-foreground">Install {appName} on the GitHub account that owns your code. Then connect it here.</p>
+      {(data.installations.length === 0 || data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === 'installation_not_connected' || r.waiting === 'installation_gone'))) && <div className="grid gap-2">
+        {!waiting && <p className="text-sm text-muted-foreground">Install {appName} on the GitHub account that owns your code. Then connect it here.</p>}
         {installActions}
       </div>}
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       {data.linkToListRepositories && <p role="alert" className="text-sm text-destructive">Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.</p>}
       {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); })}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_gone') && <p role="alert" className="text-sm text-destructive">GitHub no longer has the App installed for some of these repositories. Install it again, or disconnect that installation. Until then, they get no GitHub access.</p>}
-      {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_gone') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_gone').map(r => r.fullName).join(', ')} is no longer in Studio, so these repositories get no GitHub access. To bind one to yourself, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
-      {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_not_linked') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_not_linked').map(r => r.fullName).join(', ')} must connect their GitHub account. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
-      {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_must_reconnect') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_must_reconnect').map(r => r.fullName).join(', ')} must reconnect their GitHub account once. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
-      {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_not_connected') && <p role="alert" className="text-sm text-destructive">No member linked in Studio reaches the GitHub installation of some of these repositories. A member who can push to one of them connects (or reconnects) their GitHub account. Until then, they get no GitHub access.</p>}
+      {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_gone') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_gone').map(r => r.fullName).join(', ')} is no longer in Studio, so these repositories get no GitHub access. To bind a repository to yourself, select Choose, keep it selected, then Save; you need write access to it on GitHub.</p>}
+      {pendingRepositories.some(r => r.waiting === 'binder_not_linked') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_not_linked').map(r => r.fullName).join(', ')} must connect their GitHub account. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
+      {pendingRepositories.some(r => r.waiting === 'binder_must_reconnect') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_must_reconnect').map(r => r.fullName).join(', ')} must reconnect their GitHub account once. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
+      {pendingRepositories.some(r => r.waiting === 'installation_not_connected') && <p role="alert" className="text-sm text-destructive">No member linked in Studio reaches the GitHub installation of some of these repositories. A member who can push to one of them connects (or reconnects) their GitHub account. Until then, they get no GitHub access.</p>}
       <div className="grid gap-2">
         <DividedList card>{data.projects.filter(project => project.id === projectId && (!data.repositoriesUnavailable || selected(project.id).length > 0)).map(project => {
           const current = selected(project.id);

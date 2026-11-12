@@ -172,6 +172,7 @@ pub(super) async fn account(
     Ok(no_store(json!({
         "configured": app.is_ok() && unusable.is_none(),
         "unusable": unusable,
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
         "account": row.map(|row| json!({
             "login": row.get::<String, _>("login"),
             "linkedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at").to_rfc3339(),
@@ -344,6 +345,22 @@ pub(super) struct Callback {
     installation_id: Option<i64>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FlowPurpose {
+    Personal,
+    Installation(Uuid),
+    Unknown,
+}
+
+impl FlowPurpose {
+    pub(super) fn organization(self) -> Option<Uuid> {
+        match self {
+            Self::Installation(org) => Some(org),
+            Self::Personal | Self::Unknown => None,
+        }
+    }
+}
+
 pub(super) async fn callback(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -351,15 +368,36 @@ pub(super) async fn callback(
 ) -> Response {
     // Return to the settings page that started the flow: an organization's
     // installations, or the member's own account link.
-    let mut scope = match organization_flow(&state, &user, input.state.as_deref()).await {
-        Ok(true) => "&githubScope=organization",
-        _ => "",
+    let purpose = match input.state.as_deref() {
+        Some(flow) => sqlx::query_as::<_, (String, Option<Uuid>)>(
+            "SELECT purpose,org_id FROM github_flows WHERE state_hash=$1 AND user_id=$2 AND purpose<>'app'",
+        )
+        .bind(hash(flow))
+        .bind(user.user_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|(purpose, org)| match (purpose.as_str(), org) {
+            ("link", None) => FlowPurpose::Personal,
+            ("install", Some(org)) => FlowPurpose::Installation(org),
+            _ => FlowPurpose::Unknown,
+        })
+        .unwrap_or(FlowPurpose::Unknown),
+        None => FlowPurpose::Unknown,
     };
+    let mut scope = if purpose.organization().is_some() {
+        "&githubScope=organization"
+    } else {
+        ""
+    };
+    let notification_org = purpose.organization();
     let result = match complete(&state, &user, input).await {
         // The flow is single use, so a reload, a prefetch or a second tab after
         // a successful connect finds it gone. Report the finished connection.
         Err(AppError::LoginExpired)
-            if matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
+            if !matches!(purpose, FlowPurpose::Personal)
+                && matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
         {
             scope = "&githubScope=organization";
             Ok(Next::Done)
@@ -380,25 +418,41 @@ pub(super) async fn callback(
         .split_once("githubConnectionError=")
         .map(|(_, rest)| rest.split('&').next().unwrap_or("failed"))
     {
-        let state = state.clone();
-        let member = user.user_id;
-        let detail = failure_detail(detail);
-        tokio::spawn(async move {
-            crate::system_mcp::setup::notify(&state, member, "github", false, &detail).await;
-        });
+        let cause = if matches!(purpose, FlowPurpose::Personal) && detail == "forbidden" {
+            "GitHub did not authorize this member's identity."
+        } else {
+            failure_cause(detail)
+        };
+        let detail = super::device::browser_failed(
+            &state,
+            purpose,
+            user.user_id,
+            &format!("The GitHub browser step failed: {cause}"),
+        )
+        .await;
+        // Browser guidance and notifications share the recovery owner; an unknown
+        // callback's event is factual while the browser retains manual guidance.
+        return (StatusCode::BAD_REQUEST, detail).into_response();
     } else if location.contains("githubConnected=1") && !scope.is_empty() {
         // Only an organization's installations connect GitHub for setup: a member
         // linking their own account connects no installation.
         let state = state.clone();
         let member = user.user_id;
         tokio::spawn(async move {
-            crate::system_mcp::setup::notify(&state, member, "github", true, "connected").await;
+            crate::system_mcp::setup::notify_github(
+                &state,
+                member,
+                notification_org,
+                true,
+                "connected",
+            )
+            .await;
         });
     }
     Redirect::to(&location).into_response()
 }
 
-/// The callback's code for a failed connect, which [`failure_detail`] explains.
+/// The callback's code for a failed connect, which [`failure_cause`] explains.
 pub(super) fn failure_code(error: &AppError) -> &'static str {
     match error {
         AppError::Conflict(_) => "conflict",
@@ -409,15 +463,17 @@ pub(super) fn failure_code(error: &AppError) -> &'static str {
     }
 }
 
-/// What the person's agent tells them after a failed connect: the next step, not a code.
-pub(super) fn failure_detail(code: &str) -> String {
+/// A safe failure cause, without authorization instructions or internal errors.
+pub(super) fn failure_cause(code: &str) -> &'static str {
     match code {
-        "not-installed" => "This GitHub user has write access to no repository the App is installed on. Install it with installUrl on an account where they can push, or give them write access to one of its repositories. Then call update github/installations again and send the new userCode, or the new redirectUrl when there is no userCode. If they asked an organization owner to install it, do this once the owner approves.",
-        "expired" => "The GitHub code or connect link expired or was already used. Call update github/installations again and send the new userCode, or the new redirectUrl when there is no userCode.",
-        "forbidden" => "This GitHub user needs write access to at least one repository in that installation, or the member is not an organization admin.",
-        _ => "GitHub did not finish connecting. Call update github/installations again and try again.",
+        "not-installed" => "This user has write access to no repository the App is installed on.",
+        "expired" => "The GitHub code or connect link expired or was already used.",
+        "forbidden" => {
+            "This GitHub user needs write access to a repository in the installation, and the member must be an organization admin."
+        }
+        "conflict" => "The account or installation conflicts with an existing connection.",
+        _ => "GitHub did not finish connecting.",
     }
-    .to_owned()
 }
 
 /// Whether this member finished connecting an organization's installation
@@ -432,23 +488,6 @@ async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
     .bind(FLOW_MINUTES as i32)
     .fetch_one(pool)
     .await?)
-}
-
-/// Whether the callback's flow belongs to an organization's installations.
-async fn organization_flow(
-    state: &AppState,
-    user: &CurrentUser,
-    flow: Option<&str>,
-) -> AppResult<bool> {
-    let Some(flow) = flow else { return Ok(false) };
-    Ok(sqlx::query_scalar(
-        "SELECT org_id IS NOT NULL FROM github_flows WHERE state_hash=$1 AND user_id=$2",
-    )
-    .bind(hash(flow))
-    .bind(user.user_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .unwrap_or(false))
 }
 
 enum Next {

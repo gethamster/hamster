@@ -531,6 +531,20 @@ async fn reply(
                 .collect();
             Json(json!({"total_count": total_count, "repositories": page})).into_response()
         }
+        // Known branches exist only for a token that covers the repository.
+        ("GET", p) if p.starts_with("repos/") && p.contains("/branches/") => {
+            let (full_name, branch) = p
+                .trim_start_matches("repos/")
+                .split_once("/branches/")
+                .unwrap_or_default();
+            match granted.iter().find(|(_, name)| *name == full_name) {
+                Some((id, _)) if covers(&fake, *id) && matches!(branch, "main" | "develop") => {
+                    Json(json!({"name": branch, "commit": {"sha": format!("{id:0>40}")}}))
+                        .into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
         // A branch's head commit, for a token that covers the repository.
         ("GET", p) if p.starts_with("repos/") && p.contains("/commits/") => {
             let full_name = p

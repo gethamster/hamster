@@ -61,6 +61,7 @@ pub(crate) struct Selected {
     pub base_branch: String,
     /// Who it is bound to, by name, while that member is in Studio.
     pub binder: Option<String>,
+    pub binder_id: Option<Uuid>,
     pub waiting: Option<Waiting>,
 }
 
@@ -173,6 +174,7 @@ pub(crate) async fn selected(
                 default_branch: row.default_branch,
                 base_branch: row.base_branch,
                 binder: row.binder_name,
+                binder_id: added_by,
                 waiting,
             }
         })
@@ -189,15 +191,58 @@ pub(crate) struct Reachable {
     /// Each repository with its installation and that installation's account login.
     pub all: Vec<(i64, String, Repository)>,
     /// Connected accounts that GitHub or the key holder didn't answer for.
-    pub unreachable: Vec<(i64, String)>,
-    /// The member must connect GitHub, or reconnect it once, before anything is listed.
+    pub unreachable: Vec<UnreachableAccount>,
+    /// The member has no recorded GitHub authorization for listing repositories.
     pub must_link: bool,
+    pub member_authorized: Option<bool>,
+}
+
+impl Reachable {
+    pub(crate) fn repositories_unavailable(&self) -> bool {
+        self.unreachable
+            .iter()
+            .any(|account| account.reason != "installation_not_connected")
+    }
+}
+
+pub(crate) struct UnreachableAccount {
+    pub installation_id: i64,
+    pub account: String,
+    pub reason: &'static str,
+    pub retryable: bool,
+}
+
+/// Local consent and the key holder's record are separate. An unanswered holder is unknown,
+/// not evidence that the member needs to authorize again.
+pub(crate) async fn member_authorized(
+    pool: &sqlx::PgPool,
+    app: Option<&GitHubApp>,
+    member: Uuid,
+) -> AppResult<Option<bool>> {
+    let reached: Option<bool> =
+        sqlx::query_scalar("SELECT reach IS NOT NULL FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .fetch_optional(pool)
+            .await?;
+    if reached != Some(true) {
+        return Ok(Some(false));
+    }
+    match app {
+        Some(app) => match app.authority.links().await {
+            Ok(Some(links)) => Ok(Some(links.linked(member))),
+            Ok(None) => Ok(Some(true)),
+            Err(error) => {
+                tracing::warn!(%error, "GitHub member authorization unavailable");
+                Ok(None)
+            }
+        },
+        None => Ok(None),
+    }
 }
 
 /// Every repository `member` reaches in `org`'s connected installations. One
-/// failing account does not hide the others. One not connected for them, or
-/// gone, is not an outage: it lists nothing and is not unreachable, and the
-/// selected repositories say why.
+/// failing account does not hide the others. An installation that is no longer
+/// connected has its own recovery, not an apparently complete empty listing.
 pub(crate) async fn reachable(
     pool: &sqlx::PgPool,
     app: &GitHubApp,
@@ -210,7 +255,12 @@ pub(crate) async fn reachable(
     .bind(org)
     .fetch_all(pool)
     .await?;
-    let mut reached = Reachable::default();
+    let member_authorized = member_authorized(pool, Some(app), member).await?;
+    let mut reached = Reachable {
+        must_link: member_authorized == Some(false),
+        member_authorized,
+        ..Reachable::default()
+    };
     for (installation, account) in installations {
         match app
             .authority
@@ -222,11 +272,26 @@ pub(crate) async fn reachable(
                     .into_iter()
                     .map(|repository| (installation, account.clone(), repository)),
             ),
-            Err(AppError::NotFound) => {}
-            Err(AppError::MustLinkGitHub) => reached.must_link = true,
+            Err(AppError::MustLinkGitHub) => {
+                reached.must_link = true;
+                reached.member_authorized = Some(false);
+            }
             Err(error) => {
                 tracing::warn!(%installation, %error, "GitHub installation repositories unavailable");
-                reached.unreachable.push((installation, account));
+                let (reason, retryable) = match error {
+                    AppError::NotFound => ("installation_not_connected", false),
+                    AppError::Unavailable(_) => ("github_unavailable", true),
+                    AppError::Forbidden => ("github_access_refused", false),
+                    AppError::NotConfigured(_) => ("app_not_configured", false),
+                    AppError::Internal(_) => ("sandbox_contract_mismatch", false),
+                    _ => ("lookup_failed", false),
+                };
+                reached.unreachable.push(UnreachableAccount {
+                    installation_id: installation,
+                    account,
+                    reason,
+                    retryable,
+                });
             }
         }
     }
@@ -238,24 +303,37 @@ pub(super) async fn overview(
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
     let configured = GitHubApp::current().await;
     let unusable = super::app::unusable(&configured);
-    let app = configured.ok();
-    let connected = installations(&state, org).await?;
+    overview_with(&state, &user, org, configured.as_deref().ok(), unusable).await
+}
+
+pub(crate) async fn overview_with(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    app: Option<&GitHubApp>,
+    unusable: Option<String>,
+) -> AppResult<Json<Value>> {
+    let admin = state
+        .authz
+        .permissions(user.user_id, org, org, &["manage_org"])
+        .await?
+        .allows("manage_org");
+    if !admin {
+        return Err(AppError::Forbidden);
+    }
+    let connected = installations(state, org).await?;
     let SelectedRepositories {
         repositories: selected,
         mut unavailable,
-    } = selected(&state.pool, app.as_deref(), org, None).await?;
+    } = selected(&state.pool, app, org, None).await?;
     // The manager lists only what their own linked account reaches.
-    let reached = match app.as_deref() {
+    let reached = match app {
         Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
         None => Reachable::default(),
     };
-    unavailable |= !reached.unreachable.is_empty();
+    unavailable |= reached.repositories_unavailable();
     let repositories: Vec<Value> = reached
         .all
         .iter()
@@ -264,13 +342,27 @@ pub(super) async fn overview(
         })
         .collect();
     let link_to_list = reached.must_link;
+    let mut progress = json!({});
+    crate::source::readiness::with_device_progress(&state.pool, org, user.user_id, &mut progress)
+        .await?;
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
+            let pending = row.waiting.map(|why| {
+                crate::source::readiness::github_repository_recovery(
+                    why,
+                    row.binder_id,
+                    user.user_id,
+                    &progress,
+                    admin,
+                )
+            });
             json!({
                 "projectId": row.project_id,
                 "installationId": row.installation_id,
                 "waiting": row.waiting.map(Waiting::code),
+                "nextStep": pending.as_ref().map(|pending| &pending.step),
+                "nextStepAdvice": pending.as_ref().map(|pending| &pending.advice),
                 "id": row.repository_id,
                 "fullName": row.full_name,
                 "defaultBranch": row.default_branch,
@@ -294,6 +386,7 @@ pub(super) async fn overview(
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
         "projectRepositories": selected,
     })))
 }

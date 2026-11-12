@@ -24,6 +24,66 @@ current provider and repository selection. For Our Git it also reports each
 connection’s revision and availability state, without credential values or
 broker provider names. The endpoint requires organization administration.
 
+## GitHub setup from chat
+
+An organization administrator can connect GitHub with `update github/installations`,
+then choose repositories with `update source/repositories`. Each member authorizes
+their own GitHub identity even when another member has already connected the
+organization's installation.
+
+`read source` and `read source/repositories` report the member's device
+authorization progress independently of that installation. All authorization
+guidance comes from the same decision, including selected-repository binder
+recovery. Unknown member authorization calls for retrying the read, regardless of
+the device row. With known authorization, a waiting attempt reports waiting and
+its absolute expiry, without starting another attempt or returning its code or link.
+Expired and failed attempts need new authorization only when the member is known
+to be missing authorization; `githubDeviceDetail` retains the failure context.
+Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
+
+Device attempts use the existing per-organization, per-member storage for their
+handle, absolute expiry and progress; no new schema or durable identity marker is
+added. The public `userCode` and `verificationUri` are returned only once, by the
+live authorization-start response, and are not persisted. Another process or a
+Studio restart can report waiting and absolute expiry but cannot redisplay them.
+If the person has the original code and verification URI, use them; otherwise wait
+until the attempt finishes or expires. Missing display metadata must never instruct
+restarting authorization while the attempt is still waiting.
+The stored expiry is computed when the row is written; the start response shows the earlier, request-anchored deadline, and after a restart reads show the stored deadline.
+Reads report a waiting attempt as expired once its stored deadline passes, even before polling catches up. The
+secret device code stays in the GitHub App holder's memory, not in Studio's SQL
+metadata. Stored pending records survive a Studio restart and pods resume polling
+them. Redemption still depends on the configured App holder being able to redeem
+the handle: SQL storage neither makes the secret store durable nor provides
+cross-process routing. Restarting the holder loses its secrets; SQL metadata alone
+cannot redeem them. A new attempt replaces the previous
+one for that organization and member. Successful connection removes the code
+attempt, and normal cleanup removes old attempts.
+
+Failure notification delivery never blocks a replacement code: before each send
+and retry, Studio checks the stored handle, effective progress and absolute expiry
+against the failure being delivered. A replaced attempt is dropped while the row
+shows its replacement; currency can only be checked while a matching row exists.
+Success is emitted at handle-matched settlement without a durable marker. Once the
+row is gone, delayed or retried success cannot be distinguished as the latest
+attempt's outcome. No notification lock or database transaction is held across
+delivery; a request already in flight when its attempt changes is not recalled.
+Personal identity callbacks retain their personal purpose: they never become
+installation recovery because the member is an administrator. Personal failure
+notifications keep the member's existing cross-organization subscriptions and
+include no organization's pending device code or verification link.
+
+A rejected repository selection includes an authorization `refreshStep` only when
+the member's repository reach is missing or stale. Input errors, including more
+than ten repositories or a nonexistent base branch, require correcting the
+selection, not reauthorizing GitHub.
+
+If the member who bound a selected repository was deleted, an authorized
+organization administrator can claim that repository by naming it again in one
+`update source/repositories` call. Studio checks that administrator's current
+GitHub access before changing the binding. A surviving binder is never replaced
+by repeating the selection, and the bot still requires a nonempty selection.
+
 ## Git permissions
 
 Git access uses Studio's normal role and project grants. In **Settings →

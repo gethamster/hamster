@@ -3,10 +3,10 @@
 //! one pod asks GitHub per interval, and a pod that stops leaves the row due.
 use super::device::Progress;
 use crate::error::AppResult;
+use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-/// A device code to ask GitHub about now.
 pub(super) struct Due {
     pub org: Uuid,
     pub member: Uuid,
@@ -14,8 +14,6 @@ pub(super) struct Due {
     pub expired: bool,
 }
 
-/// Record a new device code; it replaces the member's earlier one for `org`.
-/// The first poll is due after one pace.
 pub(super) async fn begin(
     pool: &PgPool,
     org: Uuid,
@@ -41,28 +39,52 @@ pub(super) async fn begin(
     Ok(())
 }
 
-/// How the member's newest device code for `org` stands.
+fn effective(row: &sqlx::postgres::PgRow) -> Progress {
+    match row.get::<&str, _>("status") {
+        "expired" => Progress::Expired,
+        "failed" => Progress::Failed(row.get("detail")),
+        _ if row.get::<DateTime<Utc>, _>("expires_at") <= Utc::now() => Progress::Expired,
+        _ => Progress::Waiting,
+    }
+}
+
 pub(crate) async fn progress(
     pool: &PgPool,
     org: Uuid,
     member: Uuid,
 ) -> AppResult<Option<Progress>> {
-    let row =
-        sqlx::query("SELECT status,detail FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
-            .bind(org)
-            .bind(member)
-            .fetch_optional(pool)
-            .await?;
-    Ok(
-        row.map(|row| match row.get::<String, _>("status").as_str() {
-            "expired" => Progress::Expired,
-            "failed" => Progress::Failed(row.get("detail")),
-            _ => Progress::Waiting,
-        }),
-    )
+    Ok(authorization(pool, org, member).await?.map(|(progress, _)| progress))
 }
 
-/// Claim the waiting codes that are due, and drop the long settled ones.
+/// Observe the current row's handle, effective state, and expiry together.
+pub(super) async fn observation(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<(String, Progress, DateTime<Utc>)>> {
+    let row = sqlx::query("SELECT handle,status,detail,expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
+        .bind(org).bind(member).fetch_optional(pool).await?;
+    Ok(row.map(|row| (row.get("handle"), effective(&row), row.get("expires_at"))))
+}
+
+pub(crate) async fn authorization(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<(Progress, DateTime<Utc>)>> {
+    let row = sqlx::query("SELECT status,detail,expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
+        .bind(org).bind(member).fetch_optional(pool).await?;
+    Ok(row.map(|row| (effective(&row), row.get("expires_at"))))
+}
+
+pub(crate) async fn waiting_authorizations(
+    pool: &PgPool,
+    member: Uuid,
+) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
+    Ok(sqlx::query_as("SELECT org_id,expires_at FROM github_device_codes WHERE user_id=$1 AND status='waiting' AND expires_at>now() ORDER BY org_id")
+        .bind(member).fetch_all(pool).await?)
+}
+
 pub(super) async fn claim_due(pool: &PgPool) -> AppResult<Vec<Due>> {
     sqlx::query("DELETE FROM github_device_codes WHERE expires_at < now() - interval '1 day'")
         .execute(pool)
@@ -88,15 +110,13 @@ pub(super) async fn claim_due(pool: &PgPool) -> AppResult<Vec<Due>> {
         .collect())
 }
 
-/// How a code ended.
 pub(super) enum Ended<'a> {
     Connected,
     Expired,
     Failed(&'a str),
 }
 
-/// Record the end of the code `handle` names. False when that code is no longer
-/// the newest or another pod already ended it: the caller then says nothing.
+/// Record the end only while this handle is still the newest waiting code.
 pub(super) async fn end(
     pool: &PgPool,
     org: Uuid,
@@ -143,45 +163,52 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn a_pending_code_survives_a_restart_and_is_finished_from_the_database()
-    -> anyhow::Result<()> {
+    async fn pending_rows_claim_settle_and_bound_notification_currency() -> anyhow::Result<()> {
         studio_db::test_util::isolated("device_codes", |pool| async move {
             let (org, member) = (Uuid::new_v4(), Uuid::new_v4());
             sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Device org',$2)")
-                .bind(org)
-                .bind(format!("device-{}", org.simple()))
-                .execute(&pool)
-                .await?;
+                .bind(org).bind(format!("device-{}", org.simple())).execute(&pool).await?;
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Device member')")
-                .bind(member)
-                .execute(&pool)
-                .await?;
+                .bind(member).execute(&pool).await?;
+            let absent = super::super::device::Notification::capture(&pool, org, member).await?;
+            assert!(!absent.is_current(&pool).await?);
             begin(&pool, org, member, "h1", 900, 1).await?;
-            // The process restarts: nothing in memory is left, only the row.
-            assert_eq!(progress(&pool, org, member).await?, Some(Progress::Waiting));
-            assert!(
-                claim_due(&pool).await?.is_empty(),
-                "not due before its pace"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            assert_eq!(authorization(&pool, org, member).await?.unwrap().0, Progress::Waiting);
+            assert_eq!(waiting_authorizations(&pool, member).await?.len(), 1);
+            assert!(claim_due(&pool).await?.is_empty());
+            sqlx::query("UPDATE github_device_codes SET next_poll_at=now()-interval '1 second'").execute(&pool).await?;
             let (first, second) = tokio::join!(claim_due(&pool), claim_due(&pool));
             let claimed: Vec<Due> = first?.into_iter().chain(second?).collect();
             assert_eq!(claimed.len(), 1, "two pods never claim the same row");
             assert_eq!(claimed[0].handle, "h1");
             assert!(!claimed[0].expired);
-            // A newer code replaced it: the older code's end is ignored.
+            let old = super::super::device::Notification::capture(&pool, org, member).await?;
             begin(&pool, org, member, "h2", 900, 1).await?;
+            assert!(!old.is_current(&pool).await?, "replacement invalidates the old handle");
             assert!(!end(&pool, org, member, "h1", Ended::Connected).await?);
             assert!(end(&pool, org, member, "h2", Ended::Failed("again")).await?);
-            assert_eq!(
-                progress(&pool, org, member).await?,
-                Some(Progress::Failed("again".into()))
-            );
+            assert_eq!(progress(&pool, org, member).await?, Some(Progress::Failed("again".into())));
+            let failed = super::super::device::Notification::capture(&pool, org, member).await?;
+            assert!(failed.is_current(&pool).await?, "current failure stays deliverable");
             begin(&pool, org, member, "h3", 900, 1).await?;
-            assert!(end(&pool, org, member, "h3", Ended::Connected).await?);
+            assert!(!failed.is_current(&pool).await?);
+            let waiting = super::super::device::Notification::capture(&pool, org, member).await?;
+            sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
+                .bind(org).bind(member).execute(&pool).await?;
+            assert!(!waiting.is_current(&pool).await?);
+            assert_eq!(progress(&pool, org, member).await?, Some(Progress::Expired));
+            assert!(waiting_authorizations(&pool, member).await?.is_empty());
+            let expired = super::super::device::Notification::capture(&pool, org, member).await?;
+            sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '2 days' WHERE org_id=$1 AND user_id=$2")
+                .bind(org).bind(member).execute(&pool).await?;
+            assert!(claim_due(&pool).await?.is_empty());
+            assert!(!expired.is_current(&pool).await?);
+            begin(&pool, org, member, "h4", 900, 1).await?;
+            assert!(end(&pool, org, member, "h4", Ended::Connected).await?);
+            assert!(!end(&pool, org, member, "h4", Ended::Expired).await?);
+            assert_eq!(observation(&pool, org, member).await?, None);
             assert_eq!(progress(&pool, org, member).await?, None);
             Ok(())
-        })
-        .await
+        }).await
     }
 }

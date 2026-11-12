@@ -146,7 +146,9 @@ pub(crate) fn result<T>(
             | AppError::ThreadMessagePermission { .. }
             | AppError::ReauthenticationRequired,
         ) => ("rejected", "authorization"),
-        Err(AppError::Invalid(_)) => ("rejected", "invalid_arguments"),
+        Err(AppError::Invalid(_) | AppError::SourceGitHubReach(_)) => {
+            ("rejected", "invalid_arguments")
+        }
         Err(
             AppError::Conflict(_)
             | AppError::BinderWaiting(_)

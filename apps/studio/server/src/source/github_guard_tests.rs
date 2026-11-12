@@ -38,6 +38,7 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
             .execute(&pool)
             .await?;
         sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,404,'stale','Organization')").bind(org).execute(&pool).await?;
         let (_, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
         let rows = || async {
@@ -51,7 +52,7 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
 
         let unlinked = save_with(&state, &app, actor, org, project, pick()).await;
         assert!(
-            matches!(&unlinked, Err(AppError::Invalid(message)) if message.contains("Connect your GitHub account")),
+            matches!(&unlinked, Err(AppError::SourceGitHubReach(message)) if message == "Your GitHub authorization is unavailable."),
             "{unlinked:?}"
         );
         for login in ["reader", "stranger", "imposter", "nobody"] {
@@ -71,6 +72,13 @@ async fn postgres_only_a_member_who_can_push_binds_a_repository() -> anyhow::Res
 
         for login in ["writer", "admin"] {
             link(&pool, actor, login).await?;
+            sqlx::query("UPDATE member_github_accounts SET reach=reach || '{\"404\":[2]}'::jsonb WHERE user_id=$1")
+                .bind(actor).execute(&pool).await?;
+            let reached = crate::github::repositories::reachable(&pool, &app, org, actor).await?;
+            assert!(reached.all.iter().any(|(_, _, repository)| repository.id == 2));
+            assert_eq!(reached.unreachable[0].account, "stale");
+            assert_eq!(reached.unreachable[0].reason, "installation_not_connected");
+            assert!(!reached.repositories_unavailable(), "A stale installation must not hide the healthy repository picker");
             save_with(&state, &app, actor, org, project, pick()).await?;
             let added_by: Option<Uuid> =
                 sqlx::query_scalar("SELECT added_by FROM project_repositories WHERE project_id=$1")
@@ -185,7 +193,7 @@ async fn postgres_a_member_lists_and_binds_only_what_they_reach() -> anyhow::Res
         assert_eq!(listed.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2]);
         let outside = save_with(&state, &app, actor, org, project, choose(1, &[3])).await;
         assert!(
-            matches!(&outside, Err(AppError::Invalid(message)) if message.contains("when you last connected GitHub")),
+            matches!(&outside, Err(AppError::SourceGitHubReach(message)) if message == "That repository isn't in your last recorded GitHub push-access snapshot."),
             "{outside:?}"
         );
         // Once they unlink, nothing they reached is listed or bound.
@@ -238,7 +246,7 @@ async fn postgres_in_access_mode_only_a_member_linked_there_who_can_push_binds()
         link(&pool, actor, "two-only").await?;
         let unlinked = save_with(&state, &app, actor, org, project, choose(7, &[2])).await;
         assert!(
-            matches!(&unlinked, Err(AppError::Invalid(message)) if message.contains("Connect your GitHub account")),
+            matches!(&unlinked, Err(AppError::SourceGitHubReach(message)) if message == "Your GitHub authorization is unavailable."),
             "{unlinked:?}"
         );
         assert_eq!(rows().await?, 0);
@@ -374,29 +382,50 @@ async fn postgres_a_kept_repository_stays_in_its_installation() -> anyhow::Resul
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
-async fn postgres_a_waiting_repository_is_taken_over_by_removing_and_choosing_it_again()
+async fn postgres_a_deleted_binder_is_replaced_by_naming_the_selected_repository()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_take_over", |pool| async move {
-        let (state, manager, _, org, project) = two_members(&pool, "takeover").await?;
+        let (state, manager, deleted, org, project) = two_members(&pool, "takeover").await?;
         let (_, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
-        // acme/three's binder is gone.
-        bind(&pool, org, project, 3, None, None).await?;
-        // Submitting it as it was keeps it as it was.
-        link(&pool, manager, "two-only").await?;
+        bind(&pool, org, project, 3, Some(deleted), Some("develop")).await?;
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(deleted).execute(&pool).await?;
+        let waiting = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
+        assert_eq!(waiting.repositories.len(), 1);
+        assert_eq!(waiting.repositories[0].waiting.map(|why| why.code()), Some("binder_gone"));
+        assert_eq!(binders(&pool, project).await?, vec![(3, None, Some("develop".into()))]);
+
+        // One save names the only selected repository, without discarding its branch.
+        link(&pool, manager, "writer").await?;
         save_with(&state, &app, manager, org, project, choose(1, &[3])).await?;
-        assert_eq!(binders(&pool, project).await?, vec![(3, None, None)]);
-        // Removed, then chosen again: only a manager who can push to it binds it.
-        save_with(&state, &app, manager, org, project, Vec::new()).await?;
-        let refused = save_with(&state, &app, manager, org, project, choose(1, &[3])).await;
+        assert_eq!(binders(&pool, project).await?, vec![(3, Some(manager), Some("develop".into()))]);
+        let ready = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
+        assert!(!ready.unavailable);
+        assert_eq!(ready.repositories.len(), 1);
+        assert!(ready.repositories[0].waiting.is_none());
+
+        // A manager without push access cannot claim even an already-selected row.
+        sqlx::query("UPDATE project_repositories SET added_by=NULL WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        link(&pool, manager, "two-only").await?;
+        let mut picks = choose(1, &[3]);
+        picks[0].base_branch = Some("main".into());
+        let refused = save_with(&state, &app, manager, org, project, picks).await;
         assert!(
             matches!(&refused, Err(AppError::Invalid(message)) if message.contains("write access to acme/three")),
             "{refused:?}"
         );
-        assert!(binders(&pool, project).await?.is_empty());
-        link(&pool, manager, "writer").await?;
+        assert_eq!(binders(&pool, project).await?, vec![(3, None, Some("develop".into()))]);
+
+        // Naming a repository never replaces a living binder, even without actor push access.
+        let survivor = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Existing binder')")
+            .bind(survivor).execute(&pool).await?;
+        sqlx::query("UPDATE project_repositories SET added_by=$2 WHERE project_id=$1")
+            .bind(project).bind(survivor).execute(&pool).await?;
         save_with(&state, &app, manager, org, project, choose(1, &[3])).await?;
-        assert_eq!(binders(&pool, project).await?, vec![(3, Some(manager), None)]);
+        assert_eq!(binders(&pool, project).await?, vec![(3, Some(survivor), Some("develop".into()))]);
         Ok(())
     })
     .await
@@ -417,12 +446,12 @@ async fn postgres_a_member_linked_before_reach_was_recorded_reconnects_to_list_a
             .execute(&pool)
             .await?;
         bind(&pool, org, project, 2, Some(manager), None).await?;
-        // Nothing is listed until they reconnect, and a new choice says so.
+        // Without recorded authorization, nothing new is listed or chosen.
         let listed = app.authority.repositories(&pool, 1, manager).await;
         assert!(matches!(&listed, Err(AppError::MustLinkGitHub)), "{listed:?}");
         let refused = save_with(&state, &app, manager, org, project, choose(1, &[2, 3])).await;
         assert!(
-            matches!(&refused, Err(AppError::Invalid(message)) if message.contains("reconnect it once")),
+            matches!(&refused, Err(AppError::SourceGitHubReach(message)) if message == "Your GitHub authorization is unavailable."),
             "{refused:?}"
         );
         // What they already chose keeps minting.

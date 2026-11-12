@@ -158,16 +158,51 @@ type Receiver = (String, Vec<String>, bool, String, Option<String>);
 /// same retries as other events, and records each outcome as that webhook's latest delivery
 /// (`read webhook`), so the agent can tell the person without being told it is done.
 pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail: &str) {
+    notify_in_organization(state, member, None, step, ok, detail, None).await;
+}
+
+pub(crate) async fn notify_github(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    ok: bool,
+    detail: &str,
+) {
+    notify_github_current(state, member, org, ok, detail, None).await;
+}
+
+pub(crate) async fn notify_github_current(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    ok: bool,
+    detail: &str,
+    current: Option<&crate::github::device::Notification>,
+) {
+    notify_in_organization(state, member, org, "github", ok, detail, current).await;
+}
+
+async fn notify_in_organization(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    step: &str,
+    ok: bool,
+    detail: &str,
+    current: Option<&crate::github::device::Notification>,
+) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
     // when it subscribed to setup.updated, and then carries its subscription ID.
     let rows: Vec<(String, bool, String, String, Option<String>)> = match sqlx::query_as(
         "SELECT s.id, s.origin='studio', s.url, s.secret, s.auth_header \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
+         AND ($2::uuid IS NULL OR c.org_id=$2) \
          AND (s.origin='studio' OR s.event='setup.updated') \
          AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",
     )
     .bind(member)
+    .bind(org)
     .fetch_all(&state.pool)
     .await
     {
@@ -186,13 +221,16 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
         }
     }
     let summary = summary(step, ok, detail);
+    #[cfg(not(test))]
     let sender = Sender::default();
+    #[cfg(test)]
+    let sender = Sender::for_config(&state.config);
     // Concurrently: a dead receiver's retries must not hold back a live one.
-    futures::future::join_all(
-        receivers
-            .into_iter()
-            .map(|receiver| deliver(state, &sender, receiver, step, ok, detail, &summary)),
-    )
+    futures::future::join_all(receivers.into_iter().map(|receiver| {
+        deliver(
+            state, &sender, receiver, step, ok, detail, &summary, current,
+        )
+    }))
     .await;
 }
 
@@ -204,6 +242,7 @@ async fn deliver(
     ok: bool,
     detail: &str,
     summary: &str,
+    current: Option<&crate::github::device::Notification>,
 ) {
     let Ok(secret) = Secret::parse(&secret) else {
         return;
@@ -229,10 +268,26 @@ async fn deliver(
     if let Some(value) = authorization.as_deref() {
         headers.push(("authorization", value));
     }
-    let error = match sender
-        .deliver(&url, &event, &secret, &headers, body.as_bytes())
+    let is_current = || async {
+        match current {
+            None => Ok(true),
+            Some(notification) => notification.is_current(&state.pool).await,
+        }
+    };
+    let Some(delivery) = sender
+        .deliver_if(
+            &url,
+            &event,
+            &secret,
+            &headers,
+            body.as_bytes(),
+            &is_current,
+        )
         .await
-    {
+    else {
+        return;
+    };
+    let error = match delivery {
         Delivery::Delivered => None,
         Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),

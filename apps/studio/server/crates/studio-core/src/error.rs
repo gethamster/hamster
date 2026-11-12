@@ -21,10 +21,10 @@ impl std::fmt::Display for BinderWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::MustLink => {
-                "The member who added this repository must connect their GitHub account in Studio."
+                "The member who added this repository is not authorized with GitHub where the App's key is held."
             }
             Self::Gone => {
-                "The member who added this repository is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again to bind it."
+                "The member who added this repository is no longer in Studio; an organization admin who can push to it can name the selected repository again to bind it."
             }
         })
     }
@@ -59,6 +59,9 @@ pub enum AppError {
     NotFound,
     #[error("{0}")]
     Invalid(String),
+    /// Source cannot select a repository until the member refreshes GitHub reach.
+    #[error("{0}")]
+    SourceGitHubReach(String),
     #[error("{0}")]
     Conflict(String),
     /// A GitHub repository waits for its binder: work that can skip it does.
@@ -100,7 +103,9 @@ impl IntoResponse for AppError {
                 (StatusCode::FORBIDDEN, self.to_string())
             }
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
-            Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
+            Self::Invalid(message) | Self::SourceGitHubReach(message) => {
+                (StatusCode::BAD_REQUEST, message.clone())
+            }
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())

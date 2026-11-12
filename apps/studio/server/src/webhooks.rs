@@ -288,6 +288,24 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Outcome, PostError> {
+        self.post_if(url, id, secret, headers, body, &|| async { Ok(true) })
+            .await
+            .map(|outcome| outcome.expect("unconditional POST"))
+    }
+
+    async fn post_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        current: &F,
+    ) -> Result<Option<Outcome>, PostError>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
         let observation = headers
             .iter()
             .any(|(name, _)| *name == crate::system_mcp::events::SUBSCRIPTION_HEADER)
@@ -317,6 +335,12 @@ impl Sender {
             for (name, value) in headers.iter().chain(required) {
                 request = request.header(*name, *value);
             }
+            if !current()
+                .await
+                .map_err(|error| PostError::new(Failure::Refused, error))?
+            {
+                return Ok(None);
+            }
             let mut response = request
                 .body(body.to_vec())
                 .send()
@@ -324,7 +348,7 @@ impl Sender {
                 .map_err(PostError::transport)?;
             let status = response.status().as_u16();
             match status {
-                410 | 413 => Ok(Outcome::Rejected(status)),
+                410 | 413 => Ok(Some(Outcome::Rejected(status))),
                 200..=299 => {
                     let mut read = Vec::new();
                     while let Some(chunk) = response.chunk().await.map_err(|error| {
@@ -343,7 +367,7 @@ impl Sender {
                         }
                         read.extend_from_slice(&chunk);
                     }
-                    Ok(Outcome::Delivered(read))
+                    Ok(Some(Outcome::Delivered(read)))
                 }
                 _ => Err(PostError::new(
                     Failure::Status(status),
@@ -354,8 +378,8 @@ impl Sender {
         .await;
         if let Some(trace) = observation {
             match &result {
-                Ok(Outcome::Delivered(_)) => {}
-                Ok(Outcome::Rejected(status)) => trace.failure(
+                Ok(Some(Outcome::Delivered(_)) | None) => {}
+                Ok(Some(Outcome::Rejected(status))) => trace.failure(
                     "rejected",
                     "http",
                     &status.to_string(),
@@ -422,32 +446,61 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Delivery {
+        self.deliver_if(url, id, secret, headers, body, &|| async { Ok(true) })
+            .await
+            .expect("unconditional delivery")
+    }
+
+    /// Recheck currency before every POST, including retries; stale messages are dropped.
+    pub(crate) async fn deliver_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
         if body.len() > MAX_BODY {
             tracing::warn!(
                 id,
                 size = body.len(),
                 "webhook event exceeds 256 KiB; dropped"
             );
-            return Delivery::TooLarge;
+            return Some(Delivery::TooLarge);
         }
         let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits);
         let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
+            match current().await {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => {
+                    tracing::warn!(id, attempt, %error, "webhook currency could not be verified; attempt not sent");
+                    last = Failure::Refused;
+                    continue;
+                }
+            }
             if let Some(trace) = crate::system_mcp::telemetry::Trace::current() {
                 trace.attribute("mcp.retry_count", serde_json::json!(attempt));
             }
-            match self.post(url, id, secret, headers, body).await {
-                Ok(Outcome::Delivered(_)) => return Delivery::Delivered,
-                Ok(Outcome::Rejected(410)) => return Delivery::Gone,
-                Ok(Outcome::Rejected(_)) => return Delivery::TooLarge,
+            match self.post_if(url, id, secret, headers, body, current).await {
+                Ok(None) => return None,
+                Ok(Some(Outcome::Delivered(_))) => return Some(Delivery::Delivered),
+                Ok(Some(Outcome::Rejected(410))) => return Some(Delivery::Gone),
+                Ok(Some(Outcome::Rejected(_))) => return Some(Delivery::TooLarge),
                 Err(error) => {
                     tracing::warn!(id, attempt, %error, "webhook delivery failed");
                     last = error.failure;
                 }
             }
         }
-        Delivery::Failed(last)
+        Some(Delivery::Failed(last))
     }
 
     async fn vetted_address(&self, host: &str, port: u16) -> Result<SocketAddr> {
