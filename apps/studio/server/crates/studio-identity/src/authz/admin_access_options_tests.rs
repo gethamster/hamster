@@ -62,7 +62,7 @@ impl Fixture {
         ] {
             let user = Uuid::new_v4();
             sqlx::query("INSERT INTO users(id,name,active,google_subject) VALUES($1,'Excluded private identity',$2,$3)")
-                .bind(user).bind(user_active).bind(subject).execute(&mut *tx).await?;
+                .bind(user).bind(user_active).bind(subject.map(|subject| format!("{subject}:{user}"))).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id,kind,active) VALUES($1,$2,$3,$4)")
                 .bind(org)
                 .bind(user)
@@ -774,4 +774,159 @@ async fn postgres_project_access_reads_do_not_wait_for_organization_lock() -> an
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_grant_and_revoke_handlers_enforce_role_and_scope_ceilings() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("access_mutation_ceilings", |pool| async move {
+        for (role, delegable, sibling, editor, allowed) in [
+            ("Organization administrator", false, false, false, true),
+            ("Content steward", true, false, false, true),
+            ("Viewer", true, false, false, false),
+            ("Commenter", true, false, false, false),
+            ("Editor", true, false, false, false),
+            ("Reviewer", true, false, false, false),
+            ("Executor", true, false, false, false),
+            ("Release manager", true, false, false, false),
+            ("Content steward", false, false, false, false),
+            ("Access only", true, false, false, false),
+            ("Scoped access steward", true, false, false, true),
+            ("Scoped access steward", true, false, true, false),
+            ("Scoped access steward", true, true, false, false),
+        ] {
+            for revoke in [false, true] {
+                let f = Fixture::new(pool.clone()).await?;
+                let actor = Uuid::new_v4();
+                let mut tx = pool.begin().await?;
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,'Access actor')")
+                    .bind(actor)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(f.org)
+                    .bind(actor)
+                    .execute(&mut *tx)
+                    .await?;
+                f.state.authz.internal_grant(
+                    &mut tx,
+                    f.org,
+                    if role == "Organization administrator" { f.org } else { f.project },
+                    actor,
+                    role,
+                    "test",
+                    delegable,
+                ).await?;
+                tx.commit().await?;
+                let resource = if sibling { f.sibling } else { f.project };
+                let role_id = if editor { f.editor_role } else { f.viewer_role };
+                let action = if editor { "edit" } else { "read" };
+                let seeded = if revoke {
+                    let grant = create_grant_as(
+                        &f.state, f.owner, f.org, f.grant(resource, role_id),
+                    ).await?;
+                    Some(serde_json::from_value::<Uuid>(grant["id"].clone())?)
+                } else {
+                    None
+                };
+                let path = match seeded {
+                    Some(id) => format!("/api/v1/admin/organizations/{}/grants/{id}", f.org),
+                    None => format!("/api/v1/admin/organizations/{}/grants", f.org),
+                };
+                let mut request = f.request(Some(actor), &path).await?;
+                *request.method_mut() = if revoke {
+                    axum::http::Method::DELETE
+                } else {
+                    axum::http::Method::POST
+                };
+                request.headers_mut().insert(
+                    "origin", f.state.config.public_origin.parse()?,
+                );
+                request.headers_mut().insert(
+                    "x-studio-csrf", "access-fixture-csrf".parse()?,
+                );
+                request.headers_mut().insert("content-type", "application/json".parse()?);
+                if !revoke {
+                    *request.body_mut() = Body::from(serde_json::to_vec(&json!({
+                        "resourceId": resource,
+                        "subjectType": "user",
+                        "subjectId": f.recipient,
+                        "roleId": role_id,
+                        "effect": "allow",
+                        "delegable": false,
+                    }))?);
+                }
+                let snapshot = "SELECT jsonb_build_object(
+                    'organization',(SELECT to_jsonb(o) FROM organizations o WHERE id=$1),
+                    'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM authz_grants g WHERE org_id=$1),
+                    'lineage',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.grant_id) FROM authz_grant_lineage l WHERE org_id=$1),
+                    'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY to_jsonb(a)::text) FROM audit_events a WHERE org_id=$1),
+                    'outbox',(SELECT jsonb_agg(to_jsonb(i) ORDER BY to_jsonb(i)::text) FROM authz_invalidation_outbox i WHERE org_id=$1),
+                    'memberships',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM memberships m WHERE org_id=$1),
+                    'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM resources r WHERE org_id=$1)
+                )";
+                let before: Value = sqlx::query_scalar(snapshot)
+                    .bind(f.org).fetch_one(&pool).await?;
+                let authority = f.state.authz.check(f.recipient, f.org, resource, action).await;
+                if revoke {
+                    authority?;
+                } else {
+                    assert!(matches!(authority, Err(AppError::Forbidden)),
+                        "recipient precondition: {role}, revoke={revoke}");
+                }
+                let response = super::super::router()
+                    .with_state(f.state.clone()).oneshot(request).await?;
+                assert_eq!(
+                    response.status(),
+                    if allowed { StatusCode::OK } else { StatusCode::FORBIDDEN },
+                    "{role}, delegable={delegable}, sibling={sibling}, editor={editor}, revoke={revoke}",
+                );
+                if allowed {
+                    let body = response_json(response).await?;
+                    let id = match seeded {
+                        Some(id) => {
+                            assert_eq!(body, json!({"ok": true}));
+                            id
+                        }
+                        None => serde_json::from_value(body["id"].clone())?,
+                    };
+                    let stored: Option<Value> = sqlx::query_scalar(
+                        "SELECT to_jsonb(g) FROM authz_grants g WHERE org_id=$1 AND id=$2",
+                    ).bind(f.org).bind(id).fetch_optional(&pool).await?;
+                    if revoke {
+                        assert!(stored.is_none(), "{role}: revoked grant remains");
+                        let lineage: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM authz_grant_lineage WHERE grant_id=$1)",
+                        ).bind(id).fetch_one(&pool).await?;
+                        assert!(!lineage, "{role}: revoked lineage remains");
+                    } else {
+                        let stored = stored.expect("successful grant is persisted");
+                        assert_eq!(stored["resource_id"], json!(resource));
+                        assert_eq!(stored["subject_id"], json!(f.recipient));
+                        assert_eq!(stored["role_id"], json!(role_id));
+                        assert_eq!(stored["effect"], "allow");
+                        assert_eq!(stored["delegable"], false);
+                        let lineage: (Uuid, Uuid, Vec<String>) = sqlx::query_as(
+                            "SELECT issuer_id,authority_resource_id,required_actions FROM authz_grant_lineage WHERE grant_id=$1",
+                        ).bind(id).fetch_one(&pool).await?;
+                        assert_eq!(lineage, (actor, resource, vec!["read".into(), "delegate".into()]));
+                    }
+                } else {
+                    let after: Value = sqlx::query_scalar(snapshot)
+                        .bind(f.org).fetch_one(&pool).await?;
+                    assert_eq!(before, after, "{role}: refusal changed access state");
+                }
+                let authority = f.state.authz.check(f.recipient, f.org, resource, action).await;
+                let should_allow = if allowed { !revoke } else { revoke };
+                if should_allow {
+                    authority?;
+                } else {
+                    assert!(matches!(authority, Err(AppError::Forbidden)),
+                        "{role}: recipient authority after revoke={revoke}");
+                }
+            }
+        }
+        Ok(())
+    }).await
 }
