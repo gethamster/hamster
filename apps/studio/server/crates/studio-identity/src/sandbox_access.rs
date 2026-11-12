@@ -124,8 +124,13 @@ pub enum Error {
     #[error("sandbox access returned {0}")]
     Status(tonic::Code),
     /// A refusal, with the fixed code its body names, if any.
-    #[error("sandbox access answered HTTP {status} ({code:?})")]
-    Http { status: u16, code: Option<String> },
+    #[error("sandbox access answered HTTP {status}")]
+    Http {
+        status: u16,
+        code: Option<String>,
+        device_state: Option<String>,
+        interval: Option<u64>,
+    },
     /// An answer this client cannot read: the two sides disagree on the contract.
     #[error("sandbox access answered a body this Studio cannot read")]
     Decode,
@@ -271,12 +276,16 @@ impl SandboxAccess {
         let status = response.status();
         let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
         if !status.is_success() {
-            let code = serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .and_then(|body| body["error"]["code"].as_str().map(str::to_owned));
+            let body = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+            let error = body.as_ref().map(|body| &body["error"]);
+            let code = error.and_then(|error| error["code"].as_str()).map(str::to_owned);
+            let device_state = error.and_then(|error| error["deviceState"].as_str()).map(str::to_owned);
+            let interval = error.and_then(|error| error["interval"].as_u64());
             return Err(Error::Http {
                 status: status.as_u16(),
                 code,
+                device_state,
+                interval,
             });
         }
         serde_json::from_slice(if bytes.is_empty() { b"null" } else { &bytes })

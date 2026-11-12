@@ -7,6 +7,9 @@ publish = false
 
 [workspace]
 
+[features]
+test-util = ["system-github-authority/test-util", "dep:ring", "dep:tokio-rustls"]
+
 [dependencies]
 platform-telemetry = { path = "../platform-telemetry" }
 system-provider-library = { path = "../provider-library" }
@@ -33,6 +36,7 @@ prost-reflect = "0.16"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -42,6 +46,7 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+tokio-rustls = { version = "0.26", optional = true }
 tonic = { version = "0.14", features = ["tls-ring"] }
 tonic-prost = "0.14"
 tracing = "0.1"

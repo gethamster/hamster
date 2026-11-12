@@ -411,6 +411,7 @@ pub(crate) struct Gateway {
     calls: Arc<Mutex<Vec<(String, String)>>>,
     code: Arc<AtomicI32>,
     identity: system_identity::test_util::IdentityFixture,
+    providers: Arc<Mutex<std::collections::HashMap<(String, String), system_sandbox_access::proto::openshell::datamodel::v1::Provider>>>,
 }
 
 /// A unary gRPC answer: the empty message on success, then the status trailer.
@@ -431,15 +432,20 @@ impl Gateway {
     pub(crate) async fn serve() -> anyhow::Result<Self> {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let code = Arc::new(AtomicI32::new(0));
+        let providers = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let stored = providers.clone();
         let (seen, answer) = (calls.clone(), code.clone());
         let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
             let (seen, answer) = (seen.clone(), answer.clone());
+            let stored = stored.clone();
             async move {
                 let method = request
                     .uri()
                     .path()
                     .trim_start_matches("/openshell.v1.OpenShell/")
                     .to_owned();
+                let runtime = request.headers().get("x-openshell-runtime")
+                    .and_then(|value| value.to_str().ok()).unwrap_or("docker").to_owned();
                 let body = axum::body::to_bytes(request.into_body(), 1 << 20)
                     .await
                     .unwrap_or_default();
@@ -452,8 +458,18 @@ impl Gateway {
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                seen.lock().expect("calls").push((method, named));
                 let code = answer.load(Ordering::SeqCst);
+                if code == 0 && matches!(method.as_str(), "CreateProvider" | "UpdateProvider") {
+                    use prost::Message;
+                    use system_sandbox_access::proto::openshell::v1::{CreateProviderRequest, UpdateProviderRequest};
+                    let provider = match method.as_str() {
+                        "CreateProvider" => CreateProviderRequest::decode(&body[5..]).expect("valid provider frame").provider,
+                        _ => UpdateProviderRequest::decode(&body[5..]).expect("valid provider frame").provider,
+                    }.expect("provider write");
+                    let name = provider.metadata.as_ref().expect("provider metadata").name.clone();
+                    stored.lock().expect("providers").insert((runtime, name), provider);
+                }
+                seen.lock().expect("calls").push((method, named));
                 let mut frames = VecDeque::new();
                 if code == 0 {
                     frames.push_back(http_body::Frame::data(axum::body::Bytes::from_static(
@@ -477,6 +493,7 @@ impl Gateway {
             calls,
             code,
             identity: system_identity::test_util::IdentityFixture::start().await,
+            providers,
         })
     }
 
@@ -489,6 +506,15 @@ impl Gateway {
         )
     }
 
+    pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
+        command
+            .env("STUDIO_SANDBOX_ACCESS_URL", &self.endpoint)
+            .env("STUDIO_SANDBOX_ACCESS_TENANT", "tenant")
+            .env("SYSTEM_SERVICE_IDENTITY_FILE", &self.identity.path)
+            .env("SYSTEM_SANDBOX_RUNTIME_MODE", "dual")
+            .env("STUDIO_DEV_WEBHOOKS", "loopback");
+    }
+
     /// Answer every later call with this gRPC code.
     pub(crate) fn answer(&self, code: tonic::Code) {
         self.code.store(code as i32, Ordering::SeqCst);
@@ -496,6 +522,13 @@ impl Gateway {
 
     pub(crate) fn calls(&self) -> Vec<(String, String)> {
         self.calls.lock().expect("calls").clone()
+    }
+
+    pub(crate) fn credential(&self, member: Uuid) -> Option<String> {
+        self.providers.lock().expect("providers")
+            .get(&("docker".to_owned(), system_github_authority::user_provider(member)))
+            .and_then(|provider| provider.credentials.get(system_github_authority::USER_CREDENTIAL))
+            .cloned()
     }
 }
 
