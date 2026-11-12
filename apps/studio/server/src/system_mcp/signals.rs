@@ -317,4 +317,398 @@ mod tests {
         assert_eq!(shown["name"], "api");
         assert!(!shown.to_string().contains("secret") && shown.get("token").is_none());
     }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_starting_a_suggested_thread_requires_create() -> anyhow::Result<()> {
+        use crate::error::AppError;
+        use crate::system_mcp::events::tests::{member, state_for};
+        use serde_json::{Value, json};
+        use uuid::Uuid;
+
+        studio_db::test_util::isolated("signals_permissions", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Suggestion owner").await?;
+            let other = member(&state, "Other project owner").await?;
+            for (label, roles, may_read, may_create) in [
+                ("viewer", &["Viewer"][..], true, false),
+                ("commenter", &["Commenter"][..], true, false),
+                ("executor", &["Executor"][..], true, false),
+                ("editor", &["Editor"][..], true, true),
+                ("administrator", &["Organization administrator"][..], false, false),
+            ] {
+                let actor = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(actor).bind(label).execute(&pool).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(owner.org_id).bind(actor).execute(&pool).await?;
+                for role in roles {
+                    let resource = if *role == "Organization administrator" {
+                        owner.org_id
+                    } else {
+                        owner.project_id
+                    };
+                    let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                        .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
+                        .bind(actor).bind(role).execute(&pool).await?;
+                    assert_eq!(inserted.rows_affected(), 1, "{label}: {role}");
+                }
+                let grant = crate::agent_access::Grant {
+                    id: Uuid::new_v4(),
+                    actor_id: actor,
+                    ..owner.clone()
+                };
+                let suggestion = Uuid::new_v4();
+                let incident = Uuid::new_v4();
+                let foreign = Uuid::new_v4();
+                for (id, org, project, kind) in [
+                    (suggestion, owner.org_id, owner.project_id, "trace"),
+                    (incident, owner.org_id, owner.project_id, "incident"),
+                    (foreign, other.org_id, other.project_id, "trace"),
+                ] {
+                    sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,$4,'Investigate timeout','Inspect the recorded timeout','{\"traceId\":\"0123456789abcdef0123456789abcdef\"}'::jsonb,'suggested')")
+                        .bind(id).bind(org).bind(project).bind(kind).execute(&pool).await?;
+                }
+                let snapshot = || async {
+                    sqlx::query_scalar::<_, Value>(
+                        "SELECT jsonb_build_object(
+                            'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM signals_discovery_jobs j),
+                            'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM workspace_threads t),
+                            'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r),
+                            'commands',(SELECT jsonb_agg(to_jsonb(c) ORDER BY org_id,actor_id,operation_id) FROM commands c),
+                            'messages',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM workspace_messages m)
+                        )",
+                    ).fetch_one(&pool).await
+                };
+                let before_read = snapshot().await?;
+                let read = super::execute(&state, &grant, super::SUGGESTIONS, &json!({})).await;
+                if may_read {
+                    let read = read?;
+                    let items = read["items"].as_array().expect("suggestions list");
+                    assert!(items.iter().any(|item| item["id"] == suggestion.to_string()), "{label}: {read}");
+                    assert!(items.iter().all(|item| item["kind"] != "incident"), "{label}: {read}");
+                    assert!(!items.iter().any(|item| item["id"] == foreign.to_string()), "{label}: {read}");
+                } else {
+                    assert!(matches!(read, Err(AppError::Forbidden)), "{label}: {read:?}");
+                }
+                assert_eq!(snapshot().await?, before_read, "{label}: listing is read-only");
+
+                let before_start = snapshot().await?;
+                let args = json!({"suggestionId":suggestion});
+                let started = super::execute(&state, &grant, super::START, &args).await;
+                if may_create {
+                    let started = started?;
+                    assert_eq!(started["id"], suggestion.to_string(), "{label}: {started}");
+                    assert_eq!(started["status"], "started", "{label}: {started}");
+                    let thread: Uuid = serde_json::from_value(started["thread_id"].clone())?;
+                    let persisted: (String, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+                        "SELECT state,start_actor_id,thread_id FROM signals_discovery_jobs WHERE id=$1",
+                    ).bind(suggestion).fetch_one(&pool).await?;
+                    assert_eq!(persisted, ("started".into(), Some(actor), Some(thread)), "{label}");
+                    let saved: (Uuid, Uuid, String) = sqlx::query_as(
+                        "SELECT r.project_id,r.creator_id,t.brief FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE r.id=$1",
+                    ).bind(thread).fetch_one(&pool).await?;
+                    assert_eq!(saved.0, owner.project_id, "{label}");
+                    assert_eq!(saved.1, actor, "{label}");
+                    assert!(saved.2.contains(&suggestion.to_string()), "{label}: {saved:?}");
+                    let after_start = snapshot().await?;
+                    let replay = super::execute(&state, &grant, super::START, &args).await?;
+                    assert_eq!(replay, started, "{label}: replay");
+                    assert_eq!(snapshot().await?, after_start, "{label}: replay creates nothing");
+                    let foreign_start = super::execute(&state, &grant, super::START, &json!({"suggestionId":foreign})).await;
+                    assert!(matches!(foreign_start, Err(AppError::NotFound)), "{label}: {foreign_start:?}");
+                    assert_eq!(snapshot().await?, after_start, "{label}: foreign suggestion is unchanged");
+                } else {
+                    let after_start = snapshot().await?;
+                    assert!(
+                        matches!(started, Err(AppError::Forbidden)),
+                        "{label}: signals.start returned {started:?}; before={before_start}; after={after_start}"
+                    );
+                    assert_eq!(after_start, before_start, "{label}: refusal changes nothing");
+                }
+            }
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL and an isolated configured Signals service with an issue and open incident"]
+    async fn postgres_signals_routes_enforce_read_and_management_permissions() -> anyhow::Result<()>
+    {
+        use crate::error::AppError;
+        use crate::system_mcp::events::tests::{member, state_for};
+        use serde_json::{Value, json};
+        use uuid::Uuid;
+
+        const CHILD: &str = "STUDIO_SIGNALS_PERMISSION_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "system_mcp::signals::tests::postgres_signals_routes_enforce_read_and_management_permissions",
+                    "--exact", "--ignored", "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output().await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        studio_db::test_util::isolated("signals_routes", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let owner = member(&state, "Signals owner").await?;
+            let mut credentials: Value = serde_json::from_str(
+                &std::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")?,
+            )?;
+            credentials["project-events"]["organizationId"] = json!(owner.org_id);
+            let token = credentials["project-events"]["signalsToken"]
+                .as_str().ok_or_else(|| anyhow::anyhow!("Configure the isolated Signals operator token"))?
+                .to_owned();
+            // SAFETY: this test runs alone in the child process above.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", credentials.to_string());
+            }
+            super::require_signals(&state, &owner).await?;
+            let origin = std::env::var("STUDIO_SIGNALS_URL")?;
+            let http = reqwest::Client::new();
+            let get = |path: String| {
+                let (http, origin, token) = (http.clone(), origin.clone(), token.clone());
+                async move {
+                    anyhow::Ok(http.get(format!("{origin}{path}"))
+                        .bearer_auth(token).header("X-Tenant-ID", "tenant-events")
+                        .send().await?.error_for_status()?.json::<Value>().await?)
+                }
+            };
+            let producer: Value = http.post(format!("{origin}/v1/telemetry/credentials"))
+                .bearer_auth(&token).header("X-Tenant-ID", "tenant-events")
+                .header("Idempotency-Key", Uuid::new_v4().to_string())
+                .json(&json!({"project_id":"project-events","scope":"inference","environment":"permissions","name":"permission-telemetry"}))
+                .send().await?.error_for_status()?.json().await?;
+            let producer_token = producer["token"].as_str()
+                .ok_or_else(|| anyhow::anyhow!("Signals did not issue the producer token"))?;
+            let now = chrono::Utc::now();
+            let nanos = now.timestamp_nanos_opt()
+                .ok_or_else(|| anyhow::anyhow!("Telemetry timestamp is out of range"))?;
+            let attributes = json!([{"key":"service.name","value":{"stringValue":"permission-api"}}]);
+            let trace = json!({"resourceSpans":[{
+                "resource":{"attributes":attributes},
+                "scopeSpans":[{"scope":{"name":"studio.permissions"},"spans":[{
+                    "traceId":"0123456789abcdef0123456789abcdef","spanId":"0123456789abcdef",
+                    "name":"gen_ai.client.inference","kind":3,
+                    "startTimeUnixNano":(nanos-100_000_000).to_string(),"endTimeUnixNano":nanos.to_string(),
+                    "attributes":[
+                        {"key":"gen_ai.request.model","value":{"stringValue":"permission-model"}},
+                        {"key":"gen_ai.provider.name","value":{"stringValue":"permission-provider"}},
+                        {"key":"inference.outcome","value":{"stringValue":"completed"}}
+                    ],"status":{"code":1}
+                }]}]
+            }]});
+            let metric = json!({"resourceMetrics":[{
+                "resource":{"attributes":attributes},
+                "scopeMetrics":[{"scope":{"name":"studio.permissions"},"metrics":[{
+                    "name":"http.duration","unit":"1",
+                    "gauge":{"dataPoints":[{"timeUnixNano":nanos.to_string(),"asDouble":2}]}
+                }]}]
+            }]});
+            let error = json!({"resourceLogs":[{
+                "resource":{"attributes":attributes},
+                "scopeLogs":[{"scope":{"name":"hamster.platform.telemetry"},"logRecords":[{
+                    "timeUnixNano":nanos.to_string(),"severityNumber":17,"severityText":"ERROR",
+                    "body":{"stringValue":"Permission fixture error"},
+                    "attributes":[
+                        {"key":"platform.error.id","value":{"stringValue":Uuid::new_v4().to_string()}},
+                        {"key":"operation","value":{"stringValue":"permission-test"}},
+                        {"key":"error.code","value":{"stringValue":"permission-fixture"}},
+                        {"key":"exception.type","value":{"stringValue":"PermissionFixture"}},
+                        {"key":"exception.message","value":{"stringValue":"Permission fixture error"}},
+                        {"key":"error.fingerprint","value":{"stringValue":"a".repeat(64)}},
+                        {"key":"error.count","value":{"intValue":"1"}},
+                        {"key":"error.first_seen","value":{"stringValue":now.to_rfc3339()}},
+                        {"key":"error.last_seen","value":{"stringValue":now.to_rfc3339()}}
+                    ]
+                }]}]
+            }]});
+            for (signal, payload) in [("traces", trace), ("metrics", metric), ("logs", error)] {
+                http.post(format!("{origin}/otlp/v1/{signal}"))
+                    .bearer_auth(producer_token).json(&payload)
+                    .send().await?.error_for_status()?;
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                loop {
+                    let inference = get("/v1/inference?project_id=project-events".into()).await?;
+                    let metrics = get("/v1/telemetry/metrics?project_id=project-events&scope=inference&environment=permissions".into()).await?;
+                    let errors = get("/v1/telemetry/errors?project_id=project-events&scope=inference&environment=permissions".into()).await?;
+                    if inference["items"].as_array().is_some_and(|items| items.iter()
+                        .any(|item| item["trace_id"] == "0123456789abcdef0123456789abcdef"))
+                        && metrics["items"].as_array().is_some_and(|items| items.iter()
+                            .any(|item| item["name"] == "http.duration"))
+                        && errors["items"].as_array().is_some_and(|items| items.iter()
+                            .any(|item| item["error_code"] == "permission-fixture"))
+                    {
+                        break anyhow::Ok(());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }).await??;
+            let issues = get("/v1/issues".into()).await?;
+            let incidents = get("/v1/incidents".into()).await?;
+            let issue: Uuid = serde_json::from_value(issues["items"][0]["id"].clone())?;
+            let incident: Uuid = serde_json::from_value(incidents["items"][0]["id"].clone())?;
+            assert_eq!(issues["items"][0]["project_id"], "project-events");
+            assert_eq!(incidents["items"][0]["project_id"], "project-events");
+            assert_eq!(incidents["items"][0]["status"], "open");
+            let suggestion = Uuid::new_v4();
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{}','suggested')")
+                .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+            for (label, role, may_read, may_manage) in [
+                ("administrator", "Organization administrator", false, false),
+                ("viewer", "Viewer", true, false),
+                ("steward", "Content steward", true, true),
+            ] {
+                let actor = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(actor).bind(label).execute(&pool).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(owner.org_id).bind(actor).execute(&pool).await?;
+                let resource = if role == "Organization administrator" {
+                    owner.org_id
+                } else {
+                    owner.project_id
+                };
+                let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                    .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
+                    .bind(actor).bind(role).execute(&pool).await?;
+                assert_eq!(inserted.rows_affected(), 1, "{label}");
+                let grant = crate::agent_access::Grant {
+                    id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
+                };
+                let issued: Value = http.post(format!("{origin}/v1/telemetry/credentials"))
+                    .bearer_auth(&token).header("X-Tenant-ID", "tenant-events")
+                    .header("Idempotency-Key", Uuid::new_v4().to_string())
+                    .json(&json!({"project_id":"project-events","scope":"product","environment":"permissions","name":label}))
+                    .send().await?.error_for_status()?.json().await?;
+                let credential: Uuid = serde_json::from_value(issued["id"].clone())?;
+                let snapshot = || async {
+                    let local: Value = sqlx::query_scalar(
+                        "SELECT jsonb_build_object(
+                            'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM signals_discovery_jobs j),
+                            'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r),
+                            'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM workspace_threads t),
+                            'commands',(SELECT jsonb_agg(to_jsonb(c) ORDER BY org_id,actor_id,operation_id) FROM commands c),
+                            'messages',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM workspace_messages m)
+                        )",
+                    ).fetch_one(&pool).await?;
+                    anyhow::Ok(json!({
+                        "local":local,
+                        "credential":get(format!("/v1/telemetry/credentials/{credential}")).await?,
+                        "incident":get(format!("/v1/incidents/{incident}")).await?,
+                        "issue":get(format!("/v1/issues/{issue}")).await?,
+                    }))
+                };
+                for (operation, args, manages) in [
+                    (super::REVOKE, json!({"credentialId":credential,"operationId":format!("revoke-{actor}")}), true),
+                    (super::CLOSE, json!({"incidentId":incident,"operationId":format!("close-{actor}"),"reason":"Resolved the permission fixture."}), true),
+                    (super::SOURCES, json!({}), false),
+                    (super::TRACES, json!({"scope":"inference","environment":"permissions"}), false),
+                    (super::TRACE, json!({"traceId":"0123456789abcdef0123456789abcdef","scope":"inference","environment":"permissions"}), false),
+                    (super::METRICS, json!({"scope":"inference","environment":"permissions"}), false),
+                    (super::SERIES, json!({"name":"http.duration","type":"gauge","unit":"1","aggregation":"avg","scope":"inference","environment":"permissions"}), false),
+                    (super::ERRORS, json!({"scope":"inference","environment":"permissions"}), false),
+                    (super::INFERENCE, json!({}), false),
+                    (super::ISSUES, json!({}), false),
+                    (super::ISSUE, json!({"issueId":issue}), false),
+                    (super::CREDENTIALS, json!({}), false),
+                    (super::SUGGESTIONS, json!({}), false),
+                    (super::START, json!({"suggestionId":suggestion}), false),
+                    (super::INCIDENTS, json!({}), false),
+                    (super::INCIDENT, json!({"incidentId":incident}), false),
+                ] {
+                    if may_read && operation == super::START {
+                        continue;
+                    }
+                    let before = snapshot().await?;
+                    let result = super::execute(&state, &grant, operation, &args).await;
+                    let after = snapshot().await?;
+                    if (manages && !may_manage) || !may_read {
+                        assert!(matches!(result, Err(AppError::Forbidden)),
+                            "{label}: {operation} returned {result:?}; before={before}; after={after}");
+                        assert_eq!(after, before, "{label}: {operation} refusal changes nothing");
+                    } else {
+                        let result = result?;
+                        if manages {
+                            if operation == super::REVOKE {
+                                assert_eq!(result["id"], credential.to_string());
+                                assert!(result.get("token").is_none());
+                                assert!(!after["credential"]["revoked_at"].is_null());
+                                assert_ne!(after["credential"], before["credential"]);
+                                assert_eq!(after["incident"], before["incident"]);
+                            } else {
+                                assert_eq!(result["id"], incident.to_string());
+                                assert_eq!(after["incident"]["status"], "closed");
+                                assert_eq!(after["incident"]["closure_reason"], "Resolved the permission fixture.");
+                                assert_ne!(after["incident"], before["incident"]);
+                                assert_eq!(after["credential"], before["credential"]);
+                            }
+                            assert_eq!(after["local"], before["local"]);
+                        } else {
+                            match operation {
+                                super::SOURCES => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["scope"] == "inference" && item["environment"] == "permissions"),
+                                    "{label}: {operation}: {result}"),
+                                super::TRACES => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["trace_id"] == "0123456789abcdef0123456789abcdef"),
+                                    "{label}: {operation}: {result}"),
+                                super::TRACE => {
+                                    assert_eq!(result["trace_id"], "0123456789abcdef0123456789abcdef");
+                                    assert!(result["spans"].as_array().unwrap().iter()
+                                        .any(|span| span["span_id"] == "0123456789abcdef"
+                                            && span["operation"] == "gen_ai.client.inference"),
+                                        "{label}: {operation}: {result}");
+                                }
+                                super::METRICS => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["name"] == "http.duration" && item["type"] == "gauge"),
+                                    "{label}: {operation}: {result}"),
+                                super::SERIES => assert!(result["series"].as_array().unwrap().iter()
+                                    .any(|series| series["points"].as_array().unwrap().iter()
+                                        .any(|point| point["value"] == json!(2))),
+                                    "{label}: {operation}: {result}"),
+                                super::ERRORS => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["error_code"] == "permission-fixture"
+                                        && item["fingerprint"] == "a".repeat(64)),
+                                    "{label}: {operation}: {result}"),
+                                super::INFERENCE => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["trace_id"] == "0123456789abcdef0123456789abcdef"
+                                        && item["model"] == "permission-model"),
+                                    "{label}: {operation}: {result}"),
+                                super::ISSUES => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["id"] == issue.to_string()),
+                                    "{label}: {operation}: {result}"),
+                                super::INCIDENTS => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["id"] == incident.to_string()),
+                                    "{label}: {operation}: {result}"),
+                                super::SUGGESTIONS => assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["id"] == suggestion.to_string()),
+                                    "{label}: {operation}: {result}"),
+                                super::ISSUE => assert_eq!(result["issue"]["id"], issue.to_string()),
+                                super::INCIDENT => assert_eq!(result["incident"]["id"], incident.to_string()),
+                                _ => assert!(result["items"].is_array(), "{label}: {operation}: {result}"),
+                            }
+                            if operation == super::CREDENTIALS {
+                                assert!(result["items"].as_array().unwrap().iter()
+                                    .any(|item| item["id"] == credential.to_string()));
+                                assert!(!result.to_string().contains(issued["token"].as_str().unwrap()));
+                            }
+                            assert_eq!(after, before, "{label}: {operation} is read-only");
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }).await
+    }
 }

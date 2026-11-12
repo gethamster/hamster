@@ -399,7 +399,8 @@ async fn insert(
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
-async fn postgres_hosted_claude_sign_in_takes_a_pasted_code() -> anyhow::Result<()> {
+async fn postgres_hosted_claude_personal_authority_reaches_the_sign_in_provider()
+-> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("provider_claude_code", 8).await?;
     let result = exercise_pasted_code(scratch.pool()).await;
     scratch.drop().await?;
@@ -554,7 +555,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .header("content-type", "application/json")
         .header("origin", hosted_origin)
         .header("cookie", hosted_cookie(&other_cookie))
-        .header("x-studio-csrf", other_csrf)
+        .header("x-studio-csrf", &other_csrf)
         .body(Body::from(json!({"code":"good#one"}).to_string()))?;
     assert_eq!(
         hosted.clone().oneshot(request).await?.status(),
@@ -651,5 +652,66 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::CONFLICT,
         "a finished sign-in takes no more codes"
     );
+    let owner: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM browser_sessions WHERE csrf_token=$1")
+            .bind(csrf)
+            .fetch_one(&pool)
+            .await?;
+    let foreign: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM browser_sessions WHERE csrf_token=$1")
+            .bind(&other_csrf)
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE subject_type='user' AND subject_id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    let mut member_config = (*state.config).clone();
+    member_config.public_origin = hosted_origin.into();
+    let member_state = crate::AppState {
+        config: std::sync::Arc::new(member_config),
+        ..state.clone()
+    };
+    let reached = start_for_member(&member_state, owner, "claude").await?;
+    assert_eq!(reached["codeEntry"], true, "{reached}");
+    let member_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;
+    let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM provider_connections t";
+    for operation in ["status", "code"] {
+        let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        let refused = match operation {
+            "status" => status_for_member(foreign, member_attempt).await,
+            "code" => submit_for_member(foreign, member_attempt, "good#one").await,
+            _ => unreachable!(),
+        };
+        assert!(
+            matches!(refused, Err(AppError::NotFound)),
+            "{operation}: {refused:?}"
+        );
+        let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+        assert_eq!(
+            after, before,
+            "{operation}: another member changed providers"
+        );
+        assert_eq!(
+            status_for_member(owner, member_attempt).await?["status"],
+            "pending"
+        );
+        let allowed = match operation {
+            "status" => status_for_member(owner, member_attempt).await?,
+            "code" => submit_for_member(owner, member_attempt, "bad#one").await?,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            allowed["status"],
+            if operation == "status" {
+                "pending"
+            } else {
+                "retry"
+            },
+            "{operation}: {allowed}"
+        );
+    }
+    let reached = submit_for_member(owner, member_attempt, "good#two").await?;
+    assert_eq!(reached["status"], "pending", "{reached}");
     Ok(())
 }
