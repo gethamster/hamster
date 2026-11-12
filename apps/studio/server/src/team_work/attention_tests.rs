@@ -73,6 +73,33 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(status["attention"]["waitingFor"]["actorId"], json!(actor));
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Connect a coding subscription", "{view}");
+    assert_eq!(view["teamWork"]["activity"]["kind"], "waiting", "{view}");
+    assert_eq!(
+        view["teamWork"]["activity"]["reason"],
+        "coding_subscription"
+    );
+    assert_eq!(
+        view["teamWork"]["activity"]["execution"]["conversationId"],
+        json!(conversation)
+    );
+    assert!(
+        view["teamWork"]["activity"]["observedAt"]
+            .as_str()
+            .is_some()
+    );
+    let listed = crate::workspace::list_threads(&state, actor, Some(org), Some(project)).await?;
+    let summary = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(thread))
+        .unwrap();
+    for key in ["kind", "reason", "execution"] {
+        assert_eq!(
+            summary["teamWork"]["activity"][key], view["teamWork"]["activity"][key],
+            "{key}"
+        );
+    }
 
     // A subscription connected in Settings → Providers counts, without the legacy row.
     // This database test runs alone in the repository's existing test runner.
@@ -115,6 +142,108 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(waiting["kind"], "environment");
     assert_eq!(waiting["phase"], "requested");
     assert_eq!(waiting["actionRequired"], false);
+
+    // Only a binding for this environment's generation and sandbox proves execution.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=2,sandbox_id='activity-current',sandbox_name='activity',route_url='http://127.0.0.1:1/',wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
+    let binding = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'activity-current','activity','http://127.0.0.1:1/')")
+        .bind(binding).bind(thread).execute(&pool).await?;
+    for (generation, sandbox, binding_state, kind, reason) in [
+        (2_i64, "activity-current", "active", "active", "running"),
+        (
+            1,
+            "activity-current",
+            "active",
+            "unknown",
+            "unconfirmed_execution",
+        ),
+        (
+            2,
+            "activity-other",
+            "active",
+            "unknown",
+            "unconfirmed_execution",
+        ),
+        (
+            2,
+            "activity-current",
+            "revoked",
+            "unknown",
+            "unconfirmed_execution",
+        ),
+    ] {
+        sqlx::query(
+            "UPDATE team_delivery_bindings SET generation=$2,sandbox_id=$3,state=$4 WHERE id=$1",
+        )
+        .bind(binding)
+        .bind(generation)
+        .bind(sandbox)
+        .bind(binding_state)
+        .execute(&pool)
+        .await?;
+        assert_activity(&state, actor, org, project, thread, kind, reason).await?;
+    }
+
+    // A stale shared workspace and a retained preview cannot wake suspended work.
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id) VALUES($1,$2,'active',9,'stale-workspace')")
+        .bind(project).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,9,'stale-workspace','stale','http://127.0.0.1:1/')")
+        .bind(Uuid::new_v4()).bind(project).execute(&pool).await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended',last_preview_at=now(),wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
+    for kept_preview in [false, true] {
+        sqlx::query("UPDATE team_delivery_bindings SET state='active',preview_ports=CASE WHEN $2 THEN '{3000}'::bigint[] ELSE '{}'::bigint[] END WHERE id=$1")
+            .bind(binding).bind(kept_preview).execute(&pool).await?;
+        assert_activity(&state, actor, org, project, thread, "asleep", "suspended").await?;
+    }
+
+    // Retrying the same delivery is a new execution even before a supervisor exists.
+    let mut previous = Value::Null;
+    for (operation, seconds) in [("activity-retry-one", 1_i32), ("activity-retry-two", 2)] {
+        sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id,created_at) SELECT $1,$2,$3,id,$4,now()+make_interval(secs=>$5) FROM team_deliveries WHERE thread_id=$1 LIMIT 1")
+            .bind(thread).bind(actor).bind(operation).bind(grant).bind(seconds as f64).execute(&pool).await?;
+        let status = super::status(&state, actor, org, thread).await?;
+        let execution = &status["activity"]["execution"];
+        assert_eq!(execution["conversationId"], json!(conversation));
+        assert_eq!(execution["sessionId"], Value::Null);
+        assert_eq!(execution["generation"], 2);
+        assert_eq!(execution["retryId"], json!(format!("{actor}:{operation}")));
+        assert_ne!(execution["retryId"], previous);
+        previous = execution["retryId"].clone();
+        let detail = crate::workspace::project_thread(&state, actor, thread).await?;
+        assert_eq!(detail["teamWork"]["activity"]["execution"], *execution);
+        let list = crate::workspace::list_threads(&state, actor, Some(org), Some(project)).await?;
+        let summary = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(thread))
+            .unwrap();
+        assert_eq!(summary["teamWork"]["activity"]["execution"], *execution);
+    }
+    sqlx::query("DELETE FROM team_delivery_retries WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='queued' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_deliveries SET state='queued' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='requested',generation=0,sandbox_id=NULL,last_preview_at=NULL WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
 
     // An open question names its text and respondent, and wins.
     sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask','Which region should this ship to?',$3)")
@@ -268,6 +397,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let status = super::status(&state, actor, org, thread).await?;
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["attention"], merged, "{status}");
+    assert_eq!(status["activity"]["kind"], "terminal");
+    assert_eq!(status["activity"]["reason"], "merged");
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Merged", "{view}");
     let mut conn = pool.acquire().await?;
@@ -308,6 +439,65 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id,created_at) SELECT $1,$2,'retry-after-pull-request',id,$3,now()+interval '1 second' FROM team_deliveries WHERE thread_id=$1 LIMIT 1")
         .bind(thread).bind(actor).bind(grant).execute(&pool).await?;
     failed(&super::status(&state, actor, org, thread).await?);
+    for terminal in ["completed", "failed", "stopped"] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(terminal)
+            .execute(&pool)
+            .await?;
+        let detail = crate::workspace::project_thread(&state, actor, thread).await?;
+        let list = crate::workspace::list_threads(&state, actor, Some(org), Some(project)).await?;
+        let summary = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(thread))
+            .unwrap();
+        assert_eq!(
+            detail["teamWork"]["activity"]["kind"], "terminal",
+            "{detail}"
+        );
+        assert_eq!(
+            detail["teamWork"]["activity"]["reason"], terminal,
+            "{detail}"
+        );
+        for key in ["kind", "reason", "execution"] {
+            assert_eq!(
+                summary["teamWork"]["activity"][key], detail["teamWork"]["activity"][key],
+                "{key}"
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn assert_activity(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    kind: &str,
+    reason: &str,
+) -> anyhow::Result<()> {
+    let status = super::status(state, actor, org, thread).await?;
+    let detail = crate::workspace::project_thread(state, actor, thread).await?;
+    let list = crate::workspace::list_threads(state, actor, Some(org), Some(project)).await?;
+    let summary = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(thread))
+        .unwrap();
+    for activity in [
+        &status["activity"],
+        &detail["teamWork"]["activity"],
+        &summary["teamWork"]["activity"],
+    ] {
+        assert_eq!(activity["kind"], kind, "{activity}");
+        assert_eq!(activity["reason"], reason, "{activity}");
+        assert_eq!(activity["execution"], status["activity"]["execution"]);
+    }
     Ok(())
 }
 
@@ -334,6 +524,10 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         delivery: None,
         last_delivery: None,
         change_merged: false,
+        execution: Value::Null,
+        serving: false,
+        continuation: false,
+        last_turn: None,
     };
     let kind = |state: &str| derive(&signals(state), respondent)["waitingFor"]["kind"].clone();
     assert_eq!(kind("waiting"), "question");
@@ -359,6 +553,10 @@ fn failed(change_merged: bool, subscribed: bool) -> Signals {
         delivery: None,
         last_delivery: Some(Uuid::new_v4()),
         change_merged,
+        execution: json!({"conversationId":Uuid::new_v4(),"sessionId":"supervisor","retryId":null,"generation":1}),
+        serving: false,
+        continuation: false,
+        last_turn: None,
     }
 }
 
@@ -404,4 +602,271 @@ fn failed_work_whose_change_is_not_merged_asks_for_a_retry() {
         ..failed(false, true)
     };
     assert_eq!(derive(&running, Uuid::new_v4())["state"], "Working");
+}
+
+#[test]
+fn activity_lifecycle_table_uses_work_and_current_environment_not_attention() {
+    let now = chrono::Utc::now();
+    for (work, phase, serving, wake, expected, reason) in [
+        ("running", Some("active"), true, false, "active", "running"),
+        (
+            "running",
+            Some("active"),
+            false,
+            false,
+            "unknown",
+            "unconfirmed_execution",
+        ),
+        (
+            "running",
+            None,
+            false,
+            false,
+            "unknown",
+            "unconfirmed_execution",
+        ),
+        (
+            "running",
+            Some("retired"),
+            false,
+            false,
+            "unknown",
+            "unconfirmed_execution",
+        ),
+        (
+            "running",
+            Some("requested"),
+            false,
+            false,
+            "starting",
+            "requested",
+        ),
+        (
+            "running",
+            Some("starting"),
+            true,
+            false,
+            "starting",
+            "starting",
+        ),
+        ("running", Some("lost"), false, false, "starting", "lost"),
+        (
+            "running",
+            Some("suspended"),
+            false,
+            true,
+            "starting",
+            "wake",
+        ),
+        (
+            "running",
+            Some("suspended"),
+            false,
+            false,
+            "asleep",
+            "suspended",
+        ),
+        (
+            "running",
+            Some("quiesced"),
+            false,
+            false,
+            "asleep",
+            "quiesced",
+        ),
+        ("ready", Some("active"), true, false, "waiting", "ready"),
+        (
+            "waiting",
+            Some("starting"),
+            false,
+            false,
+            "waiting",
+            "waiting",
+        ),
+        ("blocked", Some("active"), true, false, "waiting", "blocked"),
+        ("queued", Some("active"), true, false, "queued", "delivery"),
+        (
+            "completed",
+            Some("active"),
+            true,
+            true,
+            "terminal",
+            "completed",
+        ),
+        ("failed", Some("active"), true, true, "terminal", "failed"),
+        (
+            "stopped",
+            Some("starting"),
+            true,
+            true,
+            "terminal",
+            "stopped",
+        ),
+    ] {
+        let mut s = failed(false, true);
+        s.state = work.into();
+        s.environment = phase.map(str::to_owned);
+        s.serving = serving;
+        s.wake_requested = wake;
+        let result = derive_activity(&s, now);
+        assert_eq!(result["kind"], expected, "{work}/{phase:?}: {result}");
+        assert_eq!(result["reason"], reason);
+        assert_eq!(result["execution"], s.execution);
+        assert_eq!(result["observedAt"], json!(now));
+    }
+}
+
+#[test]
+fn activity_precedence_covers_human_waits_sleep_capacity_backoff_and_continuation() {
+    let now = chrono::Utc::now();
+    let mut s = failed(false, true);
+    s.state = "running".into();
+    s.environment = Some("active".into());
+    s.serving = true;
+    s.last_turn = Some("turn.failed".into());
+    assert_eq!(derive_activity(&s, now)["reason"], "failed_turn");
+    s.last_turn = Some("turn.started".into());
+    s.continuation = true;
+    assert_eq!(derive_activity(&s, now)["reason"], "continuation");
+    s.question = Some((Uuid::new_v4(), "Approve?".into(), Uuid::new_v4()));
+    assert_eq!(derive_activity(&s, now)["kind"], "waiting");
+    s.question = None;
+    s.proposals.push(Uuid::new_v4());
+    assert_eq!(derive_activity(&s, now)["reason"], "knowledge_acceptance");
+    s.proposals.clear();
+    s.environment = Some("suspended".into());
+    s.continuation = false;
+    s.delivery = Some(Delivery {
+        id: Uuid::new_v4(),
+        state: "queued".into(),
+        attempts: 1,
+        failure_code: Some("timeout".into()),
+        next_attempt_at: now + chrono::Duration::seconds(30),
+    });
+    assert_eq!(derive_activity(&s, now)["reason"], "backoff");
+    s.held_for_capacity = true;
+    assert_eq!(derive_activity(&s, now)["reason"], "capacity");
+    s.held_for_capacity = false;
+    s.delivery.as_mut().unwrap().next_attempt_at = now;
+    assert_eq!(derive_activity(&s, now)["reason"], "wake");
+    for state in ["blocked", "exhausted"] {
+        s.delivery.as_mut().unwrap().state = state.into();
+        assert_eq!(derive_activity(&s, now)["kind"], "waiting");
+    }
+    s.state = "failed".into();
+    s.change_merged = true;
+    s.question = Some((Uuid::new_v4(), "Old question".into(), Uuid::new_v4()));
+    s.continuation = true;
+    assert_eq!(derive_activity(&s, now)["reason"], "merged");
+    assert_eq!(
+        project_activity(Some(derive_activity(&s, now)), Some("paused"), true, true)["kind"],
+        "terminal"
+    );
+    for backend in ["paused", "uncertain", "blocked", "cancelled"] {
+        let terminal = project_activity(Some(derive_activity(&s, now)), Some(backend), true, true);
+        assert_eq!(terminal["kind"], "terminal");
+        assert_eq!(terminal["reason"], "merged");
+    }
+    s.state = "running".into();
+    s.question = None;
+    s.delivery = None;
+    s.continuation = false;
+    s.environment = Some("active".into());
+    s.serving = true;
+    for (phase, initial) in [("active", "active"), ("starting", "starting")] {
+        s.environment = Some(phase.into());
+        let activity = derive_activity(&s, now);
+        assert_eq!(activity["kind"], initial);
+        for (backend, asked, kind, reason) in [
+            (Some("paused"), false, "unknown", "unconfirmed_execution"),
+            (Some("uncertain"), false, "unknown", "unconfirmed_execution"),
+            (Some("blocked"), false, "waiting", "blocked"),
+            (Some("cancelled"), true, "terminal", "cancelled"),
+            (None, true, "waiting", "question"),
+        ] {
+            let projected = project_activity(Some(activity.clone()), backend, true, asked);
+            assert_eq!(
+                projected["kind"], kind,
+                "{initial}/{backend:?}: {projected}"
+            );
+            assert_eq!(projected["reason"], reason);
+            assert_eq!(projected["execution"], activity["execution"]);
+        }
+        let restricted = project_activity(Some(activity), Some("running"), false, false);
+        assert_eq!(restricted["kind"], "unknown");
+        assert_eq!(restricted["reason"], "source_access");
+        assert_eq!(restricted["execution"], Value::Null);
+    }
+    for status in [
+        "paused",
+        "uncertain",
+        "failed",
+        "completed",
+        "stopped",
+        "actionRequired",
+        "approval",
+    ] {
+        assert_eq!(
+            project_activity(None, Some(status), true, false)["kind"],
+            "unknown"
+        );
+    }
+    assert_eq!(project_activity(None, None, true, false)["kind"], "unknown");
+    assert_eq!(
+        project_activity(None, Some("running"), true, false)["kind"],
+        "unknown"
+    );
+}
+
+#[test]
+fn activity_execution_changes_only_for_authoritative_retry_session_or_generation() {
+    let now = chrono::Utc::now();
+    let mut s = failed(false, true);
+    let terminal = derive_activity(&s, now);
+    s.state = "running".into();
+    s.environment = Some("active".into());
+    s.serving = true;
+    assert_eq!(derive_activity(&s, now)["execution"], terminal["execution"]);
+    for (field, replacement) in [
+        ("sessionId", json!("replacement-supervisor")),
+        ("retryId", json!(Uuid::new_v4())),
+        ("generation", json!(2)),
+    ] {
+        let original = s.execution.clone();
+        s.execution[field] = replacement;
+        assert_ne!(derive_activity(&s, now)["execution"], terminal["execution"]);
+        s.execution = original;
+    }
+}
+
+#[test]
+fn activity_starting_and_serving_outrank_capacity_and_backoff() {
+    let now = chrono::Utc::now();
+    let mut s = failed(false, true);
+    s.state = "running".into();
+    s.environment = Some("active".into());
+    s.serving = true;
+    s.held_for_capacity = true;
+    s.delivery = Some(Delivery {
+        id: Uuid::new_v4(),
+        state: "queued".into(),
+        attempts: 1,
+        failure_code: Some("timeout".into()),
+        next_attempt_at: now + chrono::Duration::seconds(30),
+    });
+    assert_eq!(derive_activity(&s, now)["kind"], "active");
+    s.wake_requested = true;
+    assert_eq!(derive_activity(&s, now)["reason"], "wake");
+    s.wake_requested = false;
+    s.environment = Some("starting".into());
+    assert_eq!(derive_activity(&s, now)["kind"], "starting");
+    s.environment = Some("lost".into());
+    assert_eq!(derive_activity(&s, now)["kind"], "starting");
+    s.environment = Some("requested".into());
+    assert_eq!(derive_activity(&s, now)["reason"], "capacity");
+    s.environment = Some("active".into());
+    s.continuation = true;
+    assert_eq!(derive_activity(&s, now)["reason"], "continuation");
+    s.state = "completed".into();
+    assert_eq!(derive_activity(&s, now)["kind"], "terminal");
 }

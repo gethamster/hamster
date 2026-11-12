@@ -1,0 +1,188 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readThreadActivity, THREAD_ACTIVITY_FRESHNESS_MS } from './thread-activity.mjs';
+
+const now = Date.parse('2026-11-12T12:00:00Z');
+const execution = { conversationId: 'conversation', sessionId: 'session', retryId: null, generation: 1 };
+const work = { state: 'running', progress: 'Editing files', attention: { state: 'Working', stage: 'Execution in progress' } };
+const input = (kind = 'active', extra = {}) => ({
+  activity: { kind, reason: 'test', execution: { ...execution }, observedAt: new Date(now).toISOString() },
+  work,
+  response: { receivedAt: now },
+  freshSince: now - 1,
+  now,
+  ...extra,
+});
+const read = (kind, extra, state) => readThreadActivity(input(kind, extra), state);
+
+test('only fresh active and starting animate; every other kind stays static', () => {
+  const expected = {
+    active: [true, 'Execution in progress · Editing files'],
+    starting: [true, 'Starting…'],
+    waiting: [false, 'Execution in progress · Editing files'],
+    asleep: [false, 'Paused'],
+    queued: [false, 'Queued'],
+    terminal: [false, 'Execution in progress · Editing files'],
+    unknown: [false, 'Execution in progress · Editing files · Status may be out of date'],
+  };
+  for (const [kind, [animate, label]] of Object.entries(expected)) {
+    const value = read(kind);
+    assert.equal(value.animate, animate, kind);
+    assert.equal(value.label, label, kind);
+  }
+});
+
+test('waiting, progress, needs-you and merged outcomes retain existing wording', () => {
+  assert.equal(read('waiting', { work: { attention: { stage: 'Connect a coding subscription' } } }).label, 'Connect a coding subscription');
+  const merged = { state: 'failed', progress: 'Old failure', attention: { state: 'Done', stage: 'Merged' } };
+  assert.equal(read('terminal', { work: merged }).label, 'Merged');
+  const owner = { title: 'Thread', phase: 'discovery', teamWork: { attention: {} } };
+  const presentation = { row: { title: 'Thread', state: 'Needs you', stage: 'Waiting' }, node: {}, owner };
+  assert.equal(read('waiting', { work: null, presentation }).label, 'Needs your input');
+  presentation.row.state = 'Working';
+  assert.equal(read('active', { work: null, presentation }).label, 'In progress');
+});
+
+test('browser response freshness expires at the fifteen-second boundary', () => {
+  assert.equal(THREAD_ACTIVITY_FRESHNESS_MS, 15_000);
+  for (const age of [14_999, 15_000, 15_001]) {
+    const value = read('starting', { response: { receivedAt: now - age }, freshSince: now - 20_000 });
+    assert.equal(value.animate, age < THREAD_ACTIVITY_FRESHNESS_MS);
+    if (age >= THREAD_ACTIVITY_FRESHNESS_MS) assert.equal(value.label, 'Starting… · Status may be out of date');
+  }
+});
+
+test('mount and wake require a successful response after their freshness boundary', () => {
+  assert.equal(read('active', { response: { receivedAt: null } }).animate, false);
+  const previous = read('active');
+  const waking = read('active', { freshSince: now + 1, now: now + 1 }, previous.state);
+  assert.equal(waking.animate, false);
+  assert.equal(waking.label, 'Execution in progress · Editing files · Status may be out of date');
+  assert.equal(read('active', {
+    freshSince: now + 1, now: now + 2, response: { receivedAt: now + 2 },
+  }, waking.state).animate, true);
+});
+
+test('all refresh failures immediately stop animation and retain the last label', () => {
+  const previous = read('starting');
+  for (const response of [{ receivedAt: now, failed: true }, ...[401, 403, 404, 500, 503].map((status) => ({ receivedAt: now, status }))]) {
+    const value = read('active', { response }, previous.state);
+    assert.equal(value.animate, false);
+    assert.equal(value.label, 'Starting… · Status may be out of date');
+  }
+  const failed = read('active', { response: { receivedAt: now, failed: true } }, previous.state);
+  assert.equal(read('active', {}, failed.state).animate, true);
+});
+
+test('unknown or missing observations retain the last known label without animation', () => {
+  const previous = read('starting');
+  for (const activity of [null, { ...input().activity, kind: 'unknown' }, { ...input().activity, kind: 'future-kind' }]) {
+    const value = read('unknown', { activity }, previous.state);
+    assert.equal(value.animate, false);
+    assert.equal(value.label, 'Starting… · Status may be out of date');
+  }
+  assert.equal(read('unknown', { work: null }).label, 'Activity unavailable · Status may be out of date');
+});
+
+test('terminal memory is structural, immutable and sticky against out-of-order active snapshots', () => {
+  const initial = read('active');
+  const ended = read('terminal', { work: { state: 'completed', attention: { stage: 'Done' } } }, initial.state);
+  assert.deepEqual(initial.state.terminalByExecution, {});
+  for (const age of [1, 0, -1]) {
+    const activity = { ...input().activity, observedAt: new Date(now - age).toISOString() };
+    const value = read('active', { activity, now: now + 1 }, ended.state);
+    assert.equal(value.animate, false);
+    assert.match(value.label, /^Done(?: · Status may be out of date)?$/);
+  }
+});
+
+test('an older terminal snapshot also suppresses already-observed active work', () => {
+  const initial = read('active');
+  const activity = { ...input('terminal').activity, observedAt: new Date(now - 1).toISOString() };
+  const value = read('terminal', { activity, work: { attention: { stage: 'Stopped' } } }, initial.state);
+  assert.equal(value.animate, false);
+  assert.equal(value.label, 'Stopped · Status may be out of date');
+});
+
+test('a new explicit retry execution can animate but its predecessor cannot revive', () => {
+  const ended = read('terminal', { work: { attention: { stage: 'Execution failed' } } });
+  const activity = { ...input().activity, execution: { ...execution, sessionId: 'retry-session', retryId: 'retry' } };
+  const retry = read('active', { activity }, ended.state);
+  assert.equal(retry.animate, true);
+  assert.equal(read('active', {}, retry.state).animate, false);
+  const generation = { ...activity, execution: { ...activity.execution, generation: 2 } };
+  assert.equal(read('starting', { activity: { ...generation, kind: 'starting' } }, ended.state).animate, true);
+});
+
+test('each execution identity field independently permits a new execution', () => {
+  const ended = read('terminal', { work: { attention: { stage: 'Execution failed' } } });
+  for (const change of [{ retryId: 'retry' }, { generation: 2 }, { sessionId: 'new-session' }, { conversationId: 'new-conversation' }]) {
+    const activity = { ...input().activity, execution: { ...execution, ...change } };
+    const value = read('active', { activity }, ended.state);
+    assert.equal(value.animate, true, JSON.stringify(change));
+  }
+});
+
+test('failed terminal responses cannot poison terminal memory', () => {
+  const initial = read('active');
+  for (const response of [{ receivedAt: now, failed: true }, { receivedAt: now, status: 403 }]) {
+    const activity = { ...input('terminal').activity, reason: 'failed' };
+    const failed = read('terminal', { activity, response }, initial.state);
+    assert.equal(failed.animate, false);
+    assert.deepEqual(failed.state.terminalByExecution, {});
+    assert.equal(read('active', {}, failed.state).animate, true);
+  }
+});
+
+test('older terminal observations cannot replace a newer merged outcome', () => {
+  const activity = { ...input('terminal').activity, reason: 'merged' };
+  const merged = read('terminal', { activity });
+  const older = { ...activity, reason: 'failed', observedAt: new Date(now - 1).toISOString() };
+  const value = read('terminal', { activity: older }, merged.state);
+  assert.equal(value.animate, false);
+  assert.equal(value.label, 'Merged · Status may be out of date');
+  assert.deepEqual(value.state.terminalByExecution, merged.state.terminalByExecution);
+  const active = read('active', {}, value.state);
+  assert.equal(active.animate, false);
+  assert.equal(active.label, 'Merged');
+});
+
+test('stale responses cannot replace newer labels or revive activity', () => {
+  const previous = read('waiting', { work: { attention: { stage: 'Question for you' } } });
+  const activity = { ...input().activity, observedAt: new Date(now - 1).toISOString() };
+  const value = read('active', { activity }, previous.state);
+  assert.equal(value.animate, false);
+  assert.equal(value.label, 'Question for you · Status may be out of date');
+});
+
+test('missing execution identity and bad timestamps cannot animate', () => {
+  for (const change of [{ execution: null }, { observedAt: 'not-a-date' }]) {
+    assert.equal(read('active', { activity: { ...input().activity, ...change } }).animate, false);
+  }
+  assert.equal(read('active', { response: { receivedAt: now + 1 } }).animate, false);
+});
+
+test('server clock skew does not change browser response freshness', () => {
+  for (const skew of [-3_600_000, 3_600_000]) {
+    const activity = { ...input().activity, observedAt: new Date(now + skew).toISOString() };
+    assert.equal(read('active', { activity }).animate, true);
+    const terminal = { ...activity, kind: 'terminal', reason: 'completed' };
+    const ended = read('terminal', { activity: terminal });
+    assert.equal(ended.animate, false);
+    assert.equal(ended.label, 'Execution complete');
+    assert.equal(read('active', { activity }, ended.state).animate, false);
+  }
+});
+
+test('terminal reasons override lagging running work and use established outcome labels', () => {
+  const outcomes = { completed: 'Execution complete', stopped: 'Execution stopped', failed: 'Execution failed', merged: 'Merged', cancelled: 'Cancelled' };
+  for (const [reason, label] of Object.entries(outcomes)) {
+    const activity = { ...input('terminal').activity, reason };
+    const value = read('terminal', { activity });
+    assert.equal(value.animate, false);
+    assert.equal(value.label, label);
+  }
+  const activity = { ...input('terminal').activity, reason: 'failed' };
+  const merged = { state: 'failed', progress: 'Old failure', attention: { state: 'Done', stage: 'Merged' } };
+  assert.equal(read('terminal', { activity, work: merged }).label, 'Merged');
+});

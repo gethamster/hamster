@@ -1,0 +1,83 @@
+import { workSummaryText } from './work-summary-text.mjs';
+import { threadListPresentation } from './thread-list-presentation.mjs';
+
+export const THREAD_ACTIVITY_FRESHNESS_MS = 15_000;
+
+const labels = {
+  starting: 'Starting…',
+  asleep: 'Paused',
+  queued: 'Queued',
+  unknown: 'Activity unavailable',
+  stale: 'Status may be out of date',
+};
+
+const outcomeLabels = {
+  completed: 'Execution complete',
+  stopped: 'Execution stopped',
+  failed: 'Execution failed',
+  merged: 'Merged',
+  cancelled: 'Cancelled',
+};
+
+function executionKey(execution) {
+  return execution ? JSON.stringify([execution.conversationId, execution.sessionId, execution.retryId, execution.generation]) : null;
+}
+
+function activityLabel(activity, work, presentation) {
+  const summary = workSummaryText(work).headline;
+  const status = presentation && threadListPresentation(presentation.row, presentation.node, presentation.owner).status;
+  if (activity?.kind === 'terminal' && outcomeLabels[activity.reason]) {
+    return activity.reason === 'failed' && work?.attention?.state === 'Done' && summary
+      ? summary : outcomeLabels[activity.reason];
+  }
+  if (['starting', 'asleep', 'queued'].includes(activity?.kind)) return labels[activity.kind];
+  return summary || status || labels.unknown;
+}
+
+/**
+ * Pass the returned state back for this thread only. Keep it across wake, but advance freshSince
+ * on mount/wake before rendering cached data. response describes the latest refresh attempt;
+ * receivedAt is the browser time of its successful response, or null before the first success.
+ * A pending refresh keeps the preceding response. Failure sets failed (including network errors).
+ * Re-read with a new now on freshness expiry even if no response arrives.
+ */
+export function readThreadActivity({ activity, work, presentation, response, freshSince, now }, previous) {
+  let state = previous ?? { lastKnown: null, terminalByExecution: {} };
+  const successful = !response.failed && !(response.status >= 400) && response.receivedAt != null;
+  const freshResponse = successful && response.receivedAt >= freshSince
+    && response.receivedAt <= now && now - response.receivedAt < THREAD_ACTIVITY_FRESHNESS_MS;
+
+  const observedAt = Date.parse(activity?.observedAt);
+  const key = executionKey(activity?.execution);
+  const previousTerminal = key && state.terminalByExecution[key];
+  if (successful && activity?.kind === 'terminal' && key && Number.isFinite(observedAt)
+    && (!previousTerminal || observedAt >= previousTerminal.observedAt)) {
+    state = {
+      ...state,
+      terminalByExecution: {
+        ...state.terminalByExecution,
+        [key]: { observedAt, label: activityLabel(activity, work, presentation) },
+      },
+    };
+  }
+  const terminal = key && state.terminalByExecution[key];
+  const known = ['active', 'starting', 'waiting', 'asleep', 'queued', 'terminal'].includes(activity?.kind);
+  const newer = !state.lastKnown || observedAt >= state.lastKnown.observedAt;
+  if (successful && known && Number.isFinite(observedAt)
+    && (newer || (terminal && state.lastKnown?.execution === key))) {
+    const label = terminal?.label || activityLabel(activity, work, presentation);
+    state = {
+      lastKnown: { kind: terminal ? 'terminal' : activity.kind, execution: key, observedAt: Math.max(observedAt, state.lastKnown?.observedAt ?? observedAt), label },
+      terminalByExecution: state.terminalByExecution,
+    };
+  }
+
+  const current = state.lastKnown;
+  const fresh = freshResponse && known && Number.isFinite(observedAt) && newer;
+  const label = current?.label || activityLabel(activity, work, presentation);
+  return {
+    animate: Boolean(fresh && key && current?.execution === key && ['active', 'starting'].includes(current.kind)),
+    label: fresh ? label : `${label} · ${labels.stale}`,
+    state,
+  };
+}
