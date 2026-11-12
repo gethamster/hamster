@@ -257,7 +257,7 @@ not cover a teammate. An organization admin can also connect GitHub from this ch
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source` | none | Shows that a thread can be created (`ready`, true even before setup) and what to do next in `nextStep`. Setup is finished when `sourceReady` and `codingSubscription` are both true. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured` (null while `githubUnavailable`), `githubConnected`, `githubConnectLink` (for an admin while `githubConnected` is false: `unopened` or `expired` when the person never opened `redirectUrl`, else `none`), and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
+| read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code waits for approval, and returns as soon as it is approved, expires or fails. Shows that a thread can be created (`ready`, true even before setup) and what to do next in `nextStep`. Setup is finished when `sourceReady` and `codingSubscription` are both true. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured` (null while `githubUnavailable`), `githubConnected`, `githubConnectLink` (for an admin while `githubConnected` is false: `unopened` or `expired` when the person never opened `redirectUrl`, else `none`), `githubDeviceCode` (for an admin while `githubConnected` is false: `waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories the admin could push to when they last connected GitHub, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`; `availableNote` says how to refresh it. `mustConnectGitHub` and `connectStep` appear when the admin must connect their own GitHub account first. `waiting` lists selected repositories that get no GitHub access, each with `fullName` and `reason` (`installation_not_connected`, `installation_gone`, `binder_gone`, `binder_not_linked`, `binder_must_reconnect`), the same for whoever asks; `sourceMissing` says the step for each. `githubUnavailable` means GitHub could not be checked, so `sourceReady` is false until a later read. `unreachableAccounts` lists accounts that didn't answer. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository already selected keeps the member who chose it; only its base branch may change. A newly listed one binds to you and must be one you could push to when you last connected GitHub. One left out is removed. To take over a repository, send the list without it, then send it again with it. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Supabuild. |
@@ -566,16 +566,23 @@ and references first; open an available decision card only on request.
 ## github
 
 Connecting the GitHub App is an organization admin's step. Call `update github/installations`.
-When it returns `userCode`, send in one message `installUrl` (leave it out when the person
-says the App is already installed) and `userCode` with `verificationUri`: they install the
-App on the account that owns the code, then enter the code on GitHub. Their browser needs
-no Supabuild sign-in. If you can run commands on the person's own machine, also copy
-`userCode` to their clipboard and open `verificationUri` (on macOS
-`printf %s CODE | pbcopy; open URL`), and tell them to paste the code and click Authorize;
-still show the code in your message. Never click or approve on GitHub for them. Supabuild connects GitHub by itself once they approve, and posts
-`setup.updated` (`step` `github`) to this connection's webhook. Without a webhook, read
-`source` when they say they are done: `githubDeviceCode` says whether the code still waits,
-expired (get a new one) or failed (`githubDeviceDetail` says the next step).
+When it returns `userCode`, send one short message, two or three sentences: install the App
+with `installUrl` on the account that owns the code (leave this out when the person says it
+is already installed), then enter `userCode` at `verificationUri` and click Authorize, and
+you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later
+setup steps, and do not ask them to tell you when they are done. If you can run commands
+on the person's own machine, also copy `userCode` to their clipboard and open
+`verificationUri` (on macOS `printf %s CODE | pbcopy; open URL`); still show the code.
+Never click or approve on GitHub for them.
+
+Supabuild connects GitHub by itself once they approve, and posts `setup.updated` (`step`
+`github`) to this connection's webhook or events subscription. Without either, right after
+sending the code, call `read source?wait=github`: it holds up to 45 seconds and returns as
+soon as the code is approved, expires or fails. Call it again while `githubDeviceCode` is
+`waiting`, for about 2 minutes in all. Once `githubConnected` is true, go straight on to the
+repositories. If it still waits after that, end your turn: say you will continue when they
+are back. `githubDeviceCode` `expired` means get a new code; `failed` means follow
+`githubDeviceDetail`.
 
 Without `userCode` (the App's device flow is off), send `installUrl` first. It does not call
 Supabuild back. Then open `redirectUrl` in the same browser already signed in to this Supabuild.

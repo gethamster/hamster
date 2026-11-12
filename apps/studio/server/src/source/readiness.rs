@@ -162,7 +162,7 @@ fn connect_link_step(readiness: &Value) -> Option<&'static str> {
         _ => None,
     }
 }
-const DEVICE_CODE_WAITING: &str = "githubDeviceCode is waiting: the person has not approved userCode on GitHub yet. Tell them to install the App with installUrl on the account that owns the code if they have not, then enter userCode at verificationUri. Supabuild connects GitHub by itself once they approve; when they say they are done, read source again";
+const DEVICE_CODE_WAITING: &str = "githubDeviceCode is waiting: the person has not approved userCode on GitHub yet. Without a webhook or events subscription, call read source?wait=github, which returns as soon as they approve, for about 2 minutes in all; do not ask them to tell you when they are done";
 const DEVICE_CODE_EXPIRED: &str = "githubDeviceCode is expired: the person did not approve userCode in time. Call update github/installations again and send the new userCode with verificationUri";
 const DEVICE_CODE_FAILED: &str = "githubDeviceCode is failed: the person approved the code, but GitHub did not connect. Follow githubDeviceDetail, which says the next step";
 const CONNECT_LINK_UNOPENED: &str = "githubConnectLink is unopened: the person has not opened redirectUrl yet. Tell them the App install on GitHub is not enough, and send only redirectUrl again";
@@ -308,7 +308,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             how.push(step.to_owned());
         } else if readiness["githubConnected"] == false {
             how.push(
-                "call update github/installations. When it returns userCode, send in one message installUrl (leave it out if they say the App is already installed) and userCode with verificationUri: they install the App on the account that owns the code, then enter the code on GitHub. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Their browser needs no Supabuild sign-in, and Supabuild connects GitHub by itself once they approve. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Supabuild there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
+                "call update github/installations. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if they say it is already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself once they approve: without a webhook or events subscription, call read source?wait=github right after, which returns as soon as they approve, for about 2 minutes in all. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Supabuild there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
             );
         }
         if readiness["repositories"]

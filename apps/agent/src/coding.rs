@@ -59,11 +59,15 @@ pub enum Input {
         operation_id: String,
         harness: Harness,
         prompt: String,
+        #[serde(default)]
+        wait_seconds: Option<u64>,
     },
     Steer {
         operation_id: String,
         attempt_id: String,
         message: String,
+        #[serde(default)]
+        wait_seconds: Option<u64>,
     },
     Inspect {
         attempt_id: String,
@@ -92,7 +96,7 @@ pub fn tool_schema() -> Value {
         "harness":{"type":"string","enum":["claude","codex","cursor"],"description":"Required for start."},
         "prompt":{"type":"string","description":"Required for start: the coding task, including the paths of any repository checkouts."},
         "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
-        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."},
+        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For start, steer and inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."},
         "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}
     }})
 }
@@ -974,15 +978,46 @@ impl Supervisor {
                 "Native session identity changed"
             );
         }
-        Ok(
-            json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
+        let mut result = json!({"attemptId":attempt_id,"harness":attempt.harness,"nativeSessionId":attempt.native_session_id,
             "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
             "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
             "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
             "heartbeatAt":heartbeat,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
-            "note":"A heartbeat or exit is liveness, not validation or delivery."}),
-        )
+            "note":"A heartbeat or exit is liveness, not validation or delivery."});
+        if state == "failed" {
+            // A failed turn says why, so nobody reads the session's files to find out.
+            result["lastError"] =
+                json!(summary.last_error.unwrap_or_else(|| match turn.exit_code {
+                    Some(code) if code > 128 => format!(
+                        "The session's process was ended by signal {} and printed no error.",
+                        code - 128
+                    ),
+                    Some(code) => format!(
+                        "The session's process exited with code {code} and printed no error."
+                    ),
+                    None => "The session's process ended and printed no error.".to_owned(),
+                }));
+        }
+        Ok(result)
+    }
+
+    /// The result of a start or steer after waiting for its turn: the session's state
+    /// when it stops or `wait` ends, so a short turn costs the caller one call, not two.
+    /// With no wait, or a launch that is not running, the result is returned as it is.
+    pub async fn waited(&self, started: Value, wait: std::time::Duration) -> anyhow::Result<Value> {
+        let attempt = started["attemptId"].as_str().map(str::to_owned);
+        match attempt {
+            Some(attempt) if !wait.is_zero() && started["state"] == "running" => {
+                let mut settled = self.inspect_waiting(&attempt, wait).await?;
+                // Keep what only the launch reports.
+                if let Some(replayed) = started.get("replayed") {
+                    settled["replayed"] = replayed.clone();
+                }
+                Ok(settled)
+            }
+            _ => Ok(started),
+        }
     }
 
     /// Wait while the session runs, checking its process every second, then inspect
@@ -1017,6 +1052,43 @@ struct Summary {
     completed: bool,
     error: bool,
     last_message: Option<String>,
+    /// What the session's process said about a failure: an error event's message, or
+    /// the last lines it wrote that are not events (a crash prints those).
+    last_error: Option<String>,
+}
+
+/// Characters of a failure's own words returned to the minion.
+const ERROR_CHARS: usize = 600;
+
+fn tail(text: &str, limit: usize) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    characters[characters.len().saturating_sub(limit)..]
+        .iter()
+        .collect()
+}
+
+/// Characters of a session's final message kept from its start and from its end.
+const REPORT_PART: usize = 2000;
+
+/// A session's final message for the minion: whole when it fits, otherwise its start and
+/// its end. A report opens with what was found and changed and closes with the commit and
+/// the commands run, and the minion needs both.
+///
+/// Foundry, 11 November 2026: only the last 1,500 characters were kept, so a report
+/// arrived starting mid-sentence without its cause, changed files or commit, and the
+/// minion read them back with `git log` and `git diff` in its own shell.
+fn report(message: &str) -> String {
+    let characters: Vec<char> = message.chars().collect();
+    if characters.len() <= REPORT_PART * 2 {
+        return message.to_owned();
+    }
+    let omitted = characters.len() - REPORT_PART * 2;
+    let part = |part: &[char]| part.iter().collect::<String>();
+    format!(
+        "{}\n[{omitted} characters left out]\n{}",
+        part(&characters[..REPORT_PART]),
+        part(&characters[characters.len() - REPORT_PART..])
+    )
 }
 
 /// Bounded projection of harness stream events; raw output stays in the sandbox.
@@ -1026,22 +1098,22 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
         return Ok(summary);
     };
     use std::io::{BufRead, Read};
+    let mut plain: std::collections::VecDeque<String> = Default::default();
+    let mut said = None;
     for line in std::io::BufReader::new(file.take(OUTPUT_LIMIT)).lines() {
-        let Ok(event) = serde_json::from_str::<Value>(&line?) else {
+        let line = line?;
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            // Not an event: what the process itself printed, a crash message for example.
+            if !line.trim().is_empty() {
+                if plain.len() == 5 {
+                    plain.pop_front();
+                }
+                plain.push_back(tail(line.trim_end(), ERROR_CHARS));
+            }
             continue;
         };
         summary.events += 1;
-        let text = |v: &Value| {
-            v.as_str().map(|s| {
-                s.chars()
-                    .rev()
-                    .take(1500)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<String>()
-            })
-        };
+        let text = |v: &Value| v.as_str().map(report);
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => {
                 summary.session = event["session_id"].as_str().map(Into::into)
@@ -1059,10 +1131,23 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
                 summary.last_message = text(&event["item"]["text"])
             }
             Some("turn.completed") => summary.completed = true,
-            Some("turn.failed" | "error") => summary.error = true,
+            Some("turn.failed" | "error") => {
+                summary.error = true;
+                said = [
+                    &event["message"],
+                    &event["error"]["message"],
+                    &event["error"],
+                ]
+                .into_iter()
+                .find_map(|value| value.as_str())
+                .map(|message| tail(message, ERROR_CHARS))
+                .or(said);
+            }
             _ => {}
         }
     }
+    summary.last_error = said
+        .or_else(|| (!plain.is_empty()).then(|| tail(&Vec::from(plain).join("\n"), ERROR_CHARS)));
     Ok(summary)
 }
 
@@ -1275,17 +1360,29 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             operation_id,
             harness,
             prompt,
+            wait_seconds,
         } => (
             Some(operation_id.clone()),
-            supervisor.start(operation_id, *harness, prompt).await?,
+            supervisor
+                .waited(
+                    supervisor.start(operation_id, *harness, prompt).await?,
+                    inspect_wait(*wait_seconds),
+                )
+                .await?,
         ),
         Input::Steer {
             operation_id,
             attempt_id,
             message,
+            wait_seconds,
         } => (
             Some(operation_id.clone()),
-            supervisor.steer(operation_id, attempt_id, message).await?,
+            supervisor
+                .waited(
+                    supervisor.steer(operation_id, attempt_id, message).await?,
+                    inspect_wait(*wait_seconds),
+                )
+                .await?,
         ),
         Input::Cancel {
             operation_id,
@@ -1324,6 +1421,84 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_turn_reports_what_its_process_said() {
+        use super::summarize;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.jsonl");
+        // A crash prints lines that are not events after the last event.
+        std::fs::write(
+            &path,
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n{\"type\":\"assistant\"}\n\nFATAL ERROR: Reached heap limit\nAborted (core dumped)\n",
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert_eq!(summary.events, 2);
+        assert_eq!(
+            summary.last_error.as_deref(),
+            Some("FATAL ERROR: Reached heap limit\nAborted (core dumped)")
+        );
+        // An error event's own message is preferred to other output.
+        std::fs::write(
+            &path,
+            "stray line\n{\"type\":\"error\",\"message\":\"rate limited\"}\n",
+        )
+        .unwrap();
+        let summary = summarize(&path).unwrap();
+        assert!(summary.error);
+        assert_eq!(summary.last_error.as_deref(), Some("rate limited"));
+        // A process that printed nothing gives no words to pass on.
+        std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
+        assert_eq!(summarize(&path).unwrap().last_error, None);
+    }
+    #[test]
+    fn start_and_steer_accept_a_wait() {
+        use super::Input;
+        let start: Input = serde_json::from_value(serde_json::json!({"action":"start",
+            "operation_id":"o","harness":"claude","prompt":"p","wait_seconds":120}))
+        .unwrap();
+        assert!(matches!(
+            start,
+            Input::Start {
+                wait_seconds: Some(120),
+                ..
+            }
+        ));
+        let steer: Input = serde_json::from_value(
+            serde_json::json!({"action":"steer","operation_id":"o","attempt_id":"a","message":"m"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            steer,
+            Input::Steer {
+                wait_seconds: None,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn a_long_final_report_keeps_its_start_and_its_end() {
+        use super::{REPORT_PART, report};
+        let short = "Fixed the effect in ReleaseBuilds.tsx. Commit 38ac880c.";
+        assert_eq!(report(short), short);
+        let long = format!(
+            "CAUSE {} {} COMMIT 38ac880c",
+            "a".repeat(REPORT_PART),
+            "é".repeat(REPORT_PART * 2)
+        );
+        let kept = report(&long);
+        assert!(kept.starts_with("CAUSE aaa"), "{}", &kept[..40]);
+        assert!(kept.ends_with("COMMIT 38ac880c"));
+        let omitted = long.chars().count() - REPORT_PART * 2;
+        assert!(kept.contains(&format!("[{omitted} characters left out]")));
+        assert_eq!(
+            kept.chars().count(),
+            REPORT_PART * 2
+                + format!("\n[{omitted} characters left out]\n")
+                    .chars()
+                    .count()
+        );
+    }
     #[test]
     fn capture_watcher_reuses_the_existing_capture_bound() {
         use super::CAPTURE_TICK_SECS;

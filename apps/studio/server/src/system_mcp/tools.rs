@@ -453,7 +453,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             crate::system_mcp::people::REMOVE_GRANT,
             object(json!({"grantId": uuid()}), &["grantId"]),
         ),
-        ("source.get", object(json!({}), &[])),
+        (
+            "source.get",
+            object(json!({"wait":{"type":"string","enum":["github"]}}), &[]),
+        ),
         (
             crate::system_mcp::source::LIST_OPERATION,
             object(json!({}), &[]),
