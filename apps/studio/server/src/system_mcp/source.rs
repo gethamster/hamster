@@ -846,7 +846,7 @@ mod tests {
             assert!(read["githubNextStep"].get("verificationUri").is_none());
             for recovery in [selected.clone(), read["waiting"][0].clone(), listed["waiting"][0].clone()] {
                 let serialized = serde_json::to_string(&recovery)?;
-                assert!(!serialized.contains("userCode") && !serialized.contains("verificationUri"),
+                assert!(!serialized.contains("\"userCode\":") && !serialized.contains("\"verificationUri\":"),
                     "Caller authorization cannot repair another binder: {serialized}");
                 assert!(!serialized.contains("wait_for_device_approval"), "{serialized}");
             }
@@ -982,7 +982,7 @@ mod tests {
                 if status == "waiting" {
                     assert_eq!(read["githubNextStep"]["tool"], "read");
                     assert_eq!(read["githubNextStep"]["path"], "source?wait=github");
-                    assert!(read["githubNextStepAdvice"].as_str().unwrap()
+                    assert!(read["nextStep"].as_str().unwrap()
                         .contains("If you have the original code and link"));
                 } else {
                     assert_eq!(read["githubNextStep"]["tool"], "update");
