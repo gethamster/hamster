@@ -59,8 +59,12 @@ pub(crate) async fn placed(state: &AppState, conversation: Uuid) -> AppResult<bo
     let Some((project, _)) = chief_project(state, conversation).await? else {
         return Ok(false);
     };
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1) OR EXISTS(SELECT 1 FROM projects WHERE id=$1 AND backend_project_id='system-operations')")
-        .bind(project).fetch_one(&state.pool).await?)
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1)")
+            .bind(project)
+            .fetch_one(&state.pool)
+            .await?,
+    )
 }
 
 /// Active binding and key for a verified workspace callback.
@@ -92,15 +96,15 @@ pub(crate) async fn route(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
-    routed(state, conversation, true, true).await
+    routed(state, conversation, true).await
 }
 
-/// Required reads retain ordinary workspace activity without demanding diagnostic compute.
+/// Required reads count as workspace activity.
 pub(crate) async fn read_route(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
-    routed(state, conversation, false, true).await
+    routed(state, conversation, true).await
 }
 
 /// Background copies and event streams preserve an active workspace's quiet clock.
@@ -108,23 +112,17 @@ pub(crate) async fn route_without_activity(
     state: &AppState,
     conversation: Uuid,
 ) -> AppResult<Option<minion::Route>> {
-    routed(state, conversation, false, false).await
+    routed(state, conversation, false).await
 }
 
 async fn routed(
     state: &AppState,
     conversation: Uuid,
-    demand: bool,
     activity: bool,
 ) -> AppResult<Option<minion::Route>> {
     let Some((project, _)) = chief_project(state, conversation).await? else {
         return Ok(None);
     };
-    let (diagnostic, allocated): (bool, bool) = sqlx::query_as("SELECT backend_project_id IS NOT DISTINCT FROM 'system-operations',EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1) FROM projects WHERE id=$1")
-        .bind(project).fetch_one(&state.pool).await?;
-    if diagnostic && demand && !allocated {
-        ensure(state, project).await?;
-    }
     let mut tx = state.pool.begin().await?;
     let Some((phase, archived, failure, retry_at, attempting)) = sqlx::query_as::<_, (String, bool, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool)>(
         "SELECT w.phase,p.archived_at IS NOT NULL,w.start_failure_class,w.start_retry_at,w.start_attempt_at IS NOT NULL FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
@@ -133,20 +131,11 @@ async fn routed(
     .fetch_optional(&mut *tx)
     .await?
     else {
-        return if diagnostic {
-            Err(AppError::Unavailable(REQUESTED.into()))
-        } else {
-            Ok(None)
-        };
+        return Ok(None);
     };
     if archived {
         return Err(AppError::Forbidden);
     }
-    let phase = if diagnostic && demand {
-        diagnostic_demand(&mut *tx, project).await?
-    } else {
-        phase
-    };
     if failure.is_some() || (phase == "lost" && !attempting) {
         tx.commit().await?;
         return Err(start_failed(failure.as_deref(), retry_at));
@@ -160,27 +149,18 @@ async fn routed(
         return Err(AppError::Unavailable(REQUESTED.into()));
     }
     match phase.as_str() {
-        // New demand can cancel quiet sleep, but not retirement of a revoked binding.
-        "idle" if !diagnostic || demand => {
-            if diagnostic {
-                let has_active_binding: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE w.project_id=$1 AND b.state='active')")
-                    .bind(project).fetch_one(&mut *tx).await?;
-                if !has_active_binding {
-                    tx.commit().await?;
-                    return Err(AppError::Unavailable(WAKING.into()));
-                }
-            }
+        "idle" => {
             sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now(),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
         }
-        "active" if activity && (!diagnostic || demand) => {
+        "active" if activity => {
             sqlx::query("UPDATE team_workspaces SET last_activity_at=now() WHERE project_id=$1")
                 .bind(project)
                 .execute(&mut *tx)
                 .await?;
         }
         // Sleeping or stopping: record one wake request; the caller retries.
-        "suspended" | "stopping" if !diagnostic || demand => {
+        "suspended" | "stopping" => {
             sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
             tx.commit().await?;
@@ -250,21 +230,13 @@ async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
     Ok(())
 }
 
-/// Record explicit demand without reviving a generation whose binding was retired.
-async fn diagnostic_demand<'e>(db: impl sqlx::PgExecutor<'e>, project: Uuid) -> AppResult<String> {
-    // A retained row without a sandbox needs provisioning, not an in-place wake.
-    // The row lock also serializes this with unused-row reconciliation.
-    Ok(sqlx::query_scalar("UPDATE team_workspaces w SET phase=CASE WHEN w.phase='suspended' AND w.sandbox_id IS NULL THEN 'requested' ELSE w.phase END,wake_requested_at=COALESCE(w.wake_requested_at,now()),last_activity_at=CASE WHEN w.phase='active' THEN now() ELSE w.last_activity_at END FROM projects p WHERE p.id=w.project_id AND p.id=$1 AND p.archived_at IS NULL AND p.backend_project_id='system-operations' RETURNING w.phase")
-        .bind(project).fetch_one(db).await?)
-}
-
 /// Seconds between sweeps that request ordinary project team workspaces.
 pub const ENSURE_INTERVAL_SECONDS: u64 = 10;
 
-/// Request missing ordinary project workspaces. Diagnostic workspaces start only
-/// on execution demand. Failed principal registration retries on the next sweep.
+/// Request missing project workspaces. Archived projects are excluded.
+/// Failed principal registration retries on the next sweep.
 pub async fn ensure_all(state: &AppState) -> AppResult<usize> {
-    let missing: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.archived_at IS NULL AND p.backend_project_id IS DISTINCT FROM 'system-operations' AND NOT EXISTS(SELECT 1 FROM team_workspaces w WHERE w.project_id=p.id) ORDER BY p.id")
+    let missing: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM team_workspaces w WHERE w.project_id=p.id) ORDER BY p.id")
         .fetch_all(&state.pool)
         .await?;
     let mut ensured = 0;
@@ -285,11 +257,6 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     if action == "workspace_ensure" {
         let project = id(input, "projectId")?;
         ensure(state, project).await?;
-        let diagnostic: bool = sqlx::query_scalar("SELECT backend_project_id IS NOT DISTINCT FROM 'system-operations' FROM projects WHERE id=$1")
-            .bind(project).fetch_one(&state.pool).await?;
-        if diagnostic {
-            diagnostic_demand(&state.pool, project).await?;
-        }
         return Ok(json!({"projectId":project}));
     }
     let project = id(input, "projectId")?;
@@ -412,7 +379,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                 .bind(project).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url,application_revision) VALUES($1,$2,$3,$4,$5,$6,$7)")
                 .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).bind(revision).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=CASE WHEN EXISTS(SELECT 1 FROM projects WHERE id=$1 AND backend_project_id='system-operations') THEN wake_requested_at ELSE NULL END,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
             json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})
         }
@@ -516,11 +483,6 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     let archived: Vec<Uuid> = sqlx::query_scalar("SELECT w.project_id FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NOT NULL")
         .fetch_all(&mut *tx).await?;
     archive_in_tx(&mut tx, &archived).await?;
-    // Retire old eagerly allocated diagnostics only when no execution ever used them.
-    // An allocated generation follows the owner's normal stop handshake; never delete it.
-    // Revoke bindings atomically for every retired phase; even starting has a live binding.
-    sqlx::query("WITH retired AS (UPDATE team_workspaces w SET phase=CASE WHEN w.sandbox_id IS NULL THEN 'suspended' ELSE 'idle' END,start_failure_class=NULL,start_retry_at=NULL,start_attempt_at=NULL,updated_at=now() FROM projects p WHERE p.id=w.project_id AND p.archived_at IS NULL AND p.backend_project_id='system-operations' AND w.phase IN ('requested','starting','active','lost') AND w.wake_requested_at IS NULL AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.project_id=p.id AND (c.harness_session_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_sessions s WHERE s.conversation_id=c.id) OR EXISTS(SELECT 1 FROM backend_operations o WHERE o.resource_id=c.id))) RETURNING w.project_id) UPDATE team_workspace_bindings b SET state='revoked',revoked_at=now(),revoke_reason='idle_suspension' FROM retired r WHERE b.project_id=r.project_id AND b.state='active'")
-        .execute(&mut *tx).await?;
     tx.commit().await?;
     let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
@@ -560,8 +522,8 @@ pub(crate) fn require_project(
     }
 }
 
-/// Seconds without Chief traffic before an active workspace is stopped. Ordinary
-/// projects are always on by default; diagnostics default to 900 seconds.
+/// Seconds without Chief traffic before an active workspace is stopped.
+/// Project workspaces are always on unless idle sleep is configured.
 fn idle_after() -> Option<i64> {
     studio_core::env::var("STUDIO_WORKSPACE_IDLE_SECONDS")
         .ok()
@@ -575,8 +537,10 @@ fn idle_after() -> Option<i64> {
 /// Conversation transcripts are copied into Studio first (ADR 0008), so stopping compute
 /// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    let quiet = idle_after().map(|seconds| seconds as f64);
-    let candidates: Vec<(Uuid, bool)> = sqlx::query_as("SELECT w.project_id,w.last_activity_at<now()-make_interval(secs=>COALESCE($1,900)*3) FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.phase='active' AND ($1::double precision IS NOT NULL OR p.backend_project_id='system-operations') AND w.last_activity_at<now()-make_interval(secs=>COALESCE($1,900)) ORDER BY w.last_activity_at")
+    let Some(quiet) = idle_after().map(|seconds| seconds as f64) else {
+        return Ok(false);
+    };
+    let candidates: Vec<(Uuid, bool)> = sqlx::query_as("SELECT project_id,last_activity_at<now()-make_interval(secs=>$1*3) FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) ORDER BY last_activity_at")
         .bind(quiet)
         .fetch_all(&state.pool)
         .await?;
@@ -597,7 +561,7 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
         // Recheck it with the phase atomically, rather than trusting the candidate read.
         let changed = sqlx::query("UPDATE team_workspaces SET phase='idle',wake_requested_at=NULL,updated_at=now() WHERE project_id=$1 AND phase='active' AND last_activity_at<now()-make_interval(secs=>$2)")
             .bind(project)
-            .bind(quiet.unwrap_or(900.0))
+            .bind(quiet)
             .execute(&state.pool)
             .await?;
         if changed.rows_affected() > 0 {

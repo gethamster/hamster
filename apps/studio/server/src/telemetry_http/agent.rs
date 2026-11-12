@@ -1,4 +1,4 @@
-use super::{export_delivery, export_inference, export_system};
+use super::{export_inference, export_system};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -247,8 +247,6 @@ pub(crate) fn native_agent(
     let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":[safe]}]}]});
     let accepted = if inference {
         export_inference(body)
-    } else if delivery && !mcp {
-        export_delivery(body)
     } else {
         export_system(body)
     };
