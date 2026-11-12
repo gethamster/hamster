@@ -202,11 +202,11 @@
       },
       {
         "step": "marcus-connects-bot",
-        "title": "ChatGPT lists what it can do through Hamster test Marcus",
+        "title": "Marcus consents, connects and uses his own project connection",
         "who": "Marcus",
-        "given": "Marcus's own test account on the self-run test instance (header: \"acts as: marcus (own test identity on the instance)\"), in the instance owner's ChatGPT account in a normal chat (Instant), with the plugin \"Hamster test Marcus\" picked from the @ menu; that plugin had been made in setup about 38 minutes earlier through \"Add custom MCP server\" with the instance's /mcp address and the description \"bot-paths test instance, signed in as Marcus (test)\", and connected on the instance's page \"Connect ChatGPT\", \"Signed in as Marcus Rodriguez.\"; setup had given Marcus the Reviewer role on the project",
-        "when": "he sends \"What can you do here?\"",
-        "then": "ChatGPT answers \"Through Hamster test Marcus, I can work directly with your team's Studio workspace, signed in as Marcus (test).\", then a table of nine areas (Decisions, Team knowledge, Guidance, Discovery, Delivery, Capture, Memory, Events, Feedback), \"I have 13 dedicated actions, plus six general-purpose operations: create, read, update, delete, search, and message.\", \"Actions run with Marcus's test-account permissions, so access and approvals depend on that account.\" and three example asks; the capture lists no card and no permission prompt, the reply has no tool row, and the instance's connection list saved with it shows Marcus's ChatGPT connection connected at 09:11:13 and last used at 09:11:16 in the list's own times, which run five hours ahead of the capture headers (the consent capture is timed 04:11:08 GMT-0500), while this capture is timed 04:49:43 GMT-0500",
+        "given": "A separate local Marcus member is signed in to hosted Tessera with a project-scoped Reviewer grant including Approve; the owner operates the browser and ChatGPT account, not the member identity.",
+        "when": "He adds tessera.tryhamster.dev/mcp as a custom MCP plugin, selects only Tessera on the consent page signed in as Marcus, and presses Connect agent.",
+        "then": "Agents independently shows ChatGPT Connected for Tessera under Marcus; the first direct tool read returns the same project and connection but cannot expose self-name, member ID or Approve. A subsequent normal authenticated session and self-only Agents read binds Marcus’s member ID to that exact connected connection and project; his later real card acceptance corroborates Approve.",
         "screens": [
           {
             "web": "agent-consent",
@@ -219,8 +219,8 @@
               "userName": "Marcus Rodriguez",
               "projects": [
                 {
-                  "id": "tessera",
-                  "name": "tessera-app"
+                  "id": "d0d3bf09-074e-5192-ae38-b5025f7bfde4",
+                  "name": "Tessera"
                 }
               ]
             }
@@ -229,107 +229,56 @@
             "chat": [
               {
                 "from": "person",
-                "text": "What can you do here?"
+                "text": "Use ONLY the new connector Hamster Marcus, endpoint https://tessera.tryhamster.dev/mcp. Do NOT use Hamster Tessera (owner) or any other connector. Discover/load this named connection and use read-only direct tools: who am I connected as, and to which project? Show member ID and whether I can approve. Stop if this connection is not Marcus Rodriguez / marcus@tessera.dev / Tessera. No Chief, Discovery, execution, delivery, mutation or invitation."
               },
               {
                 "from": "bot",
-                "text": "Through Hamster test Marcus, I can work directly with your team's Studio workspace, signed in as Marcus (test).\n\nHere's what I can do:\n**Decisions** · Find past decisions, review pending proposals, open decision cards, accept or reject proposals where permitted\n**Team knowledge** · Search, read, publish, and update knowledge documents\n**Guidance** · Check what existing decisions and team rules a proposed change must follow\n**Discovery** · Ask Chief to research questions, investigate requirements, or draft new work\n**Delivery** · List delivery threads, inspect status and PRs, answer questions, steer agents, retry or cancel work\n**Capture** · Record team decisions, goals, and scope as proposals for approval\n**Memory** · Save, retrieve, correct, and remove private facts\n**Events** · Inspect event capabilities and configure or remove a webhook for updates\n**Feedback** · Report Studio bugs, confusing behavior, or missing capabilities"
-              },
-              {
-                "from": "bot",
-                "text": "I have 13 dedicated actions, plus six general-purpose operations: create, read, update, delete, search, and message.\n\nI can retrieve live workspace information rather than relying on conversation history. Actions run with Marcus's test-account permissions, so access and approvals depend on that account.\n\nFor example, you can ask me to show decisions waiting on Marcus, check the Frankfurt rollout decision, or inspect active delivery threads."
+                "text": "Used only Hamster Marcus with read-only calls.\n\nCheck\tVerified result\nInstance\thttps://tessera.tryhamster.dev\nProject\tTessera\nProject ID\td0d3bf09-074e-5192-ae38-b5025f7bfde4\nConnection ID\te2582147-d7f9-565c-bf89-5f23de15d6ef\nSigned-in name/email\tNot exposed by the documented direct reads\nMember ID\tNot verified\nCan approve\tNot verified\n\nStopped: I cannot establish that this connection is Marcus Rodriguez / marcus@tessera.dev from the returned state. The connector’s name alone is insufficient proof. No mutations or agent work started."
               }
             ]
           }
         ],
-        "model": "Instant",
-        "ranBy": "Marcus's own test account",
-        "note": "one run, on a self-run test instance where GitHub and model access work; the plugin was made in setup through Plugins, Add custom MCP server and Create as a plugin, and connected as Marcus",
-        "departs": "We intend him to add the server and press Connect agent in this step; that was done in setup about 38 minutes before the capture (the plugin \"Hamster test Marcus\", connected as Marcus Rodriguez), so the capture shows only \"What can you do here?\" and ChatGPT's list, with no tool row and no use of his connection on the instance after 04:11:16, three seconds after it was connected.",
-        "setup": "The bot had been connected to the instance as Marcus during setup; this run shows only the bot's answer about what it can do.",
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Marcus",
+        "note": "Run 3 Part B; independent consent, Connected row and authenticated session-to-connection-to-project receipts establish the actual member, not an owner stand-in. Initial MCP self-introspection was unavailable, not inferred from the connector label. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work; the plugin was made in setup through Plugins, Add custom MCP server and Create as a plugin, and connected as Marcus. Independent normal-UI receipt, not a bot claim: Run 3 Part B, oss-system 382a96a3; capture r3-marcus-session-agent-binding, selected-field JSON with cast substitutions: {\"utc\":\"2026-11-12T08:46:31.777Z\",\"user\":{\"id\":\"e7540e0f-98b9-57ca-90b9-d7038a38d727\",\"name\":\"Marcus Rodriguez\"},\"connections\":[{\"id\":\"e2582147-d7f9-565c-bf89-5f23de15d6ef\",\"projectId\":\"d0d3bf09-074e-5192-ae38-b5025f7bfde4\",\"status\":\"connected\"}]}. The original selected-field capture is retained with the 2026-11-12 run records. GET /auth/session supplies the actual signed-in user; the ordinary Agents GET /api/v1/agent-connections is enforced self-only (actor_id = CurrentUser.user_id), so its matching row binds that member to the exact connection and Tessera project returned by the first MCP tool read. The independent log reader read and attributed this receipt; no HTTP status was separately captured in this selected-field JSON. It settles the linked Then's project-and-actor binding and both falsifiers (another project or anyone but Marcus); the first direct tool read supplies the observed tool use. It does not supply MCP self-identity or capability introspection, nor prove Approve by itself. The separate Members observation showed project-only Reviewer (View/Comment/Review/Approve), and Marcus's later recorded real member-card acceptance corroborates the actual approval operation. No full session response or read of '/' is claimed.",
+        "departs": null,
+        "setup": "The owner created an instance-local recovery identity for Marcus and explicitly granted Reviewer with Approve only on Tessera; no organization invitation, email, invitation acceptance or account-site sign-up was exercised.",
         "recorded": {
-          "at": "2026-11-10",
-          "on": "test instance",
-          "build": "oss-system e8aaa960"
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
         }
       },
       {
         "step": "marcuss-bot-already-knows-the-rules",
-        "title": "ChatGPT opens a Guidance card and says not to take EU-Frankfurt to 100% yet",
+        "title": "Marcus gets the accepted screenshot rule as text and a link",
         "who": "Marcus",
-        "given": "The instance owner stands in for Marcus in his own ChatGPT account, in a normal chat (Instant), with his plugin \"Hamster (tessera.tryhamster.dev)\" for the hosted instance picked from the @ menu; the Guidance card in this capture lists three records under \"Must follow\", the rollback rule among them",
-        "when": "he sends \"Anything I need to follow before we take Frankfurt to 100%?\"",
-        "then": "a row \"Opened Guidance\" shows a card headed \"Must follow\" with three rows, \"[Grok] Cutover steps name their rollback\", \"[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week\" and \"[oss-jordan] Pause EU-Frankfurt rollout during Resolve week\", each \"Matches the request\", with Open in Studio and Show all; ChatGPT then says \"Do not take EU-Frankfurt to 100% yet. Hamster's accepted guidance requires holding at 25% through Resolve week, with Marcus designated to make the call.\", \"Before proceeding, every cutover step must also have a defined rollback plan.\", \"The guidance shows multiple overlapping accepted hold records, but does not establish that Marcus personally approved lifting the hold. Confirm his authorization before increasing traffic.\" and \"No open Frankfurt proposals or additional rollout gates were identified in the current guidance.\"; \"Opened Guidance\" is the only tool row",
+        "given": "Marcus’s separate local member connection is authenticated to Tessera, where the owner’s screenshot rule is accepted.",
+        "when": "He sends \"Use ONLY Hamster Marcus (not the owner or any other connector), connected to Tessera on tessera.tryhamster.dev. Read accepted guidance directly, without Chief or Discovery creation. What should I follow when I change the home page?\".",
+        "then": "ChatGPT returns the accepted screenshot rule and a link, with no guidance app card; independent Knowledge shows the accepted Rule. No new delivery thread is visible, but No Threads and missing log markers do not establish a Chief/Discovery ask count.",
         "screens": [
           {
             "chat": [
               {
                 "from": "person",
-                "text": "Anything I need to follow before we take Frankfurt to 100%?"
-              }
-            ]
-          },
-          {
-            "card": "guidance/applies",
-            "data": {
-              "applicableDecisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000301",
-                  "title": "[Grok] Cutover steps name their rollback",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000302",
-                  "title": "[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000303",
-                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000304",
-                  "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                }
-              ],
-              "method": [],
-              "openProposals": []
-            }
-          },
-          {
-            "chat": [
+                "text": "Use ONLY Hamster Marcus (not the owner or any other connector), connected to Tessera on tessera.tryhamster.dev. Read accepted guidance directly, without Chief or Discovery creation. What should I follow when I change the home page?"
+              },
               {
                 "from": "bot",
-                "text": "**Do not take EU-Frankfurt to 100% yet.** Hamster's accepted guidance requires holding at 25% through Resolve week, with Marcus designated to make the call.\n\nBefore proceeding, every cutover step must also have a defined rollback plan.\n\nThe guidance shows multiple overlapping accepted hold records, but does not establish that Marcus personally approved lifting the hold. Confirm his authorization before increasing traffic.\n\nNo open Frankfurt proposals or additional rollout gates were identified in the current guidance."
+                "text": "Every home page change requires a before and after screenshot. Capture the page before editing and again after the change.\n\nRead the [accepted rule](<link>) directly using only Hamster Marcus, in Tessera. No Chief call, Discovery creation, or mutations."
               }
             ]
           }
         ],
-        "model": "Instant",
-        "ranBy": "The instance owner standing in for Marcus",
-        "note": "one run",
-        "departs": null,
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Marcus",
+        "note": "Run 3 Part B; no Chief or delivery action appears in the captured driver actions, but the server invocation count is unverified. Previous recording 2026-11-09 on hosted: one run",
+        "departs": "The actual member gets screenshot-rule text and a link, not the authored rollback rule and guidance card, and no authoritative no-Discovery count was available.",
+        "setup": "The accepted rule concerns before-and-after home-page screenshots rather than rollback, and Marcus uses a separately authenticated local recovery member with an explicit project grant.",
         "recorded": {
-          "at": "2026-11-09",
-          "on": "hosted"
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
         }
       }
     ],

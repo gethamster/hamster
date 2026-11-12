@@ -43,8 +43,11 @@ test("overview label definitions retain stable identities, canonical actors, pro
   const deployment = boxes.find(box => box.id === "D7");
   assert.equal(deployment.built, false);
   assert.equal(deployment.outsidePath, true);
-  for (const id of ["B8", "B9", "B10", "B11", "D5", "D8", "E7", "E8", "E9"]) {
+  for (const id of ["B8", "B10", "B11", "D5", "D8", "E7", "E8", "E9"]) {
     assert.equal(boxes.find(box => box.id === id).proof, "unproven", `${id}: proof is not inferred from wiring`);
+  }
+  for (const id of ["B6", "B9", "C6"]) {
+    assert.equal(boxes.find(box => box.id === id).proof, "hosted", `${id}: retained hosted observation`);
   }
 });
 
@@ -246,8 +249,8 @@ test("every flow file is a story, a done-when, our steps and what was recorded, 
         assert.ok(!linked.has(entry.step) || entry.step === null, `${where}: recorded twice`);
         linked.add(entry.step);
         assert.ok(entry.who && entry.ranBy?.trim(), `${where}: who took it and who ran it`);
-        // Every hosted run was the instance owner's, standing in for the persona, and its ranBy says so.
-        if (entry.recorded?.on === "hosted") assert.match(entry.ranBy, /instance owner/i, `${where}: ranBy says the instance owner stood in`);
+        // Hosted recordings identify an owner stand-in or a separate member test account.
+        if (entry.recorded?.on === "hosted") assert.match(entry.ranBy, /instance owner|separate member test account/i, `${where}: ranBy identifies the account that acted`);
         for (const key of ["model", "blocked", "note"]) assert.ok(entry[key] === undefined || (typeof entry[key] === "string" && entry[key].trim()), `${where}: ${key}`);
         // What happened there, in its own words: a title and one Given, When and Then, each one line. The When is one
         // action, the first message sent; a follow-up and its reply are the Then, in order.
