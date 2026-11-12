@@ -89,8 +89,6 @@ COMPILED_MARKDOWN_FILES = frozenset({
 SANDBOX_ACCESS_PROFILES = frozenset({
     'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
     'apps/studio/server/examples/thread-minion/github-installation.profile.yaml',
-    # Not a profile: its config tests pin the provider sign-in policy (src/config.rs).
-    'apps/studio/server/examples/provider-sign-in/policy.yaml',
 })
 
 # Agent files Studio's tests read to pin Studio's copies: the delivery branch name
