@@ -579,14 +579,13 @@ impl SystemMcp {
     /// person's own recent browser sign-in, and a provisioned hosted instance's account site
     /// owns its invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
-        let handoff = if call.operation() == people::INVITE
-            && call.arguments.get("subject").is_none()
-        {
-            self.invitations().await
-        } else {
-            crate::auth::identity::IdentityConfig::from_env()
-                .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
-        };
+        let handoff =
+            if call.operation() == people::INVITE && call.arguments.get("subject").is_none() {
+                self.invitations().await
+            } else {
+                crate::auth::identity::IdentityConfig::from_env()
+                    .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
+            };
         let handoff = match handoff {
             Ok(handoff) => handoff,
             Err(error) => return Ok(tools::outcome(call, Err(error))),
@@ -664,7 +663,8 @@ impl SystemMcp {
     ) -> Result<Value, AppError> {
         let hosted = identity.is_some_and(|identity| {
             !identity.permits_private_invitations(&self.state.config.federation)
-        }) || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
+        }) || self.state.config.federation.mode
+            == crate::auth::federation::config::Mode::Tenant;
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
         let environment_origin = if hosted && configured_origin.is_none() {
             studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
@@ -1006,7 +1006,7 @@ impl SystemMcp {
                 )
                 .await?;
                 let member = crate::member_state(&self.state).await?;
-                crate::workspace::commands::execute_member(
+                let outcome = crate::workspace::commands::execute_member(
                     &member,
                     grant.actor_id,
                     thread,
@@ -1017,7 +1017,21 @@ impl SystemMcp {
                         payload: serde_json::json!({"text": message}),
                     },
                 )
-                .await?;
+                .await;
+                if matches!(&outcome, Err(AppError::ThreadMessagePermission("execute"))) {
+                    let posted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM commands c JOIN workspace_messages m ON m.author_id=c.actor_id AND m.operation_id=c.operation_id AND m.thread_id=$4 WHERE c.org_id=$1 AND c.actor_id=$2 AND c.operation_id=$3 AND c.kind='external:message' AND c.state='undelivered' AND c.result IS NULL AND c.request->>'threadId'=$4::text AND c.request->>'action'='message' AND c.request->'payload'->>'text'=$5)")
+                        .bind(grant.org_id)
+                        .bind(grant.actor_id)
+                        .bind(key)
+                        .bind(thread)
+                        .bind(&message)
+                        .fetch_one(&self.state.pool)
+                        .await?;
+                    if posted {
+                        return Err(AppError::CardThreadCommentPosted);
+                    }
+                }
+                outcome?;
                 Ok(serde_json::json!({
                     "threadId": thread,
                     "sent": true,

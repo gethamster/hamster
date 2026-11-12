@@ -717,6 +717,33 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
     .collect();
     let id = Uuid::new_v4();
     let head = "a".repeat(40);
+    for (error, recovery) in [
+        (
+            AppError::ThreadMessagePermission("execute"),
+            "You need execute access on this thread.",
+        ),
+        (
+            AppError::ThreadMessagePermission("comment"),
+            "You need comment access on this thread.",
+        ),
+        (
+            AppError::CardThreadCommentPosted,
+            "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
+        ),
+    ] {
+        let refused = ChangeAction::AskForChanges.outcome(false, Err(error));
+        assert_eq!(
+            refused["structuredContent"]["error"],
+            json!({
+                "code": "forbidden",
+                "status": 403,
+                "message": "You do not have access to this action.",
+                "retryable": false,
+                "recovery": recovery
+            }),
+            "{refused}"
+        );
+    }
     for action in ChangeAction::ALL {
         let tool = serde_json::to_value(action.definition()).unwrap();
         assert_eq!(tool["name"], action.name());

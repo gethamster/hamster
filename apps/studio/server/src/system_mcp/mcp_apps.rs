@@ -627,6 +627,7 @@ impl ChangeAction {
             crate::error::AppError::ThreadMessagePermission(permission) => Some(*permission),
             _ => None,
         };
+        let comment_posted = matches!(&error, crate::error::AppError::CardThreadCommentPosted);
         let (status, message) = tools::failure(error);
         let code = tools::code(status);
         let recovery = match (self, code) {
@@ -641,6 +642,9 @@ impl ChangeAction {
                 "You need merge access to Git on this project to approve it."
             }
             (ChangeAction::AskForChanges, "forbidden") => match message_permission {
+                _ if comment_posted => {
+                    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again."
+                }
                 Some("comment") => "You need comment access on this thread.",
                 Some("execute") => "You need execute access on this thread.",
                 _ => "You do not have access to send this message.",

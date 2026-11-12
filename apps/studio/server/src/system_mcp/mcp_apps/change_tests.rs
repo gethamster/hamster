@@ -537,7 +537,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?)
     };
     let mut permission_results = Vec::new();
-    // Without either permission, the first (comment) gate refuses the call.
+    // Comment access stores a comment; execute access is also needed to send it to live work.
     for (grant, missing) in [
         (&commenter, "execute"),
         (&executor, "comment"),
@@ -547,13 +547,40 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let approval =
             approvals::mint(&pool, grant, ChangeAction::AskForChanges, &binding, "").await?;
         let before = delivery().await?;
-        let card = call(
-            grant,
-            "ask_for_changes",
-            ask(thread, Uuid::new_v4(), &approval),
-        )
-        .await?;
+        let operation = Uuid::new_v4();
+        let card = call(grant, "ask_for_changes", ask(thread, operation, &approval)).await?;
         let after_card = delivery().await?;
+        let stored_messages: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM workspace_messages WHERE thread_id=$1 AND author_id=$2",
+        )
+        .bind(thread)
+        .bind(grant.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored_messages, i64::from(missing == "execute"));
+        assert_eq!(commands(grant.actor_id).await?, stored_messages);
+        if missing == "execute" {
+            let stored: Value = sqlx::query_scalar("SELECT request FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:message' AND state='undelivered' AND result IS NULL")
+                .bind(org)
+                .bind(grant.actor_id)
+                .bind(format!("{CARD_KEY_PREFIX}{operation}"))
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(stored["threadId"], thread.to_string());
+            assert_eq!(stored["payload"]["text"], "Make the button blue.");
+            let member_state = crate::member_state(&state).await?;
+            let viewed =
+                crate::workspace::project_thread(&member_state, full.actor_id, thread).await?;
+            let comments: Vec<_> = viewed["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["authorId"] == commenter.actor_id.to_string())
+                .collect();
+            assert_eq!(comments.len(), 1, "{viewed}");
+            assert_eq!(comments[0]["author"], "Commenter");
+            assert_eq!(comments[0]["text"], "Make the button blue.");
+        }
         let path = call(
             grant,
             "message",
@@ -589,7 +616,11 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 "status": 403,
                 "message": "You do not have access to this action.",
                 "retryable": false,
-                "recovery": format!("You need {missing} access on this thread.")
+                "recovery": if missing == "execute" {
+                    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.".to_owned()
+                } else {
+                    format!("You need {missing} access on this thread.")
+                }
             }),
             "card missing {missing}: {card}"
         );

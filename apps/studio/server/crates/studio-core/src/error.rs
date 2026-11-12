@@ -50,6 +50,9 @@ pub enum AppError {
     /// Its transport status and message remain the same as `Forbidden`.
     #[error("You do not have access to this action.")]
     ThreadMessagePermission(&'static str),
+    /// The card confirmed its comment was stored, but execute access blocked delivery.
+    #[error("You do not have access to this action.")]
+    CardThreadCommentPosted,
     #[error("The requested item was not found.")]
     NotFound,
     #[error("{0}")]
@@ -91,7 +94,7 @@ impl IntoResponse for AppError {
             Self::LoginExpired => (StatusCode::CONFLICT, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::ReauthenticationRequired => (StatusCode::FORBIDDEN, self.to_string()),
-            Self::Forbidden | Self::ThreadMessagePermission(_) => {
+            Self::Forbidden | Self::ThreadMessagePermission(_) | Self::CardThreadCommentPosted => {
                 (StatusCode::FORBIDDEN, self.to_string())
             }
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
