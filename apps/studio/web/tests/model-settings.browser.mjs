@@ -13,6 +13,7 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
 const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault };
+const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
 let settings = complete;
 const writes = [];
 await page.route('**/api/**', route => reply(route, []));
@@ -54,6 +55,19 @@ try {
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
   }
+  for (const eligibility of [
+    { usable: undefined },
+    ...[null, 'false', 0].map(usable => ({ usable })),
+    { usable: false, unusableMessage: 'Provider unavailable' },
+    { usable: false, unusableReason: 'hosted_provider_transport_not_configured' },
+    { usable: false, unusableReason: 0, unusableMessage: 'Provider unavailable' },
+    { usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: 0 },
+  ]) {
+    settings = { ...complete, connections: [{ ...connection, ...eligibility }] };
+    await open();
+    await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('alert')
+      .getByText('Model settings are unavailable. Update the Studio server and reload.').waitFor();
+  }
   settings = complete;
   await open();
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -69,7 +83,6 @@ try {
   await defaultModel.getByText('Installation default unavailable', { exact: true }).waitFor();
 
   const personalDefault = { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' };
-  const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
   settings = { ...complete, connections: [connection], defaults: [personalDefault] };
   await open();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();

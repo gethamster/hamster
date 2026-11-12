@@ -75,8 +75,8 @@ export function Providers() {
       setData(next);
       setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);
     }
-    const settings=next.connections.length?await loadModelSettings(signal):undefined;
-    const connections=settings?.connections as (ProviderConnection & { usable: boolean; unusableReason?: string; unusableMessage?: string })[]|undefined;
+    const settings=next.connections.length?await loadModelSettings(signal).catch(()=>undefined):undefined;
+    const connections=settings?.connections;
     if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){
       setTransportNotices([...new Set(connections?.filter(connection=>connection.usable===false&&connection.unusableReason==='hosted_provider_transport_not_configured').flatMap(connection=>connection.unusableMessage?[connection.unusableMessage]:[])??[])]);
     }

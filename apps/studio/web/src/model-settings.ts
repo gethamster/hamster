@@ -6,12 +6,15 @@ export type ModelDefault = { role: ModelRole; scope: ProviderScope; connectionId
 export type EffectiveModel = { provider: string; modelId: string; source: ProviderScope | 'installation' };
 /** A connected provider that cannot serve Studio's agent; `category` comes from the provider library. */
 export type UnusableConnection = { name: string; scope: ProviderScope; category: string };
-export type ModelSettings = { defaults: ModelDefault[]; connections: ProviderConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean; installationDefault: (EffectiveModel & { source: 'installation' }) | null };
+export type ModelSettingsConnection = ProviderConnection & { usable: boolean; unusableReason?: string; unusableMessage?: string };
+export type ModelSettings = { defaults: ModelDefault[]; connections: ModelSettingsConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean; installationDefault: (EffectiveModel & { source: 'installation' }) | null };
 export type AvailableModel = { id: string; name: string; contextWindowTokens?: number };
 
 export async function loadModelSettings(signal?: AbortSignal) {
   const settings = await request<ModelSettings | null>('/api/v1/models/settings', {signal});
   if (!settings || !Array.isArray(settings.defaults) || !Array.isArray(settings.connections)
+      || settings.connections.some(connection => typeof connection?.usable !== 'boolean'
+        || (connection.usable === false && (typeof connection.unusableReason !== 'string' || typeof connection.unusableMessage !== 'string')))
       || !Array.isArray(settings.unusable) || typeof settings.canManageInstance !== 'boolean'
       || !('installationDefault' in settings)
       || (settings.installationDefault !== null && (typeof settings.installationDefault?.provider !== 'string'

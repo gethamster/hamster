@@ -7,13 +7,11 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { effectiveModel, loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
+import { effectiveModel, loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { userMessage } from "./api-errors.mjs";
 
 type Choice = { connectionId: string; modelId: string };
-type EligibleConnection = ProviderConnection & { usable: boolean; unusableReason?: string; unusableMessage?: string };
-type EligibleModelSettings = Omit<ModelSettings,'connections'> & { connections: EligibleConnection[] };
 const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery'}];
 // The Personal tab also offers instance providers; the Instance tab offers only instance providers.
 const visibleIn = (tab:ProviderScope,itemScope:ProviderConnection['scope']) => tab==='personal'?itemScope==='personal'||itemScope==='instance':itemScope==='instance';
@@ -36,7 +34,7 @@ const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
 
 export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
-  const [settings,setSettings] = useState<EligibleModelSettings>();
+  const [settings,setSettings] = useState<ModelSettings>();
   const [scope,setScope] = useState<ProviderScope>('personal');
   const [drafts,setDrafts] = useState<Record<string,Choice>>({});
   const [error,setError] = useState('');
@@ -46,7 +44,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   useEffect(()=>{
     const controller = new AbortController();
     void loadModelSettings(controller.signal).then(value=>{
-      setSettings(value as EligibleModelSettings);
+      setSettings(value);
       setDrafts(Object.fromEntries(value.defaults.map(item=>[key(item.scope,item.role),{connectionId:item.connectionId,modelId:item.modelId}])));
     }).catch(failure=>{if(!controller.signal.aborted)setError(userMessage(failure));})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
@@ -109,7 +107,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
 }
 
 function ModelChoice({role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,onChange,onApply}: {
-  role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:EligibleConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
+  role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
   busy:boolean;saving:boolean;onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
   const [models,setModels] = useState<AvailableModel[]>([]);

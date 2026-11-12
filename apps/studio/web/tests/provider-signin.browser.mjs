@@ -122,11 +122,19 @@ try {
   await page.reload();
   await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
   assert.equal(await providers.getByText(transportMessage, { exact: true }).count(), 0, 'configured transport has no unavailable notice');
-  settingsUnavailable = true;
+  transportConfigured = false;
   await page.reload();
-  await providers.getByRole('alert').waitFor();
+  await providers.getByText(transportMessage, { exact: true }).waitFor();
+  settingsUnavailable = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await providers.getByText(transportMessage, { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await providers.getByRole('alert').count(), 0, 'advisory eligibility failure must not show an alert');
+  assert.equal(await providers.getByText('Provider transport unavailable', { exact: true }).count(), 0, 'advisory eligibility failure clears stale notices');
   assert.ok(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).isVisible(), 'eligibility failure must not hide connected providers');
   assert.ok(await providers.getByRole('button', { name: 'Add provider', exact: true }).isEnabled(), 'eligibility failure must not block provider management');
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).click();
+  await providers.getByRole('button', { name: 'Save', exact: true }).waitFor();
+  await providers.getByRole('button', { name: 'Back to providers', exact: true }).click();
   assert.deepEqual(errors, []);
   console.log('provider sign-in browser test passed');
 } finally {
