@@ -426,6 +426,12 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                     "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
                 ])
             );
+            let role_step = handoff["steps"][6].as_str().unwrap();
+            assert!(
+                include_str!("ontology.md")
+                    .contains(&format!("7. {}", role_step.replace(ORIGIN, "{studioOrigin}"))),
+                "ontology hosted roles must match the invitation handoff: {role_step}"
+            );
             assert_eq!(
                 handoff["agentInstruction"],
                 "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Supabuild or the account site for the person. Do not ask for a password."
