@@ -413,6 +413,9 @@ impl SystemMcp {
         access: &Access,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
+        if let Ok(tools::Resolved::Call(call)) = tools::route(verb, arguments) {
+            crate::tenant_activity::note_mcp(&access.grant, call.operation(), &call.arguments);
+        }
         Ok(match tools::route(verb, arguments) {
             Err(mut refused)
                 if refused["structuredContent"]["error"]["code"] == "method_not_allowed"
@@ -590,14 +593,13 @@ impl SystemMcp {
     /// person's own recent browser sign-in, and a provisioned hosted instance's account site
     /// owns its invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
-        let handoff = if call.operation() == people::INVITE
-            && call.arguments.get("subject").is_none()
-        {
-            self.invitations().await
-        } else {
-            crate::auth::identity::IdentityConfig::from_env()
-                .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
-        };
+        let handoff =
+            if call.operation() == people::INVITE && call.arguments.get("subject").is_none() {
+                self.invitations().await
+            } else {
+                crate::auth::identity::IdentityConfig::from_env()
+                    .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
+            };
         let handoff = match handoff {
             Ok(handoff) => handoff,
             Err(error) => return Ok(tools::outcome(call, Err(error))),
@@ -675,7 +677,8 @@ impl SystemMcp {
     ) -> Result<Value, AppError> {
         let hosted = identity.is_some_and(|identity| {
             !identity.permits_private_invitations(&self.state.config.federation)
-        }) || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
+        }) || self.state.config.federation.mode
+            == crate::auth::federation::config::Mode::Tenant;
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
         let environment_origin = if hosted && configured_origin.is_none() {
             studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
@@ -809,6 +812,7 @@ impl SystemMcp {
                 serde_json::json!(grant.project_id.to_string()),
             );
         }
+        crate::tenant_activity::note_mcp(&grant, &format!("mcp.{tool}"), &arguments);
         Ok(Named {
             access: Access {
                 grant,
@@ -1393,7 +1397,7 @@ impl ServerHandler for SystemMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let dispatch_started = std::time::Instant::now();
         let observation = super::telemetry::Trace::from_context(&context);
-        let future = async {
+        let future = Box::pin(async {
             let arguments = Value::Object(request.arguments.unwrap_or_default());
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {
@@ -1403,6 +1407,11 @@ impl ServerHandler for SystemMcp {
                 }
                 None if request.name == feedback::NAME => {
                     let access = access(&context).ok_or_else(unavailable)?;
+                    crate::tenant_activity::note_mcp(
+                        &access.grant,
+                        &format!("mcp.{}", request.name),
+                        &arguments,
+                    );
                     self.feedback(&arguments, access, &context).await?
                 }
                 None if request.name == mcp_apps::DECIDE => {
@@ -1462,6 +1471,7 @@ impl ServerHandler for SystemMcp {
             if let Some(trace) = &observation {
                 trace.result(&result);
             }
+            crate::tenant_activity::mcp_result(&self.state, &result).await;
             let modern = context
                 .protocol_version()
                 .is_some_and(|version| version.as_str() >= ANY_STRUCTURED_CONTENT);
@@ -1471,7 +1481,18 @@ impl ServerHandler for SystemMcp {
                 ErrorData::internal_error("The server could not complete this tool call.", None)
             })?;
             Ok(result.into())
+        });
+        let future = async {
+            let result: Result<CallToolResponse, ErrorData> = future.await;
+            if result
+                .as_ref()
+                .is_err_and(|error| error.code == rmcp::model::ErrorCode::INTERNAL_ERROR)
+            {
+                crate::tenant_activity::mcp_result(&self.state, &Value::Null).await;
+            }
+            result
         };
+        let future = crate::tenant_activity::scope_mcp(future);
         let result = if let Some(trace) = &observation {
             trace.scope(future).await
         } else {
