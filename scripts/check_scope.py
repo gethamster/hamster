@@ -177,6 +177,9 @@ def affected(path):
     if (under(path, 'apps/agent/extensions/sandbox-network-profile')
             or under(path, 'apps/agent/extensions/sandbox-placement-policy')):
         jobs.update(('agent_runtime', 'sandbox_access'))
+        # Studio encodes its provider sign-in placement's policy with this crate.
+        if under(path, 'apps/agent/extensions/sandbox-placement-policy'):
+            jobs.update(('studio_runtime', 'studio_database'))
     elif under(path, 'apps/agent/extensions/model-federation'):
         jobs.update(('agent_runtime', 'model_broker'))
     elif under(path, 'apps/agent'):

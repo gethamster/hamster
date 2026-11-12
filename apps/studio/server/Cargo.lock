@@ -3552,6 +3552,7 @@ dependencies = [
  "system-product-inventory",
  "system-provider-library",
  "system-sandbox-credential-relay",
+ "system-sandbox-placement-policy",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -3771,6 +3772,16 @@ dependencies = [
  "tonic-prost-build",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "system-sandbox-placement-policy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "prost",
+ "serde",
+ "serde_yaml",
 ]
 
 [[package]]

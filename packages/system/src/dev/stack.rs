@@ -343,6 +343,14 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
         ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
+        // The sign-in template's policy, the same file sandbox access pins.
+        (
+            "STUDIO_PROVIDER_SIGNIN_POLICY_FILE",
+            layout
+                .path("policies/provider-sign-in.yaml")
+                .to_string_lossy()
+                .into_owned(),
+        ),
     ]);
     // An external Our Git host, which replaces the stack's bundled one (`our_git.rs`).
     for key in [

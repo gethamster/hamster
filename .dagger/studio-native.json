@@ -22,6 +22,7 @@
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",
+    "apps/agent/extensions/sandbox-placement-policy",
     "apps/studio",
     "dagger.json",
     "distribution/dependency-preparation",
