@@ -470,18 +470,19 @@ impl SystemMcp {
                         tracing::warn!(?error, "System MCP read / could not read source readiness")
                     }
                 }
-                match crate::system_mcp::events::settings::help(&self.state, &access.grant).await {
-                    Ok(help) => {
-                        tools::with_message_delivery(&mut result, &help);
-                        tools::with_suggestion(&mut result, &help["suggestion"]);
-                    }
-                    Err(error) => {
-                        tracing::warn!(?error, "System MCP read / could not read event help");
-                        return Err(unavailable());
-                    }
-                }
+                let help =
+                    match crate::system_mcp::events::settings::help(&self.state, &access.grant)
+                        .await
+                    {
+                        Ok(help) => help,
+                        Err(error) => {
+                            tracing::warn!(?error, "System MCP read / could not read event help");
+                            return Err(unavailable());
+                        }
+                    };
+                tools::with_message_delivery(&mut result, &help);
                 match crate::team_messages::pending(&self.state.pool, &access.grant).await {
-                    Ok(pending) => tools::with_messages(&mut result, pending),
+                    Ok(pending) => tools::with_messages(&mut result, &pending),
                     Err(error) => {
                         tracing::warn!(
                             ?error,
@@ -490,6 +491,7 @@ impl SystemMcp {
                         return Err(unavailable());
                     }
                 }
+                tools::with_suggestion(&mut result, &help["suggestion"]);
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {

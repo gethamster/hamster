@@ -136,12 +136,15 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
             if let Ok(readiness) = readiness {
                 tools::with_source(&mut result, &readiness);
             }
-            if let Ok(help) = settings::help(state, grant).await {
-                tools::with_message_delivery(&mut result, &help);
-                tools::with_suggestion(&mut result, &help["suggestion"]);
+            let help = settings::help(state, grant).await;
+            if let Ok(help) = &help {
+                tools::with_message_delivery(&mut result, help);
             }
             if let Ok(pending) = crate::team_messages::pending(&state.pool, grant).await {
-                tools::with_messages(&mut result, pending);
+                tools::with_messages(&mut result, &pending);
+            }
+            if let Ok(help) = help {
+                tools::with_suggestion(&mut result, &help["suggestion"]);
             }
             return tools::for_era(result, true);
         }

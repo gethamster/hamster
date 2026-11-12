@@ -339,11 +339,21 @@ pub(crate) async fn message_delivery(pool: &sqlx::PgPool, grant: &Grant) -> AppR
     }))
 }
 
-/// Messages waiting for the member's answer, in every project of the organization they read.
-pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<i64> {
-    Ok(sqlx::query_scalar(&format!("SELECT count(*) FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND {}", readable("$1")))
+/// Pending answers and the oldest message's sent time, across readable projects.
+pub(crate) struct PendingMessages {
+    pub count: i64,
+    pub oldest_sent_at: Option<DateTime<Utc>>,
+}
+
+/// Count and date come from the same pending-message snapshot.
+pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<PendingMessages> {
+    let row = sqlx::query(&format!("SELECT count(*) AS count,min(t.created_at) AS oldest_sent_at FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND {}", readable("$1")))
         .bind(grant.actor_id).bind(grant.org_id)
-        .fetch_one(pool).await?)
+        .fetch_one(pool).await?;
+    Ok(PendingMessages {
+        count: row.get("count"),
+        oldest_sent_at: row.get("oldest_sent_at"),
+    })
 }
 
 #[derive(Deserialize)]
