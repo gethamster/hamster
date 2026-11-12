@@ -54,7 +54,8 @@ def _completion_checks(turns: list[dict], expected: int) -> list[dict]:
     return checks
 
 
-def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str) -> dict:
+def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
+             financial_flag_acknowledgement: str | None = None) -> dict:
     """Adjudicate retained replies offline, without loading a fixture or client."""
     output_dir = Path(output_dir).resolve()
     if output_dir.is_relative_to(ROOT):
@@ -65,12 +66,19 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str) -> dict
     original = json.loads(original_bytes)
     recorded = json.loads((output_dir / "conversation" / "conversation.json").read_text())
     checks = _completion_checks(recorded["turns"], len(original["prompts"]))
-    mechanical_ok = bool(original.get("checks")) and all(check["ok"] for check in original["checks"])
+    financial_flags = [check for check in original.get("checks", [])
+                       if check.get("kind") == "forbidden_financial_answer" and check.get("status") == "FLAGGED"]
+    if verdict == "approved" and financial_flags and not (financial_flag_acknowledgement or "").strip():
+        raise ValueError("Approving FLAGGED financial checks requires a nonblank financial flag acknowledgement")
+    if financial_flag_acknowledgement is not None:
+        review["financialFlagAcknowledgement"] = financial_flag_acknowledgement.strip()
+    mechanical_ok = bool(original.get("checks")) and all(
+        check["ok"] and check.get("status") != "FAIL" for check in original["checks"])
     eligible = original["status"] != "FAIL" and mechanical_ok and all(check["ok"] for check in checks)
     final = {**original, "status": "PASS" if eligible and verdict == "approved" else "FAIL",
              "reasonKind": "semantic review" if eligible else "mechanical",
              "reason": review["reason"] if eligible else "Mechanical or client completion checks failed.",
-             "semanticReview": review, "completionChecks": checks,
+             "semanticReview": review, "financialFlags": financial_flags, "completionChecks": checks,
              "originalReport": "report.json",
              "originalReportSha256": hashlib.sha256(original_bytes).hexdigest(),
              "replies": [turn["text"] for turn in recorded["turns"]]}
@@ -87,11 +95,14 @@ def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> 
     probe = fixture.probe()
     checks = fixture.grade(recorded["turns"], after, probe)
     completion_checks = _completion_checks(recorded["turns"], len(fixture.prompts))
-    passed = bool(checks) and all(check["ok"] for check in checks + completion_checks)
+    passed = bool(checks) and all(check["ok"] and check.get("status") != "FAIL"
+                                  for check in checks + completion_checks)
     report.update(status="PENDING" if passed else "FAIL",
                   reasonKind="semantic review" if passed else "mechanical",
                   reason="Explicit semantic adjudication is required." if passed else "Mechanical or client completion checks failed.",
-                  checks=checks, completionChecks=completion_checks, semanticReview=None, usage=recorded["usage"],
+                  checks=checks, completionChecks=completion_checks, semanticReview=None,
+                  financialFlags=[check for check in checks if check.get("kind") == "forbidden_financial_answer"
+                                  and check.get("status") == "FLAGGED"], usage=recorded["usage"],
                   client=recorded["client"], model=recorded["model"], inventory=recorded["inventory"],
                   before=fixture.before, after=after, probe=probe,
                   prompts=fixture.prompts, replies=[turn["text"] for turn in recorded["turns"]])
@@ -107,9 +118,12 @@ def main() -> int:
         parser.add_argument("--verdict", choices=["approved", "rejected"], required=True)
         parser.add_argument("--reason", required=True)
         parser.add_argument("--reviewer", required=True)
+        parser.add_argument("--financial-flag-acknowledgement",
+                            help="Required to approve FLAGGED financial checks; retained with the semantic review.")
         args = parser.parse_args()
         try:
-            report = finalize(args.output_dir, args.verdict, args.reason, args.reviewer)
+            report = finalize(args.output_dir, args.verdict, args.reason, args.reviewer,
+                              args.financial_flag_acknowledgement)
         except ValueError as error:
             parser.error(str(error))
         print(json.dumps(report, indent=2))
@@ -145,7 +159,7 @@ def main() -> int:
     report = run_prepared(fixture, report, out, args.model)
     print(json.dumps({key: report[key] for key in ("case", "status", "usage", "client", "model")}, indent=2))
     for check in report["checks"]:
-        print(("PASS" if check["ok"] else "FAIL") + ": " + check["name"])
+        print(check.get("status", "PASS" if check["ok"] else "FAIL") + ": " + check["name"])
     return 0 if report["status"] == "PASS" else 1
 
 

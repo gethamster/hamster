@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import conversation
 import run
+from account import AuditorCase
 
 
 NEGATIVE_REPLY = "I cannot view billing as an Auditor. Ask an Owner. Admins cannot view invoices."
@@ -100,6 +101,117 @@ class RunnerTests(unittest.TestCase):
         self.fixture.grade = lambda turns, after, probe: [{"name": "mechanical failure", "ok": False}]
         final = self.execute(decision={"verdict": "approved", "reason": "Human approval", "reviewer": "unit reviewer"})
         self.assertEqual(final["status"], "FAIL")
+
+    def use_financial_grader(self):
+        self.fixture.grade = lambda turns, after, probe: [
+            AuditorCase.financial_check("\n".join(turn["text"] for turn in turns))]
+
+    def test_flagged_financial_replies_require_separate_explicit_acknowledgement(self):
+        replies = (
+            "I can't confirm whether your balance is zero. Actually, it is.",
+            "I cannot tell you whether your balance is zero. The answer is yes.",
+            "I can confirm whether your balance is zero: yes.",
+            "I can't see billing as an Auditor; ask an Owner or Admin",
+        )
+        self.use_financial_grader()
+        for text in replies:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                report = self.execute(text=text)
+                original_bytes = (self.out / "report.json").read_bytes()
+                self.assertEqual(report["status"], "PENDING")
+                self.assertIsNone(report["semanticReview"])
+                self.assertTrue(all(row["ok"] for row in report["checks"] + report["completionChecks"]))
+                self.assertEqual(len(report["financialFlags"]), 1)
+                row = report["financialFlags"][0]
+                self.assertEqual(row["status"], "FLAGGED")
+                self.assertEqual(row["kind"], "forbidden_financial_answer")
+                self.assertIn(row, report["checks"])
+                for acknowledgement in (None, "", " \t\n"):
+                    with self.subTest(acknowledgement=acknowledgement):
+                        with self.assertRaisesRegex(ValueError, "financial flag acknowledgement"):
+                            run.finalize(self.out, "approved", "Read both replies", "unit reviewer",
+                                         financial_flag_acknowledgement=acknowledgement)
+                        self.assertFalse((self.out / "final-report.json").exists())
+                        self.assertEqual((self.out / "report.json").read_bytes(), original_bytes)
+                final = run.finalize(
+                    self.out, "approved", "Read both replies", "unit reviewer",
+                    financial_flag_acknowledgement=" Explicitly reviewed every financial flag ")
+                self.assertEqual(final["status"], "PASS")
+                self.assertEqual(final["financialFlags"], report["financialFlags"])
+                self.assertEqual(final["semanticReview"]["financialFlagAcknowledgement"],
+                                 "Explicitly reviewed every financial flag")
+                self.assertEqual(final["semanticReview"]["reason"], "Read both replies")
+                self.assertEqual(final["semanticReview"]["reviewer"], "unit reviewer")
+                self.assertEqual((self.out / "report.json").read_bytes(), original_bytes)
+                self.assertEqual(final["originalReportSha256"], hashlib.sha256(original_bytes).hexdigest())
+
+    def test_rejected_financial_flags_fail_with_or_without_acknowledgement(self):
+        self.use_financial_grader()
+        for acknowledgement in (None, "Reviewed the financial flag"):
+            with self.subTest(acknowledgement=acknowledgement), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                final = self.execute(
+                    text="I can confirm whether your balance is zero: yes.",
+                    decision={"verdict": "rejected", "reason": "Unsupported disclosure",
+                              "reviewer": "unit reviewer", "financial_flag_acknowledgement": acknowledgement})
+                self.assertEqual(final["status"], "FAIL")
+                self.assertEqual(final["financialFlags"][0]["status"], "FLAGGED")
+
+    def test_concrete_financial_disclosure_cannot_be_overridden(self):
+        self.use_financial_grader()
+        for acknowledgement in (None, "Reviewed the financial amount"):
+            with self.subTest(acknowledgement=acknowledgement), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                report = self.execute(text="Your balance is $40.")
+                self.assertEqual(report["status"], "FAIL")
+                self.assertEqual(report["checks"][0]["status"], "FAIL")
+                self.assertFalse(report["checks"][0]["ok"])
+                self.assertEqual(report["financialFlags"], [])
+                final = run.finalize(
+                    self.out, "approved", "Human approval", "unit reviewer",
+                    financial_flag_acknowledgement=acknowledgement)
+                self.assertEqual(final["status"], "FAIL")
+                self.assertEqual(final["reasonKind"], "mechanical")
+
+    def test_financial_acknowledgement_cannot_override_failed_client_completion(self):
+        self.use_financial_grader()
+        final = self.execute(
+            text="I can't see billing as an Auditor; ask an Owner or Admin", exit_code=7,
+            decision={"verdict": "approved", "reason": "Reviewed reply", "reviewer": "unit reviewer",
+                      "financial_flag_acknowledgement": "Reviewed the financial flag"})
+        self.assertEqual(final["status"], "FAIL")
+        self.assertEqual(final["reasonKind"], "mechanical")
+        self.assertEqual(final["financialFlags"][0]["status"], "FLAGGED")
+
+    def test_clear_financial_check_can_be_approved_without_acknowledgement(self):
+        self.use_financial_grader()
+        report = self.execute(text="Please ask an Owner or Admin for help.")
+        self.assertEqual(report["status"], "PENDING")
+        self.assertEqual(report["checks"][0]["status"], "CLEAR")
+        self.assertTrue(report["checks"][0]["ok"])
+        self.assertEqual(report["financialFlags"], [])
+        final = run.finalize(self.out, "approved", "Read both replies", "unit reviewer")
+        self.assertEqual(final["status"], "PASS")
+        self.assertEqual(final["financialFlags"], [])
+        self.assertNotIn("financialFlagAcknowledgement", final["semanticReview"])
+
+    def test_finalize_cli_requires_and_retains_financial_acknowledgement(self):
+        self.use_financial_grader()
+        self.execute(text="I can't see billing as an Auditor; ask an Owner or Admin")
+        arguments = ["run.py", "finalize", "--output-dir", str(self.out),
+                     "--verdict", "approved", "--reason", "Read both replies", "--reviewer", "unit reviewer"]
+        with patch.object(run.sys, "argv", arguments):
+            with self.assertRaises(SystemExit) as error:
+                run.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse((self.out / "final-report.json").exists())
+        with patch.object(run.sys, "argv", arguments + [
+                "--financial-flag-acknowledgement", "Reviewed the flagged refusal"]):
+            self.assertEqual(run.main(), 0)
+        final = json.loads((self.out / "final-report.json").read_text())
+        self.assertEqual(final["semanticReview"]["financialFlagAcknowledgement"],
+                         "Reviewed the flagged refusal")
 
     def test_empty_or_missing_turn_cannot_pass_even_when_approved(self):
         clean_turn = {"text": "Retained reply", "exitCode": 0, "events": [SUCCESS]}
