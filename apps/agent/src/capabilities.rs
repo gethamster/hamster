@@ -168,12 +168,6 @@ where
                             .await
                         })
                         .await
-                    } else if name == "preview_open" {
-                        crate::preview::open(client, serde_json::from_value(args)?).await
-                    } else if name == "thread_screenshot" {
-                        crate::screenshot::take(client, serde_json::from_value(args)?).await
-                    } else if name == "walkthrough_base" {
-                        crate::screenshot::base(serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
@@ -527,27 +521,6 @@ pub async fn native_tools(
             "team.validation",
             Collaboration,
             "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
-        );
-        tool!(
-            crate::preview::Open,
-            "preview_open",
-            "team.preview",
-            Collaboration,
-            "Show the app this thread runs as a Preview link in the thread, so permitted members can open it in their browser. Start the app first in the background inside this sandbox and wait until it answers on 127.0.0.1; this tool refuses a port that does not answer GET / with a 2xx or 3xx status. Pass start (required), the one-line command that starts the app again from a fresh boot (for example `cd /sandbox/app && npm run dev -- --port 3000`); after this sandbox sleeps, the next one runs it to bring the app back. Name it briefly (for example web). Only the declared port is reachable, and only by members who can run both this thread and its project. The preview stops when this sandbox stops and comes back when it wakes. Use a stable operationId; calling again for the same port returns the same preview."
-        );
-        tool!(
-            crate::screenshot::Take,
-            "thread_screenshot",
-            "team.screenshot",
-            Collaboration,
-            "Capture one page of the app and add it to the thread's walkthrough: the screenshots you choose to show what this change does, in order. The coding session prepares each image and writes it to /sandbox/.coding/walkthrough.json: pass that entry's start, port, page, steps, selector, caption and side as written, and do not build or serve the app yourself. start is one line that changes into the app's code and serves the built app in the foreground on port, a free loopback port. The tool refuses a port something already listens on, runs start in a process group of its own, waits until the app answers, opens page in the sandbox's browser at 1280 x 800 and waits for the load, runs steps (agent-browser commands such as [\"set\",\"viewport\",\"390\",\"844\"] or [\"click\",\"#tab\"]), and captures selector (or the viewport). It refuses the image when the app redirected, the page reported errors, or the page or its own stylesheets or images did not load. Afterwards it stops the app's whole process group, whether or not the image was taken. After three refusals in a row it takes no more images for 15 minutes: the walkthrough is then skipped, and that does not hold up team_complete. The PNG must be at most 1 MiB. index (0 to 7) is its place; caption says in plain text what it shows; set side before and after on the two images of a Before / After pair. Sending an index again with a new operationId replaces that image (a retake); a retry with the same operationId returns the same item. Members who can read the thread see the walkthrough, and the pull request gets it. A screenshot is not validation or delivery."
-        );
-        tool!(
-            crate::screenshot::Base,
-            "walkthrough_base",
-            "team.screenshot",
-            Collaboration,
-            "Check out the commit this thread's work started from, for the Before image of a Before / After pair. repository is the absolute path of the repository at the final commit (/sandbox/app, or /sandbox/repos/<repository>). The base is the merge base of HEAD with the branch the thread cloned (origin/HEAD, the project's base branch), or with main when the repository has no remote, as /sandbox/app has none. It is checked out, detached, at the returned path (/tmp/base); the tool refuses when that path already exists, and when HEAD has no commits beyond the base. Name that path to the coding session, which installs and builds it there; capture it with thread_screenshot, then remove it with `git -C <repository> worktree remove /tmp/base`."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,
