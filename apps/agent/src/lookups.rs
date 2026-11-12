@@ -49,7 +49,7 @@ pub fn noted(mut result: JsonValue, lookups: u32) -> JsonValue {
         fields.insert(
             "note".into(),
             format!(
-                "This is repository lookup {lookups} in this turn. If you are starting delivery, call create_thread now: the thread reads the code. Continue only for a question the member asked about the code."
+                "This is repository lookup {lookups} in this turn. If the request ends in a change to the code, call create_thread now and put what you still want to know in message: the thread investigates with the checkout. Continue only when the member wants the answer itself."
             )
             .into(),
         );

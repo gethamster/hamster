@@ -36,16 +36,43 @@ checkpoints and calls `team.suspend` once, at the end of its turn. System record
 that ask and moves it to `suspend_requested` once no preview of the thread has been
 used for 10 minutes, or at the latest 60 minutes after the ask; a delivery before
 then withdraws it. System also asks for a generation a preview woke with no message
-to run, and requests suspension of any thread whose runtime never asks, 70 minutes
-after its last message, completion and preview use or 60 minutes into a preview's
-hold, and only 70 minutes after its generation's last code checkpoint (a running
-coding session takes one about once a minute), even mid-turn; its stop then waits
-for that turn. System observes the
-finished turn from Adam history (no inference); the
-owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
-holds every message from `suspend_requested` until then. Each wake activates the
-next System generation; System refuses stale or concurrent activations, and the
-owner holds an exclusive lock on its runtime so a second owner cannot start.
+to run, and requests suspension of any thread whose runtime never asks, including
+failed or blocked threads that saved no draft, 70 minutes after its last message,
+completion and preview use or 60 minutes into a preview's hold. It also waits
+70 minutes after the generation's last code checkpoint. A live coding process
+renews its observation about once a minute through the existing supervisor watcher,
+independently of checkpoint capture. A coding run's protection is a lease that
+live reports and checkpoints renew for 70 minutes, not proof that the process
+has died. A live run whose reports and checkpoints both stop arriving for that
+long can be stopped; its files are kept and a retry wakes it.
+A missing terminal callback cannot block suspension forever. Failed terminal
+reports are retried, including attempts already ended when the watcher starts.
+System observes the finished turn from Adam history before allowing the stop;
+validation within that turn must finish too. A thread whose history cannot be
+read or is still running is not stopped; there is no forced stop.
+A running turn that hangs is recovered, not stopped. When work is running and
+its thread shows no sign of work for 45 minutes (no copied history event, no
+saved code and no coding report since the generation started), System records
+the generation lost. The owner then restarts the same sandbox with the installed
+agent and its files, and the thread continues from the recovery notice. After
+three such restarts in six hours System blocks the work for its owner and
+restarts nothing more.
+A preview in use holds its running unit for at most 60 minutes.
+The owner acknowledges, stops exactly that sandbox and records `stopped` after
+checking the adapter's sandbox identity and stopped result. The adapter can
+also report an absent sandbox as stopped; this is not exclusively a directly
+observed provider phase. Admission holds every message from `suspend_requested`
+until then. A retained stop preserves the disk, including uncommitted files;
+without a saved checkpoint it does not protect against later provider disk loss.
+Failed and blocked threads keep their disk; a completed thread without a kept
+preview is retired as before.
+Each wake activates the next System generation on the retained sandbox, without
+restoring an older checkpoint over its files. System refuses stale or concurrent
+activations, and the owner holds an exclusive lock on its runtime so a second
+owner cannot start. A failed thread remains failed until retry; suspension alone
+never retries it. Already queued deliveries and `team.retry` wake the thread
+without Chief execution, though a new composer reply to blocked work can still
+require Chief routing.
 
 After each provider start the owner first delivers the installed release's agent
 (`apps/agent/src/minion_owner/delivery.rs`): images carry only the operating
@@ -70,6 +97,9 @@ minutes, for example one command that runs that long. A workspace that is never 
 moves after 24 hours on an agent that is no longer the installed one, the limit a
 workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
+During an update, a thread on the earlier agent sends no periodic live reports,
+so only its checkpoints renew the lease between coding operations; a thread
+without a repository has no checkpoints.
 
 A release also changes the application revision in the organization execution grant
 (`execution.json`). The agent in a generation accepts only conversations signed for the
@@ -308,12 +338,24 @@ the same recovery, so a later replacement supersedes the copy like any unsent on
 
 ## Team workspace
 
-Studio requests one Chief workspace for every project (at startup and every ten
-seconds for projects created since), and the owner places it. The privileged
-lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
-and `conversations.message`; Chief delegates delivery with `create_thread`.
-A workspace whose agent stops serving is recorded `workspace_lost` and booted in
-place as its next generation; drafts restore from checkpoints after replacement.
+Studio requests one Chief workspace for each ordinary project at startup and every
+ten seconds for projects created since; the owner places it. Installation telemetry
+has no automatic Studio project or Chief workspace. The privileged lifecycle action
+`workspace_ensure {projectId}` requests an ordinary project workspace immediately.
+Members talk to Chief with `conversations.create` and `conversations.message`;
+Chief delegates delivery with `create_thread`. A workspace whose agent stops serving
+is recorded `workspace_lost` and booted in place as its next generation; drafts
+restore from checkpoints after replacement.
+
+When idle sleep is configured, Studio copies bounded transcripts before stopping
+compute. A silent running turn protects its workspace for at most 30 minutes from
+its recorded start. Completed turns and older stuck turns may sleep once the
+configured quiet period has elapsed.
+
+Connected-agent follow-ups request compute before checking fresh invocation
+status. Scheduled memory work retries an expected startup wait every 15 seconds
+with the same run, conversation and operation, retaining its evidence claim
+without charging an attempt. The existing ten-minute run lease bounds this wait.
 
 ## Not covered here
 

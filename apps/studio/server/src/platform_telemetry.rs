@@ -181,11 +181,7 @@ pub(crate) fn result<T>(
         {"key":"service.name","value":{"stringValue":component}}]},"scopeSpans":[{"scope":{"name":"system.operations"},"spans":[{
         "traceId":trace,"spanId":&span[..16],"parentSpanId":parent,"name":operation,"startTimeUnixNano":end.saturating_sub(duration.as_nanos()).to_string(),"endTimeUnixNano":end.to_string(),
         "attributes":[{"key":"operation.outcome","value":{"stringValue":outcome}},{"key":"error.type","value":{"stringValue":code}}],"status":{"code":if result.is_ok(){1}else{2}}}]}]}]});
-    if component == "delivery" {
-        crate::telemetry_http::export_delivery(body);
-    } else {
-        crate::telemetry_http::export_system(body);
-    }
+    crate::telemetry_http::export_system(body);
 }
 
 pub(crate) fn request(status: StatusCode, duration: Duration) {

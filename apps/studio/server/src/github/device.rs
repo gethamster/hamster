@@ -89,6 +89,24 @@ pub(crate) fn progress(org: Uuid, member: Uuid) -> Option<Progress> {
         .map(|pending| pending.progress.clone())
 }
 
+/// How long `read source?wait=github` holds the call: under the shortest client
+/// timeouts, which give up at about 60 seconds.
+const WAIT: Duration = Duration::from_secs(45);
+
+/// Hold until the member's device code for `org` stops waiting (approved, expired or
+/// failed) or [`WAIT`] passes. Returns at once when no code is waiting.
+pub(crate) async fn until_settled(org: Uuid, member: Uuid) {
+    until_settled_within(org, member, WAIT).await;
+}
+
+// ponytail: polls the in-memory map each second; a Notify if many agents wait at once.
+async fn until_settled_within(org: Uuid, member: Uuid, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while progress(org, member) == Some(Progress::Waiting) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(250).min(limit)).await;
+    }
+}
+
 fn is_newest(org: Uuid, member: Uuid, handle: &str) -> bool {
     devices()
         .get(&(org, member))
@@ -174,5 +192,53 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
             )
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiting(org: Uuid, member: Uuid) {
+        devices().insert(
+            (org, member),
+            Pending {
+                handle: "h".into(),
+                progress: Progress::Waiting,
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn holding_lasts_only_while_the_code_waits_and_never_past_the_limit() {
+        let (org, member) = (Uuid::new_v4(), Uuid::new_v4());
+        let limit = Duration::from_secs(2);
+        let start = Instant::now();
+        until_settled_within(org, member, limit).await;
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "no code: returns at once"
+        );
+
+        waiting(org, member);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            devices().remove(&(org, member));
+        });
+        let start = Instant::now();
+        until_settled_within(org, member, limit).await;
+        assert!(
+            start.elapsed() < Duration::from_millis(1200),
+            "approved: returns soon after"
+        );
+
+        waiting(org, member);
+        let start = Instant::now();
+        until_settled_within(org, member, limit).await;
+        assert!(
+            start.elapsed() >= limit,
+            "still waiting: holds to the limit"
+        );
+        devices().remove(&(org, member));
     }
 }

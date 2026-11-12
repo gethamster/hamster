@@ -14,6 +14,19 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const MODEL_OUTPUT_LIMIT: usize = 64 * 1024;
+/// The longest a shell command runs before it is stopped. A command that never ends
+/// (a server started in the foreground) would otherwise hold its turn for good.
+const COMMAND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How long output is still read after the shell has exited. A process the command left
+/// running (a server, a browser) can keep the shell's output open, and the output then
+/// never ends although the command did.
+///
+/// Foundry, 11 November 2026: `agent-browser open ... | tail -5` left a browser running
+/// that held the pipe. The command's own timeouts added up to 150 seconds; the tool call
+/// had no result an hour later and nothing ended the turn.
+const OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const DEADLINE_NOTE: &str = "The command did not finish within 30 minutes and was stopped. Run a long command in the background with its output in a file (`command >file 2>&1 &`), then read the file.";
+const OPEN_OUTPUT_NOTE: &str = "The command exited, but a process it started still holds its output open, so output after this point is not shown. Start a background process with its output in a file (`command >file 2>&1 &`).";
 
 #[derive(Deserialize, Serialize)]
 struct Receipt {
@@ -188,11 +201,92 @@ async fn capture(
     Ok(collected)
 }
 
+/// The last [`MODEL_OUTPUT_LIMIT`] bytes of collected output, and whether more came before.
+fn tail(bytes: &[u8]) -> (String, bool) {
+    (
+        String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(MODEL_OUTPUT_LIMIT)..])
+            .into_owned(),
+        bytes.len() > MODEL_OUTPUT_LIMIT,
+    )
+}
+
+/// The same for output that was written to `path` but whose reading was given up.
+fn tail_of(path: &Path) -> Result<(String, bool)> {
+    let longer = fs::metadata(path).is_ok_and(|file| file.len() > MODEL_OUTPUT_LIMIT as u64);
+    Ok((output(path)?, longer))
+}
+
+/// Waits for `process` and returns its result for the model. The wait ends at `deadline`
+/// (the process is then killed and the result says so, with exit code 124 as `timeout`
+/// gives), and output is read for at most `grace` after the exit. Either way the output
+/// collected so far is returned: the files keep every chunk as it arrives.
+async fn finish(
+    process: &dyn adam::SandboxProcess,
+    attempt: &Attempt,
+    deadline: std::time::Duration,
+    grace: std::time::Duration,
+) -> Result<Value> {
+    let (stdout_file, stderr_file) = (attempt.stream("stdout")?, attempt.stream("stderr")?);
+    let outputs = async {
+        tokio::try_join!(
+            capture(process.stdout(), stdout_file),
+            capture(process.stderr(), stderr_file)
+        )
+    };
+    tokio::pin!(outputs);
+    let mut read = None;
+    let exited = {
+        let wait = process.wait();
+        let limit = tokio::time::sleep(deadline);
+        tokio::pin!(wait, limit);
+        loop {
+            tokio::select! {
+                exit = &mut wait => break Some(exit.map_err(anyhow::Error::from_boxed)?),
+                done = &mut outputs, if read.is_none() => read = Some(done?),
+                () = &mut limit => break None,
+            }
+        }
+    };
+    let (exit, mut note) = match exited {
+        Some(exit) => (exit, None),
+        None => {
+            // Best effort: the result says the command was stopped either way.
+            let _ = process.kill().await;
+            (124, Some(DEADLINE_NOTE))
+        }
+    };
+    if read.is_none() {
+        match tokio::time::timeout(grace, &mut outputs).await {
+            Ok(done) => read = Some(done?),
+            Err(_) => note = note.or(Some(OPEN_OUTPUT_NOTE)),
+        }
+    }
+    let ((stdout, long_stdout), (mut stderr, long_stderr)) = match read {
+        Some((stdout, stderr)) => (tail(&stdout), tail(&stderr)),
+        None => (
+            tail_of(&attempt.path.with_extension("stdout"))?,
+            tail_of(&attempt.path.with_extension("stderr"))?,
+        ),
+    };
+    if let Some(note) = note {
+        if !stderr.is_empty() && !stderr.ends_with('\n') {
+            stderr.push('\n');
+        }
+        stderr.push_str(note);
+    }
+    Ok(
+        json!({"exitCode":exit,"stdout":stdout,"stderr":stderr,"truncated":long_stdout || long_stderr}),
+    )
+}
+
 /// The standard Bash schema and behavior with durable invocation receipts in minions.
 pub fn bash() -> adam::Export {
     let base = adam::tools::bash();
     let mut definition = adam::ToolDefinition::new(
-        base.description,
+        format!(
+            "{} A command is stopped after 30 minutes. Its result comes when it exits; a process it leaves running must write its output to a file, not to the command's output.",
+            base.description
+        ),
         base.input_schema,
         Arc::new(|input, ctx| {
             Box::pin(async move {
@@ -209,19 +303,34 @@ pub fn bash() -> adam::Export {
                     ));
                 }
                 let execute = async {
-            let attempt = match Attempt::begin(&root()?, &ctx.session().id, ctx.call_id(), &input)? {
-                Begin::Replayed(value) | Begin::Interrupted(value) => return Ok(value), Begin::Execute(attempt) => attempt,
-            };
-            let result = async {
-                let process = sandbox.spawn(adam::SandboxSpawnOptions { abort:Some(ctx.abort().clone()), ..shell(parsed.command, crate::minion::thread_minion(), std::env::vars()) }).await.map_err(anyhow::Error::from_boxed)?;
-                process.close_stdin().await.map_err(anyhow::Error::from_boxed)?;
-                let (stdout, stderr, exit) = tokio::try_join!(capture(process.stdout(), attempt.stream("stdout")?), capture(process.stderr(), attempt.stream("stderr")?), async { process.wait().await.map_err(anyhow::Error::from_boxed) })?;
-                let truncated = stdout.len() > MODEL_OUTPUT_LIMIT || stderr.len() > MODEL_OUTPUT_LIMIT;
-                Ok(json!({"exitCode":exit,"stdout":String::from_utf8_lossy(&stdout[stdout.len().saturating_sub(MODEL_OUTPUT_LIMIT)..]),"stderr":String::from_utf8_lossy(&stderr[stderr.len().saturating_sub(MODEL_OUTPUT_LIMIT)..]),"truncated":truncated}))
-            }.await;
-            attempt.complete(&result)?;
-            result
-        }.await;
+                    let attempt =
+                        match Attempt::begin(&root()?, &ctx.session().id, ctx.call_id(), &input)? {
+                            Begin::Replayed(value) | Begin::Interrupted(value) => return Ok(value),
+                            Begin::Execute(attempt) => attempt,
+                        };
+                    let result = async {
+                        let process = sandbox
+                            .spawn(adam::SandboxSpawnOptions {
+                                abort: Some(ctx.abort().clone()),
+                                ..shell(
+                                    parsed.command,
+                                    crate::minion::thread_minion(),
+                                    std::env::vars(),
+                                )
+                            })
+                            .await
+                            .map_err(anyhow::Error::from_boxed)?;
+                        process
+                            .close_stdin()
+                            .await
+                            .map_err(anyhow::Error::from_boxed)?;
+                        finish(process.as_ref(), &attempt, COMMAND_DEADLINE, OUTPUT_GRACE).await
+                    }
+                    .await;
+                    attempt.complete(&result)?;
+                    result
+                }
+                .await;
                 execute
                     .map(adam::ToolOutcome::Value)
                     .map_err(|e: anyhow::Error| crate::redaction::error(e))
@@ -339,5 +448,96 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A process whose shell exits with `exit` (never, when `None`) and whose output
+    /// either ends or stays open after its first chunk, as when a child keeps the pipe.
+    struct Process {
+        exit: Option<i32>,
+        output_ends: bool,
+        killed: std::sync::atomic::AtomicBool,
+    }
+    type Reply<'a, T> =
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, adam::BoxError>> + Send + 'a>>;
+    impl adam::SandboxProcess for Process {
+        fn stdout(&self) -> adam::BoxStream<'_, Result<bytes::Bytes, adam::BoxError>> {
+            let first = futures::stream::iter([Ok(bytes::Bytes::from_static(b"started\n"))]);
+            if self.output_ends {
+                Box::pin(first)
+            } else {
+                Box::pin(first.chain(futures::stream::pending()))
+            }
+        }
+        fn stderr(&self) -> adam::BoxStream<'_, Result<bytes::Bytes, adam::BoxError>> {
+            Box::pin(futures::stream::empty())
+        }
+        fn write_stdin(&self, _: bytes::Bytes) -> Reply<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn close_stdin(&self) -> Reply<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn wait(&self) -> Reply<'_, i32> {
+            Box::pin(async move {
+                match self.exit {
+                    Some(exit) => Ok(exit),
+                    None => std::future::pending().await,
+                }
+            })
+        }
+        fn kill(&self) -> Reply<'_, ()> {
+            self.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    async fn finished(exit: Option<i32>, output_ends: bool) -> (Value, bool) {
+        let root = tempfile::tempdir().unwrap();
+        let Begin::Execute(attempt) =
+            Attempt::begin(root.path(), "session", "call", &json!({"command":"x"})).unwrap()
+        else {
+            panic!()
+        };
+        let process = Process {
+            exit,
+            output_ends,
+            killed: Default::default(),
+        };
+        let result = finish(&process, &attempt, COMMAND_DEADLINE, OUTPUT_GRACE)
+            .await
+            .unwrap();
+        (
+            result,
+            process.killed.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_exits_returns_its_output_as_before() {
+        let (result, killed) = finished(Some(3), true).await;
+        assert_eq!(
+            result,
+            json!({"exitCode":3,"stdout":"started\n","stderr":"","truncated":false})
+        );
+        assert!(!killed);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn output_a_left_running_process_holds_open_does_not_hold_the_turn() {
+        let started = tokio::time::Instant::now();
+        let (result, killed) = finished(Some(0), false).await;
+        assert_eq!(started.elapsed(), OUTPUT_GRACE);
+        assert_eq!(result["exitCode"], 0);
+        assert_eq!(result["stdout"], "started\n");
+        assert_eq!(result["stderr"], OPEN_OUTPUT_NOTE);
+        // The command ended by itself: nothing is killed.
+        assert!(!killed);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_never_ends_is_stopped_at_the_deadline_with_what_it_printed() {
+        let started = tokio::time::Instant::now();
+        let (result, killed) = finished(None, false).await;
+        assert_eq!(started.elapsed(), COMMAND_DEADLINE + OUTPUT_GRACE);
+        assert_eq!(result["exitCode"], 124);
+        assert_eq!(result["stdout"], "started\n");
+        assert_eq!(result["stderr"], DEADLINE_NOTE);
+        assert!(killed);
     }
 }

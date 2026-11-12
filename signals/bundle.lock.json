@@ -24,11 +24,11 @@
     "containers/host-docker/entrypoint.sh": "29569ab559eb4f8a85c3a9c66f8eaad25b5192a6d052ebda263ac52d3de70594",
     "native/hyperdx-loopback.cjs": "3b2017d16fbbade99a439ffaaaff17f53b2615539cd67cda8e8933a4e3152652",
     "runtime/bootstrap-clickstack.py": "1c7be67043ac66d119a06d76bd694de4800c23eddc089f56913edc9e67473b4c",
-    "runtime/configure-telemetry.py": "05ff6c997711e179635647ea8912cfb5f415749bf846698d8c601618223ee547",
+    "runtime/configure-telemetry.py": "9e2e078405241c8382223dd5a68faa0ce64b78bbee7ce5088ad6561439692f31",
     "runtime/observe-openshell.py": "087bb28e81dd951a1845535915f506375ce679167d874cb693cac10440f358ca"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "image_ref": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:3c7739f27d6af6c3ac001e38928252d998d6a5396306484305940dba1293b042",
-  "revision": "3e7e3bfeb01c0bdfe0617e18f448c12eb940f51a",
-  "version": "0.4.0"
+  "revision": "cb5e9a27abcb2b7ce4bf4eb4c07e986788c9eaff",
+  "version": "0.4.0",
+  "image_ref": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:299e997c5e50f62c0712fbb187eea74e963994c3f9fc93ca2bdf96759634e5a7"
 }

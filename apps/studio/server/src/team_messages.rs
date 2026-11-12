@@ -2,8 +2,12 @@
 //! System MCP. A message goes word for word to one or more teammates; no agent turn runs.
 //! Each recipient answers it once: with a reply, which is a new message back to everyone
 //! else on it, or with an acknowledgement. Only the sender and the recipients can read a
-//! message, and only while they can still read the project. A message never reaches a
-//! delivery thread or its agent.
+//! message, and only while they can still read the project it was sent in. A message never
+//! reaches a delivery thread or its agent.
+//!
+//! A message is sent in one project, but it is for a person, not a project: a member reads,
+//! answers and hears about their messages from every project they can read, through any of
+//! their agent connections in the organization, whatever projects that connection covers.
 use crate::{
     AppState,
     agent_access::Grant,
@@ -26,6 +30,10 @@ const BODY_MAX: usize = 4000;
 /// A member of this organization who can read this project, as `$1` org and `$2` project.
 const MEMBER: &str = "m.org_id=$1 AND m.active AND u.active AND authz_member_valid($1,u.id) \
     AND authz_permission_valid($1,u.id,$2,'read',false,ARRAY[]::uuid[])";
+/// The member `$<n>` can still read the project message `t` was sent in.
+fn readable(actor: &str) -> String {
+    format!("authz_permission_valid(t.org_id,{actor},t.project_id,'read',false,ARRAY[]::uuid[])")
+}
 
 pub(crate) async fn execute(
     state: &AppState,
@@ -73,7 +81,7 @@ async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
     .bind(grant.actor_id)
     .fetch_all(&mut *conn)
     .await?;
-    let teammates: Vec<Value> = reach(conn, grant, &ids)
+    let teammates: Vec<Value> = reach(conn, grant.org_id, &ids)
         .await?
         .iter()
         .map(Reach::json)
@@ -85,7 +93,7 @@ async fn teammates(conn: &mut PgConnection, grant: &Grant) -> AppResult<Value> {
 struct Reach {
     id: Uuid,
     name: String,
-    /// A live agent connection to the project.
+    /// A live agent connection in the organization, to any project.
     connected: bool,
     /// One of those connections subscribes to `message.updated`.
     listening: bool,
@@ -106,7 +114,7 @@ impl Reach {
             Some((
                 "not_connected",
                 format!(
-                    "{name} has no agent connected to this project, so {name} cannot see the message."
+                    "{name} has no agent connected to Supabuild, so {name} sees the message only after connecting one."
                 ),
             ))
         } else if !self.listening {
@@ -139,15 +147,16 @@ impl Reach {
     }
 }
 
-/// Each member's reach, in the given order.
-async fn reach(conn: &mut PgConnection, grant: &Grant, members: &[Uuid]) -> AppResult<Vec<Reach>> {
-    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL";
+/// Each member's reach, in the given order. Any of their connections in the organization
+/// hears their messages, whatever project it covers (`changed`).
+async fn reach(conn: &mut PgConnection, org: Uuid, members: &[Uuid]) -> AppResult<Vec<Reach>> {
+    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL";
     let rows = sqlx::query(&format!("SELECT m.id,u.name, \
         EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \
-        EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$4 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
-        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$4 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing \
+        EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
+        NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing \
         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY m.n"))
-        .bind(members).bind(grant.org_id).bind(grant.project_id).bind(EVENT)
+        .bind(members).bind(org).bind(EVENT)
         .fetch_all(&mut *conn).await?;
     Ok(rows
         .iter()
@@ -161,10 +170,10 @@ async fn reach(conn: &mut PgConnection, grant: &Grant, members: &[Uuid]) -> AppR
         .collect())
 }
 
-/// Messages waiting for the member's answer in the grant's project.
+/// Messages waiting for the member's answer, in every project of the organization they read.
 pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<i64> {
-    Ok(sqlx::query_scalar("SELECT count(*) FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND t.project_id=$3")
-        .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id)
+    Ok(sqlx::query_scalar(&format!("SELECT count(*) FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND {}", readable("$1")))
+        .bind(grant.actor_id).bind(grant.org_id)
         .fetch_one(pool).await?)
 }
 
@@ -211,6 +220,8 @@ impl Send {
 
 /// A new message, or a reply when `reply_to` is set, from the grant's member.
 struct Draft<'a> {
+    /// The project the message is sent in: the sender's, or the answered message's.
+    project_id: Uuid,
     operation_id: &'a str,
     body: &'a str,
     recipients: Vec<Uuid>,
@@ -236,6 +247,7 @@ async fn send(conn: &mut PgConnection, grant: &Grant, input: Send) -> AppResult<
         ));
     }
     let draft = Draft {
+        project_id: grant.project_id,
         operation_id: &input.operation_id,
         body: &input.body,
         recipients,
@@ -255,7 +267,7 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     let existing: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id,digest FROM team_messages WHERE project_id=$1 AND sender_id=$2 AND operation_id=$3",
     )
-    .bind(grant.project_id)
+    .bind(draft.project_id)
     .bind(grant.actor_id)
     .bind(draft.operation_id)
     .fetch_optional(&mut *conn)
@@ -273,7 +285,7 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
         "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE {MEMBER} AND u.id=ANY($3)"
     ))
     .bind(grant.org_id)
-    .bind(grant.project_id)
+    .bind(draft.project_id)
     .bind(&draft.recipients)
     .fetch_all(&mut *conn)
     .await?;
@@ -283,14 +295,14 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
         )));
     }
     let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE t.project_id=$1 AND t.sender_id=$2 AND t.created_at>now()-interval '1 hour'")
-        .bind(grant.project_id).bind(grant.actor_id).fetch_one(&mut *conn).await?;
+        .bind(draft.project_id).bind(grant.actor_id).fetch_one(&mut *conn).await?;
     if recent + draft.recipients.len() as i64 > PER_HOUR {
         return Err(AppError::TooMany(format!(
             "You have reached {PER_HOUR} message recipients in the last hour. Nothing was sent. Send it later."
         )));
     }
     let id: Uuid = sqlx::query_scalar("INSERT INTO team_messages(org_id,project_id,sender_id,reply_to,body,operation_id,digest) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id")
-        .bind(grant.org_id).bind(grant.project_id).bind(grant.actor_id).bind(draft.reply_to)
+        .bind(grant.org_id).bind(draft.project_id).bind(grant.actor_id).bind(draft.reply_to)
         .bind(draft.body).bind(draft.operation_id).bind(&digest)
         .fetch_one(&mut *conn).await?;
     sqlx::query(
@@ -310,7 +322,7 @@ async fn receipt(
     recipients: &[Uuid],
     replayed: bool,
 ) -> AppResult<Value> {
-    let reach = reach(conn, grant, recipients).await?;
+    let reach = reach(conn, grant.org_id, recipients).await?;
     let unalerted: Vec<String> = reach
         .iter()
         .filter_map(|r| r.reason().map(|(_, tell)| tell))
@@ -339,7 +351,8 @@ struct List {
     offset: Option<i64>,
 }
 
-/// The member's received messages (`box=inbox`, the default) or sent ones, newest first.
+/// The member's received messages (`box=inbox`, the default) or sent ones, newest first, from
+/// every project of the organization they can still read.
 async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<Value> {
     let sent = match input.mailbox.as_deref() {
         None | Some("inbox") => false,
@@ -361,16 +374,16 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
     let offset = input.offset.unwrap_or(0);
     // In the sent box, `state` matches a message any recipient left in that state.
     let mine = if sent {
-        "t.sender_id=$3 AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM team_message_recipients x WHERE x.message_id=t.id AND x.state=$4))"
+        "t.sender_id=$2 AND ($3::text IS NULL OR EXISTS(SELECT 1 FROM team_message_recipients x WHERE x.message_id=t.id AND x.state=$3))"
     } else {
-        "EXISTS(SELECT 1 FROM team_message_recipients x WHERE x.message_id=t.id AND x.recipient_id=$3 AND ($4::text IS NULL OR x.state=$4))"
+        "EXISTS(SELECT 1 FROM team_message_recipients x WHERE x.message_id=t.id AND x.recipient_id=$2 AND ($3::text IS NULL OR x.state=$3))"
     };
     let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT t.id FROM team_messages t WHERE t.org_id=$1 AND t.project_id=$2 AND {mine} \
-         ORDER BY t.created_at DESC,t.id DESC LIMIT $5 OFFSET $6"
+        "SELECT t.id FROM team_messages t WHERE t.org_id=$1 AND {mine} AND {} \
+         ORDER BY t.created_at DESC,t.id DESC LIMIT $4 OFFSET $5",
+        readable("$2")
     ))
     .bind(grant.org_id)
-    .bind(grant.project_id)
     .bind(grant.actor_id)
     .bind(input.state.as_deref())
     .bind(limit + 1)
@@ -388,8 +401,8 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
 
 /// One message as the member reads it: who sent it to whom, its words, and each answer.
 async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.reply_to,t.created_at FROM team_messages t JOIN users s ON s.id=t.sender_id WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3")
-        .bind(id).bind(grant.org_id).bind(grant.project_id)
+    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.reply_to,t.created_at,p.id AS project_id,p.name AS project FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
+        .bind(id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
     let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
         .bind(id).fetch_all(&mut *conn).await?;
@@ -415,6 +428,7 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         "body": row.get::<String, _>("body"),
         "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
         "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
+        "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project")},
     });
     if let Some(yours) = yours {
         message["yourState"] = json!(yours.get::<String, _>("state"));
@@ -435,10 +449,10 @@ struct Get {
 async fn get(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
     let mut message = summary(conn, grant, id).await?;
     let replies: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM team_messages WHERE reply_to=$1 AND project_id=$2 ORDER BY created_at,id LIMIT 100",
+        "SELECT id FROM team_messages WHERE reply_to=$1 AND org_id=$2 ORDER BY created_at,id LIMIT 100",
     )
     .bind(id)
-    .bind(grant.project_id)
+    .bind(grant.org_id)
     .fetch_all(&mut *conn)
     .await?;
     let mut readable = Vec::new();
@@ -464,8 +478,8 @@ struct Respond {
 /// A recipient's answer: a reply to everyone else on the message, or, with no body, an
 /// acknowledgement. A recipient's state moves once, from pending; later replies still send.
 async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppResult<Value> {
-    let row = sqlx::query("SELECT t.sender_id,r.state FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id AND r.recipient_id=$4 WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3 FOR UPDATE OF r")
-        .bind(input.message_id).bind(grant.org_id).bind(grant.project_id).bind(grant.actor_id)
+    let row = sqlx::query(&format!("SELECT t.sender_id,t.project_id FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id AND r.recipient_id=$3 WHERE t.id=$1 AND t.org_id=$2 AND {} FOR UPDATE OF r", readable("$3")))
+        .bind(input.message_id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?
         .ok_or(AppError::NotFound)?;
     let Some(body) = input.body.as_deref() else {
@@ -474,12 +488,13 @@ async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppR
         return get(conn, grant, input.message_id).await;
     };
     let sender: Uuid = row.get("sender_id");
+    let project: Uuid = row.get("project_id");
     let others: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE {MEMBER} AND u.id<>$3 \
          AND (u.id=$4 OR u.id IN (SELECT recipient_id FROM team_message_recipients WHERE message_id=$5)) ORDER BY u.id"
     ))
     .bind(grant.org_id)
-    .bind(grant.project_id)
+    .bind(project)
     .bind(grant.actor_id)
     .bind(sender)
     .bind(input.message_id)
@@ -491,7 +506,9 @@ async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppR
                 .into(),
         ));
     }
+    // The reply is sent in the project of the message it answers.
     let draft = Draft {
+        project_id: project,
         operation_id: &input.operation_id,
         body,
         recipients: others,
@@ -503,23 +520,27 @@ async fn respond(conn: &mut PgConnection, grant: &Grant, input: Respond) -> AppR
     Ok(receipt)
 }
 
-/// Messages in `projects` whose news for the grant's member is newer than `since`: sent to
-/// them, or acknowledged by a recipient of one they sent. Oldest first, at most `limit`, each
-/// as (project, message, when).
+/// Messages whose news for the grant's member is newer than `since`, in every project of the
+/// organization the member can still read: sent to them, or acknowledged by a recipient of
+/// one they sent. Oldest first, at most `limit`, each as (the grant's project, message, when):
+/// the member reads each one through the grant, whatever project it was sent in.
 pub(crate) async fn changed(
     pool: &sqlx::PgPool,
     grant: &Grant,
-    projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
     limit: i64,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT project_id,id,max(at) AS at FROM ( \
-        SELECT t.project_id,t.id,t.created_at AS at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE r.recipient_id=$1 AND t.org_id=$2 AND t.project_id=ANY($3) AND t.created_at>$4 \
-        UNION ALL SELECT t.project_id,t.id,r.responded_at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE t.sender_id=$1 AND t.org_id=$2 AND t.project_id=ANY($3) AND r.state='acknowledged' AND r.responded_at>$4 \
-        ) changed WHERE ($5::uuid IS NULL OR id=$5) GROUP BY project_id,id ORDER BY max(at) LIMIT $6")
-        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(since).bind(only).bind(limit)
-        .fetch_all(pool).await?)
+    let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(&format!("SELECT id,max(at) AS at FROM ( \
+        SELECT t.id,t.created_at AS at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE r.recipient_id=$1 AND t.org_id=$2 AND t.created_at>$3 \
+        UNION ALL SELECT t.id,r.responded_at FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id WHERE t.sender_id=$1 AND t.org_id=$2 AND r.state='acknowledged' AND r.responded_at>$3 \
+        ) changed JOIN team_messages t USING (id) WHERE ($4::uuid IS NULL OR id=$4) AND {} GROUP BY id ORDER BY max(at) LIMIT $5", readable("$1")))
+        .bind(grant.actor_id).bind(grant.org_id).bind(since).bind(only).bind(limit)
+        .fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, at)| (grant.project_id, id, at))
+        .collect())
 }
 
 #[cfg(test)]

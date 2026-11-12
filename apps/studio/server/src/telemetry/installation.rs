@@ -1,13 +1,8 @@
-//! Reconcile the installer-declared private operations project through Studio's owning APIs.
-use crate::{
-    AppState,
-    authz::{Authorization, ProjectInput, create_project_in_tx},
-    error::{AppError, AppResult},
-};
+//! Retire the former automatic diagnostic project without discarding its history.
+use crate::{AppState, authz::Authorization, error::AppResult};
 use serde_json::json;
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 use studio_core::credentials::Credentials;
-use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const BACKEND: &str = "system-operations";
@@ -28,10 +23,7 @@ fn configured() -> anyhow::Result<Option<Binding>> {
     let Some(grant) = entries.get(BACKEND).filter(|grant| {
         grant.organization_id == organization
             && !grant.tenant_id.is_empty()
-            && grant
-                .signals_token
-                .as_deref()
-                .is_some_and(|token| !token.is_empty())
+            && grant.repo.as_deref().is_none_or(str::is_empty)
     }) else {
         return Ok(None);
     };
@@ -41,108 +33,52 @@ fn configured() -> anyhow::Result<Option<Binding>> {
     }))
 }
 
-/// A one-time startup reconciliation also waits for a fresh installation's owner bootstrap.
-pub fn start(state: AppState) -> Option<JoinHandle<()>> {
-    let binding = match configured() {
-        Ok(Some(binding)) => binding,
-        Ok(None) => return None,
-        Err(_) => {
-            tracing::warn!("Installation telemetry project configuration unavailable");
-            return None;
-        }
+/// Runs before agent dispatch starts. Existing operator and customer projects stay intact.
+pub async fn retire(state: &AppState) -> AppResult<usize> {
+    let Some(binding) = configured()? else {
+        return Ok(0);
     };
-    Some(tokio::spawn(async move {
-        loop {
-            match reconcile(&state, &binding).await {
-                Ok(Some(project)) => {
-                    tracing::info!(%project, "Installation telemetry project is available");
-                    return;
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    tracing::warn!("Installation telemetry project awaits owner reconciliation")
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        }
-    }))
-}
-
-async fn reconcile(state: &AppState, binding: &Binding) -> AppResult<Option<Uuid>> {
     let mut tx = state.pool.begin().await?;
-    // Use the same organization row lock as create_project_in_tx. Replicas cannot
-    // create competing projects while first sign-in and this startup task overlap.
-    let owner: Option<Uuid> = sqlx::query_scalar(
-        "SELECT r.creator_id FROM organizations o JOIN resources r ON r.id=o.id AND r.org_id=o.id
-         WHERE o.id=$1 AND r.kind='organization' FOR UPDATE OF o",
-    )
-    .bind(binding.organization)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(owner) = owner else {
-        return Ok(None);
-    };
-    state
-        .authz
-        .check_in_tx(
-            &mut tx,
-            owner,
-            binding.organization,
-            binding.organization,
-            "manage_org",
-        )
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(binding.organization)
+        .fetch_optional(&mut *tx)
         .await?;
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE org_id=$1 AND backend_tenant_id=$2 AND backend_project_id=$3 ORDER BY id LIMIT 1",
+    // Match the original automatic project's private, repository-free binding.
+    let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.id,r.creator_id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id \
+         WHERE p.org_id=$1 AND p.backend_tenant_id=$2 AND p.backend_project_id=$3 \
+         AND p.archived_at IS NULL AND p.unit_id IS NULL AND r.kind='project' AND r.private \
+         AND NOT EXISTS(SELECT 1 FROM our_git_repositories g WHERE g.project_id=p.id) \
+         AND NOT EXISTS(SELECT 1 FROM source_release_scopes s WHERE s.project_id=p.id) \
+         ORDER BY p.id FOR UPDATE OF p,r",
     )
     .bind(binding.organization)
     .bind(&binding.tenant)
     .bind(BACKEND)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if let Some(project) = existing {
-        // Preserve the owner's existing project, including its access and archive decisions.
-        return Ok(Some(project));
-    }
-    let created = create_project_in_tx(
-        state,
-        &mut tx,
-        owner,
-        binding.organization,
-        ProjectInput {
-            name: "System Operations".into(),
-            unit_id: None,
-            repository_id: None,
-            slug: None,
-            backend_tenant_id: Some(binding.tenant.clone()),
-            backend_project_id: Some(BACKEND.into()),
-        },
-    )
-    .await?;
-    let project = created["id"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or(AppError::Internal(anyhow::anyhow!(
-            "Operations project creation returned no identity"
-        )))?;
-    state
-        .authz
-        .grant_owner_in_tx(&mut tx, binding.organization, project, owner)
-        .await?;
-    sqlx::query("UPDATE resources SET private=true,version=version+1 WHERE org_id=$1 AND id=$2")
-        .bind(binding.organization)
-        .bind(project)
+    let ids: Vec<Uuid> = projects.iter().map(|(id, _)| *id).collect();
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=ANY($1)")
+        .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    Authorization::bump_in_tx(
-        &mut tx,
-        binding.organization,
-        owner,
-        project,
-        "access.inheritance",
-        json!({"private":true}),
-    )
-    .await?;
+    sqlx::query("UPDATE agent_connections SET revoked_at=COALESCE(revoked_at,now()),token_hash=NULL WHERE project_id=ANY($1) AND revoked_at IS NULL")
+        .bind(&ids).execute(&mut *tx).await?;
+    sqlx::query("UPDATE signals_discovery_jobs SET state='failed' WHERE project_id=ANY($1) AND state IN ('pending','thread_pending')")
+        .bind(&ids).execute(&mut *tx).await?;
+    crate::team_work::workspace::archive_in_tx(&mut tx, &ids).await?;
+    crate::team_work::delivery_archive::archive_in_tx(&mut tx, &ids).await?;
+    for &(project, actor) in &projects {
+        Authorization::bump_in_tx(
+            &mut tx,
+            binding.organization,
+            actor,
+            project,
+            "project.archive",
+            json!({"reason":"automatic_system_operations_retired"}),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    Ok(Some(project))
+    Ok(ids.len())
 }
