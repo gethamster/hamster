@@ -384,12 +384,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
     {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>startNew()},
   ]}/>;
-  const renderedThreadReferences=new Set<string>();
+  // projectAgentConversation already deduplicates each turn's references; a child created again in a later turn shows there too.
   function threadReferences(ids:string[]|undefined){
-    return ids?.filter(id=>{
-      if(renderedThreadReferences.has(id))return false;
-      renderedThreadReferences.add(id);return true;
-    }).map(id=><div key={id} data-chief-thread-reference={id} className="flex items-center gap-2 text-sm">
+    return ids?.map(id=><div key={id} data-chief-thread-reference={id} className="flex items-center gap-2 text-sm">
       <a href={`#${new URLSearchParams({thread:id})}`} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpenThread(id);}}}>{threads.find(thread=>thread.id===id)?.title||"Open thread"}</a>
       <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief"/>
     </div>);

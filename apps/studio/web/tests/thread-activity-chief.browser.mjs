@@ -73,8 +73,9 @@ try {
     }
   }
   async function consumed(next) {
-    await reference().getByRole('link', { name: next.title, exact: true }).waitFor();
-    assert.equal(await reference().getByRole('link').getAttribute('href'), `#thread=${threadId}`,
+    // A child created in several turns has a reference per turn; expectActivity checks the single-turn count.
+    await reference().first().getByRole('link', { name: next.title, exact: true }).waitFor();
+    assert.equal(await reference().first().getByRole('link').getAttribute('href'), `#thread=${threadId}`,
       'The rendered title is a semantic link to the actual child');
   }
   async function mount(options = {}, events = history()) {
@@ -221,6 +222,22 @@ try {
   await expectActivity(true, activeLabel);
   assert.match(await reference().evaluate(element => element.closest('.chat-message-assistant')?.textContent ?? ''), /Assistant arrived after the creation result/,
     'The structured anchor moves under its own assistant when it arrives');
+
+  // The projector deduplicates per turn, so the same child created in two turns keeps one anchor under each assistant.
+  await mount({}, [
+    ...history(),
+    event('turn.started', { turnId: 'second-turn' }),
+    event('message.received', { turnId: 'second-turn', message: 'Start it again' }),
+    created('second-turn'),
+    event('message.completed', { turnId: 'second-turn', stepIndex: 0, message: 'I created it again.' }),
+    event('turn.completed', { turnId: 'second-turn' }),
+  ]);
+  await page.getByText('I created it again.', { exact: true }).waitFor();
+  await reference().first().locator('[data-thread-activity="chief"]').getByText(activeLabel, { exact: true }).waitFor();
+  const anchors = await reference().evaluateAll(elements => elements.map(element => element.closest('.chat-message-assistant')?.textContent ?? ''));
+  assert.equal(anchors.length, 2, 'A child created in two turns keeps a reference in each turn');
+  assert.match(anchors[0], /I created the requested work\./, 'The first reference stays under its own turn');
+  assert.match(anchors[1], /I created it again\./, 'The second reference sits under its own turn');
 
   await mount({}, [
     event('session.started', { sessionId: 'chief-session' }),
