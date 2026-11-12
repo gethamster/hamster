@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import uuid
+import subprocess
 from pathlib import Path
 
 ONBOARDING = Path(__file__).resolve().parents[4] / ".agents/skills/live-eval/onboarding"
@@ -57,8 +58,8 @@ def _archive_persisted_outputs(turn: dict, capture_dir: Path, session_id: str) -
 class _ExactActorShim(mcp_shim.Shim):
     """Use the onboarding protocol handler without its connector or OAuth actions."""
 
-    def tools(self) -> list:
-        return self.connected().rpc("tools/list", {})["tools"]
+    def tools(self, params: dict | None = None) -> dict:
+        return self.connected().rpc("tools/list", params or {})
 
     def call(self, name: str, arguments: dict) -> dict:
         return self.connected().rpc("tools/call", {"name": name, "arguments": arguments})
@@ -109,6 +110,17 @@ def _metadata(turns: list[dict], requested: str | None) -> tuple[dict, dict]:
             {"requested": requested, "observed": models, "modelUsage": model_usage})
 
 
+def completion(turn: dict) -> dict:
+    """Require both a clean process exit and a successful final client event."""
+    exit_code = turn.get("exitCode")
+    events = turn.get("events", [])
+    terminal = events[-1] if events and events[-1].get("type") == "result" else None
+    return {"exitCode": exit_code, "terminalResult": terminal,
+            "ok": type(exit_code) is int and exit_code == 0
+            and terminal is not None and terminal.get("subtype") == "success"
+            and terminal.get("is_error") is False and terminal.get("stop_reason") == "end_turn"}
+
+
 def converse(case_id: str, prompts: list[str], connection: dict, output_dir: Path,
              model: str | None = None) -> dict:
     """Run a fresh real Agent session; sensitive evidence stays in private output_dir.
@@ -145,7 +157,45 @@ def converse(case_id: str, prompts: list[str], connection: dict, output_dir: Pat
         capture_dir.mkdir(mode=0o700)
         _private_json(capture_dir / "prompt.json", {"prompt": prompt})
         try:
-            turn = agent.turn(prompt, capture_dir=capture_dir)
+            try:
+                turn = agent.turn(prompt, capture_dir=capture_dir)
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                # Agent retains raw process evidence even when it cannot return a reply.
+                stdout = (capture_dir / "stdout.jsonl").read_text()
+                process = json.loads((capture_dir / "process.json").read_text())
+                events, unparsed = [], []
+                for line in stdout.splitlines():
+                    try:
+                        events.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        unparsed.append(line)
+                # A failed/partial client stream may still contain real product calls.
+                calls, pending, replies, usage = [], {}, [], {}
+                for event in events:
+                    if event.get("type") == "result":
+                        usage = onboarding_eval.usage_of(event)
+                    message = event.get("message")
+                    content = message.get("content", []) if isinstance(message, dict) else []
+                    for part in content if isinstance(content, list) else []:
+                        if part.get("type") == "tool_use":
+                            name = part["name"]
+                            pending[part["id"]] = {"tool": name.split("__")[-1],
+                                "server": name.split("__")[1] if name.startswith("mcp__") else "builtin",
+                                "input": part["input"]}
+                        elif part.get("type") == "tool_result" and part.get("tool_use_id") in pending:
+                            call = pending.pop(part["tool_use_id"])
+                            body = part.get("content")
+                            call.update(result=body if isinstance(body, str) else
+                                        "".join(item.get("text", "") for item in body or []),
+                                        isError=bool(part.get("is_error")))
+                            calls.append(call)
+                        elif part.get("type") == "text" and event.get("type") == "assistant":
+                            replies.append(part["text"])
+                turn = {"calls": calls + list(pending.values()), "text": replies[-1] if replies else "",
+                        "replies": replies, "usage": usage, "events": events, "unparsedLines": unparsed,
+                        "stdout": stdout, "stderr": (capture_dir / "stderr.txt").read_text(),
+                        "exitCode": process["exitCode"], "clientError": str(error)}
+            turn["completion"] = completion(turn)
             turn["persisted_outputs"] = _archive_persisted_outputs(turn, capture_dir, agent.session)
             turns.append(turn)
             _private_json(capture_dir / "turn.json", turn)

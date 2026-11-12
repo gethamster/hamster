@@ -85,6 +85,42 @@ class InitializationForwardingTests(unittest.TestCase):
         self.assertEqual(json.loads(artifacts[0].read_text()), {"request": request, "response": forwarded})
         self.assertEqual(artifacts[0].stat().st_mode & 0o777, 0o600)
 
+    def test_exact_actor_unauthorized_never_recovers_or_changes_actor(self):
+        for role in ("account", "instance"):
+            for method in ("initialize", "tools/list", "tools/call"):
+                with self.subTest(role=role, method=method):
+                    connection = {role: {"url": f"https://unit.test/{role}/mcp", "token": "expired-exact-actor"}}
+                    self.state.write_text(json.dumps(connection))
+                    before = self.state.read_bytes()
+                    shim = _ExactActorShim(role, self.state)
+                    if method != "initialize":
+                        with patch.object(mcp_shim, "http", side_effect=self.http):
+                            shim.connected()
+                    with patch.object(mcp_shim, "http", return_value=(401, {}, "expired exact actor")) as http, \
+                            patch.object(mcp_shim, "update", side_effect=AssertionError("No credential mutation")):
+                        params = {"name": "read", "arguments": {}} if method == "tools/call" else {}
+                        response = shim.handle({"id": 10, "method": method, "params": params})
+                    self.assertEqual(http.call_count, 1)
+                    self.assertEqual(http.call_args.kwargs["headers"]["Authorization"], "Bearer expired-exact-actor")
+                    if method == "tools/call":
+                        self.assertTrue(response["result"]["isError"])
+                    else:
+                        self.assertIn("error", response)
+                        self.assertNotIn("result", response)
+                    self.assertEqual(self.state.read_bytes(), before)
+
+    def test_exact_actor_tool_listing_preserves_cursor_and_metadata(self):
+        self.state.write_text(json.dumps({"account": {"url": "https://unit.test/account/mcp", "token": "exact-actor"}}))
+        expected = {"tools": [{"name": "read"}], "nextCursor": "next-page", "_meta": {"retained": True}}
+        shim = _ExactActorShim("account", self.state)
+        with patch.object(mcp_shim, "http", side_effect=self.http):
+            shim.connected()
+        with patch.object(shim.remote, "rpc", return_value=expected) as rpc:
+            response = shim.handle({"id": 11, "method": "tools/list", "params": {"cursor": "current-page"}})
+        self.assertEqual(response["result"], expected)
+        rpc.assert_called_once_with("tools/list", {"cursor": "current-page"})
+
+
 
 if __name__ == "__main__":
     unittest.main()

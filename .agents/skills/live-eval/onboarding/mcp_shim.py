@@ -178,18 +178,22 @@ class Shim:
         if not entry.get("url") or not entry.get("token"):
             return None
         if self.remote is None:
-            self.remote = Remote(entry["url"], entry["token"])
+            try:
+                self.remote = Remote(entry["url"], entry["token"])
+            except Unauthorized:
+                update(self.state, self.role, token=None)
+                self.remote = None
         return self.remote
 
-    def tools(self) -> list:
+    def tools(self, params: dict | None = None) -> dict:
         try:
             remote = self.connected()
+            if remote is not None:
+                return remote.rpc("tools/list", params or {})
         except Unauthorized:
             update(self.state, self.role, token=None)
-            remote = None
-        if remote:
-            return remote.rpc("tools/list", {})["tools"]
-        return [AUTHENTICATE] if self.role == "account" else [CONNECT]
+            self.remote = None
+        return {"tools": [AUTHENTICATE] if self.role == "account" else [CONNECT]}
 
     def call(self, name: str, arguments: dict) -> dict:
         if name == "authenticate" and self.role == "account":
@@ -203,6 +207,7 @@ class Shim:
             if not url.startswith(("http://", "https://")):
                 return text_result("url must be an http(s) MCP endpoint", error=True)
             update(self.state, self.role, url=url, token=None, pending={"url": url})
+            self.remote = None
             return text_result(f"Added {url}. The person signs in to it in the browser, and the client must restart "
                                "before its tools are listed.")
         remote = self.connected()
@@ -212,7 +217,9 @@ class Shim:
             return remote.rpc("tools/call", {"name": name, "arguments": arguments})
         except Unauthorized:
             update(self.state, self.role, token=None)
-            return text_result("The server answered 401: sign-in expired. Call authenticate again.", error=True)
+            self.remote = None
+            action = "authenticate" if self.role == "account" else "connect_server"
+            return text_result(f"The server answered 401: sign-in expired. Call {action} again.", error=True)
 
     def handle(self, message: dict) -> dict | None:
         method, params = message.get("method"), message.get("params") or {}
@@ -225,8 +232,7 @@ class Shim:
                     "protocolVersion": params.get("protocolVersion", PROTOCOL), "capabilities": {"tools": {}},
                     "serverInfo": {"name": f"onboarding-eval-{self.role}", "version": "1"}}
             elif method == "tools/list":
-                remote = self.connected()
-                result = remote.rpc(method, params) if remote is not None else {"tools": self.tools()}
+                result = self.tools(params)
             elif method == "tools/call":
                 result = self.call(params["name"], params.get("arguments") or {})
             elif method == "ping":
