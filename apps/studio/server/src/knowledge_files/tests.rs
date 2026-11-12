@@ -1006,6 +1006,53 @@ fn vocabulary_corpus(term_status: &str) -> (graph::Graph, Uuid, Uuid, Uuid, Uuid
     )
 }
 
+/// Foundry, 11 November 2026: all nine records one request was told to follow were the
+/// scopes of earlier deliveries, matched by shared words.
+#[test]
+fn another_deliverys_scope_is_not_required_because_its_words_match() {
+    let (bound, earlier, rule) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let graph = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            doc(
+                bound,
+                "scopes/tabs.md",
+                "---\ntype: scope\ntitle: Fix Releases tab switching\nsupabuild:\n  status: accepted\n---\nTabs switch on the Releases page.\n",
+            ),
+            doc(
+                earlier,
+                "scopes/layout.md",
+                "---\ntype: Scope\ntitle: Releases page layout\nsupabuild:\n  status: accepted\n---\nThe Releases page table scrolls.\n",
+            ),
+            doc(
+                rule,
+                "decisions/tabs.md",
+                "---\ntype: decision\ntitle: Releases tabs live in the URL\nsupabuild:\n  status: accepted\n---\nThe Releases page keeps its tab in the URL.\n",
+            ),
+        ],
+    );
+    let request = "Fix tab switching on the Releases page";
+    let terms = graph::tokens(request).into_iter().collect();
+    // Both the earlier scope and the decision match the request by their words.
+    let relevant = [(earlier, 9.0), (rule, 8.0)];
+    let seeds = [selection::Seed {
+        id: bound,
+        why: json!({"kind":"explicit"}),
+    }];
+    let required: Vec<Uuid> = selection::select_for(&graph, &seeds, &terms, &relevant, request)
+        .required
+        .iter()
+        .map(|item| item.0)
+        .collect();
+    // The scope this work is bound to and the matching decision apply; the scope of
+    // another delivery does not.
+    assert!(
+        required.contains(&bound) && required.contains(&rule),
+        "{required:?}"
+    );
+    assert!(!required.contains(&earlier), "{required:?}");
+}
+
 fn select_request(graph: &graph::Graph, scope: Uuid, request: &str) -> selection::Selection {
     let seeds = [selection::Seed {
         id: scope,

@@ -82,7 +82,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // needs, and the thread shows none of the container markers agent-browser checks
     // before adding this itself, so Chrome would exit with "No usable sandbox!".
     //
-    // `--no-sandbox` alone is not enough in a workspace sandbox: the zygote cannot fork
+    // `--no-sandbox` alone is not enough in a thread sandbox: the zygote cannot fork
     // ("Zygote could not fork: process_type gpu-process"), and /dev/shm is under the
     // 64 MB Chrome wants. Foundry, 11 November 2026: `thread_screenshot` failed with
     // "CDP response channel closed" and a delivery turn spent 24 of its 74 steps finding
@@ -90,7 +90,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("AGENT_BROWSER_ARGS", CHROME_ARGS),
 ];
 
-/// Flags headless Chrome needs to start in a thread or workspace sandbox, in the
+/// Flags headless Chrome needs to start in a thread sandbox, in the
 /// comma-separated form `AGENT_BROWSER_ARGS` takes.
 pub const CHROME_ARGS: &str = "--no-sandbox,--no-zygote,--disable-dev-shm-usage,--disable-gpu";
 
@@ -102,6 +102,10 @@ pub fn environment() -> &'static [(String, String)] {
         DEFAULTS
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
+            // A sandbox with a CPU quota reports its host's CPUs: tell the tools the quota.
+            .chain(crate::parallelism::tool_environment(
+                crate::parallelism::limited(),
+            ))
             .collect()
     })
 }

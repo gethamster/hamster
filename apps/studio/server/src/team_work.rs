@@ -20,6 +20,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+mod stall;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod start_image;
@@ -1972,7 +1973,27 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                     let failure = (lifecycle == "failed")
                         .then(|| observed_failure(&history))
                         .flatten();
-                    (lifecycle, failure)
+                    // The history says `running` for as long as a turn has not ended,
+                    // also when it hangs. A turn with no sign of work is recovered.
+                    // A check that fails is tried again on a later pass; it must not
+                    // keep this thread in front of the others.
+                    let silence = if lifecycle == "running" {
+                        stall::check(state, thread, row.get("conversation_id"))
+                            .await
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%error, %thread, "silent turn check pending");
+                                stall::Silence::Working
+                            })
+                    } else {
+                        stall::Silence::Working
+                    };
+                    match silence {
+                        stall::Silence::Working => (lifecycle, failure),
+                        // The environment is lost now, so this pass skips the thread
+                        // until its next generation is active.
+                        stall::Silence::Recovering => return Ok(true),
+                        stall::Silence::Exhausted(progress) => ("blocked", Some(progress)),
+                    }
                 }
             }
         }

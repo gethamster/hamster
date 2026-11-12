@@ -50,6 +50,13 @@ reports are retried, including attempts already ended when the watcher starts.
 System observes the finished turn from Adam history before allowing the stop;
 validation within that turn must finish too. A thread whose history cannot be
 read or is still running is not stopped; there is no forced stop.
+A running turn that hangs is recovered, not stopped. When work is running and
+its thread shows no sign of work for 45 minutes (no copied history event, no
+saved code and no coding report since the generation started), System records
+the generation lost. The owner then restarts the same sandbox with the installed
+agent and its files, and the thread continues from the recovery notice. After
+three such restarts in six hours System blocks the work for its owner and
+restarts nothing more.
 A preview in use holds its running unit for at most 60 minutes.
 The owner acknowledges, stops exactly that sandbox and records `stopped` after
 checking the adapter's sandbox identity and stopped result. The adapter can

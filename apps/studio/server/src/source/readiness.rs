@@ -259,13 +259,13 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
     } else if readiness["githubDeviceCode"] == "waiting" {
         (
             json!({
-                "actor": "bot", "tool": "read", "path": "source",
+                "actor": "bot", "tool": "read", "path": "source?wait=github",
                 "action": "wait_for_device_approval",
                 "userCode": readiness["userCode"], "verificationUri": readiness["verificationUri"],
                 "codeExpiresAt": readiness["codeExpiresAt"],
             }),
             format!(
-                "Wait for the existing GitHub device approval; its code is still valid: send userCode {} with verificationUri {}. Install the App with installUrl first only if needed. Do not start another authorization. Studio connects GitHub by itself after approval; read source again to confirm.",
+                "Wait for the existing GitHub device approval; its code is still valid: send one short message of two or three sentences with userCode {} and verificationUri {}, asking the person to enter the code and click Authorize and saying you will continue once they approve. Install the App with installUrl first only if needed. Do not mention the expiry, Studio sign-in or later steps, and do not ask them to tell you when they are done. Do not start another authorization. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Studio connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back.",
                 readiness["userCode"].as_str().unwrap_or("already returned"),
                 readiness["verificationUri"]
                     .as_str()
@@ -310,7 +310,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "readAfter": "source/repositories",
             }),
             format!(
-                "Call update github/installations to start a new authorization. Send installUrl only if the App needs installing, then userCode with verificationUri when returned (otherwise redirectUrl). Without userCode, send only redirectUrl after installation in the same browser. A reply of done is not proof: read source/repositories again to confirm.{detail}"
+                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Studio sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Studio connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then only redirectUrl in the same browser already signed in to this Studio; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
             ),
         )
     };

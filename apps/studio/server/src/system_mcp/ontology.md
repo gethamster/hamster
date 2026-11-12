@@ -279,7 +279,7 @@ attempt was superseded.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source` | none | `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
+| read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code in this organization waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with the original `userCode`, `verificationUri` and absolute `codeExpiresAt`. `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | read | `source/repositories` | none | Organization admin only. `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized admin names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before suggesting repository creation. Reads expose no raw upstream errors and never mint authorization links. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after Studio verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in Studio. |
@@ -592,16 +592,25 @@ and references first; open an available decision card only on request.
 ## github
 
 Connecting the GitHub App is an organization admin's step. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
-When it returns `userCode`, send in one message `installUrl` (leave it out when the person
-says the App is already installed) and `userCode` with `verificationUri`: they install the
-App on the account that owns the code, then enter the code on GitHub. Their browser needs
-no Studio sign-in. If you can run commands on the person's own machine, also copy
-`userCode` to their clipboard and open `verificationUri` (on macOS
-`printf %s CODE | pbcopy; open URL`), and tell them to paste the code and click Authorize;
-still show the code in your message. Never click or approve on GitHub for them. Studio connects GitHub by itself once they approve, and posts
-`setup.updated` (`step` `github`) to this connection's webhook. Without a webhook, read
-`source` when they say they are done. Follow `githubNextStep`: while authorization is pending,
-keep the original `userCode` and `verificationUri`; do not replace the code.
+When it returns `userCode`, send one short message, two or three sentences: install the App
+with `installUrl` on the account that owns the code (leave this out when the person says it
+is already installed), then enter `userCode` at `verificationUri` and click Authorize, and
+you will continue once they approve. Do not mention the expiry, Studio sign-in or later
+setup steps, and do not ask them to tell you when they are done. If you can run commands
+on the person's own machine, also copy `userCode` to their clipboard and open
+`verificationUri` (on macOS `printf %s CODE | pbcopy; open URL`); still show the code.
+Never click or approve on GitHub for them.
+
+Studio connects GitHub by itself once they approve, and posts `setup.updated` (`step`
+`github`) to this connection's webhook or events subscription. Without either, right after
+sending the code, call `read source?wait=github`: it holds up to 45 seconds and returns as
+soon as the code is approved, expires or fails. Call it again while `githubDeviceCode` is
+`waiting`, for about 2 minutes in all. Once Source confirms the member's authorization and
+the installation is connected, go straight on to the repositories. If it still waits after
+that, end your turn: say you will continue when they are back. Follow `githubNextStep`:
+while authorization is pending, keep the original `userCode` and `verificationUri`; do not
+replace the code. Expired or failed attempts restart only when the returned guidance calls
+for it; use `githubDeviceDetail` for failure context.
 
 Without `userCode` (the App's device flow is off), send `installUrl` first. It does not call
 Studio back. Then open `redirectUrl` in the same browser already signed in to this Studio.

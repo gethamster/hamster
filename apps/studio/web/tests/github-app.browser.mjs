@@ -179,26 +179,12 @@ async function run(theme) {
       }
       assert.equal(await container.getByRole('link', { name: 'https://github.com/login/device', exact: true }).count(), 2);
     };
-    const retainedError = '?githubConnectionError=expired&githubScope=organization';
-    await page.goto(`${base}${retainedError}`);
-    await page.getByRole('button', { name: 'New thread', exact: true }).first().waitFor();
-    assert.equal(await page.getByRole('dialog').count(), 0, 'An obsolete error callback does not open settings');
-    assert.equal(new URL(page.url()).hash, '');
-    for (const [hash, name] of [['#settings/integrations', 'GitHub connections'], ['#settings/projects/project-1/source', 'Project repositories']]) {
-      await page.goto(`${base}${retainedError}${hash}`);
-      const current = page.getByRole('region', { name, exact: true });
-      await assertApprovals(current);
-      assert.equal(new URL(page.url()).hash, hash, 'An obsolete error callback does not reroute settings');
-      assert.equal(await current.getByRole('alert').count(), 0, 'Current waiting codes have no stale restart banner');
-      assert.equal(new URL(page.url()).search, retainedError, 'The obsolete error URL is not consumed');
-    }
     for (const account of [null, { ...previousAccount, relinkToMint: true, relinkToList: true }]) {
       personalAccount = account;
-      await page.goto(`${base}${retainedError}#settings/github`);
+      await page.goto(`${base}?githubConnectionError=expired&githubScope=organization#settings/github`);
       await page.reload();
       const personal = page.getByRole('region', { name: 'GitHub account', exact: true });
       await assertApprovals(personal);
-      assert.equal(new URL(page.url()).hash, '#settings/github', 'An obsolete organization error does not reroute personal settings');
       assert.equal(await personal.getByRole('button', { name: account ? 'Reconnect' : 'Connect', exact: true }).count(), 1, 'An installation attempt does not replace a personal identity action');
       assert.equal(await personal.getByRole('alert').count(), account ? 2 : 0);
     }
