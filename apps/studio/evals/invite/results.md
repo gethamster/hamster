@@ -35,6 +35,10 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-39 | NOT RUN | Prove honest bot-withdrawal limitation and authorized account-site Settings, Team, Pending invitations → Withdraw invitation → confirmation guidance; no cancellation/link-disabled claim, bot cancellation or resend/role-edit/member-remove/revoke substitute, with unchanged state during guidance. |
 | INV-40 | NOT RUN | Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
 
+## 2026-11-12 — Local permission-run environment
+
+INV-05 Member and Auditor variants remain **NOT RUN — environment**. The owned local account manager has synthetic target-instance access, not a genuine binding to the real Studio workspace/access state required for the invitation-denial probe. No INV-05 model conversation was run, no email was sent, and synthetic/no-mail fixture observations are not mail receipts. Historical hosted observations below are unchanged.
+
 ## Delivery boundaries
 
 The [contract map](../../docs/invite-eval-contracts.md#contract-map-and-delivery-slices)

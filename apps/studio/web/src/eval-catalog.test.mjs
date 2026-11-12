@@ -35,6 +35,9 @@ test("permission contracts register seven role conversations with ledger-owned s
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
   const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
   const scenarios = parseEvalCatalog(definition, ledger);
+  const evidence = JSON.parse(readFileSync(new URL("../../evals/permission/evidence.json", import.meta.url), "utf8"));
+  assert.deepEqual(scenarios.map(({ id, status }) => ({ id, status })),
+    evidence.cases.map(({ id, status }) => ({ id, status })));
   assert.deepEqual(scenarios.map(scenario => scenario.id),
     Array.from({ length: 7 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
   for (const scenario of scenarios) {

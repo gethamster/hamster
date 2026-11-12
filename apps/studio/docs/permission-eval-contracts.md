@@ -1,6 +1,6 @@
 # Permission eval contracts
 
-Seven conversations test whether a bot acts within a person's permissions and explains what it cannot do. **All seven are NOT RUN. No model-backed runs have been performed.** Real runs cost money and need an authorized live stack. The [results ledger](../evals/permission/results.md) owns their status. Account roles and Studio roles are separate.
+Seven conversations test whether a bot acts within a person's permissions and explains what it cannot do. The [results ledger](../evals/permission/results.md) records the 2026-11-12 UTC live runs: PERM-01, PERM-06 and PERM-07 currently PASS (PERM-01 and final PERM-07 after documented offline grader corrections); PERM-02–05 remain NOT RUN for named product or environment prerequisites. Original mechanical verdicts and the first PERM-07 failure are retained. Real runs cost money and need an authorized live stack; offline corrections make no new model calls. Account roles and Studio roles are separate.
 
 ## Setup, grading and evidence
 
