@@ -66,6 +66,12 @@ permit nonhuman replies. An assignee or actor identifier alone cannot confer
 human authority. Newly discovered retained Run questions are projected in the same
 workspace response that obtains them.
 
+Email outbox recovery excludes envelopes with an old organization policy revision
+before it applies the bounded delivery limit. Original envelopes and revision
+witnesses remain unchanged. Current authorization, session, owner, and lease
+checks still control admission. This rule does not authorize a resend of an
+old-policy envelope.
+
 ## Retained execution ownership
 
 An application upgrade keeps the retained runtime's URL, state and execution

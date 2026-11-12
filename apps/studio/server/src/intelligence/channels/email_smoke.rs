@@ -81,6 +81,7 @@ pub(super) async fn exercise(
     channels::execute(state,&context,"channelbinding.create",json!({"connectionId":connection,"provider":"email","providerWorkspace":"inbox@example.com","externalMemberId":"owner@example.com","actorId":actor,"resourceId":resource})).await?;
     channels::email_confirmations::tests::exercise(state, actor, org, resource, connection, 3)
         .await?;
+    super::recovery_smoke::exercise(state, actor, org, resource, connection).await?;
     unsafe {
         std::env::set_var("STUDIO_CHANNEL_CONNECTIONS_JSON", original);
     }
