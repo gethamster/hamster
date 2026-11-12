@@ -1,6 +1,11 @@
 import { flowCast, indexHash } from "./mcp-apps-index.mjs";
 import { toolKey, toolLabel } from "./mcp-surface-index.mjs";
 
+export const MATRIX_CALL_MARKS = [
+  { id: "actual", label: "The bot makes this call here" },
+  { id: "potential", label: "The bot has this call; a person opens our page instead" },
+];
+
 export const FLOW_KINDS = [
   { id: "direct-link", label: "Direct link", family: "out" },
   { id: "by-hand", label: "By hand", family: "out" },
@@ -391,7 +396,7 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
       if (move.kind === "call") addCell(move.call.operation, move, route, { tool: move.call.tool });
       if (!exitGroup(move)) continue;
       for (const place of canonicalPlaceIds(move.place, placesById)) addCell(`place:${place}`, move, route, { place });
-      if (move.flowKind === "by-hand" && move.actor === action.actorId && move.mcpPath?.available === true) {
+      if (move.flowKind === "by-hand" && move.mcpPath?.available === true) {
         for (const tool of move.mcpPath.operations) addCell(toolKey(tool), move, route, { tool, potential: true });
       }
     }
@@ -414,7 +419,7 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
       }
       if (column.kind === "place") {
         const moves = cell.moveRefs.map(ref => routes.find(route => route.id === ref.path).moves.find(move => move.id === ref.id));
-        const equivalents = unique(moves.filter(move => move.flowKind === "by-hand" && move.actor === action.actorId && move.mcpPath?.available === true)
+        const equivalents = unique(moves.filter(move => move.flowKind === "by-hand" && move.mcpPath?.available === true)
           .flatMap(move => move.mcpPath.operations));
         if (equivalents.length) lines.push(`Could be: ${equivalents.map(toolLabel).join(", ")}`);
         else if (moves.every(move => move.verification.available === false || move.mcpPath?.available === false)) lines.push("Equivalent unavailable");

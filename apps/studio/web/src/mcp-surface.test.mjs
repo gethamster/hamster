@@ -584,7 +584,7 @@ test("totals, chip counts and matrix cells recount actual flat moves", () => {
       if (move.kind === "call") add(expected, move.call.operation, ref);
       if (move.kind !== "person" || move.entry || !move.place || !move.owner || move.verification?.status !== "holds") continue;
       for (const leaf of leaves(move.place)) add(expected, `place:${leaf}`, ref);
-      if (move.owner === "ours" && move.actor === cards.find(card => card.id === row.id).actor &&
+      if (move.owner === "ours" &&
         !move.mustBeBrowser && move.verification.available !== false && move.verification.available !== null &&
         move.mcpPath?.available === true && move.mcpPath.operations.length > 0) {
         for (const operation of new Set(move.mcpPath.operations)) add(potentials, operation, ref);
@@ -623,6 +623,28 @@ test("totals, chip counts and matrix cells recount actual flat moves", () => {
       for (const row of model.matrix.rows.filter(row => row.cells[column.id])) {
         assert.equal(column.exitGroup, row.action.exitPlaces.find(place => `place:${place.place}` === column.id).group);
       }
+    }
+  }
+});
+
+test("verified role-changing person moves retain their available equivalents", () => {
+  const model = buildJourneyFlow({
+    map, groups, actions: cards, actors: overview.actors, surfaces: overview.surfaces, catalog: atlas, flowFiles, evals,
+  });
+  for (const [id, pathId] of [["C1", "team-m07"], ["C5", "team-m18"]]) {
+    const action = model.byId[id], row = model.matrix.rows.find(row => row.id === id);
+    const path = action.otherPaths.find(path => path.id === pathId);
+    const move = path.moves.find(move => move.id === pathId);
+    assert.equal(move.flowKind, "by-hand");
+    assert.equal(move.mcpPath.available, true);
+    for (const tool of move.mcpPath.operations) {
+      const operation = toolKey(tool), cell = row.cells[operation];
+      assert.ok(cell.potentialRefs.some(ref => ref.id === move.id && ref.path === pathId && !ref.main),
+        `${id}/${operation}: per-move authority establishes the potential`);
+      assert.equal(cell.moveRefs.some(ref => ref.id === move.id), false, "a person move is never an invocation");
+      assert.equal(action.calls.tools.some(tool => toolKey(tool) === operation), false, "no pane call is invented");
+      assert.ok(Object.values(row.cells).filter(cell => cell.column.startsWith("place:"))
+        .some(cell => cell.title.includes(`Could be: ${move.mcpPath.operations.map(toolLabel).join(", ")}`)));
     }
   }
 });

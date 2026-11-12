@@ -386,13 +386,17 @@
 .overview-view-switch button[aria-pressed="true"] { color: var(--brand-ink); background: var(--brand-hairline); box-shadow: inset 0 0 0 1px var(--brand-hairline); }
 .overview-view-switch button:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
 .overview-view-switch button:active { transform: scale(0.98); }
-.journey-canvas-workspace:has([data-presentation="matrix"]) .journey-artboard { width: 92rem; }
-.journeys-overview .overview-matrix-scroll { max-height: 65rem; overflow: auto; overscroll-behavior: contain; }
-.overview-matrix { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font: 14px/1.3 var(--brand-font-ui); color: var(--brand-ink); }
+.overview-matrix-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); font-size: var(--text-meta); }
+.overview-matrix-key-item { display: inline-flex; align-items: center; gap: var(--space-1); }
+.overview-matrix-call-marks { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
+.journey-canvas-workspace:has([data-presentation="matrix"]) .journey-artboard { width: min-content; min-width: 92rem; }
+.journeys-overview .overview-matrix-scroll { width: max-content; max-height: 65rem; overflow: auto; overscroll-behavior: contain; }
+.overview-matrix { width: auto; table-layout: auto; border-collapse: separate; border-spacing: 0; font: 14px/1.3 var(--brand-font-ui); color: var(--brand-ink); }
 .overview-matrix col:first-child, .overview-matrix th:first-child { width: 25rem; text-align: left; }
+.overview-matrix col:not(:first-child) { width: calc(14px * 1.3 + 4px); }
 .overview-matrix thead th { height: 22rem; vertical-align: bottom; padding: 0 0 6px; font-weight: 400; }
 .overview-matrix thead th:first-child { padding-bottom: 12px; color: var(--brand-muted); }
-.overview-matrix thead button { display: inline-flex; align-items: center; gap: 6px; writing-mode: vertical-rl; transform: rotate(180deg); max-inline-size: 22rem; white-space: normal; padding: 4px 2px; font: inherit; }
+.overview-matrix thead button { display: inline-flex; align-items: center; gap: 6px; writing-mode: vertical-rl; text-orientation: sideways; transform: rotate(180deg); max-inline-size: 22rem; white-space: normal; padding: 4px 2px; font: inherit; }
 .overview-matrix thead [data-kind="call"] button { font-family: var(--brand-font-mono, monospace); }
 .overview-matrix thead button > span { max-inline-size: 21rem; overflow-wrap: normal; }
 .overview-matrix thead button[aria-pressed="true"] { background: var(--brand-hairline); }
@@ -408,11 +412,10 @@
 .overview-matrix-group th > span + span { margin-left: 12px; color: var(--brand-muted); font-weight: 400; }
 .overview-matrix [data-filter-match="false"] { opacity: 0.25; }
 .overview-matrix [data-filter-match="false"]:focus-within { opacity: 1; }
-.overview-matrix-mark { display: inline-flex; width: 13px; height: 13px; align-items: center; justify-content: center; color: var(--brand-muted); vertical-align: middle; }
+.overview-matrix-mark { display: inline-flex; flex-shrink: 0; width: 13px; height: 13px; align-items: center; justify-content: center; color: var(--brand-muted); vertical-align: middle; }
 .overview-matrix-mark > span { width: 9px; height: 9px; border: 1px solid currentColor; border-radius: 2px; background: currentColor; }
 .overview-matrix-mark > span[data-count="true"] { display: flex; align-items: center; justify-content: center; min-width: 16px; width: auto; height: 16px; padding-inline: 1px; background: var(--brand-muted); color: var(--brand-panel); font-size: 12px; }
-.overview-matrix [data-state="potential"] .overview-matrix-mark > span,
-.overview-matrix [data-other-only="true"] .overview-matrix-mark > span { background: transparent; }
+.overview-matrix-mark:has(> span[data-count="true"]) { width: auto; }
+.overview-matrix-mark[data-call-mark="potential"] > span { background: transparent; }
 .overview-matrix [data-other-only="true"] .overview-matrix-mark:has(svg) { outline: 1px solid var(--brand-hairline); outline-offset: 2px; }
-.overview-matrix [data-other-only="true"] .overview-matrix-mark > span[data-count="true"] { color: var(--brand-muted); background: transparent; }
 .overview-matrix tfoot :is(th, td) { padding-top: 10px; border: 0; color: var(--brand-muted); font-weight: 400; }

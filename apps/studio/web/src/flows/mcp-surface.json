@@ -12851,7 +12851,7 @@
               {
                 "id": "team-m07",
                 "kind": "person",
-                "actor": "teammate",
+                "actor": "you",
                 "surface": "account",
                 "text": "7. Existing member needs higher organization/instance role: invitation result still tells inviter to open Settings → Team",
                 "references": [
@@ -13447,10 +13447,16 @@
               {
                 "id": "team-m18",
                 "kind": "person",
-                "actor": "teammate",
+                "actor": "you",
                 "surface": "studio",
                 "text": "18. Hosted entrant arrives Viewer: handoff tells admin to grant working roles in Settings → Access",
                 "references": [
+                  {
+                    "kind": "journey",
+                    "file": "3-teammate.json",
+                    "step": "give-marcus-approve",
+                    "quote": "Lena gives him a role with approve on the Tessera project"
+                  },
                   {
                     "kind": "source",
                     "server": "instance",
