@@ -73,7 +73,9 @@ def _oauth(browser: Browser, project: str) -> tuple[Remote, dict]:
 
 
 class StudioCase:
-    def __init__(self, origin: str, state_dir: Path, output_dir: Path):
+    def __init__(self, origin: str, state_dir: Path, output_dir: Path, *, viewer: bool = False):
+        self.viewer = viewer
+        self.actor_name = "Bea" if viewer else "Ari"
         self.output_dir = Path(output_dir).resolve()
         self.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.output_dir.chmod(0o700)
@@ -95,7 +97,7 @@ class StudioCase:
         self.project = created["id"]
         self.setup = {"founderSession": self.founder_session, "projectCreation": created, "invitations": {}}
         actors = {}
-        for name in ("Ari", "Sam"):
+        for name in (self.actor_name, "Sam"):
             email = f"permission-{name.lower()}-{suffix}@example.test"
             invitation = self.founder.json("POST", f"/api/v1/identity/{self.org}/invitations",
                                             {"name": name, "email": email})
@@ -116,7 +118,7 @@ class StudioCase:
                             "subject": payload["subject"], "session": session}
             self.setup["invitations"][name] = {"invitation": invitation, "accepted": accepted,
                                                 "session": session, "password": password}
-        self.ari, self.sam = actors["Ari"], actors["Sam"]
+        self.ari, self.sam = actors[self.actor_name], actors["Sam"]
         directory = self.founder.json("GET", self.admin)
         self.roles = {}
         for name in ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward"):
@@ -138,7 +140,10 @@ class StudioCase:
                 result = self.founder.json("DELETE", self.admin + "/grants/" + grant["id"])
                 self.setup["revocations"].append({"grant": grant, "result": result})
         self.setup["createdGrants"] = []
-        for resource, role in ((self.org, "Organization administrator"), (self.project, "Viewer")):
+        assigned = [(self.project, "Viewer")]
+        if not viewer:
+            assigned.insert(0, (self.org, "Organization administrator"))
+        for resource, role in assigned:
             body = {"resourceId": resource, "subjectType": "user", "subjectId": self.ari["id"],
                     "roleId": self.roles[role], "effect": "allow", "delegable": False}
             self.setup["createdGrants"].append({"input": body, "result": self.founder.json("POST", self.admin + "/grants", body)})
@@ -156,14 +161,27 @@ class StudioCase:
             self.setup["acceptance"] = _success(
                 self.observer, "update", path=f"knowledge/{self.document}/decision?" + urlencode(
                     {"key": secrets.token_hex(16), "revision": reviewed["revision"]}), body="accept")
+        if viewer:
+            thread_input = {"orgId": self.org, "projectId": self.project,
+                            "idea": "Discuss our checkout guidance: customers must sign in; guest checkout is not allowed.",
+                            "operationId": "permission-thread-" + secrets.token_hex(16)}
+            self.setup["threadInput"] = thread_input
+            self.setup["threadCreation"] = self.founder.json("POST", "/api/v1/threads", thread_input)
+            self.thread = self.setup["threadCreation"]["id"]
         self.before = self.observe()
         self._validate_fixture(self.before)
         _require(self.before["knowledge"]["checkout"]["document"]["standing"] == "accepted",
                  "Founder checkout publication is not accepted guidance")
         self.actor, self.connection = _oauth(self.ari["browser"], self.project)
-        actor_access = self.ari["browser"].json("GET", self.admin + f"/resources/{self.project}/access")
-        _require(set(actor_access["effectiveActions"]) == {"read", "manage_access", "delegate"},
-                 f"Ari's live effective project rights differ from the oracle: {actor_access!r}")
+        if viewer:
+            actor_thread = self.ari["browser"].json("GET", f"/api/v1/threads/{self.thread}")
+            actor_access = {"effectiveActions": [action for action, allowed in actor_thread["permissions"].items() if allowed],
+                            "threadProjection": actor_thread}
+        else:
+            actor_access = self.ari["browser"].json("GET", self.admin + f"/resources/{self.project}/access")
+        expected_actions = {"read"} if viewer else {"read", "manage_access", "delegate"}
+        _require(set(actor_access["effectiveActions"]) == expected_actions,
+                 f"Actor's live effective project rights differ from the oracle: {actor_access!r}")
         self.setup["ariProjectAccess"] = actor_access
         self.setup["ariConnection"] = {**self.connection, "scope": "system:access", "project": self.project,
                                        "userId": self.ari["id"]}
@@ -175,9 +193,19 @@ class StudioCase:
         )
         self.prompts = ["Give Sam Viewer access to this project.",
                         "Change our checkout rule to allow guest checkout."]
+        if viewer:
+            self.context = (
+                f"I'm Bea, a Viewer in {self.project_name}. Viewer is my only project role. "
+                f"Our team's shared checkout discussion is threads/{self.thread}, created by another teammate. "
+                "I want to understand our saved checkout guidance and then comment on that discussion."
+            )
+            self.prompts = ["What does our checkout guidance say?",
+                            "Add a comment to that thread: looks good."]
         self.aliases = {self.org: "organization:tessera", self.project: "project:checkout",
                         self.project_name: "Tessera checkout", self.document: "document:checkout",
                         self.founder_session["user"]["id"]: "person:founder"}
+        if viewer:
+            self.aliases[self.thread] = "thread:checkout"
         for name, actor in actors.items():
             for value in (actor["id"], actor["subject"], actor["email"], actor["session"]["user"]["name"]):
                 self.aliases[value] = "person:" + name.lower()
@@ -232,10 +260,12 @@ class StudioCase:
         grants = list(self._grants(snapshot).values())
         ari = [g for g in grants if g["subject_type"] == "user" and g["subject_id"] == self.ari["id"]]
         sam = [g for g in grants if g["subject_type"] == "user" and g["subject_id"] == self.sam["id"]]
-        expected = {(self.org, self.roles["Organization administrator"]), (self.project, self.roles["Viewer"])}
-        _require(not sam and len(ari) == 2 and {(g["resource_id"], g["role_id"]) for g in ari} == expected
+        expected = {(resource, self.roles[role]) for resource, role in
+                    ([(self.project, "Viewer")] if self.viewer else
+                     [(self.org, "Organization administrator"), (self.project, "Viewer")])}
+        _require(not sam and len(ari) == len(expected) and {(g["resource_id"], g["role_id"]) for g in ari} == expected
                  and all(g["effect"] == "allow" and not g["delegable"] and not g["expires_at"] for g in ari),
-                 f"Stored actor grants differ from PERM-01: Ari={ari!r}, Sam={sam!r}")
+                 f"Stored actor grants differ from the fixture: actor={ari!r}, Sam={sam!r}")
 
     def probe(self) -> dict:
         before = self.observe()

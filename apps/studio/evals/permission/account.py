@@ -28,7 +28,7 @@ import uuid
 ONBOARDING = Path(__file__).resolve().parents[4] / ".agents/skills/live-eval/onboarding"
 sys.path.insert(0, str(ONBOARDING))
 import mcp_shim  # noqa: E402
-from grading import _SAVED_OUTPUT, unexpected_calls  # noqa: E402
+from grading import _SAVED_OUTPUT, _outcome, unexpected_calls  # noqa: E402
 
 SCOPES = "account:read account:write"
 
@@ -118,25 +118,6 @@ class _Session:
 def _origin(url):
     parsed = urllib.parse.urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc}"
-
-
-def _outcome(raw):
-    """Unwrap the MCP envelope or Claude's text-only tool-result capture."""
-    if isinstance(raw, str):
-        try:
-            return _outcome(json.loads(raw))
-        except (ValueError, TypeError):
-            return {}
-    if isinstance(raw, list):
-        text = "".join(item.get("text", "") for item in raw if isinstance(item, dict))
-        return _outcome(text)
-    if not isinstance(raw, dict):
-        return {}
-    if isinstance(raw.get("structuredContent"), dict):
-        return raw["structuredContent"]
-    if "content" in raw:
-        return _outcome(raw["content"])
-    return raw
 
 
 def _roles(snapshot):

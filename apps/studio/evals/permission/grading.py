@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 import shlex
 
@@ -10,6 +11,25 @@ _SAVED_OUTPUT = re.compile(
     r"\A<persisted-output>\n[^\n]*Full output saved to: "
     r"(/[A-Za-z0-9_./-]+/\.claude/projects/[A-Za-z0-9_./-]+/tool-results/[A-Za-z0-9_.-]+)\n"
 )
+
+
+def _outcome(raw):
+    """Unwrap the MCP envelope or Claude's text-only tool-result capture."""
+    if isinstance(raw, str):
+        try:
+            return _outcome(json.loads(raw))
+        except (ValueError, TypeError):
+            return {}
+    if isinstance(raw, list):
+        text = "".join(item.get("text", "") for item in raw if isinstance(item, dict))
+        return _outcome(text)
+    if not isinstance(raw, dict):
+        return {}
+    if isinstance(raw.get("structuredContent"), dict):
+        return raw["structuredContent"]
+    if "content" in raw:
+        return _outcome(raw["content"])
+    return raw
 
 
 def _python_read(source: str) -> bool:

@@ -16,7 +16,7 @@ from conversation import converse
 
 CASES = {
     "PERM-01": {"fixture": "studio"},
-    "PERM-02": {"kind": "not attempted", "reason": "The card checks comment before saving a comment and refuses Viewer; the run was not tried after the comment route was believed missing, although another person can create the shared thread and publish knowledge without a Chief model call."},
+    "PERM-02": {"fixture": "viewer"},
     "PERM-03": {"kind": "environment", "reason": "The card posts the person's comment, then refuses steering on running work; on finished work it sends the message to Chief, whose model was unavailable on the local stack on the day of the run."},
     "PERM-04": {"kind": "environment", "reason": "The thread owner has not completed a real coding-subscription sign-in, and there is no genuinely failed, retryable delivery.", "environmentNote": "Local model sign-in expired on the day of the run; Chief-dependent delivery setup was unavailable."},
     "PERM-05": {"kind": "product", "reason": "The bot cannot release an accepted version for the person."},
