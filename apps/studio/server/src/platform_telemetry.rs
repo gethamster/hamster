@@ -158,9 +158,9 @@ pub(crate) fn result<T>(
         Err(AppError::TooMany(_)) => ("rejected", "rate_limited"),
         Err(AppError::NotFound | AppError::AgentSessionEnded) => ("rejected", "not_found"),
         Err(AppError::Database(_)) => ("platform_error", "database"),
-        Err(AppError::Unavailable(_) | AppError::AgentSessionStarting) => {
-            ("platform_error", "unavailable")
-        }
+        Err(
+            AppError::Unavailable(_) | AppError::AgentSessionStarting | AppError::AgentUnreachable,
+        ) => ("platform_error", "unavailable"),
         Err(_) => ("platform_error", "internal"),
     };
     record_operation(component, operation, outcome, code, duration);
