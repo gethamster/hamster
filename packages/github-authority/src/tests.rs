@@ -672,30 +672,315 @@ async fn a_device_authorization_links_once_the_member_approves() {
     let (app, _) = app().await;
     let started = app.device_start().await.expect("started");
     assert_eq!(started.user_code, "WDJB-MJHT");
-    assert!(app.device_link("pending").await.expect("pending").is_none());
-    let (token, linked) = app
+    assert!(matches!(
+        app.device_link("pending").await.expect("pending"),
+        DeviceReply::Pending
+    ));
+    let DeviceReply::Linked(token, linked) = app
         .device_link(&started.device_code)
         .await
         .expect("linked")
-        .expect("approved");
+    else {
+        panic!("approved device must link");
+    };
     assert_eq!(token.access_token, "ghu_writer");
     assert_eq!(linked.account, account("writer"));
     assert_eq!(linked.reach, [(7, [2, 3].into())].into());
     assert!(matches!(
-        app.device_link("expired").await,
-        Err(Error::Reauthenticate)
+        app.device_link("expired").await.expect("expired"),
+        DeviceReply::Refused("expired_token")
     ));
 
     let flows = DeviceFlows::default();
     let member = Uuid::from_u128(3);
     let handle = flows.hold("tenant-a", member, 1, &started);
-    assert_eq!(flows.code(&handle, "tenant-b", member, 1), None);
-    assert_eq!(flows.code(&handle, "tenant-a", Uuid::from_u128(4), 1), None);
-    assert_eq!(flows.code(&handle, "tenant-a", member, 2), None);
-    assert_eq!(
-        flows.code(&handle, "tenant-a", member, 1).as_deref(),
-        Some("writer")
-    );
+    assert!(matches!(
+        flows.link(&app, &handle, "tenant-b", member).await.expect("owner"),
+        DeviceLink::NotHeld
+    ));
+    assert!(matches!(
+        flows.link(&app, &handle, "tenant-a", Uuid::from_u128(4)).await.expect("member"),
+        DeviceLink::NotHeld
+    ));
+    let other_app = App::fixture(2, &app.api);
+    assert!(matches!(
+        flows.link(&other_app, &handle, "tenant-a", member).await.expect("app"),
+        DeviceLink::NotHeld
+    ));
+    assert_eq!(flows.handles("tenant-a", 1), vec![handle.clone()]);
+    assert!(flows.handles("tenant-b", 1).is_empty());
+    assert!(flows.handles("tenant-a", 2).is_empty());
+    assert!(matches!(
+        flows.link(&app, &handle, "tenant-a", member).await.expect("held"),
+        DeviceLink::Linked(_, _)
+    ));
     flows.forget(&handle);
-    assert_eq!(flows.code(&handle, "tenant-a", member, 1), None);
+    assert!(matches!(
+        flows.link(&app, &handle, "tenant-a", member).await.expect("forgotten"),
+        DeviceLink::NotHeld
+    ));
+    assert!(flows.handles("tenant-a", 1).is_empty());
+}
+
+#[derive(Clone)]
+struct DeviceOAuth {
+    replies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Value>>>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    entered: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    block_first: bool,
+}
+
+struct DeviceOAuthServer {
+    state: DeviceOAuth,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for DeviceOAuthServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl DeviceOAuthServer {
+    async fn serve(app: &mut App, replies: Vec<Value>, block_first: bool) -> Self {
+        let state = DeviceOAuth {
+            replies: std::sync::Arc::new(std::sync::Mutex::new(replies.into())),
+            calls: Default::default(),
+            entered: Default::default(),
+            release: Default::default(),
+            block_first,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("OAuth listener");
+        app.web = format!("http://{}", listener.local_addr().expect("OAuth address"));
+        let router = axum::Router::new()
+            .route("/login/oauth/access_token", axum::routing::post(device_oauth_reply))
+            .with_state(state.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("OAuth server");
+        });
+        Self { state, task }
+    }
+
+    fn calls(&self) -> usize {
+        self.state.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+async fn device_oauth_reply(
+    axum::extract::State(state): axum::extract::State<DeviceOAuth>,
+) -> axum::Json<Value> {
+    let call = state.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let reply = state.replies.lock().expect("OAuth replies").pop_front()
+        .expect("unexpected additional OAuth request");
+    state.entered.notify_one();
+    if call == 0 && state.block_first {
+        state.release.notified().await;
+    }
+    axum::Json(reply)
+}
+
+fn held_device(flows: &DeviceFlows, member: Uuid) -> String {
+    flows.hold("tenant-a", member, 1, &DeviceCode {
+        device_code: "private-device-secret".into(),
+        user_code: "PRIVATE-USER-CODE".into(),
+        verification_uri: "https://github.com/login/device".into(),
+        expires_in: 900,
+        interval: 5,
+    })
+}
+
+fn allow_device_poll(flows: &DeviceFlows, handle: &str) {
+    flows.0.lock().expect("held devices").get_mut(handle)
+        .expect("held device").next_poll = std::time::Instant::now();
+}
+
+#[tokio::test]
+async fn immediate_legacy_device_polls_never_repeat_oauth_requests() {
+    let (mut app, _) = app().await;
+    let oauth = DeviceOAuthServer::serve(
+        &mut app, vec![serde_json::json!({"error": "authorization_pending"})], false,
+    ).await;
+    let flows = DeviceFlows::default();
+    let member = Uuid::from_u128(3);
+    let handle = held_device(&flows, member);
+    assert!(matches!(
+        flows.link(&app, &handle, "tenant-a", member).await.expect("first poll"),
+        DeviceLink::Pending { state: wire::DeviceState::Pending, interval: 10 }
+    ));
+    for _ in 0..20 {
+        // Old clients discard both state and interval and immediately ask again.
+        let _ = flows.link(&app, &handle, "tenant-a", member).await.expect("repeated poll");
+    }
+    assert_eq!(oauth.calls(), 1);
+}
+
+#[tokio::test]
+async fn an_inflight_device_poll_gates_requests_without_holding_the_mutex() {
+    let (mut app, _) = app().await;
+    let oauth = DeviceOAuthServer::serve(
+        &mut app,
+        vec![serde_json::json!({"error": "authorization_pending"}); 2],
+        true,
+    ).await;
+    let flows = DeviceFlows::default();
+    let member = Uuid::from_u128(3);
+    let handle = held_device(&flows, member);
+    let (first, released_at) = tokio::join!(
+        flows.link(&app, &handle, "tenant-a", member),
+        async {
+            oauth.state.entered.notified().await;
+            for _ in 0..20 {
+                assert!(matches!(
+                    flows.link(&app, &handle, "tenant-a", member).await.expect("inflight poll"),
+                    DeviceLink::Pending { state: wire::DeviceState::Pending, interval: 10 }
+                ));
+            }
+            assert_eq!(oauth.calls(), 1);
+            assert_eq!(flows.handles("tenant-a", 1), vec![handle.clone()]);
+            let released_at = std::time::Instant::now();
+            oauth.state.release.notify_one();
+            released_at
+        }
+    );
+    assert!(matches!(
+        first.expect("completed poll"),
+        DeviceLink::Pending { state: wire::DeviceState::Pending, interval: 10 }
+    ));
+    // The interval begins at completion, not when the HTTP request started.
+    let next_poll = flows.0.lock().expect("held devices")[&handle].next_poll;
+    assert!(next_poll >= released_at + Duration::from_secs(10));
+    let _ = flows.link(&app, &handle, "tenant-a", member).await.expect("post-response poll");
+    assert_eq!(oauth.calls(), 1);
+}
+
+#[tokio::test]
+async fn device_slow_down_is_cumulative_and_pending_does_not_reset_it() {
+    let (mut app, _) = app().await;
+    let oauth = DeviceOAuthServer::serve(&mut app, vec![
+        serde_json::json!({"error": "authorization_pending"}),
+        serde_json::json!({"error": "slow_down"}),
+        serde_json::json!({"error": "authorization_pending"}),
+        serde_json::json!({"error": "slow_down"}),
+    ], false).await;
+    let flows = DeviceFlows::default();
+    let member = Uuid::from_u128(3);
+    let handle = held_device(&flows, member);
+    for (index, (state, expected)) in [
+        (wire::DeviceState::Pending, 10),
+        (wire::DeviceState::SlowDown, 15),
+        (wire::DeviceState::Pending, 15),
+        (wire::DeviceState::SlowDown, 20),
+    ].into_iter().enumerate() {
+        allow_device_poll(&flows, &handle);
+        let DeviceLink::Pending { state: actual_state, interval } =
+            flows.link(&app, &handle, "tenant-a", member).await.expect("eligible poll")
+        else {
+            panic!("device must remain pending");
+        };
+        assert_eq!(actual_state, state);
+        assert_eq!(interval, expected);
+        for _ in 0..3 {
+            let _ = flows.link(&app, &handle, "tenant-a", member).await.expect("early poll");
+        }
+        assert_eq!(oauth.calls(), index + 1);
+    }
+}
+
+#[derive(Clone, Default)]
+struct DeviceLogs(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, BTreeMap<String, String>)>>>);
+
+struct DeviceLogFields(BTreeMap<String, String>);
+
+impl tracing::field::Visit for DeviceLogFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().into(), format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().into(), value.into());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DeviceLogs {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if !event.metadata().target().starts_with("system_github_authority") {
+            return;
+        }
+        let mut fields = DeviceLogFields(BTreeMap::new());
+        event.record(&mut fields);
+        self.0.lock().expect("device logs").push((*event.metadata().level(), fields.0));
+    }
+}
+
+#[tokio::test]
+async fn device_outcomes_log_safe_info_fields_and_pending_stays_quiet() {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+
+    let (mut app, _) = app().await;
+    let oauth = DeviceOAuthServer::serve(&mut app, vec![
+        serde_json::json!({"error": "authorization_pending"}),
+        serde_json::json!({"error": "slow_down"}),
+        serde_json::json!({"error": "expired_token"}),
+        serde_json::json!({"error": "access_denied"}),
+        serde_json::json!({"error": "provider-private-error", "error_description": "private-description"}),
+        serde_json::json!({"access_token": "ghu_writer", "refresh_token": "private-refresh-token"}),
+    ], false).await;
+    let flows = DeviceFlows::default();
+    let member = Uuid::from_u128(3);
+    let logs = DeviceLogs::default();
+    async {
+        let handle = held_device(&flows, member);
+        assert!(matches!(
+            flows.link(&app, &handle, "tenant-a", member).await.expect("pending"),
+            DeviceLink::Pending { state: wire::DeviceState::Pending, interval: 10 }
+        ));
+        assert!(logs.0.lock().expect("logs").is_empty(), "pending must stay quiet");
+        allow_device_poll(&flows, &handle);
+        assert!(matches!(
+            flows.link(&app, &handle, "tenant-a", member).await.expect("slow down"),
+            DeviceLink::Pending { state: wire::DeviceState::SlowDown, interval: 15 }
+        ));
+        for expected in ["expired_token", "access_denied", "unexpected_error"] {
+            let handle = held_device(&flows, member);
+            assert!(matches!(
+                flows.link(&app, &handle, "tenant-a", member).await,
+                Err(Error::Reauthenticate)
+            ), "{expected}");
+        }
+        let handle = held_device(&flows, member);
+        assert!(matches!(
+            flows.link(&app, &handle, "tenant-a", member).await.expect("success"),
+            DeviceLink::Linked(_, _)
+        ));
+    }.with_subscriber(tracing_subscriber::registry().with(logs.clone())).await;
+    assert_eq!(oauth.calls(), 6);
+    let events = logs.0.lock().expect("logs");
+    let outcomes: Vec<_> = events.iter().filter(|(_, fields)| fields.contains_key("oauth_code")).collect();
+    assert_eq!(outcomes.len(), 5);
+    for ((level, fields), code) in outcomes.iter().zip([
+        "slow_down", "expired_token", "access_denied", "unexpected_error", "success",
+    ]) {
+        assert_eq!(*level, tracing::Level::INFO);
+        assert_eq!(fields["oauth_code"], code);
+        assert!(fields.contains_key("interval"));
+    }
+    assert_eq!(outcomes[0].1["interval"], "15");
+    let recorded = format!("{events:?}");
+    for secret in [
+        "private-device-secret", "PRIVATE-USER-CODE", "fixture-secret", "ghu_writer",
+        "private-refresh-token", "provider-private-error", "private-description",
+    ] {
+        assert!(!recorded.contains(secret), "logged secret: {secret}");
+    }
+}
+
+#[test]
+fn device_poll_intervals_have_a_minimum_and_a_safety_margin() {
+    for (raw, expected) in [(0, 10), (1, 10), (5, 10), (10, 15)] {
+        assert_eq!(device_poll_interval(raw), expected);
+    }
 }

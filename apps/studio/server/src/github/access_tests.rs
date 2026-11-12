@@ -36,6 +36,7 @@ struct Inner {
     /// Answer every token request, and every change of App, with this refusal
     /// or this bare status instead.
     status: Mutex<Option<(u16, Option<&'static str>)>>,
+    device_state: Mutex<Option<wire::DeviceState>>,
     /// The changes of App asked of it, by method.
     changes: Mutex<Vec<&'static str>>,
     /// The routes whose `GET` it cannot answer.
@@ -211,6 +212,7 @@ impl SandboxAccessStandIn {
             identity: Mutex::new(Some(held(1))),
             tenant: Mutex::default(),
             status: Mutex::default(),
+            device_state: Mutex::default(),
             changes: Mutex::default(),
             failing: Mutex::default(),
             silent_after_change: Mutex::default(),
@@ -234,6 +236,24 @@ impl SandboxAccessStandIn {
             .route(wire::route::MEMBER, delete(unlink))
             .route(wire::route::INSTALLATION, get(installation))
             .route(wire::route::REPOSITORIES, get(repositories))
+            .route(wire::route::DEVICE_LINK, post(
+                |State(stand_in): State<Arc<Inner>>| async move {
+                    if let Some(state) = *stand_in.device_state.lock().expect("device state") {
+                        let refusal = if state == wire::DeviceState::Refused {
+                            Refusal::CodeRefused
+                        } else {
+                            Refusal::DevicePending
+                        };
+                        return (refusal.status(), Json(serde_json::json!({
+                            "error": {"code": refusal.code(), "deviceState": state}
+                        }))).into_response();
+                    }
+                    match *stand_in.status.lock().expect("status") {
+                        Some((status, code)) => instead(status, code),
+                        None => refused(Refusal::DevicePending),
+                    }
+                },
+            ))
             .route(
                 wire::route::TOKENS,
                 post(
@@ -637,6 +657,36 @@ async fn sandbox_access_answers_map_to_studio_errors() {
         };
         assert_eq!(kind, expected, "{status} {code:?}");
     }
+}
+
+#[tokio::test]
+async fn device_absence_and_pending_are_typed_not_terminal_refusals() {
+    use super::super::authority::DeviceAnswer;
+    let (_, api) = fake::GitHub::serve().await.expect("fake GitHub");
+    let stand_in = SandboxAccessStandIn::serve(&api).await.expect("stand-in");
+    let app = stand_in.app(&api);
+    let member = Uuid::new_v4();
+    *stand_in.inner.device_state.lock().expect("device state") = Some(wire::DeviceState::NotHeld);
+    assert!(matches!(
+        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        Ok(DeviceAnswer::NotHeldByThisProcess)
+    ));
+    *stand_in.inner.device_state.lock().expect("device state") = None;
+    stand_in.answer_with(Some((409, Some(Refusal::DevicePending.code()))));
+    assert!(matches!(
+        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        Ok(DeviceAnswer::Pending { interval: None })
+    ));
+    stand_in.answer_with(Some((409, Some(Refusal::CodeRefused.code()))));
+    assert!(matches!(
+        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        Ok(DeviceAnswer::NotHeldByThisProcess)
+    ));
+    *stand_in.inner.device_state.lock().expect("device state") = Some(wire::DeviceState::Refused);
+    assert!(matches!(
+        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        Err(AppError::ReauthenticationRequired)
+    ));
 }
 
 #[tokio::test]

@@ -489,6 +489,15 @@ impl Gateway {
         )
     }
 
+    pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
+        command
+            .env("STUDIO_SANDBOX_ACCESS_URL", &self.endpoint)
+            .env("STUDIO_SANDBOX_ACCESS_TENANT", "tenant")
+            .env("SYSTEM_SERVICE_IDENTITY_FILE", &self.identity.path)
+            .env("SYSTEM_SANDBOX_RUNTIME_MODE", "dual")
+            .env("STUDIO_DEV_WEBHOOKS", "loopback");
+    }
+
     /// Answer every later call with this gRPC code.
     pub(crate) fn answer(&self, code: tonic::Code) {
         self.code.store(code as i32, Ordering::SeqCst);

@@ -7,11 +7,13 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub(super) struct Due {
     pub org: Uuid,
     pub member: Uuid,
     pub handle: String,
     pub expired: bool,
+    pub lease_until: DateTime<Utc>,
 }
 
 pub(super) async fn begin(
@@ -19,12 +21,12 @@ pub(super) async fn begin(
     org: Uuid,
     member: Uuid,
     handle: &str,
-    expires_in: u64,
+    expires_at: DateTime<Utc>,
     poll_seconds: u64,
 ) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO github_device_codes(org_id,user_id,handle,poll_seconds,expires_at,next_poll_at)
-         VALUES($1,$2,$3,$4,now()+make_interval(secs=>$5),now()+make_interval(secs=>$4))
+         VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$4))
          ON CONFLICT (org_id,user_id) DO UPDATE SET handle=EXCLUDED.handle,
            poll_seconds=EXCLUDED.poll_seconds, expires_at=EXCLUDED.expires_at,
            next_poll_at=EXCLUDED.next_poll_at, status='waiting', detail=''",
@@ -33,7 +35,7 @@ pub(super) async fn begin(
     .bind(member)
     .bind(handle)
     .bind(poll_seconds as i32)
-    .bind(expires_in as f64)
+    .bind(expires_at)
     .execute(pool)
     .await?;
     Ok(())
@@ -85,29 +87,67 @@ pub(crate) async fn waiting_authorizations(
         .bind(member).fetch_all(pool).await?)
 }
 
+#[cfg(test)]
 pub(super) async fn claim_due(pool: &PgPool) -> AppResult<Vec<Due>> {
+    claim_due_for(pool, None, system_github_authority::DEVICE_POLL_LEASE).await
+}
+
+pub(super) async fn claim_due_for(
+    pool: &PgPool,
+    handles: Option<&[String]>,
+    lease: std::time::Duration,
+) -> AppResult<Vec<Due>> {
     sqlx::query("DELETE FROM github_device_codes WHERE expires_at < now() - interval '1 day'")
         .execute(pool)
         .await?;
-    let rows = sqlx::query(
-        "UPDATE github_device_codes c SET next_poll_at=now()+make_interval(secs=>c.poll_seconds)
+    Ok(sqlx::query_as::<_, Due>(
+        "UPDATE github_device_codes c SET next_poll_at=clock_timestamp()+make_interval(secs=>$2)
          WHERE (c.org_id,c.user_id) IN (
            SELECT org_id,user_id FROM github_device_codes
-           WHERE status='waiting' AND next_poll_at<=now()
+           WHERE status='waiting' AND
+             (expires_at<=clock_timestamp() OR
+              (next_poll_at<=clock_timestamp() AND ($1::text[] IS NULL OR handle=ANY($1))))
            FOR UPDATE SKIP LOCKED)
-         RETURNING c.org_id,c.user_id,c.handle,c.expires_at<=now() AS expired",
+         RETURNING c.org_id AS org,c.user_id AS member,c.handle,
+           c.expires_at<=clock_timestamp() AS expired,c.next_poll_at AS lease_until",
     )
+    .bind(handles)
+    .bind(lease.as_secs_f64())
     .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .iter()
-        .map(|row| Due {
-            org: row.get("org_id"),
-            member: row.get("user_id"),
-            handle: row.get("handle"),
-            expired: row.get("expired"),
-        })
-        .collect())
+    .await?)
+}
+
+/// Renew through a separate, bounded pool acquisition, never the finalization transaction.
+pub(super) async fn renew(
+    pool: &PgPool,
+    code: &Due,
+    expected: DateTime<Utc>,
+    lease: std::time::Duration,
+) -> AppResult<Option<DateTime<Utc>>> {
+    let mut connection = tokio::time::timeout(
+        system_github_authority::DEVICE_POLL_ACQUIRE, pool.acquire(),
+    ).await.map_err(|_| crate::error::AppError::Unavailable("GitHub device lease connection timed out".into()))??;
+    Ok(sqlx::query_scalar(
+        "WITH held AS (
+           SELECT org_id,user_id FROM github_device_codes
+           WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'
+             AND next_poll_at=$4 AND expires_at>clock_timestamp()
+           FOR UPDATE NOWAIT)
+         UPDATE github_device_codes c SET next_poll_at=clock_timestamp()+make_interval(secs=>$5)
+         FROM held WHERE c.org_id=held.org_id AND c.user_id=held.user_id
+         RETURNING c.next_poll_at",
+    ).bind(code.org).bind(code.member).bind(&code.handle).bind(expected)
+        .bind(lease.as_secs_f64()).fetch_optional(&mut *connection).await?)
+}
+
+pub(super) async fn reschedule(pool: &PgPool, code: &Due, expected: DateTime<Utc>, interval: Option<u64>) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE github_device_codes SET poll_seconds=COALESCE($5,poll_seconds),
+           next_poll_at=clock_timestamp()+make_interval(secs=>COALESCE($5,poll_seconds))
+         WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting' AND next_poll_at=$4",
+    ).bind(code.org).bind(code.member).bind(&code.handle).bind(expected)
+        .bind(interval.map(|seconds| seconds as i32)).execute(pool).await?;
+    Ok(())
 }
 
 pub(super) enum Ended<'a> {
@@ -126,15 +166,17 @@ pub(super) async fn end(
 ) -> AppResult<bool> {
     let done = match ended {
         Ended::Connected => {
-            sqlx::query(
+            let mut transaction = pool.begin().await?;
+            // Acquire the row before evaluating its deadline: a lock wait can cross expiry.
+            sqlx::query("SELECT org_id FROM github_device_codes WHERE org_id=$1 AND user_id=$2 FOR UPDATE")
+                .bind(org).bind(member).execute(&mut *transaction).await?;
+            let done = sqlx::query(
                 "DELETE FROM github_device_codes
-                 WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'",
-            )
-            .bind(org)
-            .bind(member)
-            .bind(handle)
-            .execute(pool)
-            .await?
+                 WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'
+                   AND expires_at>clock_timestamp()",
+            ).bind(org).bind(member).bind(handle).execute(&mut *transaction).await?;
+            transaction.commit().await?;
+            done
         }
         Ended::Expired | Ended::Failed(_) => {
             let (status, detail) = match ended {
@@ -172,7 +214,7 @@ mod tests {
                 .bind(member).execute(&pool).await?;
             let absent = super::super::device::Notification::capture(&pool, org, member).await?;
             assert!(!absent.is_current(&pool).await?);
-            begin(&pool, org, member, "h1", 900, 1).await?;
+            begin(&pool, org, member, "h1", Utc::now() + chrono::Duration::seconds(900), 1).await?;
             assert_eq!(authorization(&pool, org, member).await?.unwrap().0, Progress::Waiting);
             assert_eq!(waiting_authorizations(&pool, member).await?.len(), 1);
             assert!(claim_due(&pool).await?.is_empty());
@@ -183,27 +225,29 @@ mod tests {
             assert_eq!(claimed[0].handle, "h1");
             assert!(!claimed[0].expired);
             let old = super::super::device::Notification::capture(&pool, org, member).await?;
-            begin(&pool, org, member, "h2", 900, 1).await?;
+            begin(&pool, org, member, "h2", Utc::now() + chrono::Duration::seconds(900), 1).await?;
             assert!(!old.is_current(&pool).await?, "replacement invalidates the old handle");
             assert!(!end(&pool, org, member, "h1", Ended::Connected).await?);
             assert!(end(&pool, org, member, "h2", Ended::Failed("again")).await?);
             assert_eq!(progress(&pool, org, member).await?, Some(Progress::Failed("again".into())));
             let failed = super::super::device::Notification::capture(&pool, org, member).await?;
             assert!(failed.is_current(&pool).await?, "current failure stays deliverable");
-            begin(&pool, org, member, "h3", 900, 1).await?;
+            begin(&pool, org, member, "h3", Utc::now() + chrono::Duration::seconds(900), 1).await?;
             assert!(!failed.is_current(&pool).await?);
             let waiting = super::super::device::Notification::capture(&pool, org, member).await?;
             sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
                 .bind(org).bind(member).execute(&pool).await?;
             assert!(!waiting.is_current(&pool).await?);
             assert_eq!(progress(&pool, org, member).await?, Some(Progress::Expired));
+            assert!(!end(&pool, org, member, "h3", Ended::Connected).await?,
+                "late connection cannot delete an expired row before the sweeper");
             assert!(waiting_authorizations(&pool, member).await?.is_empty());
             let expired = super::super::device::Notification::capture(&pool, org, member).await?;
             sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '2 days' WHERE org_id=$1 AND user_id=$2")
                 .bind(org).bind(member).execute(&pool).await?;
             assert!(claim_due(&pool).await?.is_empty());
             assert!(!expired.is_current(&pool).await?);
-            begin(&pool, org, member, "h4", 900, 1).await?;
+            begin(&pool, org, member, "h4", Utc::now() + chrono::Duration::seconds(900), 1).await?;
             assert!(end(&pool, org, member, "h4", Ended::Connected).await?);
             assert!(!end(&pool, org, member, "h4", Ended::Expired).await?);
             assert_eq!(observation(&pool, org, member).await?, None);

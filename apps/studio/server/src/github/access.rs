@@ -43,6 +43,7 @@ impl Client {
             Err(Error::Http {
                 status: 404,
                 code: None,
+                ..
             }) => Err(from_refusal(Refusal::GitHubNotConfigured)),
             answered => answered.map_err(|error| failed(path, error)),
         }
@@ -115,13 +116,38 @@ impl Client {
             .await
     }
 
-    pub(crate) async fn device_link(&self, handle: &str, member: Uuid) -> AppResult<wire::Linked> {
+    pub(crate) async fn device_link(&self, handle: &str, member: Uuid) -> AppResult<super::authority::DeviceAnswer> {
         let request = wire::DeviceLinkRequest {
             handle: handle.to_owned(),
             member,
         };
-        self.send(Method::POST, wire::route::DEVICE_LINK, Some(&request))
-            .await
+        use super::authority::DeviceAnswer;
+        match self.access.github(Method::POST, wire::route::DEVICE_LINK, Some(&request)).await {
+            Ok(linked) => Ok(DeviceAnswer::Linked(linked)),
+            Err(Error::Http { code: Some(code), device_state, interval, .. })
+                if Refusal::from_code(&code) == Some(Refusal::DevicePending) => {
+                    let state = device_state.and_then(|state|
+                        serde_json::from_value::<wire::DeviceState>(serde_json::Value::String(state)).ok());
+                    Ok(match (state, interval) {
+                        (Some(wire::DeviceState::NotHeld), _) => DeviceAnswer::NotHeldByThisProcess,
+                        (Some(wire::DeviceState::SlowDown), Some(interval)) => DeviceAnswer::SlowDown { interval },
+                        _ => DeviceAnswer::Pending { interval },
+                    })
+                }
+            Err(Error::Http { code: Some(code), device_state, .. })
+                if Refusal::from_code(&code) == Some(Refusal::CodeRefused) => {
+                    let state = device_state.and_then(|state|
+                        serde_json::from_value::<wire::DeviceState>(serde_json::Value::String(state)).ok());
+                    if state == Some(wire::DeviceState::Refused) {
+                        Err(AppError::ReauthenticationRequired)
+                    } else {
+                        // Legacy holders used this refusal for both a lost secret
+                        // and GitHub's rejection; only the stored deadline is conclusive.
+                        Ok(DeviceAnswer::NotHeldByThisProcess)
+                    }
+                }
+            Err(error) => Err(failed(wire::route::DEVICE_LINK, error)),
+        }
     }
 
     pub(crate) async fn unlink(&self, member: Uuid) -> AppResult<()> {
@@ -158,7 +184,7 @@ pub(super) const DEVICE_PENDING: &str = "The GitHub device code is not approved 
 /// The error a failed sandbox access GitHub request means.
 fn failed(path: &str, error: Error) -> AppError {
     match error {
-        Error::Http { status, code } => answer(status, code.as_deref()),
+        Error::Http { status, code, .. } => answer(status, code.as_deref()),
         Error::Decode => {
             tracing::error!(
                 path,
@@ -211,14 +237,12 @@ fn answer(status: u16, code: Option<&str>) -> AppError {
         if matches!(status, 401 | 429) || status >= 500 {
             tracing::warn!(
                 status,
-                code,
                 "sandbox access could not answer a GitHub request"
             );
             return unavailable();
         }
         tracing::error!(
             status,
-            code,
             "sandbox access answered a GitHub request outside the contract"
         );
         return AppError::Internal(anyhow::anyhow!(

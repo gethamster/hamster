@@ -23,6 +23,7 @@ use axum::{
     Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use std::{
     collections::HashMap,
@@ -352,33 +353,41 @@ pub async fn device_link(
     State(app): State<App>,
     headers: HeaderMap,
     Json(input): Json<wire::DeviceLinkRequest>,
-) -> Result<Json<wire::Linked>, ApiError> {
-    let studio = studio(&app, &headers).await?;
-    // Only for the tenant, member and App that started it; expired or done, the member starts again.
-    let code = app
-        .device_flows
-        .code(
-            &input.handle,
-            &studio.binding.tenant_id,
-            input.member,
-            studio.github.identity().app_id,
-        )
-        .ok_or(refused(Refusal::CodeRefused))?;
-    let (token, linked) = match studio.github.device_link(&code).await {
-        Ok(None) => return Err(refused(Refusal::DevicePending)),
-        Ok(Some(approved)) => {
+) -> Result<Json<wire::Linked>, Response> {
+    let studio = studio(&app, &headers).await.map_err(IntoResponse::into_response)?;
+    let (token, linked) = match app.device_flows.link(
+        &studio.github, &input.handle, &studio.binding.tenant_id, input.member,
+    ).await {
+        Ok(authority::DeviceLink::NotHeld) => return Err((
+            Refusal::DevicePending.status(), Json(serde_json::json!({
+                "error": {"code": Refusal::DevicePending.code(), "deviceState": wire::DeviceState::NotHeld}
+            })),
+        ).into_response()),
+        Ok(authority::DeviceLink::Pending { state, interval }) => return Err((
+            Refusal::DevicePending.status(), Json(serde_json::json!({
+                "error": {"code": Refusal::DevicePending.code(), "deviceState": state, "interval": interval}
+            })),
+        ).into_response()),
+        Ok(authority::DeviceLink::Linked(token, linked)) => {
             app.device_flows.forget(&input.handle);
-            approved
+            (token, linked)
         }
         Err(authority::Error::Unavailable) => {
-            return Err(github_error(authority::Error::Unavailable));
+            return Err(github_error(authority::Error::Unavailable).into_response());
+        }
+        Err(authority::Error::Reauthenticate) => {
+            app.device_flows.forget(&input.handle);
+            let refusal = Refusal::CodeRefused;
+            return Err((refusal.status(), Json(serde_json::json!({
+                "error": {"code": refusal.code(), "deviceState": wire::DeviceState::Refused}
+            }))).into_response());
         }
         Err(error) => {
             app.device_flows.forget(&input.handle);
-            return Err(github_error(error));
+            return Err(github_error(error).into_response());
         }
     };
-    record_link(&app, &studio, input.member, token, linked).await
+    record_link(&app, &studio, input.member, token, linked).await.map_err(IntoResponse::into_response)
 }
 
 /// Record a member's link and store their user token, as GitHub just gave it.
