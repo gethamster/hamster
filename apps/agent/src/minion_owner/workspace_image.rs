@@ -76,7 +76,7 @@ fn due(quiet_seconds: Option<i64>, behind_seconds: u64) -> bool {
         || behind_seconds >= LIMIT.as_secs()
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

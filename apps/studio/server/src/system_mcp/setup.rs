@@ -26,7 +26,7 @@ pub(super) async fn execute(
     match operation {
         GITHUB_CONNECT => {
             require_admin(state, grant).await?;
-            crate::github::begin_install(state, grant.actor_id, grant.org_id).await
+            crate::github::begin_install(state, grant.actor_id, grant.org_id, true).await
         }
         SUBSCRIPTION_START => {
             crate::providers::start_for_member(
@@ -144,7 +144,7 @@ fn project_receipt(
         let url = format!("{}/#settings/agents", state.config.origin());
         receipt["addProjectUrl"] = json!(url);
         receipt["note"] = json!(format!(
-            "This connection does not cover this project. Only the person can add it to this connection, in Studio with their own sign-in. Send them {url}, then read projects."
+            "This connection does not cover this project. Only the person can add it to this connection, in Supabuild with their own sign-in. Send them {url}, then read projects."
         ));
     }
     receipt

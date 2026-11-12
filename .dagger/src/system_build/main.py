@@ -102,7 +102,9 @@ class SystemBuild:
 
     @function
     async def test(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
-        return await self.container(platform, source, variables).with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "host_update"]).stdout()
+        return await (self.container(platform, source, variables)
+                      .with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "host_update"])
+                      .with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "native_host"])).stdout()
 
     @function
     def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:

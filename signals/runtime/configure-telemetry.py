@@ -37,7 +37,7 @@ def write_private(path,text):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as out:out.write(text)
 records=[]
-for name,scope in [('system','system'),('studio','system'),('studio-inference','inference'),('system-agent','system'),('system-agent-inference','inference'),('model-broker','system'),('model-broker-inference','inference'),('openshell','system'),('delivery','delivery'),('releases','delivery'),('signals','system')]:
+for name,scope in [('system','system'),('studio','system'),('studio-inference','inference'),('system-agent','system'),('system-agent-inference','inference'),('model-broker','system'),('model-broker-inference','inference'),('openshell','system'),('sandbox-access','system'),('sandbox-preview','system'),('delivery','system'),('releases','system'),('signals','system')]:
     if c.get('thread_id'):
         source_identity='/'.join([c['tenant_id'],c['project_id'],scope,c['environment']])
         call('/v1/telemetry/sources',{'project_id':c['project_id'],'scope':scope,'environment':c['environment'],'thread_id':c['thread_id']},'source-'+hashlib.sha256(source_identity.encode()).hexdigest())
@@ -47,7 +47,8 @@ for name,scope in [('system','system'),('studio','system'),('studio-inference','
         if record_file.is_symlink() or token_file.is_symlink() or stat.S_IMODE(token_file.stat().st_mode)!=0o600:
             raise SystemExit('Existing producer credential is not private')
         saved=json.loads(record_file.read_text());record=call('/v1/telemetry/credentials/'+saved['id'])
-        if record.get('revoked_at') or any(record.get(key)!=value for key,value in [('tenant_id',c['tenant_id']),('project_id',c['project_id']),('scope',scope),('environment',c['environment'])]):
+        record_scope='system' if record.get('scope')=='delivery' else record.get('scope')
+        if record.get('revoked_at') or record_scope!=scope or any(record.get(key)!=value for key,value in [('tenant_id',c['tenant_id']),('project_id',c['project_id']),('environment',c['environment'])]):
             raise SystemExit('Existing producer credential was revoked or changed scope')
     else:
         identity='/'.join([str(a.output.resolve()),c['tenant_id'],c['project_id'],c['environment'],name])

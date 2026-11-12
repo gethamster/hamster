@@ -145,7 +145,11 @@ journaled; it was planned for the installed workspace image; and no copy into it
 failed. The import replaces every workspace file, and the copy is compared with the
 source before commit, so files from the cut copy cannot reach the result. An attempt
 that ends because the source is not ready, or because Access refused a call at its rate
-limit, leaves the destination as it was and does not count as a failed copy. The
+limit, leaves the destination as it was and does not count as a failed copy. Only
+the error of the step that failed decides this, not the error of the source recovery
+that follows. The transfer notes a failed copy beside the owner's records at the moment
+it fails, so the destination is discarded even if the owner stops before it records
+the failure. The
 destination image's own definitions are kept in the workspace under a name the helper
 excludes from export and import, so a destination that restarts between two copies
 keeps them.

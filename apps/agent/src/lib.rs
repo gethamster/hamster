@@ -13,6 +13,7 @@ mod session_proof;
 pub mod capabilities;
 pub mod clock;
 
+pub mod delivery_run;
 pub mod delivery_tools;
 pub mod workflows;
 
@@ -45,10 +46,10 @@ pub mod knowledge_files;
 mod lookups;
 pub mod minion;
 pub mod minion_owner;
+pub mod parallelism;
 pub mod preview;
 pub mod preview_runtime;
 pub mod sandbox_env;
-pub mod screenshot;
 pub mod source_checkout;
 pub mod system_relay;
 pub mod validation;

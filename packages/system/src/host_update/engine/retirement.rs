@@ -11,6 +11,9 @@ impl Engine<'_> {
         expected: Option<&str>,
     ) -> Result<Value> {
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        if !self.state.path("journal.json")?.exists() {
+            self.require_no_pending_resume()?;
+        }
         ensure!(
             !self.state.path("reader-journal.json")?.exists(),
             "finish pending reader installation before service retirement"

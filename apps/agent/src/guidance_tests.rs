@@ -97,77 +97,85 @@ fn skill_modules_use_canonical_descriptions_and_bodies() {
     }
 }
 
-#[test]
-fn delivery_chooses_a_captioned_walkthrough_rather_than_a_fixed_pair() {
-    // The agent picks what demonstrates the change; Before / After is one choice among them,
-    // and every image says what it shows.
-    let instructions = source("delivery/instructions.md");
-    for needle in [
-        "You choose what demonstrates the change",
-        "a caption",
-        "side before",
-        "set viewport 390 844",
-        "its index again with a new operationId",
-    ] {
-        assert!(instructions.contains(needle), "{needle}");
-    }
-    assert!(!instructions.contains("Every such change gets a before and an after"));
+/// A source file with each run of white space as one space, so a phrase matches across the
+/// file's line breaks.
+fn flat(path: &str) -> String {
+    source(path)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
-fn delivery_frames_each_image_on_what_changed() {
-    // A full 1280 px viewport with wide gutters left the change a sliver at card width, and a
-    // full page ten viewports tall was unreadable anywhere.
-    let instructions = source("delivery/instructions.md");
-    for needle in [
-        "the element or region that changed",
-        "wide empty gutters",
-        "taller than about twice the viewport",
-    ] {
-        assert!(instructions.contains(needle), "{needle}");
+fn delivery_has_no_walkthrough_or_preview_step() {
+    // Foundry, 12 November 2026: a thread's change was committed, pushed and validated in its
+    // first run. The minion then spent 150 model calls in three runs on a walkthrough, never
+    // completed, and its model budget ran out. Nothing consumed the walkthrough, so delivery
+    // has no such step until it is built again; completion follows validation.
+    let instructions = flat("delivery/instructions.md");
+    assert!(instructions.contains("Take no screenshots and open no preview"));
+    for text in [instructions, flat("delivery/session.md")] {
+        for gone in [
+            "walkthrough",
+            "thread_screenshot",
+            "preview_open",
+            "agent-browser --session",
+        ] {
+            assert!(!text.contains(gone), "{gone}");
+        }
     }
-}
-
-#[test]
-fn delivery_leaves_each_captures_server_and_load_check_to_thread_screenshot() {
-    // A live After shot captured the orphaned Before server: its `kill` hit the npm
-    // wrapper, the After server lost the port, and the page had no styles. The tool now
-    // starts and stops each server and refuses a page whose assets failed, so the
-    // instructions carry no process or browser steps of their own for that.
-    let instructions = source("delivery/instructions.md");
-    for needle in [
-        "a different port for each side",
-        "serves the built app in the foreground",
-        "stops the app afterwards",
-        "images did not load",
-    ] {
-        assert!(instructions.contains(needle), "{needle}");
-    }
-    for gone in [
-        "setsid",
-        "kill --",
-        "naturalWidth",
-        "agent-browser --session",
-        "/sandbox/.shots",
-        "absolute path of its PNG",
-    ] {
-        assert!(!instructions.contains(gone), "{gone}");
+    let tools = source("src/capabilities.rs");
+    for gone in ["\"thread_screenshot\"", "\"walkthrough_base\""] {
+        assert!(!tools.contains(gone), "{gone}");
     }
 }
 
 #[test]
-fn delivery_checks_out_the_before_base_through_walkthrough_base() {
-    // `git merge-base HEAD origin/<default branch>` never resolved in /sandbox/app, which
-    // has no remote, so those projects got no Before image.
-    let instructions = source("delivery/instructions.md");
-    assert!(instructions.contains("call walkthrough_base with the repository's path"));
-    for gone in [
-        "git merge-base",
-        "origin/<default branch>",
-        "git worktree add",
+fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_the_work() {
+    // Foundry, 12 November 2026: a thread that cherry-picked one prepared commit took 26
+    // model calls and 823,000 input tokens. 18 of the calls were the minion's own shell:
+    // other deliveries' scopes, the repository's documents, this binary's help text and
+    // its environment, all against its instructions. The fixed steps now run in one tool
+    // call, and the rules of the work on the code are in the session's guide, which only
+    // the session reads, not in a prompt that every model call carries.
+    let instructions = flat("delivery/instructions.md");
+    for needle in [
+        "call delivery_run with a new stable operationId and `message` set to that text, word for word",
+        "do not read team_status, the knowledge tree or the code before it",
+        "Never take over the session's work",
+        "You do not read, write or test code",
     ] {
-        assert!(!instructions.contains(gone), "{gone}");
+        assert!(instructions.contains(needle), "{needle}");
     }
+    // What only the session needs is not in the minion's prompt.
+    for moved in [
+        "gh pr create",
+        "npm ci",
+        "AGENT_BROWSER_ARGS",
+        "threads/<thread-id>",
+    ] {
+        assert!(!instructions.contains(moved), "{moved}");
+    }
+    let guide = flat("delivery/session.md");
+    for needle in [
+        "gh pr create --base",
+        "threads/<thread-id>",
+        "merge, never force-push",
+        "$AGENT_BROWSER_ARGS",
+        "/sandbox/.coding/report.json",
+        "never a command you wrote only so that it passes",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+    assert_eq!(
+        source("delivery/session.md"),
+        system_agent::delivery_run::GUIDE,
+        "the session reads the guide this binary carries"
+    );
+    assert!(
+        source("delivery/instructions.md").lines().count() <= 80,
+        "the minion's prompt is paid on every model call"
+    );
 }
 
 #[test]
@@ -175,18 +183,7 @@ fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
     // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
     // default branch is a different branch when the project sets one, and `gh pr create`
     // without --base targets that default.
-    let instructions = source("delivery/instructions.md");
-    assert!(instructions.contains("gh pr create --base"));
-    assert!(!instructions.contains("from the default branch"));
-    let walkthrough_base = source("src/capabilities.rs");
-    let walkthrough_base = walkthrough_base
-        .split_once("\"walkthrough_base\",")
-        .expect("the walkthrough_base tool description")
-        .1;
-    let walkthrough_base = walkthrough_base.split("tool!(").next().unwrap();
-    assert!(
-        !walkthrough_base.contains("default branch"),
-        "{walkthrough_base}"
-    );
-    assert!(walkthrough_base.contains("the branch the thread cloned"));
+    let guide = source("delivery/session.md");
+    assert!(guide.contains("gh pr create --base"));
+    assert!(!guide.contains("from the default branch"));
 }

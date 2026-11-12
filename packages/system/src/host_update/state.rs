@@ -88,6 +88,13 @@ pub struct Quiesced {
     pub schema_version: u32,
     pub operation_id: String,
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingResume {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub generation: u64,
+}
 
 pub struct State {
     pub root: PathBuf,

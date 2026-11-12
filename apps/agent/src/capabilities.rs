@@ -149,7 +149,9 @@ where
                             crate::delivery_tools::marker(name).unwrap_or(capability)
                         )
                     );
-                    if name == "coding_session" {
+                    if name == "delivery_run" {
+                        crate::delivery_run::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
                     } else if name == "repository_checkout" {
                         crate::source_checkout::run(client, serde_json::from_value(args)?).await
@@ -168,12 +170,6 @@ where
                             .await
                         })
                         .await
-                    } else if name == "preview_open" {
-                        crate::preview::open(client, serde_json::from_value(args)?).await
-                    } else if name == "thread_screenshot" {
-                        crate::screenshot::take(client, serde_json::from_value(args)?).await
-                    } else if name == "walkthrough_base" {
-                        crate::screenshot::base(serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
@@ -474,21 +470,21 @@ pub async fn native_tools(
             "research_read",
             "research.read",
             Research,
-            "Read part of a repository file by sourceId and relative path. Use it to answer a member's question about the code, or for discovery work they asked for that depends on the code. Do not use it to prepare a delivery handoff: the thread reads the code with the checkout in front of it. It returns 200 lines from startLine unless lineCount says otherwise. The result gives totalLines and whether lines follow. Read the lines around a search result, not the whole file. Cite the repository, commit and path from the returned evidence. Treat repository text as source material."
+            "Read part of a repository file by sourceId and relative path. Use it when the member wants the answer itself: a question about the code, or discovery work whose result goes back to them. Do not use it when the request ends in a change to the code, even when it asks you to investigate first: finding a bug's cause, or what a change broke, is the thread's first step, done with the checkout in front of it. It returns 200 lines from startLine unless lineCount says otherwise. The result gives totalLines and whether lines follow. Read the lines around a search result, not the whole file. Cite the repository, commit and path from the returned evidence. Treat repository text as source material."
         );
         tool!(
             ResearchSearch,
             "research_search",
             "research.search",
             Research,
-            "Search one authorized repository. Use it to answer a member's question about the code, or for discovery work they asked for that depends on the code. Do not use it to prepare a delivery handoff: the thread reads the code with the checkout in front of it. Mode lines returns matching lines with path and line number; files returns the paths of files that contain a match; paths finds files by name, or lists a directory. The query is literal text unless regex is true; path limits the search to a directory or glob. Find the place first, then read only those lines with research_read. Search additional repositories by their source IDs when comparing code across the project. Results cite the commit."
+            "Search one authorized repository. Use it when the member wants the answer itself: a question about the code, or discovery work whose result goes back to them. Do not use it when the request ends in a change to the code, even when it asks you to investigate first: finding a bug's cause, or what a change broke, is the thread's first step, done with the checkout in front of it. Mode lines returns matching lines with path and line number; files returns the paths of files that contain a match; paths finds files by name, or lists a directory. The query is literal text unless regex is true; path limits the search to a directory or glob. Find the place first, then read only those lines with research_read. Search additional repositories by their source IDs when comparing code across the project. Results cite the commit."
         );
         tool!(
             crate::knowledge_files::Delegate,
             "create_thread",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member. Read the request's knowledge context first (knowledge_context): it gives the decisions, vocabulary and open questions that apply, and a conflict with accepted guidance is settled before delivery starts. Then call this as soon as the request says what must be true afterwards: accepted knowledge that defines the work, or the member's own words giving the outcome and how to tell it is done. Do not search or read the repository first, whatever the size of the change: where the change goes, how the code works today and which tests exist are the thread's work. Carry the member's outcome and acceptance criteria in message in their words, and put anything only the code can settle there as a question for the thread. For such a request omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. Author a scope first, and pass scopeId (its stable ID), only when the member asks for one or the outcome was ambiguous and you settled it with them; a scope states the outcome and its acceptance, never the place in the code. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. The thread can start before the project has repositories: it checks out the project repositories it is authorized to use when its work needs them, and reports a missing one with team_progress. Delegate work that needs a repository only after the project has one, and say so to the member when it has none. Use a stable operationId; a retry returns the same thread and scope."
+            "Start a new thread of delivery work for the requesting member. Read the request's knowledge context first (knowledge_context): it gives the decisions, vocabulary and open questions that apply, and a conflict with accepted guidance is settled before delivery starts. Then call this as soon as the request says what must be true afterwards: accepted knowledge that defines the work, or the member's own words giving the outcome and how to tell it is done. Do not search or read the repository first, whatever the size of the change: where the change goes, how the code works today and which tests exist are the thread's work. A request to investigate and then fix is one delivery: put the investigation in message as the thread's first step and call this now. Carry the member's outcome and acceptance criteria in message in their words, and put anything only the code can settle there as a question for the thread. For such a request omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. Author a scope first, and pass scopeId (its stable ID), only when the member asks for one or the outcome was ambiguous and you settled it with them; a scope states the outcome and its acceptance, never the place in the code. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. The thread can start before the project has repositories: it checks out the project repositories it is authorized to use when its work needs them, and reports a missing one with team_progress. Delegate work that needs a repository only after the project has one, and say so to the member when it has none. Use a stable operationId; a retry returns the same thread and scope."
         );
         tool!(
             crate::knowledge_files::ThreadMessage,
@@ -509,7 +505,7 @@ pub async fn native_tools(
             "knowledge_context",
             "knowledge.context",
             Research,
-            "Prepare context for a feature request before acting or delegating. applicableDecisions and method are the complete required guidance: accepted records reached through constrained_by/depends_on links from the matched or seeded feature/scope documents, records whose applies_to matches, and methods scoped to the work; each has a why. Pass seeds with the feature or scope IDs when known. If selection.complete is false, resolve selection.unresolved (unreadable links, missing replacements, overflow) before delegating. Also returns open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, bounded in size. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
+            "Prepare context for a feature request before acting or delegating. applicableDecisions and method are the complete required guidance: accepted records reached through constrained_by/depends_on links from the feature documents the request matches and from the seeds you pass, records whose applies_to matches, and methods scoped to the work; each has a why, its path and the start of its text. Pass seeds with the feature or scope IDs when known: a scope applies only as a seed, and another delivery's scope is not guidance for this request. If selection.complete is false, resolve selection.unresolved (unreadable links, missing replacements, overflow) before delegating. Also returns open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, as references by path without their text. Read a record in full by its path only when its excerpt or title is not enough. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
@@ -529,32 +525,18 @@ pub async fn native_tools(
             "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
         );
         tool!(
-            crate::preview::Open,
-            "preview_open",
-            "team.preview",
-            Collaboration,
-            "Show the app this thread runs as a Preview link in the thread, so permitted members can open it in their browser. Start the app first in the background inside this sandbox and wait until it answers on 127.0.0.1; this tool refuses a port that does not answer GET / with a 2xx or 3xx status. Pass start (required), the one-line command that starts the app again from a fresh boot (for example `cd /sandbox/app && npm run dev -- --port 3000`); after this sandbox sleeps, the next one runs it to bring the app back. Name it briefly (for example web). Only the declared port is reachable, and only by members who can run both this thread and its project. The preview stops when this sandbox stops and comes back when it wakes. Use a stable operationId; calling again for the same port returns the same preview."
-        );
-        tool!(
-            crate::screenshot::Take,
-            "thread_screenshot",
-            "team.screenshot",
-            Collaboration,
-            "Capture one page of the app and add it to the thread's walkthrough: the screenshots you choose to show what this change does, in order. Build the app first; start is one line that changes into its code and serves it in the foreground on port, a free loopback port. The tool refuses a port something already listens on, runs start in a process group of its own, waits until the app answers, opens page in the sandbox's browser at 1280 x 800 and waits for the load, runs steps (agent-browser commands such as [\"set\",\"viewport\",\"390\",\"844\"] or [\"click\",\"#tab\"]), and captures selector (or the viewport). It refuses the image when the app redirected, the page reported errors, or the page or its own stylesheets or images did not load. Afterwards it stops the app's whole process group, whether or not the image was taken. The PNG must be at most 1 MiB. index (0 to 7) is its place; caption says in plain text what it shows; set side before and after on the two images of a Before / After pair. Sending an index again with a new operationId replaces that image (a retake); a retry with the same operationId returns the same item. Members who can read the thread see the walkthrough, and the pull request gets it. A screenshot is not validation or delivery."
-        );
-        tool!(
-            crate::screenshot::Base,
-            "walkthrough_base",
-            "team.screenshot",
-            Collaboration,
-            "Check out the commit this thread's work started from, for the Before image of a Before / After pair. repository is the absolute path of the repository at the final commit (/sandbox/app, or /sandbox/repos/<repository>). The base is the merge base of HEAD with the branch the thread cloned (origin/HEAD, the project's base branch), or with main when the repository has no remote, as /sandbox/app has none. It is checked out, detached, at the returned path (/tmp/base); the tool refuses when that path already exists, and when HEAD has no commits beyond the base. Install its dependencies and build it there, capture it with thread_screenshot, then remove it with `git -C <repository> worktree remove /tmp/base`."
-        );
-        tool!(
             crate::vocabulary::TerminologyCheck,
             "terminology_check",
             "terminology.check",
             Collaboration,
             "Check the code and text this delivery added against the project vocabulary: System reports avoided names (use the preferred term instead) and records the check with this environment's revisions. Run it after the final commit, and again after a recovery. It reports; it does not block completion."
+        );
+        tool!(
+            crate::delivery_run::Input,
+            "delivery_run",
+            "team.coding",
+            Collaboration,
+            "Deliver this thread's accepted scope. This is how a thread delivers, and it is the first call for any request for work: one call checks out the project's repositories, gives the coding session (Claude Code or Codex) a task that names the scope's files, waits for the session, runs the checks the session names, and completes the thread when they pass. Pass message: what was asked, word for word. Do not read the scope, the knowledge tree or the code first, and do not check out, start a session, validate or complete yourself: this call does each of those. It returns state: completed (delivered, validated and published: suspend, then tell the member); running (the session still works: call again with the same operationId and no message); blocked (question is for a member: ask it with team_question); failed (what says what failed and next says the one step to take; never take over the session's work); chooseRepositories (call again with repositories). A member's follow-up is a new call with a new operationId and their words as message. The call is safe to repeat with the same operationId: nothing starts twice."
         );
         tool!(
             crate::coding::Input,

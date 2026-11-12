@@ -6,6 +6,7 @@ struct Fake {
     commands: Vec<Vec<String>>,
     failed: Option<String>,
     inactive: Option<String>,
+    interrupt_after_start: Option<String>,
 }
 thread_local! { static FAKE:RefCell<Option<Fake>>=const { RefCell::new(None) }; }
 pub(crate) struct Guard;
@@ -32,6 +33,9 @@ pub(super) fn fail(unit: &str) {
 pub(super) fn inactive(unit: &str) {
     FAKE.with(|f| f.borrow_mut().as_mut().unwrap().inactive = Some(unit.into()));
 }
+pub(super) fn interrupt_after_start(unit: &str) {
+    FAKE.with(|f| f.borrow_mut().as_mut().unwrap().interrupt_after_start = Some(unit.into()));
+}
 pub(super) fn systemctl(args: &[&str]) -> Option<Result<String>> {
     FAKE.with(|f| {
         let mut fake = f.borrow_mut();
@@ -40,6 +44,15 @@ pub(super) fn systemctl(args: &[&str]) -> Option<Result<String>> {
             .push(args.iter().map(|v| (*v).to_owned()).collect());
         if fake.failed.as_deref().is_some_and(|v| args.contains(&v)) {
             return Some(Err(anyhow::anyhow!("injected systemd failure")));
+        }
+        if args.first() == Some(&"start") && fake.inactive.as_deref() == args.get(1).copied() {
+            fake.inactive = None;
+        }
+        if args.first() == Some(&"start")
+            && fake.interrupt_after_start.as_deref() == args.get(1).copied()
+        {
+            fake.interrupt_after_start = None;
+            panic!("simulated interruption after native service start");
         }
         if args.first() == Some(&"show") {
             let inactive = fake.inactive.as_deref().is_some_and(|v| args.contains(&v));

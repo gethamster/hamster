@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -12,17 +13,21 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
 const forbidden = { error: 'You do not have access to this action.' };
 const admin = {
-  units: [], projects: [], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
+  units: [], projects: [{ id: 'project-1', name: 'Foundry' }], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
   roles: [{ id: 'role-1', name: 'Organization administrator', actions: ['manage_org'], builtin: true }],
   resources: [{ id: 'org-1', name: 'Acme', kind: 'organization' }, { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1' }],
 };
 let overview = route => reply(route, forbidden, 403);
 let access = route => reply(route, forbidden, 403);
+let accessOptions = route => reply(route, { project: admin.projects[0], members: admin.members, groups: admin.groups, roles: [{ ...admin.roles[0], canGrant: false }] });
 await page.route('**/auth/session', route => reply(route, {
-  user: { id: 'user-1', name: 'Member', email: null }, csrfToken: 'csrf', organizations: [{ id: 'org-1', name: 'Acme' }], projects: [],
+  user: { id: 'user-1', name: 'Member', email: null }, csrfToken: 'csrf',
+  organizations: [{ id: 'org-1', name: 'Acme', canManageOrganization: true }],
+  projects: [{ id: 'project-1', orgId: 'org-1', name: 'Foundry', canManageAccess: true }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1', route => overview(route));
 await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route => access(route));
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => accessOptions(route));
 const open = async name => page.goto(`${server.resolvedUrls.local[0]}tests/organization-admin.html?page=${name}`);
 const tryAgain = () => page.getByRole('button', { name: 'Try again' });
 
@@ -44,8 +49,78 @@ try {
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
   assert.equal(await tryAgain().count(), 0, 'A permission error on the project cannot be retried');
 
+  const catalog = {
+    ...admin,
+    members: [
+      { id: 'member-1', name: 'Project member', active: true, kind: 'human' },
+      { id: 'guest-1', name: 'Active guest', active: true, kind: 'guest' },
+      { id: 'member-2', name: 'Inactive member', active: false, kind: 'human' },
+    ],
+    roles: [
+      { ...admin.roles[0], canGrant: false },
+      { id: 'mixed-admin', name: 'Custom organization manager', actions: ['read', 'manage_org'], builtin: false, canGrant: false },
+      { id: 'reader', name: 'Reader', actions: ['read'], builtin: true, canGrant: true },
+      { id: 'content-steward', name: 'Content steward', actions: ['read', 'edit', 'manage_access'], builtin: false, canGrant: true },
+      { id: 'owner', name: 'Owner:project-1', actions: ['read'], builtin: true, canGrant: false },
+    ],
+  };
+  overview = route => reply(route, catalog);
+  accessOptions = route => {
+    assert.equal(route.request().method(), 'GET');
+    return reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
+  };
+  access = route => reply(route, {
+    resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
+    grants: [], effectiveActions: ['read', 'manage_access'], canChangeInheritance: true,
+  });
+  await open('access');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Change inheritance', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add access', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true);
+  await page.getByRole('combobox', { name: 'Role', exact: true }).click();
+  await page.getByRole('option', { name: 'Reader', exact: true }).waitFor();
+  await page.getByRole('option', { name: 'Content steward', exact: true }).waitFor();
+
+  const screenshots = process.env.SETTINGS_ACCESS_REACH_SCREENSHOTS;
+  const captureSelectorScreenshots = async selector => {
+    if (!screenshots) return;
+    await mkdir(screenshots, { recursive: true });
+    for (const mode of ['light', 'dark']) {
+      await page.evaluate(async mode => {
+        const { setAppearance } = await import('/src/appearance.mjs');
+        setAppearance(mode, window, document);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, mode);
+      await page.screenshot({ animations: 'disabled', path: `${screenshots}/project-access-${selector}-selector-${mode}.png` });
+    }
+    await page.evaluate(async () => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance('light', window, document);
+    });
+  };
+  await captureSelectorScreenshots('role');
+  assert.equal(await page.getByRole('option', { name: 'Organization administrator', exact: true }).count(), 0, 'Organization administration cannot be granted on a project');
+  assert.equal(await page.getByRole('option', { name: 'Custom organization manager', exact: true }).count(), 0, 'Mixed custom roles containing manage_org cannot be granted on a project');
+  assert.equal(await page.getByRole('option', { name: 'Owner:project-1', exact: true }).count(), 0, 'Owner roles are not assignable');
+
+  await page.getByRole('option', { name: 'Reader', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true, 'A role without an eligible selected subject cannot be saved');
+  await page.getByRole('combobox', { name: 'Person', exact: true }).click();
+  await page.getByRole('option', { name: 'Project member', exact: true }).waitFor();
+  await captureSelectorScreenshots('person');
+  assert.equal(await page.getByRole('option', { name: 'Active guest', exact: true }).count(), 0, 'Guests cannot be granted project access');
+  assert.equal(await page.getByRole('option', { name: 'Inactive member', exact: true }).count(), 0, 'Inactive members cannot be granted project access');
+  await page.keyboard.press('Escape');
+  // A grantable role alone is not sufficient when no eligible subject exists.
+  catalog.members = catalog.members.filter(member => member.kind === 'guest' || !member.active);
+  await open('access');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Add access', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).count(), 0);
+
   assert.deepEqual(errors, []);
-  console.log('organization admin retry checks passed');
+  console.log('organization admin retry and project role/person selector checks passed');
 } finally {
   await browser.close();
   await server.close();

@@ -15,6 +15,7 @@ mod delivery;
 mod drain;
 #[cfg(test)]
 mod exec_status_tests;
+mod identity_wait;
 mod ingress;
 mod model_relay;
 mod placement;
@@ -145,10 +146,16 @@ struct Owner {
     /// readiness wait runs off the convergence loop, so one environment that never
     /// serves does not delay every other thread and workspace behind it.
     booting: HashMap<String, Booting>,
+    /// Generations System holds as starting whose boot the gateway or Access declined
+    /// part-way, by record key. The next pass boots the same generation again
+    /// (`Owner::resume_refused_boot`).
+    refused_boots: HashMap<String, RefusedBoot>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
     promotions: HashMap<String, promotion_transfer::Pending>,
+    /// Targets a copy failed in, noted by the transfer tasks themselves.
+    failed_copies: promotion_transfer::FailedCopies,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
@@ -205,6 +212,21 @@ impl Booting {
         }
         self.probe.abort();
     }
+}
+
+/// An activated generation whose boot the gateway or Access declined before its last
+/// file was placed (see `backoff::refused_by_caller`), or whose call Access answered
+/// 401 because the owner's token was not accepted. The refusal says nothing about
+/// the sandbox, whose launcher still waits for this boot, so the owner places the same
+/// boot again instead of spending a generation and a sandbox restart on it. The
+/// activation holds the generation's key and stays in memory only: an owner that
+/// restarts reports the generation unbooted as before.
+struct RefusedBoot {
+    binding: boot::Binding,
+    activation: Value,
+    ready: Ready,
+    /// When the boot was first declined; resuming is bounded by STARTUP_WINDOW.
+    since: Instant,
 }
 
 /// What reports a booted generation ready once its agent answers.
@@ -339,6 +361,11 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+/// The longest a serving team workspace stays on an agent that is no longer the
+/// installed one when it is never quiet: the limit a workspace behind the installed
+/// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
+/// use lags a release. Ending it then interrupts the turn in progress.
+const AGENT_UPGRADE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -478,13 +505,29 @@ impl Owner {
         placement: Arc<dyn Placement>,
         routes: route::Routes,
     ) -> Result<Self> {
+        let store = Store::open(&config.root)?;
+        let failed_copies = promotion_transfer::FailedCopies::new(&config.root);
+        failed_copies.prune(
+            &store
+                .records
+                .values()
+                .filter_map(|record| record.promotion.as_ref())
+                .filter_map(|intent| {
+                    intent
+                        .target_id
+                        .as_ref()
+                        .map(|id| promotion_transfer::FailedCopies::name(&intent.target_name, id))
+                })
+                .collect(),
+        );
         Ok(Self {
             model_broker: crate::model_broker::owner_config()?.is_some(),
             ingress: Arc::new(ingress::Ingress::new(
                 config.system_url.clone(),
                 config.vault_dir.clone(),
             )?),
-            store: Store::open(&config.root)?,
+            store,
+            failed_copies,
             placement,
             http: reqwest::Client::builder()
                 .no_proxy()
@@ -507,6 +550,7 @@ impl Owner {
             exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
+            refused_boots: HashMap::new(),
             workspace_steps: HashMap::new(),
             promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
@@ -577,12 +621,18 @@ impl Owner {
     }
 
     async fn converge_forever(&mut self) -> Result<()> {
-        // Convergence must not start while the issuer is starting.
+        // Convergence must not start while the issuer is starting, or while nothing
+        // serves it at its address (a tenant whose route is not published).
+        let mut wait = identity_wait::IdentityWait::new(Instant::now());
         while let Err(error) = self.config.identity.access_token().await {
-            self.store
-                .record(json!({"event": "restore_identity_pending",
-                "error": error.to_string()}));
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = Instant::now();
+            if let Some(event) = wait.failed(&error.to_string(), now) {
+                self.store.record(event);
+            }
+            tokio::time::sleep(wait.retry_after(now)).await;
+        }
+        if let Some(event) = wait.ready(Instant::now()) {
+            self.store.record(event);
         }
         let mut next_provider_migration = Instant::now();
         loop {
@@ -1157,6 +1207,10 @@ impl Owner {
             return self.advance_workspace_step(env).await;
         }
         self.reconcile_prior_cleanup(&key).await?;
+        // A declined boot is resumed only while System still holds it as starting.
+        if env["phase"] != "starting" || want(env)? != Want::Run {
+            self.refused_boots.remove(&key);
+        }
         match (want(env)?, workspace, text(env, "phase")?) {
             (Want::Retire, false, _) => self.retire(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
@@ -1164,7 +1218,10 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, "starting") if !self.booting.contains_key(&key) => {
                 let generation = env["generation"].as_i64().context("generation")?;
-                self.report_unbooted(&key, generation).await
+                match self.resume_refused_boot(&key, generation).await {
+                    Some(resumed) => resumed,
+                    None => self.report_unbooted(&key, generation).await,
+                }
             }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
@@ -1188,7 +1245,12 @@ impl Owner {
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
                 if self
-                    .check(&key, generation, env["quietSeconds"].as_i64())
+                    .check(
+                        &key,
+                        generation,
+                        env["quietSeconds"].as_i64(),
+                        env["applicationRevision"].as_str(),
+                    )
                     .await
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
@@ -1590,20 +1652,96 @@ impl Owner {
             binding_id: Some(binding.binding_id.clone()),
             ..r
         })?;
-        self.boot(thread, &binding, &activation).await?;
-        self.start_relay(thread, &binding.binding_id, generation)?;
-        self.await_ready(
-            thread,
-            record.port,
-            Ready::Thread {
-                thread: thread.to_owned(),
-                sandbox: sandbox.to_owned(),
-                generation,
-                binding: binding.binding_id,
-                started,
-            },
-        );
+        let ready = Ready::Thread {
+            thread: thread.to_owned(),
+            sandbox: sandbox.to_owned(),
+            generation,
+            binding: binding.binding_id.clone(),
+            started,
+        };
+        self.boot_and_await(thread, binding, activation, ready, Instant::now())
+            .await
+    }
+
+    /// Places an activated generation's boot and waits for its agent off the loop. A
+    /// boot the gateway or Access declined is kept for `resume_refused_boot`.
+    async fn boot_and_await(
+        &mut self,
+        key: &str,
+        binding: boot::Binding,
+        activation: Value,
+        ready: Ready,
+        since: Instant,
+    ) -> Result<()> {
+        if let Err(error) = self.boot(key, &binding, &activation).await {
+            // Neither answer is about the sandbox. Studio answers 401 for any token it
+            // cannot verify, as while its issuer is unreachable; each placement call
+            // presents the owner's current token, so an expired one is replaced.
+            if backoff::refused_by_caller(&error)
+                || crate::openshell::rpc::identity_not_accepted(&error)
+            {
+                self.refused_boots.insert(
+                    key.to_owned(),
+                    RefusedBoot {
+                        binding,
+                        activation,
+                        ready,
+                        since,
+                    },
+                );
+            }
+            return Err(error);
+        }
+        // The boot read the grant again. If it changed since this generation was
+        // activated, System recorded a revision this generation did not boot with: it
+        // must not be kept for it. A boot placed again reads the grant again too.
+        let record = self.store.get(key)?.clone();
+        if record.execution_revision.is_some()
+            && Some(boot::Grant::read(&self.config.root)?.sha256.as_str())
+                != record.execution_sha256.as_deref()
+        {
+            self.store.update(key, |r| Record {
+                execution_revision: None,
+                ..r
+            })?;
+        }
+        self.start_relay(key, &binding.binding_id, ready.generation())?;
+        self.await_ready(key, record.port, ready);
         Ok(())
+    }
+
+    /// Places again the boot of a starting generation that the gateway or Access
+    /// declined, within STARTUP_WINDOW of the first refusal. `None` when this process
+    /// holds no such boot for exactly this generation, sandbox and binding.
+    ///
+    /// Placing a boot twice is safe. Every file is written whole under its name, the
+    /// ready marker last; a launcher that already consumed the boot runs this
+    /// generation's agent, and readiness is published only for the binding the agent
+    /// serves (`readiness::Publication`).
+    async fn resume_refused_boot(&mut self, key: &str, generation: i64) -> Option<Result<()>> {
+        let refused = self.refused_boots.remove(key)?;
+        let (sandbox, binding) = refused.ready.booted();
+        let current = self.store.records.get(key).is_some_and(|record| {
+            record.generation == Some(generation)
+                && refused.ready.generation() == generation
+                && record.sandbox_id.as_deref() == Some(sandbox)
+                && record.binding_id.as_deref() == Some(binding)
+        });
+        if !current || refused.since.elapsed() >= STARTUP_WINDOW {
+            return None;
+        }
+        self.store
+            .record(json!({"event": "boot_resumed", "subject": key, "generation": generation}));
+        let RefusedBoot {
+            binding,
+            activation,
+            ready,
+            since,
+        } = refused;
+        Some(
+            self.boot_and_await(key, binding, activation, ready, since)
+                .await,
+        )
     }
 
     async fn stop(&mut self, work: &Value) -> Result<()> {
@@ -1624,6 +1762,10 @@ impl Owner {
             .placement
             .stop(&self.authority(thread)?, &record.name, &sandbox)
             .await?;
+        anyhow::ensure!(
+            stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
+            "thread sandbox stop is not confirmed"
+        );
         let receipt = self
             .api(
                 json!({"action": "stopped", "threadId": thread, "generation": generation,
@@ -1712,6 +1854,7 @@ impl Owner {
         }
         self.store.update(key, |r| Record {
             agent_digest: delivered,
+            agent_behind_since: None,
             ..r
         })?;
         // binding.json is uploaded first and the ready marker (its generation) last: the
@@ -2002,9 +2145,12 @@ impl Owner {
 
     /// A running team workspace moves to a newly installed agent once Studio has seen
     /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
-    /// upgrade interrupts no Chief turn. Its generation ends uncounted; the in-place
-    /// reboot that follows keeps its files and starts the installed agent. Threads
-    /// keep their agent until their next start: they are short and stop when settled.
+    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
+    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
+    /// follows keeps its files, starts the installed agent and takes the current
+    /// execution grant. Threads keep their agent until their next start: they are
+    /// short and stop when settled. A generation with no recorded agent digest runs an
+    /// image that carries its own agent, which only a new image replaces.
     /// True when the generation was ended.
     async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
         // A workspace behind the installed image gets the installed agent with its
@@ -2023,28 +2169,66 @@ impl Owner {
         if record.kind.as_deref() != Some("workspace")
             || env["phase"] != "active"
             || record.generation != Some(generation)
-            || record.agent_digest.is_none()
+        {
+            return false;
+        }
+        if record.agent_digest.is_none()
             || installed.is_none()
             || record.agent_digest.as_ref() == installed
-            || env["quietSeconds"]
-                .as_i64()
-                .is_none_or(|quiet| quiet < AGENT_UPGRADE_QUIET.as_secs() as i64)
         {
+            // A generation on the installed agent starts no clock.
+            if record.agent_behind_since.is_some() {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: None,
+                    ..record
+                });
+            }
+            return false;
+        }
+        let now = workspace_image::now();
+        let since = match record.agent_behind_since {
+            Some(since) => since,
+            None => {
+                let _ = self.store.update(key, |record| Record {
+                    agent_behind_since: Some(now),
+                    ..record
+                });
+                now
+            }
+        };
+        let behind = now.saturating_sub(since);
+        let quiet = env["quietSeconds"]
+            .as_i64()
+            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
+        if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
         }
         self.store
             .record(json!({"event": "agent_upgrade", "subject": key,
             "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"]}));
-        let reason = "installed agent changed while the workspace was quiet";
+            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+        let reason = if quiet {
+            "installed agent changed while the workspace was quiet"
+        } else {
+            "installed agent changed and the workspace was not quiet for 24 hours"
+        };
         self.lose(key, &record, generation, reason, Loss::Uncounted)
             .await;
         true
     }
 
-    fn booted_under_other_grant(&self, record: &Record) -> bool {
-        boot::execution_sha256(&self.config.root)
-            .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
+    /// True when a serving workspace's generation cannot work under the current
+    /// execution grant. `signed` is the application revision System signs for this
+    /// generation (`applicationRevision` in its desired state): while it is the one the
+    /// generation booted with, a changed revision or host Agent address does not end
+    /// the generation.
+    fn booted_under_other_grant(&self, record: &Record, signed: Option<&str>) -> bool {
+        let scope = record
+            .execution_scope_sha256
+            .as_deref()
+            .filter(|_| signed.is_some() && signed == record.execution_revision.as_deref());
+        boot::Grant::read(&self.config.root)
+            .is_ok_and(|current| current.replaces(record.execution_sha256.as_deref(), scope))
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
@@ -2270,10 +2454,16 @@ impl Owner {
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
         self.forward(&key).await?;
+        let grant = boot::Grant::read(&self.config.root);
+        let revision = grant
+            .as_ref()
+            .ok()
+            .and_then(|grant| grant.revision.as_deref());
         let activation = self
             .api(json!({"action": "workspace_activate", "projectId": project,
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name)}))
+                "routeUrl": route::url(&self.config.ingress_url, &record.name),
+                "applicationRevision": revision}))
             .await?;
         self.workspace_start_status.insert(
             project.to_owned(),
@@ -2288,36 +2478,39 @@ impl Owner {
         // System now holds this generation as starting. Record it before booting so a
         // failed boot is reconciled, and reported lost, as this generation rather than
         // the superseded one System would reject as stale.
-        let execution = boot::execution_sha256(&self.config.root)?;
+        let grant = grant?;
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
-            execution_sha256: Some(execution),
+            execution_sha256: Some(grant.sha256.clone()),
+            execution_scope_sha256: Some(grant.scope_sha256),
+            execution_revision: grant.revision,
             ..r
         })?;
-        self.boot(&key, &binding, &activation).await?;
-        self.start_relay(&key, &binding.binding_id, generation)?;
-        self.await_ready(
-            &key,
-            record.port,
-            Ready::Workspace {
-                project: project.to_owned(),
-                sandbox: sandbox.to_owned(),
-                generation,
-                binding: binding.binding_id,
-                started,
-            },
-        );
-        Ok(())
+        let ready = Ready::Workspace {
+            project: project.to_owned(),
+            sandbox: sandbox.to_owned(),
+            generation,
+            binding: binding.binding_id.clone(),
+            started,
+        };
+        self.boot_and_await(&key, binding, activation, ready, Instant::now())
+            .await
     }
 
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
     /// it serves, and after `recheck_pause` while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
+    async fn check(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         if self
             .next_check
             .get(key)
@@ -2325,7 +2518,9 @@ impl Owner {
         {
             return false;
         }
-        let serving = self.observe(key, generation, quiet_seconds).await;
+        let serving = self
+            .observe(key, generation, quiet_seconds, signed_revision)
+            .await;
         let wait = if serving {
             self.idle_checks.remove(key);
             CHECK_INTERVAL
@@ -2360,8 +2555,15 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    /// `quiet_seconds` is how long Studio has seen a team workspace quiet.
-    async fn observe(&mut self, key: &str, generation: i64, quiet_seconds: Option<i64>) -> bool {
+    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `signed_revision` is the application revision Studio signs for its generation.
+    async fn observe(
+        &mut self,
+        key: &str,
+        generation: i64,
+        quiet_seconds: Option<i64>,
+        signed_revision: Option<&str>,
+    ) -> bool {
         // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
             let reason = "the owner holds no record of this environment";
@@ -2442,9 +2644,11 @@ impl Owner {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
                 }
-                // A changed execution grant needs a new workspace generation.
+                // A changed execution grant needs a new workspace generation, unless
+                // only its revision and the host Agent's address changed and System
+                // signs for the booted revision.
                 if record.kind.as_deref() == Some("workspace")
-                    && self.booted_under_other_grant(&record)
+                    && self.booted_under_other_grant(&record, signed_revision)
                 {
                     let reason = "organization execution grant changed";
                     self.lose(key, &record, generation, reason, Loss::Uncounted)
@@ -2599,7 +2803,8 @@ impl Owner {
     /// A starting generation with no boot in progress is never reported ready: its
     /// boot failed after activation, or the owner process running it stopped. An
     /// agent may still answer, so it is reported lost instead, and recovery boots the
-    /// next generation (rebooting a running sandbox first).
+    /// next generation (rebooting a running sandbox first). A boot the gateway or
+    /// Access declined is not such a generation: `resume_refused_boot` places it again.
     async fn report_unbooted(&mut self, key: &str, generation: i64) -> Result<()> {
         let record = self.store.records.get(key).cloned().unwrap_or_default();
         // A transient `ready` report failure or an owner restart mid-boot also lands
@@ -2700,6 +2905,7 @@ impl Owner {
         if let Some(booting) = self.booting.remove(key) {
             booting.cancel();
         }
+        self.refused_boots.remove(key);
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }

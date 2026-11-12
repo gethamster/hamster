@@ -1030,6 +1030,22 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
+-- Name: github_device_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_device_codes (
+    org_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    handle text NOT NULL,
+    poll_seconds integer NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    next_poll_at timestamp with time zone NOT NULL,
+    status text DEFAULT 'waiting'::text NOT NULL,
+    detail text DEFAULT ''::text NOT NULL,
+    CONSTRAINT github_device_codes_status_check CHECK ((status = ANY (ARRAY['waiting'::text, 'expired'::text, 'failed'::text])))
+);
+
+--
 -- Name: github_flows; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1658,6 +1674,38 @@ CREATE TABLE public.local_credentials (
     active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT local_credentials_username_check CHECK ((username ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text))
+);
+
+--
+-- Name: managed_tenant_activity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.managed_tenant_activity (
+    tenant_id text NOT NULL,
+    last_meaningful_activity_at timestamp with time zone,
+    activity_sequence bigint DEFAULT 0 NOT NULL,
+    mcp_calls bigint DEFAULT 0 NOT NULL,
+    ui_actions bigint DEFAULT 0 NOT NULL,
+    workspace_events bigint DEFAULT 0 NOT NULL,
+    next_report_at timestamp with time zone DEFAULT now() NOT NULL,
+    pending_report jsonb,
+    urgent_report boolean DEFAULT false NOT NULL,
+    delivery_lease_until timestamp with time zone,
+    last_acknowledged_at timestamp with time zone,
+    CONSTRAINT managed_tenant_activity_activity_sequence_check CHECK ((activity_sequence >= 0)),
+    CONSTRAINT managed_tenant_activity_mcp_calls_check CHECK ((mcp_calls >= 0)),
+    CONSTRAINT managed_tenant_activity_ui_actions_check CHECK ((ui_actions >= 0)),
+    CONSTRAINT managed_tenant_activity_workspace_events_check CHECK ((workspace_events >= 0))
+);
+
+--
+-- Name: managed_tenant_activity_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.managed_tenant_activity_events (
+    tenant_id text NOT NULL,
+    event_key text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -2745,10 +2793,12 @@ CREATE TABLE public.team_messages (
     project_id uuid NOT NULL,
     sender_id uuid NOT NULL,
     reply_to uuid,
-    body text NOT NULL,
+    body text,
     operation_id text NOT NULL,
     digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    body_sealed bytea,
+    key_version bigint,
     CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
@@ -2831,6 +2881,7 @@ CREATE TABLE public.team_workspace_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     revoke_reason text,
+    application_revision text,
     CONSTRAINT team_workspace_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_workspace_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
@@ -3630,6 +3681,13 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: github_device_codes github_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_device_codes
+    ADD CONSTRAINT github_device_codes_pkey PRIMARY KEY (org_id, user_id);
+
+--
 -- Name: github_flows github_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4013,6 +4071,20 @@ ALTER TABLE ONLY public.local_credentials
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
+
+--
+-- Name: managed_tenant_activity_events managed_tenant_activity_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity_events
+    ADD CONSTRAINT managed_tenant_activity_events_pkey PRIMARY KEY (tenant_id, event_key);
+
+--
+-- Name: managed_tenant_activity managed_tenant_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity
+    ADD CONSTRAINT managed_tenant_activity_pkey PRIMARY KEY (tenant_id);
 
 --
 -- Name: mcp_card_approvals mcp_card_approvals_action_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4682,6 +4754,13 @@ ALTER TABLE ONLY public.team_delivery_suspensions
 
 ALTER TABLE ONLY public.team_message_recipients
     ADD CONSTRAINT team_message_recipients_pkey PRIMARY KEY (message_id, recipient_id);
+
+--
+-- Name: team_messages team_messages_body_once; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_messages
+    ADD CONSTRAINT team_messages_body_once CHECK ((((body IS NULL) <> (body_sealed IS NULL)) AND ((body_sealed IS NULL) = (key_version IS NULL)))) NOT VALID;
 
 --
 -- Name: team_messages team_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5986,6 +6065,20 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 --
+-- Name: github_device_codes github_device_codes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_device_codes
+    ADD CONSTRAINT github_device_codes_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: github_device_codes github_device_codes_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_device_codes
+    ADD CONSTRAINT github_device_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
 -- Name: github_flows github_flows_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6614,6 +6707,13 @@ ALTER TABLE ONLY public.local_auth_grants
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: managed_tenant_activity_events managed_tenant_activity_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.managed_tenant_activity_events
+    ADD CONSTRAINT managed_tenant_activity_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.managed_tenant_activity(tenant_id) ON DELETE CASCADE;
 
 --
 -- Name: mcp_event_observations mcp_event_observations_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

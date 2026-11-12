@@ -15,7 +15,6 @@ export const PROOF_STATES = [
 ];
 
 export const MAP_STATE_NAMES = {
-  blocked: "Blocked on hosted now",
   notBuilt: "Not built",
   notLiveYet: "Not live yet",
   localOrSelfHostedOnly: "Local or self-hosted only",
@@ -63,7 +62,7 @@ export function ProofScale({ state }) {
   })));
 }
 
-export function MapLegend({ present, proofAsOf }) {
+export function MapLegend({ present }) {
   const entries = [
     ...JOURNEY_PARTS.filter((part) => present.parts?.includes(part.id)).map((part) =>
       createElement("span", { className: "map-legend-entry", key: part.id },
@@ -77,12 +76,5 @@ export function MapLegend({ present, proofAsOf }) {
     createElement("span", { className: "map-not-built-mark", "aria-hidden": true }),
     MAP_STATE_NAMES.notBuilt));
   if (!entries.length) return null;
-  if (proofAsOf) entries.push(createElement("time", {
-    className: "map-legend-date",
-    dateTime: proofAsOf,
-    key: "proof-date",
-  }, `Proof as of ${new Date(`${proofAsOf}T00:00:00Z`).toLocaleDateString("en-US", {
-    month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
-  })}`));
   return createElement("div", { className: "map-legend", role: "group", "aria-label": "Map legend" }, entries);
 }

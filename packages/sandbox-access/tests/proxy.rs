@@ -87,11 +87,24 @@ pub(crate) struct ServerState {
     pub(crate) forwarded: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     /// A full Studio authorization response replacing `{"authorized": allowed}`.
     pub(crate) studio_reply: Arc<std::sync::Mutex<Option<Value>>>,
+    /// A status Studio answers every authorization request with, whatever it would have
+    /// decided, and with an empty body.
+    pub(crate) studio_status: Arc<std::sync::Mutex<Option<StatusCode>>>,
+    /// How long Studio waits before it answers an authorization request.
+    pub(crate) studio_delay: Arc<std::sync::Mutex<Option<Duration>>>,
+    /// A bearer token Studio answers 403 to, while it authorizes the caller's others.
+    pub(crate) studio_refuses: Arc<std::sync::Mutex<Option<String>>>,
+    /// Every bearer token an authorization request presented to Studio, in order,
+    /// whatever Studio answered.
+    pub(crate) studio_asked: Arc<std::sync::Mutex<Vec<String>>>,
     /// Every authorization request body Studio received.
     pub(crate) studio_bodies: Arc<std::sync::Mutex<Vec<Value>>>,
     /// Studio answers as a release before project snapshots, which refuses the
     /// snapshot fields as unknown.
     pub(crate) studio_legacy: Arc<AtomicBool>,
+    /// The gateway answers every sandbox lookup with this gRPC status code, as at its
+    /// rate limit (8).
+    pub(crate) lookup_status: Arc<std::sync::Mutex<Option<u32>>>,
     calls: Arc<AtomicUsize>,
     jwk: jsonwebtoken::jwk::Jwk,
     key: Arc<jsonwebtoken::EncodingKey>,
@@ -119,7 +132,7 @@ pub(crate) struct ServerState {
         >,
     >,
     pub(crate) sandboxes: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<Sandbox>>>>,
-    workspaces: Arc<
+    pub(crate) workspaces: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
                 String,
@@ -133,6 +146,14 @@ pub(crate) struct ServerState {
             std::collections::HashMap<
                 String,
                 system_sandbox_access::proto::openshell::v1::ProviderProfile,
+            >,
+        >,
+    >,
+    pub(crate) providers: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                system_sandbox_access::proto::openshell::datamodel::v1::Provider,
             >,
         >,
     >,
@@ -269,8 +290,13 @@ pub(crate) async fn fixture() -> Fixture {
         studio_tokens: Default::default(),
         forwarded: Default::default(),
         studio_reply: Default::default(),
+        studio_status: Default::default(),
+        studio_delay: Default::default(),
+        studio_refuses: Default::default(),
+        studio_asked: Default::default(),
         studio_bodies: Default::default(),
         studio_legacy: Default::default(),
+        lookup_status: Default::default(),
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
         sandboxes: Default::default(),
@@ -284,6 +310,7 @@ pub(crate) async fn fixture() -> Fixture {
         authorities: Default::default(),
         members: Default::default(),
         profiles: Default::default(),
+        providers: Default::default(),
         profile_imports: Default::default(),
         profile_lookup_misses: Default::default(),
         profile_import_refused: Default::default(),
@@ -319,6 +346,18 @@ pub(crate) async fn fixture() -> Fixture {
                         .and_then(|value| value.strip_prefix("Bearer "))
                         .unwrap_or_default()
                         .to_owned();
+                    state
+                        .studio_asked
+                        .lock()
+                        .expect("studio fixture")
+                        .push(token.clone());
+                    let delay = *state.studio_delay.lock().expect("studio fixture");
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    if let Some(status) = *state.studio_status.lock().expect("studio fixture") {
+                        return axum::response::IntoResponse::into_response(status);
+                    }
                     if expired(&state, &token) {
                         return axum::response::IntoResponse::into_response(
                             StatusCode::UNAUTHORIZED,
@@ -328,7 +367,12 @@ pub(crate) async fn fixture() -> Fixture {
                         .studio_tokens
                         .lock()
                         .expect("studio fixture")
-                        .push(token);
+                        .push(token.clone());
+                    if state.studio_refuses.lock().expect("studio fixture").as_deref()
+                        == Some(token.as_str())
+                    {
+                        return axum::response::IntoResponse::into_response(StatusCode::FORBIDDEN);
+                    }
                     let body: Value = serde_json::from_slice(&bytes).expect("studio fixture");
                     state
                         .studio_bodies
@@ -473,6 +517,7 @@ pub(crate) async fn fixture() -> Fixture {
         limits: Default::default(),
         fences: Default::default(),
         github_apps: Default::default(),
+        device_flows: Default::default(),
         drain: Default::default(),
     };
     Fixture {
@@ -586,6 +631,9 @@ async fn upstream(
     let operator_lookup = matches!(
         method.as_str(),
         "GetSandbox"
+            | "ListProviders"
+            | "ListProviderProfiles"
+            | "DeleteProviderProfile"
             | "GetProviderProfile"
             | "ImportProviderProfiles"
             | "CreateProvider"
@@ -702,7 +750,12 @@ async fn upstream(
         return match method.as_str() {
             "GetWorkspace" => {
                 let request = v::GetWorkspaceRequest::decode(&body[5..]).expect("get workspace");
-                let workspace = state.workspaces.lock().await.get(&request.name).cloned();
+                let workspace = state
+                    .workspaces
+                    .lock()
+                    .await
+                    .get(&format!("{}/{}", gateway.0, request.name))
+                    .cloned();
                 match workspace {
                     Some(workspace) => grpc(
                         v::GetWorkspaceResponse {
@@ -729,7 +782,7 @@ async fn upstream(
                     .workspaces
                     .lock()
                     .await
-                    .insert(request.name, workspace.clone());
+                    .insert(format!("{}/{}", gateway.0, request.name), workspace.clone());
                 grpc(
                     v::CreateWorkspaceResponse {
                         workspace: Some(workspace),
@@ -964,9 +1017,126 @@ async fn upstream(
                 {
                     return grpc(Vec::new(), 9);
                 }
-                state.workspaces.lock().await.remove(&request.name);
+                let prefix = format!("{}/{}/", gateway.0, request.name);
+                if state
+                    .providers
+                    .lock()
+                    .await
+                    .keys()
+                    .any(|key| key.starts_with(&prefix))
+                    || state.profiles.lock().await.iter().any(|(key, profile)| {
+                        key.starts_with(&prefix) && profile.scope != "platform"
+                    })
+                {
+                    return grpc(Vec::new(), 9);
+                }
+                state
+                    .workspaces
+                    .lock()
+                    .await
+                    .remove(&format!("{}/{}", gateway.0, request.name));
                 grpc(
                     v::DeleteWorkspaceResponse {
+                        outcome: v::DeletionOutcome::Completed as i32,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListProviders" => {
+                let request = v::ListProvidersRequest::decode(&body[5..]).expect("list providers");
+                let prefix = format!(
+                    "{}/{}/",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope)
+                );
+                let mut all: Vec<_> = state
+                    .providers
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                let start: usize = request.page_token.parse().unwrap_or(0);
+                let next = if start + 2 < all.len() {
+                    (start + 2).to_string()
+                } else {
+                    String::new()
+                };
+                grpc(
+                    v::ListProvidersResponse {
+                        providers: all
+                            .into_iter()
+                            .skip(start)
+                            .take(2)
+                            .map(|(_, value)| value)
+                            .collect(),
+                        next_page_token: next,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListProviderProfiles" => {
+                let request =
+                    v::ListProviderProfilesRequest::decode(&body[5..]).expect("list profiles");
+                let prefix = format!(
+                    "{}/{}/",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope)
+                );
+                let mut all: Vec<_> = state
+                    .profiles
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .map(|(key, value)| {
+                        let mut value = value.clone();
+                        if value.scope.is_empty() {
+                            value.scope = "workspace".into();
+                        }
+                        (key.clone(), value)
+                    })
+                    .collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                let start: usize = request.page_token.parse().unwrap_or(0);
+                let next = if start + 2 < all.len() {
+                    (start + 2).to_string()
+                } else {
+                    String::new()
+                };
+                grpc(
+                    v::ListProviderProfilesResponse {
+                        profiles: all
+                            .into_iter()
+                            .skip(start)
+                            .take(2)
+                            .map(|(_, value)| value)
+                            .collect(),
+                        next_page_token: next,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "DeleteProviderProfile" => {
+                let request =
+                    v::DeleteProviderProfileRequest::decode(&body[5..]).expect("delete profile");
+                assert!(request.allow_missing);
+                let workspace = selected_workspace(request.workspace_scope);
+                let key = format!("{}/{workspace}/{}", gateway.0, request.id);
+                if state.providers.lock().await.iter().any(|(key, provider)| {
+                    key.starts_with(&format!("{}/{workspace}/", gateway.0))
+                        && provider.r#type == request.id
+                }) {
+                    return grpc(Vec::new(), 9);
+                }
+                state.profiles.lock().await.remove(&key);
+                grpc(
+                    v::DeleteProviderProfileResponse {
                         outcome: v::DeletionOutcome::Completed as i32,
                     }
                     .encode_to_vec(),
@@ -1112,6 +1282,13 @@ async fn upstream(
                 let request =
                     v::DeleteProviderRequest::decode(&body[5..]).expect("provider delete");
                 assert!(request.allow_missing, "a missing provider is removed");
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope),
+                    request.name
+                );
+                state.providers.lock().await.remove(&key);
                 state
                     .provider_writes
                     .lock()
@@ -1153,6 +1330,11 @@ async fn upstream(
     assert_eq!(claims["sub"], "tenant:tenant-a");
     assert!(!claims["scope"].as_str().expect("scope").contains("config:"));
     assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
+    if method == "GetSandbox"
+        && let Some(status) = *state.lookup_status.lock().expect("fixture lookup")
+    {
+        return grpc(Vec::new(), status);
+    }
     if method == "ExecSandbox" {
         let stream = async_stream::stream! {for _ in 0..100{tokio::time::sleep(Duration::from_millis(100)).await;yield Ok::<_,std::io::Error>(frame(ExecSandboxEvent{payload:Some(exec_sandbox_event::Payload::Stdout(ExecSandboxStdout{data:b"working".to_vec()}))}.encode_to_vec()));}};
         Response::builder()
@@ -1672,6 +1854,77 @@ async fn no_network_admin_authority_is_minted_without_operator_opt_in() {
 }
 
 #[tokio::test]
+async fn a_studio_that_cannot_answer_is_unavailable_and_only_its_decision_is_a_denial() {
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let own = GetSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("tenant-a"),
+    }
+    .encode_to_vec();
+    let answered = |status: Option<u16>| {
+        *f.state.studio_status.lock().expect("studio fixture") =
+            status.map(|status| StatusCode::from_u16(status).expect("an HTTP status"));
+        let call = app.clone().oneshot(request(&f, "GetSandbox", own.clone()));
+        async move { call.await.expect("test fixture succeeds").status() }
+    };
+    // A lifecycle owner parks a 403 until the desired state changes. While Studio
+    // restarts for a release it decides nothing, so the owner must retry instead.
+    for status in [500, 502, 503, 504] {
+        assert_eq!(
+            answered(Some(status)).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Studio answered {status}"
+        );
+    }
+    // Studio did not accept the caller's token; the next token may be accepted.
+    assert_eq!(answered(Some(401)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(answered(Some(403)).await, StatusCode::FORBIDDEN);
+    assert_eq!(answered(Some(429)).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        f.state.calls.load(Ordering::SeqCst),
+        0,
+        "nothing reached the gateway"
+    );
+    f.state.allowed.store(false, Ordering::SeqCst);
+    assert_eq!(answered(None).await, StatusCode::FORBIDDEN);
+    f.state.allowed.store(true, Ordering::SeqCst);
+    assert_eq!(answered(None).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_sandbox_lookup_the_gateway_declines_is_reported_as_the_gateways_refusal() {
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let command = ExecSandboxRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        command: vec!["true".into()],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let answered = |status: Option<u32>| {
+        *f.state.lookup_status.lock().expect("fixture lookup") = status;
+        let call = app
+            .clone()
+            .oneshot(request(&f, "ExecSandbox", command.clone()));
+        async move { call.await.expect("test fixture succeeds") }
+    };
+    // The gateway's rate limit (ResourceExhausted) on the lookup before the call: the
+    // caller reads the same refusal a direct call gets, not a sandbox conflict.
+    let declined = answered(Some(8)).await;
+    assert_eq!(declined.status(), StatusCode::OK);
+    assert_eq!(declined.headers()["content-type"], "application/grpc");
+    let status = tonic::Status::from_header_map(declined.headers()).expect("gRPC refusal");
+    assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+    // An unavailable gateway is a gateway failure, which callers retry.
+    assert_eq!(answered(Some(14)).await.status(), StatusCode::BAD_GATEWAY);
+    // An absent sandbox is still an answer about the sandbox.
+    assert_eq!(answered(Some(5)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(answered(None).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn active_stream_is_closed_when_studio_revokes_access() {
     let f = fixture().await;
     let app = system_sandbox_access::router(f.app.clone());
@@ -1809,6 +2062,102 @@ fn selected_workspace(scope: Option<WorkspaceSelector>) -> String {
         workspace_selector::Selection::Workspace(name) => name,
         _ => panic!("explicit workspace required"),
     }
+}
+
+/// Passes TCP connections on to `to` until the returned task is aborted. After that
+/// nothing listens on the returned port: a connection to it is refused.
+async fn relay(to: String) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("relay port");
+    let port = listener.local_addr().expect("relay address").port();
+    let task = tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            let to = to.clone();
+            tokio::spawn(async move {
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(to).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            });
+        }
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn lifecycle_waiting_for_gateway_headers_ends_unavailable_when_studio_gives_no_decision() {
+    use system_sandbox_access::proto::openshell::v1::CreateSandboxRequest;
+    let fixture = fixture().await;
+    // Studio is reached through a relay, so it can become unreachable while the
+    // gateway still holds the call, as when Studio restarts for a release.
+    let template = &fixture.app.config.studio_endpoint_template;
+    let authority = template
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .expect("fixture Studio address");
+    let (port, studio) = relay(authority.to_owned()).await;
+    let mut config = (*fixture.app.config).clone();
+    // The fixture's certificate names `localhost`.
+    config.studio_endpoint_template = template.replacen(authority, &format!("localhost:{port}"), 1);
+    let mut access = fixture.app.clone();
+    access.config = Arc::new(config);
+    let hold = HeaderHold {
+        method: "CreateSandbox",
+        entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+    };
+    *fixture
+        .state
+        .header_hold
+        .lock()
+        .expect("fixture header hold lock") = Some(hold.clone());
+    let payload = CreateSandboxRequest {
+        name: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        spec: Some(system_sandbox_access::proto::openshell::v1::SandboxSpec {
+            policy: Some(
+                system_sandbox_access::proto::openshell::sandbox::v1::SandboxPolicy {
+                    version: 1,
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let mut request = request(&fixture, "CreateSandbox", payload);
+    request.headers_mut().remove("x-openshell-sandbox-id");
+    // The call holds a token with three seconds left: without Studio's decision it
+    // may stay open that long and no longer.
+    let token = mint_for(&fixture.state, "tenant:tenant-a", 3);
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {token}").parse().expect("bearer header"),
+    );
+    let app = system_sandbox_access::router(access);
+    let response = tokio::spawn(async move { app.oneshot(request).await.expect("proxy response") });
+    tokio::time::timeout(Duration::from_secs(3), hold.entered.notified())
+        .await
+        .expect("Studio authorized the call and the gateway holds its response headers");
+    studio.abort();
+    let _ = studio.await;
+    let response = tokio::time::timeout(Duration::from_secs(8), response)
+        .await
+        .expect("the call ends when its token expires without a decision")
+        .expect("proxy response joins");
+    // A lifecycle owner parks a 403. Studio refused nothing here, so the owner must
+    // be able to retry.
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("error body")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&body).expect("error body is JSON");
+    assert_eq!(body["error"]["code"], "authorization_unavailable");
+    hold.release.notify_one();
 }
 
 #[tokio::test]

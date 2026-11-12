@@ -421,19 +421,28 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                     "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.",
                     "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
                     format!(
-                        "The teammate opens {ORIGIN} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {ORIGIN}/#settings/access (Settings > Access)."
+                        "The teammate opens {ORIGIN} and signs in through SSO. With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles, which a Supabuild administrator grants at {ORIGIN}/#settings/access (Settings > Access)."
                     ),
-                    "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
+                    "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
                 ])
+            );
+            let role_step = handoff["steps"][6].as_str().unwrap();
+            assert!(
+                include_str!("ontology.md")
+                    .contains(&format!("7. {}", role_step.replace(ORIGIN, "{studioOrigin}"))),
+                "ontology hosted roles must match the invitation handoff: {role_step}"
             );
             assert_eq!(
                 handoff["agentInstruction"],
-                "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
+                "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Supabuild or the account site for the person. Do not ask for a password."
             );
             assert!(text.contains(&account_origin), "{read}");
             assert!(text.contains("Settings > Team > Invite"), "{read}");
             assert!(text.contains("Access > Grant access"), "{read}");
-            assert!(text.contains("Viewer with read-only access"), "{read}");
+            assert!(
+                text.contains("With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles"),
+                "{read}"
+            );
             assert!(
                 text.contains(&format!("{ORIGIN}/#settings/access")),
                 "{read}"
@@ -444,7 +453,7 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             assert!(!text.contains("invite_teammate"), "{read}");
             assert_eq!(
                 handoff["agentInstruction"],
-                "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent."
+                "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
             );
             assert!(
                 text.contains(&format!("{ORIGIN}/#settings/people")),
@@ -1169,7 +1178,7 @@ async fn feedback_reports(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
 
-    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Studio could not complete this request."});
+    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Supabuild could not complete this request."});
     let first = send(text.clone()).await?;
     assert_eq!(first["isError"], false, "{first}");
     let id: uuid::Uuid = serde_json::from_value(first["structuredContent"]["feedbackId"].clone())?;
@@ -1698,7 +1707,7 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let code = cancel["structuredContent"]["error"]["code"].as_str();
     assert!(
         !matches!(code, Some("invalid_input" | "method_not_allowed")),
-        "routed to Studio: {cancel}"
+        "routed to Supabuild: {cancel}"
     );
     let cancels: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.cancel' AND data->>'grantId'=$1",
@@ -1826,4 +1835,308 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(audited, 6, "each decision call is audited");
     Ok(())
+}
+
+// Keep the provider in the parent; each admission case owns its process configuration.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; isolated schemas and identity provider"]
+async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Result<()> {
+    const CASE: &str = "STUDIO_TEST_DAY_ONE_ADMISSION";
+    const TEST: &str = "system_mcp::tests::postgres_admitted_teammates_use_real_day_one_handlers";
+    let Ok(case) = std::env::var(CASE) else {
+        let users = Arc::new(tokio::sync::Mutex::new(vec![
+            json!({"id":"member","email":"member@example.test","name":"Member"}),
+            json!({"id":"admin","email":"admin@example.test","name":"Admin"}),
+        ]));
+        let provider = Router::new().fallback(move |request: Request| {
+            let users = users.clone();
+            async move {
+                let path = request.uri().path().to_owned();
+                let method = request.method().clone();
+                let bytes = axum::body::to_bytes(request.into_body(), 16384).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let mut users = users.lock().await;
+                let value = match (method.as_str(), path.as_str()) {
+                    ("POST", "/v2/users/human") => {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        users.push(json!({"id":id,"email":body["email"]["email"],"name":body["profile"]["givenName"]}));
+                        json!({"userId":id,"emailCode":"fixture-email-code"})
+                    }
+                    ("POST", "/v2/users") => json!({"result":*users}),
+                    ("POST", "/v2/sessions") => {
+                        let checks = &body["checks"];
+                        let user = users.iter().find(|user| user["id"] == checks["user"]["userId"]
+                            || user["email"] == checks["user"]["loginName"]).expect("known fixture person");
+                        assert_eq!(checks["password"]["password"], "fixture-current-password");
+                        json!({"sessionId":user["id"],"sessionToken":"fixture-session-proof"})
+                    }
+                    ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":true}}),
+                    ("POST", "/management/v1/users/grants/_search") => {
+                        let subject = &body["queries"][0]["userIdQuery"]["userId"];
+                        let role = if subject == "admin" { "tenant_admin" } else { "tenant_member" };
+                        json!({"result":[{"userId":subject,"projectId":"fixture-project",
+                            "state":"USER_GRANT_STATE_ACTIVE","roleKeys":[role]}]})
+                    }
+                    _ if path.starts_with("/v2/sessions/") => {
+                        let id = path.trim_start_matches("/v2/sessions/");
+                        json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),
+                            "factors":{"user":{"id":id},"password":{"verifiedAt":chrono::Utc::now().to_rfc3339()}}}})
+                    }
+                    _ if path.ends_with("/authentication_methods") => json!({"authMethodTypes":["AUTHENTICATION_METHOD_TYPE_PASSWORD"]}),
+                    _ if path.ends_with("/password_reset") => json!({"verificationCode":"fixture-reset-code"}),
+                    _ if path.ends_with("/email/verify") || path.ends_with("/password") => json!({}),
+                    _ if path.starts_with("/v2/users/") => {
+                        let id = path.trim_start_matches("/v2/users/");
+                        let user = users.iter().find(|user| user["id"] == id).expect("known fixture subject");
+                        json!({"user":{"state":"USER_STATE_ACTIVE","details":{"resourceOwner":"fixture-org"},
+                            "human":{"profile":{"displayName":user["name"]},"email":{"email":user["email"]}}}})
+                    }
+                    _ => return (StatusCode::NOT_FOUND, axum::Json(json!({"path":path}))),
+                };
+                (StatusCode::OK, axum::Json(value))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let provider = tokio::spawn(async move { axum::serve(listener, provider).await });
+        let mut token = tempfile::NamedTempFile::new()?;
+        std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
+        let mut setup = tempfile::NamedTempFile::new()?;
+        std::io::Write::write_all(&mut setup, b"disposable-first-owner-setup-token")?;
+        for case in ["self-host", "member", "admin"] {
+            let mut child = tokio::process::Command::new(std::env::current_exe()?);
+            child
+                .args([
+                    TEST,
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--skip",
+                    "eval",
+                ])
+                .env(CASE, case)
+                .env("STUDIO_OIDC_ISSUER", &origin)
+                .env("STUDIO_ZITADEL_API_URL", &origin)
+                .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path())
+                .env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", setup.path())
+                .env("STUDIO_OIDC_CLIENT_ID", "fixture-client")
+                .env("STUDIO_ZITADEL_ORG_ID", "fixture-org")
+                .env("STUDIO_ZITADEL_PROJECT_ID", "fixture-project")
+                .env("STUDIO_IDENTITY_MODE", "hosted")
+                .env_remove("STUDIO_IDENTITY_ROLE_SYNC")
+                .env_remove("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT")
+                .env_remove("STUDIO_ZITADEL_SERVICE_KEY_FILE")
+                .env_remove("STUDIO_OIDC_CLIENT_SECRET_FILE")
+                .env_remove("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+                .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN");
+            let output = child.output().await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        provider.abort();
+        return Ok(());
+    };
+    studio_db::test_util::isolated("admitted_day_one", |pool| async move {
+        use base64::Engine;
+        use events::tests::state_for;
+        let state = state_for(pool.clone()).await?;
+        let owner = admission_http(&state, "POST", "/auth/signup", None, json!({
+            "email":"owner@example.test","password":"fixture-current-password",
+            "loginToken":ADMISSION_BINDING,"setupToken":"disposable-first-owner-setup-token",
+        })).await?;
+        let (owner, owner_cookie) = admission_session(owner).await?;
+        let org: uuid::Uuid = sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1")
+            .bind(owner).fetch_one(&pool).await?;
+        let (actor, cookie) = if case == "self-host" {
+            let invitation = admission_http(&state, "POST",
+                &format!("/api/v1/identity/{org}/invitations"), Some(&owner_cookie),
+                json!({"name":"Teammate","email":"teammate@example.test"})).await?;
+            assert_eq!(invitation.status(), StatusCode::OK);
+            let invitation = admission_json(invitation).await?;
+            let encoded = invitation["signInUrl"].as_str().unwrap().split_once("#invite=").unwrap().1;
+            let payload: Value = serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?)?;
+            let accepted = admission_http(&state, "POST", "/auth/recovery/finish", None, json!({
+                "subject":payload["subject"],"code":payload["code"],"emailCode":payload["emailCode"],
+                "password":"fixture-current-password","loginToken":ADMISSION_BINDING,
+            })).await?;
+            admission_session(accepted).await?
+        } else {
+            // SAFETY: this exact test case runs alone in its child process.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", org.to_string());
+                std::env::set_var("STUDIO_IDENTITY_ROLE_SYNC", "true");
+            }
+            let signed_in = admission_http(&state, "POST", "/auth/password", None, json!({
+                "loginName":format!("{case}@example.test"),"password":"fixture-current-password",
+                "loginToken":ADMISSION_BINDING,
+            })).await?;
+            admission_session(signed_in).await?
+        };
+        let administrator = case == "admin";
+        let roles: Vec<String> = sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 ORDER BY r.name")
+            .bind(org).bind(actor).fetch_all(&pool).await?;
+        assert_eq!(roles, if administrator { vec!["Content steward", "Organization administrator"] }
+            else { vec!["Editor", "Executor"] }, "{case}: roles must come from admission");
+        let project = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Day one','day-one')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        let grant = Grant { id: uuid::Uuid::new_v4(), actor_id: actor, org_id: org, project_id: project, client_id: "other".into() };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Day one',$5,now()+interval '1 hour')")
+            .bind(grant.id).bind(actor).bind(org).bind(project).bind(uuid::Uuid::new_v4().to_string()).execute(&pool).await?;
+        let call = |name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                anyhow::Ok(call_as(state, grant, Some(guard), name, arguments).await?["result"].clone())
+            }
+        };
+        let projects = call("read", json!({"path":"projects"})).await?;
+        assert_eq!(projects["isError"], false, "{case}: {projects}");
+        assert!(projects.to_string().contains("day-one"), "{projects}");
+        // workspace/mod.rs:238 checks create on this project, not on the future thread.
+        let thread = crate::workspace::create_thread_as(&state, actor, crate::workspace::CreateThread {
+            org_id: org, project_id: Some(project), idea: "Day-one contribution".into(),
+            thread_kind: "work".into(), parent_thread_ids: vec![], operation_id: "day-one-thread".into(),
+            attachment_ids: vec![],
+        }).await?;
+        let thread: uuid::Uuid = serde_json::from_value(thread["id"].clone())?;
+        for (kind, slug) in [("decision", "day-one-decision"), ("scope", "day-one-scope")] {
+            // knowledge_files/create.rs:42-59 checks edit and publishes the actual proposed file.
+            let content = format!("---\ntype: {kind}\ntitle: Day one\nstatus: proposed\n---\n# Day one\n\nA teammate's proposal.\n");
+            let saved = call("create", json!({"path":format!("knowledge/{kind}/{slug}.md?key={slug}"),"body":content})).await?;
+            assert_eq!(saved["isError"], false, "{case}: {saved}");
+            let document = saved["structuredContent"]["documentId"].as_str().unwrap();
+            let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+            assert_eq!(read["structuredContent"]["document"]["standing"], "proposed", "{read}");
+            let revision = read["structuredContent"]["revision"].as_str().unwrap();
+            // acceptance.rs:165-176: contributor cannot approve even its own published proposal.
+            let decided = call("update", json!({"path":format!("knowledge/{document}/decision?key=accept-{slug}&revision={revision}"),"body":"accept"})).await?;
+            if administrator {
+                assert_eq!(decided["isError"], false, "{case}: {decided}");
+                assert_eq!(decided["structuredContent"]["action"], "accept");
+            } else {
+                assert_eq!(decided["structuredContent"]["error"]["code"], "forbidden", "{case}: {decided}");
+                let unchanged = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+                assert_eq!(unchanged["structuredContent"]["document"]["standing"], "proposed");
+            }
+        }
+        let overview = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}"), Some(&cookie), Value::Null).await?;
+        assert_eq!(overview.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
+            "{case}: authz/admin_overview.rs:20 gates People, Groups and Roles");
+        let access = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}/resources/{project}/access"), Some(&cookie), Value::Null).await?;
+        assert_eq!(access.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
+            "{case}: Access settings on this project");
+        // Reuse source/permissions_tests.rs:52-57,148-155's recorded repository fixture.
+        // No forge runtime is needed to approve a persisted exact-head submission.
+        let repository = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+            .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
+            .bind(json!({"remote":"https://forge.example/fixture/permissions.git"})).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/permissions','main',true)")
+            .bind(repository).bind(project).execute(&pool).await?;
+        sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)")
+            .bind(thread).bind(project)
+            .bind(json!([{"provider":"our_git","repositoryId":repository,"fullName":"fixture/permissions","defaultBranch":"main","remote":"https://forge.example/fixture/permissions.git"}]))
+            .execute(&pool).await?;
+        let submission = uuid::Uuid::new_v4();
+        let head = "c".repeat(40);
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(submission).bind(project).bind(thread).bind(repository)
+            .bind("a".repeat(40)).bind(&head).bind("b".repeat(40)).bind(owner).execute(&pool).await?;
+        let source = admission_http(&state, "POST",
+            &format!("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{submission}/approve"),
+            Some(&cookie), json!({"headSha":head})).await?;
+        assert_eq!(source.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
+            "{case}: source/submissions.rs:248,264 requires project and repository git_merge");
+        let persisted: (String, Option<uuid::Uuid>) = sqlx::query_as(
+            "SELECT state,approved_by FROM source_submissions WHERE id=$1",
+        ).bind(submission).fetch_one(&pool).await?;
+        assert_eq!(persisted, if administrator { ("approved".into(), Some(actor)) }
+            else { ("pending".into(), None) }, "{case}: only Admin may approve the merge");
+        // Runtime-dependent work is checked at the exact handler resource/action, with no
+        // model or sandbox harness: commands.rs:270-281 maps build/stop/retry to execute.
+        state.authz.check(actor, org, thread, "execute").await?;
+        // Private Chief's runtime needs installation execution. Reproduce only its ownership
+        // setup (conversations.rs:498-503), then exercise its persisted comment authorization.
+        let chief = uuid::Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+            .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+        state.authz.grant_owner_in_tx(&mut tx, org, chief, actor).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id,runtime_url,execution_tenant,execution_project) VALUES($1,$2,$3,$4,'day-one-chief','system-agent','http://127.0.0.1:9','fixture-tenant','fixture-project')")
+            .bind(chief).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+        tx.commit().await?;
+        crate::integrations::conversations::authorized(&state, actor, chief, "comment").await?;
+        Ok(())
+    }).await
+}
+
+const ADMISSION_BINDING: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+async fn admission_json(response: Response) -> anyhow::Result<Value> {
+    Ok(serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1 << 20).await?,
+    )?)
+}
+
+async fn admission_session(response: Response) -> anyhow::Result<(uuid::Uuid, String)> {
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .find(|value| value.starts_with("studio-session-"))
+        .expect("admitted browser session")
+        .to_owned();
+    let body = admission_json(response).await?;
+    Ok((serde_json::from_value(body["userId"].clone())?, cookie))
+}
+
+async fn admission_http(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Value,
+) -> anyhow::Result<Response> {
+    use sha2::{Digest, Sha256};
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::ORIGIN, state.config.origin())
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(cookie) = cookie {
+        let token = cookie.split_once('=').unwrap().1;
+        let csrf: String =
+            sqlx::query_scalar("SELECT csrf_token FROM browser_sessions WHERE session_hash=$1")
+                .bind(hex::encode(Sha256::digest(token)))
+                .fetch_one(&state.pool)
+                .await?;
+        request = request
+            .header(header::COOKIE, cookie)
+            .header("x-studio-csrf", csrf);
+    } else {
+        let origin_hash = hex::encode(Sha256::digest(state.config.origin()));
+        request = request.header(
+            header::COOKIE,
+            format!("studio-login-{}={ADMISSION_BINDING}", &origin_hash[..12]),
+        );
+    }
+    let router = crate::auth::identity::router()
+        .merge(crate::auth::identity_admin::router())
+        .merge(crate::authz::router())
+        .merge(crate::source::router())
+        .with_state(state.clone());
+    Ok(router
+        .oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?)
+        .await?)
 }

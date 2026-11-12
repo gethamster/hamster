@@ -105,13 +105,14 @@ pub(crate) async fn selected(
     let mut unavailable = false;
     // In access mode sandbox access must also have seen the binder link and a
     // member reach the installation.
+    // Only selected repositories need them: none selected is no outage.
     let links = match app {
-        Some(app) => app.authority.links().await.unwrap_or_else(|error| {
+        Some(app) if !rows.is_empty() => app.authority.links().await.unwrap_or_else(|error| {
             tracing::warn!(%error, "sandbox access GitHub links unavailable");
             unavailable = true;
             None
         }),
-        None => None,
+        _ => None,
     };
     let mut gone = Vec::new();
     if let Some(app) = app {

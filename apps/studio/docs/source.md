@@ -28,7 +28,13 @@ broker provider names. The endpoint requires organization administration.
 
 Git access uses Studio's normal role and project grants. In **Settings →
 Organization → Roles**, select **Read Git**, **Write Git**, or **Merge Git**
-when defining a role. Assign the role to a person or group in **Access**.
+when defining a role. Choose the project in Settings’ **Project** selector,
+then assign the role to a person or group in **Organization → Access**.
+Project access does not offer roles that include **Manage organization**.
+Guests receive direct access to work artifacts, not projects.
+View and Manage access let a member open the selected project's Access page. Granting or revoking a role additionally requires delegation authority for every permission in that role; changing inheritance requires the broader delegation ceiling.
+People, Groups, and Roles still require **Manage organization**.
+Inherited organization grants are visible but cannot be changed on this page.
 Organization grants inherit into projects; explicit denials, grant expiration,
 and suspended membership apply to Git as they do to other project operations.
 

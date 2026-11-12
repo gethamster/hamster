@@ -192,6 +192,7 @@ impl Engine<'_> {
     ) -> Result<Value> {
         self.require_unrestricted_update()?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         self.state.remove("held-release.json")?;
         self.apply_locked(uri, request, pins)
     }
@@ -569,6 +570,9 @@ impl Engine<'_> {
             !self.state.path("quiesced.json")?.exists(),
             "cannot roll back during image replacement"
         );
+        if !self.state.path("journal.json")?.exists() {
+            self.require_no_pending_resume()?;
+        }
         if let Some(journal) = self.state.read::<Journal>("journal.json")? {
             // A crash after the selection commit leaves an applying journal for a release that already passed health.
             if journal.phase == "applying"

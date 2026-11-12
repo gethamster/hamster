@@ -666,3 +666,36 @@ async fn only_the_app_github_has_under_that_id_and_key_verifies() {
         assert!(matches!(app.verify().await, Err(Error::Invalid(_))));
     }
 }
+
+#[tokio::test]
+async fn a_device_authorization_links_once_the_member_approves() {
+    let (app, _) = app().await;
+    let started = app.device_start().await.expect("started");
+    assert_eq!(started.user_code, "WDJB-MJHT");
+    assert!(app.device_link("pending").await.expect("pending").is_none());
+    let (token, linked) = app
+        .device_link(&started.device_code)
+        .await
+        .expect("linked")
+        .expect("approved");
+    assert_eq!(token.access_token, "ghu_writer");
+    assert_eq!(linked.account, account("writer"));
+    assert_eq!(linked.reach, [(7, [2, 3].into())].into());
+    assert!(matches!(
+        app.device_link("expired").await,
+        Err(Error::Reauthenticate)
+    ));
+
+    let flows = DeviceFlows::default();
+    let member = Uuid::from_u128(3);
+    let handle = flows.hold("tenant-a", member, 1, &started);
+    assert_eq!(flows.code(&handle, "tenant-b", member, 1), None);
+    assert_eq!(flows.code(&handle, "tenant-a", Uuid::from_u128(4), 1), None);
+    assert_eq!(flows.code(&handle, "tenant-a", member, 2), None);
+    assert_eq!(
+        flows.code(&handle, "tenant-a", member, 1).as_deref(),
+        Some("writer")
+    );
+    flows.forget(&handle);
+    assert_eq!(flows.code(&handle, "tenant-a", member, 1), None);
+}

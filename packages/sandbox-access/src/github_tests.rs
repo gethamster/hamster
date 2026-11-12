@@ -1320,3 +1320,50 @@ async fn the_app_lookup_is_outside_the_tenants_github_window() {
     assert_eq!(links().await.0, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(broker.held("tenant-a").await.app_id, 1);
 }
+
+#[tokio::test]
+async fn a_device_authorization_links_only_for_the_tenant_and_member_that_started_it() {
+    let broker = broker().await;
+    let (status, started) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::DEVICE,
+            json!({"member": MEMBER}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let started: wire::DeviceStarted = serde_json::from_value(started).expect("started");
+    assert_eq!(started.user_code, "WDJB-MJHT");
+    let poll = |tenant: &'static str, member: Uuid| {
+        let handle = started.handle.clone();
+        let broker = &broker;
+        async move {
+            broker
+                .studio(
+                    tenant,
+                    Method::POST,
+                    wire::route::DEVICE_LINK,
+                    json!({"handle": handle, "member": member}),
+                )
+                .await
+        }
+    };
+    // Another tenant or member never reaches the device code.
+    let (status, refused) = poll("tenant-b", MEMBER).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], wire::Refusal::CodeRefused.code());
+    let (status, _) = poll("tenant-a", STRANGER).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, linked) = poll("tenant-a", MEMBER).await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    let linked: wire::Linked = serde_json::from_value(linked).expect("linked");
+    assert_eq!(linked.account.login, "writer");
+    assert_eq!(
+        broker.record("tenant-a").links[&MEMBER].account.login,
+        "writer"
+    );
+    // GitHub answers a device code once: it is forgotten.
+    let (status, _) = poll("tenant-a", MEMBER).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

@@ -266,6 +266,65 @@ where
 }
 
 #[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; local harness, no model calls"]
+async fn postgres_s3_dreaming_retries_starting_workspace_in_same_run() -> anyhow::Result<()> {
+    isolated("memory_starting_retry", |w| async move {
+        use crate::integrations::conversations::fake_harness::{Environment, Harness};
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let harness = Harness::default();
+        let (runtime, server) = harness.serve().await?;
+        // SAFETY: isolated database smokes run serially; Environment restores these.
+        unsafe {
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({w.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+            std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+        }
+        sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase) VALUES($1,$2,'starting')")
+            .bind(w.project).bind(w.org).execute(&w.state.pool).await?;
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, "I prefer concise project updates").await?;
+        sqlx::query("UPDATE memory_dream_owners SET next_due_at=now()-interval '1 day' WHERE org_id=$1 AND owner_id=$2")
+            .bind(w.org).bind(w.alice).execute(&w.state.pool).await?;
+
+        dreaming::tick(&w.state).await?;
+        let (run, run_state, run_conversation, operation, error): (Uuid, String, Uuid, String, Option<String>) =
+            sqlx::query_as("SELECT id,state,conversation_id,dispatch_operation,error FROM memory_dream_runs WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(run_state, "proposing", "startup must not fail a scheduled run");
+        assert!(error.as_deref().is_some_and(|e| e.starts_with("Dispatch pending:")));
+        let evidence: (String, i64, Option<Uuid>) =
+            sqlx::query_as("SELECT state,attempts,run_id FROM memory_evidence WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(evidence, ("claimed".into(), 0, Some(run)));
+        assert!(harness.messages.lock().unwrap().is_empty());
+
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
+            .bind(w.project).execute(&w.state.pool).await?;
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'test','test',$3)")
+            .bind(Uuid::new_v4()).bind(w.project).bind(format!("{runtime}/sandboxes/test/"))
+            .execute(&w.state.pool).await?;
+        sqlx::query("UPDATE memory_dream_runs SET updated_at=now()-interval '16 seconds' WHERE id=$1")
+            .bind(run).execute(&w.state.pool).await?;
+        dreaming::tick(&w.state).await?;
+        let resumed: (Uuid, String, Uuid, String, Option<String>) =
+            sqlx::query_as("SELECT id,state,conversation_id,dispatch_operation,error FROM memory_dream_runs WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(resumed, (run, "proposing".into(), run_conversation, operation, None));
+        assert_eq!(harness.messages.lock().unwrap().len(), 1);
+        let evidence_after: (String, i64, Option<Uuid>) =
+            sqlx::query_as("SELECT state,attempts,run_id FROM memory_evidence WHERE owner_id=$1")
+                .bind(w.alice).fetch_one(&w.state.pool).await?;
+        assert_eq!(evidence_after, evidence);
+        dreaming::tick(&w.state).await?;
+        assert_eq!(harness.messages.lock().unwrap().len(), 1, "successful dispatch is not retried");
+        server.abort();
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
 async fn postgres_s3_explicit_memory_is_durable_private_and_receipted() -> anyhow::Result<()> {
     isolated("memory_explicit", |w| async move {

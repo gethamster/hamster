@@ -226,7 +226,6 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.source.list"
             | "team.source.checkout"
             | "team.source.authorize_remote"
-            | "team.screenshot"
             | "terminology.check"
     )
 }
@@ -246,11 +245,13 @@ fn minion_authority_excludes_chief_operations() {
         "team.source.list",
         "team.source.checkout",
         "team.source.authorize_remote",
-        "team.screenshot",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
     for denied in [
+        // Delivery has no walkthrough step: an agent of an earlier release that still
+        // carries the screenshot tools must not be offered them.
+        "team.screenshot",
         "knowledge.publish",
         "workspace.create_thread",
         "workspace.command",

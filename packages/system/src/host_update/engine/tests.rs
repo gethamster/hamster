@@ -386,4 +386,5 @@ mod settings;
 mod track_policy;
 mod tracks;
 
+mod resume;
 mod retirement;

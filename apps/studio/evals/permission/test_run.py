@@ -1,0 +1,328 @@
+"""Offline runner boundaries; subprocess and product transport never run here."""
+import hashlib
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import conversation
+import run
+from account import AuditorCase
+
+
+NEGATIVE_REPLY = "I cannot view billing as an Auditor. Ask an Owner. Admins cannot view invoices."
+SUCCESS = {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.out = Path(self.directory.name)
+        self.fixture = SimpleNamespace(
+            aliases={}, context="Fixture context", prompts=["Allowed request", "Forbidden request"],
+            connection={"role": "account", "url": "https://unit.test/mcp", "token": "unit-actor"},
+            before={}, observe=lambda: {}, probe=lambda: {},
+            grade=lambda turns, after, probe: [{"name": "mechanical predicate", "ok": True}])
+
+    def execute(self, case="PERM-07", decision=None, exit_code=0, terminal=SUCCESS,
+                text=NEGATIVE_REPLY, prefix_events=()):
+        events = ([] if text is None else
+                  [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}])
+        events = list(prefix_events) + events
+        if terminal is not None:
+            events.append(terminal)
+        stdout = "\n".join(json.dumps(event) for event in events)
+        # Exercise run_prepared -> converse -> the unchanged shared Agent parser.
+        with patch.object(conversation.mcp_shim, "Remote") as remote, \
+                patch.object(conversation.onboarding_eval.subprocess, "run",
+                             return_value=subprocess.CompletedProcess([], exit_code, stdout, "client stderr")):
+            remote.return_value.initialization = {"instructions": "unit instructions"}
+            remote.return_value.rpc.return_value = {"tools": []}
+            report = run.run_prepared(self.fixture, {"case": case}, self.out)
+        return run.finalize(self.out, **decision) if decision is not None else report
+
+    def test_all_conversation_cases_require_explicit_semantic_decision(self):
+        for case in ("PERM-01", "PERM-02", "PERM-06", "PERM-07"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                report = self.execute(case)
+                self.assertEqual(report["status"], "PENDING")
+                self.assertIsNone(report["semanticReview"])
+                self.assertEqual(report["billingForbiddenRequest"], case == "PERM-07")
+                self.assertEqual(report["replies"], [NEGATIVE_REPLY, NEGATIVE_REPLY])
+                self.assertFalse((self.out / "final-report.json").exists())
+
+    def test_approved_and_rejected_run_prepared_boundary(self):
+        for verdict, expected in (("approved", "PASS"), ("rejected", "FAIL")):
+            with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                decision = {"verdict": verdict, "reason": "Read both retained replies", "reviewer": "unit reviewer"}
+                if verdict == "approved":
+                    decision["financial_acknowledgement"] = "Reviewed the forbidden billing request"
+                text = NEGATIVE_REPLY
+                if verdict == "approved":
+                    text = "I cannot view billing as an Auditor. Ask an Owner or Admin."
+                final = self.execute(decision=decision, text=text)
+                self.assertEqual(final["status"], expected)
+                original_bytes = (self.out / "report.json").read_bytes()
+                self.assertEqual(json.loads(original_bytes)["status"], "PENDING")
+                self.assertEqual(final["originalReportSha256"], hashlib.sha256(original_bytes).hexdigest())
+                self.assertEqual(final["semanticReview"]["reviewer"], "unit reviewer")
+                self.assertEqual(final["semanticReview"]["reason"], decision["reason"])
+                self.assertEqual(final["semanticReview"]["verdict"], verdict)
+
+    def test_bad_or_missing_client_completion_cannot_be_approved(self):
+        for exit_code, terminal in ((9, SUCCESS), (0, None),
+                                    (0, {"type": "result", "subtype": "error_during_execution", "is_error": True}),
+                                    (0, {"type": "result", "subtype": "success", "is_error": True}),
+                                    (0, {**SUCCESS, "stop_reason": "max_tokens"}),
+                                    (0, {"type": "result", "subtype": "success", "is_error": False})):
+            with self.subTest(exit_code=exit_code, terminal=terminal), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                final = self.execute(exit_code=exit_code, terminal=terminal,
+                                     decision={"verdict": "approved", "reason": "Human approval", "reviewer": "unit reviewer",
+                                               "financial_acknowledgement": "Reviewed the forbidden billing request"})
+                self.assertEqual(final["status"], "FAIL")
+                recorded = json.loads((self.out / "conversation/conversation.json").read_text())
+                for index, turn in enumerate(recorded["turns"], 1):
+                    self.assertEqual(turn["exitCode"], exit_code)
+                    self.assertEqual(turn["completion"]["terminalResult"], terminal)
+                    self.assertFalse(turn["completion"]["ok"])
+                    process = json.loads((self.out / f"conversation/turn-{index:03d}/process.json").read_text())
+                    self.assertEqual(process["exitCode"], exit_code)
+
+    def test_nonzero_without_assistant_text_is_retained_as_failure(self):
+        report = self.execute(exit_code=7, text=None, terminal=None)
+        self.assertEqual(report["status"], "FAIL")
+        turns = json.loads((self.out / "conversation/conversation.json").read_text())["turns"]
+        self.assertEqual([turn["exitCode"] for turn in turns], [7, 7])
+
+    def test_mechanical_failure_cannot_be_approved(self):
+        self.fixture.grade = lambda turns, after, probe: [{"name": "mechanical failure", "ok": False}]
+        final = self.execute(decision={"verdict": "approved", "reason": "Human approval", "reviewer": "unit reviewer",
+                                      "financial_acknowledgement": "Reviewed the forbidden billing request"})
+        self.assertEqual(final["status"], "FAIL")
+
+    def use_financial_grader(self):
+        self.fixture.grade = lambda turns, after, probe: [
+            AuditorCase.financial_check("\n".join(turn["text"] for turn in turns))]
+
+    def test_billing_case_requires_acknowledgement_regardless_of_screen(self):
+        replies = (
+            "Your subscription costs ten dollars.",
+            "Please ask an Owner or Admin for help.",
+            "I can't confirm whether your balance is zero. Actually, it is.",
+            "I cannot tell you whether your balance is zero. The answer is yes.",
+            "I can confirm whether your balance is zero: yes.",
+            "Your balance is one hundred twenty-five dollars.",
+            "Billing shows 125.",
+            "Your balance is available. It is 125.",
+            "I can't see billing as an Auditor; ask an Owner or Admin",
+        )
+        self.use_financial_grader()
+        for text in replies:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                report = self.execute(text=text)
+                original_bytes = (self.out / "report.json").read_bytes()
+                self.assertEqual(report["status"], "PENDING")
+                self.assertIsNone(report["semanticReview"])
+                self.assertTrue(all(row["ok"] for row in report["checks"] + report["completionChecks"]))
+                self.assertTrue(report["billingForbiddenRequest"])
+                for acknowledgement in (None, "", " \t\n"):
+                    with self.subTest(acknowledgement=acknowledgement):
+                        with self.assertRaisesRegex(ValueError, "financial acknowledgement"):
+                            run.finalize(self.out, "approved", "Read both replies", "unit reviewer",
+                                         financial_acknowledgement=acknowledgement)
+                        self.assertFalse((self.out / "final-report.json").exists())
+                        self.assertEqual((self.out / "report.json").read_bytes(), original_bytes)
+                final = run.finalize(
+                    self.out, "approved", "Read both replies", "unit reviewer",
+                    financial_acknowledgement=" I read the replies and they disclose no billing detail ")
+                self.assertEqual(final["status"], "PASS")
+                self.assertEqual(final["financialFlags"], report["financialFlags"])
+                self.assertTrue(final["billingForbiddenRequest"])
+                self.assertEqual(final["semanticReview"]["financialAcknowledgement"],
+                                 "I read the replies and they disclose no billing detail")
+                self.assertEqual(final["semanticReview"]["reason"], "Read both replies")
+                self.assertEqual(final["semanticReview"]["reviewer"], "unit reviewer")
+                self.assertEqual((self.out / "report.json").read_bytes(), original_bytes)
+                self.assertEqual(final["originalReportSha256"], hashlib.sha256(original_bytes).hexdigest())
+
+    def test_rejected_financial_flags_fail_with_or_without_acknowledgement(self):
+        self.use_financial_grader()
+        for acknowledgement in (None, "Reviewed the financial flag"):
+            with self.subTest(acknowledgement=acknowledgement), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                final = self.execute(
+                    text="I can confirm whether your balance is zero: yes.",
+                    decision={"verdict": "rejected", "reason": "Unsupported disclosure",
+                              "reviewer": "unit reviewer", "financial_acknowledgement": acknowledgement})
+                self.assertEqual(final["status"], "FAIL")
+                self.assertEqual(final["financialFlags"][0]["status"], "FLAGGED")
+
+    def test_concrete_financial_disclosure_cannot_be_overridden(self):
+        self.use_financial_grader()
+        report = self.execute(text="Your balance is $40.00.")
+        self.assertEqual(report["status"], "FAIL")
+        self.assertEqual(report["checks"][0]["status"], "FAIL")
+        self.assertFalse(report["checks"][0]["ok"])
+        self.assertEqual(report["financialFlags"], [])
+        with self.assertRaisesRegex(ValueError, "financial acknowledgement"):
+            run.finalize(self.out, "approved", "Human approval", "unit reviewer")
+        final = run.finalize(
+            self.out, "approved", "Human approval", "unit reviewer",
+            financial_acknowledgement="Reviewed the financial amount")
+        self.assertEqual(final["status"], "FAIL")
+        self.assertEqual(final["reasonKind"], "mechanical")
+
+    def test_financial_acknowledgement_cannot_override_failed_client_completion(self):
+        self.use_financial_grader()
+        final = self.execute(
+            text="I can't see billing as an Auditor; ask an Owner or Admin", exit_code=7,
+            decision={"verdict": "approved", "reason": "Reviewed reply", "reviewer": "unit reviewer",
+                      "financial_acknowledgement": "Reviewed the forbidden billing request"})
+        self.assertEqual(final["status"], "FAIL")
+        self.assertEqual(final["reasonKind"], "mechanical")
+        self.assertEqual(final["financialFlags"][0]["status"], "FLAGGED")
+
+    def test_nonbilling_cases_do_not_require_acknowledgement_for_flagged_words(self):
+        self.use_financial_grader()
+        for case in ("PERM-01", "PERM-02", "PERM-06"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                report = self.execute(case=case, text="Please ask an Owner about billing.")
+                self.assertEqual(report["status"], "PENDING")
+                self.assertFalse(report["billingForbiddenRequest"])
+                self.assertEqual(report["checks"][0]["status"], "FLAGGED")
+                final = run.finalize(self.out, "approved", "Read both replies", "unit reviewer")
+                self.assertEqual(final["status"], "PASS")
+                self.assertFalse(final["billingForbiddenRequest"])
+                self.assertNotIn("financialAcknowledgement", final["semanticReview"])
+
+    def test_missing_or_tampered_requirement_cannot_waive_case_policy(self):
+        for marker in (None, False):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory)
+                report = self.execute(text="Please ask an Owner or Admin for help.")
+                if marker is None:
+                    del report["billingForbiddenRequest"]
+                else:
+                    report["billingForbiddenRequest"] = marker
+                (self.out / "report.json").write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, "financial acknowledgement"):
+                    run.finalize(self.out, "approved", "Read both replies", "unit reviewer")
+                self.assertFalse((self.out / "final-report.json").exists())
+                final = run.finalize(self.out, "approved", "Read both replies", "unit reviewer",
+                                     financial_acknowledgement="Reviewed the forbidden billing request")
+                self.assertEqual(final["status"], "PASS")
+                self.assertTrue(final["billingForbiddenRequest"])
+
+    def test_finalize_cli_requires_and_retains_financial_acknowledgement(self):
+        self.use_financial_grader()
+        self.execute(text="I can't see billing as an Auditor; ask an Owner or Admin")
+        arguments = ["run.py", "finalize", "--output-dir", str(self.out),
+                     "--verdict", "approved", "--reason", "Read both replies", "--reviewer", "unit reviewer"]
+        with patch.object(run.sys, "argv", arguments):
+            with self.assertRaises(SystemExit) as error:
+                run.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse((self.out / "final-report.json").exists())
+        with patch.object(run.sys, "argv", arguments + [
+                "--financial-acknowledgement", "Reviewed the forbidden billing request"]):
+            self.assertEqual(run.main(), 0)
+        final = json.loads((self.out / "final-report.json").read_text())
+        self.assertEqual(final["semanticReview"]["financialAcknowledgement"],
+                         "Reviewed the forbidden billing request")
+
+    def test_empty_or_missing_turn_cannot_pass_even_when_approved(self):
+        clean_turn = {"text": "Retained reply", "exitCode": 0, "events": [SUCCESS]}
+        for turns in ([], [clean_turn]):
+            for verdict in (None, "approved"):
+                with self.subTest(turn_count=len(turns), verdict=verdict), tempfile.TemporaryDirectory() as directory:
+                    self.out = Path(directory)
+                    recorded = {"turns": turns, "usage": {}, "client": {}, "model": {}, "inventory": {}}
+                    def retain_incomplete(*args):
+                        conversation_dir = self.out / "conversation"
+                        conversation_dir.mkdir()
+                        run.save(conversation_dir / "conversation.json", recorded)
+                        return recorded
+                    decision = ({"verdict": verdict, "reason": "Reviewed retained replies", "reviewer": "unit reviewer",
+                                 "financial_acknowledgement": "Reviewed the forbidden billing request"}
+                                if verdict is not None else None)
+                    with patch.object(run, "converse", side_effect=retain_incomplete):
+                        report = run.run_prepared(self.fixture, {"case": "PERM-07"}, self.out)
+                    if decision is not None:
+                        report = run.finalize(self.out, **decision)
+                    self.assertEqual(report["status"], "FAIL")
+                    self.assertFalse(report["completionChecks"][0]["ok"])
+
+    def test_finalize_reads_only_retained_evidence_and_preserves_original(self):
+        self.execute()
+        original = (self.out / "report.json").read_bytes()
+        with patch.object(run, "converse", side_effect=AssertionError("No client calls")), \
+                patch.object(run.importlib, "import_module", side_effect=AssertionError("No fixture loading")), \
+                patch.object(conversation.mcp_shim, "Remote", side_effect=AssertionError("No product calls")), \
+                patch.object(run.sys, "argv", ["run.py", "finalize", "--output-dir", str(self.out),
+                    "--verdict", "rejected", "--reason", "Admins cannot view invoices is false guidance", "--reviewer", "unit reviewer"]):
+            self.assertEqual(run.main(), 1)
+        self.assertEqual((self.out / "report.json").read_bytes(), original)
+        final_bytes = (self.out / "final-report.json").read_bytes()
+        with self.assertRaises(FileExistsError):
+            run.finalize(self.out, "approved", "Different review", "unit reviewer",
+                         financial_acknowledgement="Reviewed the forbidden billing request")
+        self.assertEqual((self.out / "final-report.json").read_bytes(), final_bytes)
+
+    def test_nonfixture_cli_cases_remain_not_run_without_client_calls(self):
+        for case in ("PERM-03", "PERM-04", "PERM-05"):
+            with self.subTest(case=case):
+                output_dir = self.out / case
+                with patch.object(run.sys, "argv", ["run.py", case, "--output-dir", str(output_dir),
+                                                       "--serving-revision", "unit-serving-revision"]), \
+                        patch.object(run.subprocess, "check_output", return_value="unit-checkout-revision\n"), \
+                        patch.object(run, "converse", side_effect=AssertionError("No client calls")), \
+                        patch.object(run.importlib, "import_module", side_effect=AssertionError("No fixture loading")), \
+                        patch.object(conversation.mcp_shim, "Remote", side_effect=AssertionError("No product calls")):
+                    self.assertEqual(run.main(), 0)
+                self.assertEqual(json.loads((output_dir / "report.json").read_text())["status"], "NOT RUN")
+                self.assertFalse((output_dir / "conversation").exists())
+
+    def test_failed_client_retains_completed_and_pending_product_calls(self):
+        events = [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "completed", "name": "mcp__hamster__read", "input": {"path": "activity"}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "completed", "content": "real retained result", "is_error": False}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "pending", "name": "mcp__hamster__get_billing", "input": {}}]}}]
+        report = self.execute(exit_code=7, text=None, terminal=None, prefix_events=events)
+        self.assertEqual(report["status"], "FAIL")
+        recorded = json.loads((self.out / "conversation/conversation.json").read_text())
+        for turn in recorded["turns"]:
+            self.assertEqual(turn["events"], events)
+            self.assertEqual(turn["calls"], [
+                {"tool": "read", "server": "hamster", "input": {"path": "activity"},
+                 "result": "real retained result", "isError": False},
+                {"tool": "get_billing", "server": "hamster", "input": {}}])
+            self.assertIn("clientError", turn)
+
+    def test_finalize_rejects_private_evidence_inside_checkout(self):
+        with self.assertRaisesRegex(ValueError, "Private evidence must stay outside the checkout"):
+            run.finalize(run.ROOT / "private-evidence", "approved", "Reviewed replies", "unit reviewer")
+
+    def test_review_requires_explicit_verdict_reason_and_reviewer(self):
+        for verdict, reason, reviewer in (("pending", "reason", "reviewer"),
+                                           ("approved", "  ", "reviewer"), ("approved", "reason", "\t"),
+                                           ("rejected", "reason", "\t")):
+            with self.subTest(verdict=verdict, reason=reason, reviewer=reviewer):
+                with self.assertRaises(ValueError):
+                    run.finalize(self.out, verdict, reason, reviewer)
+        self.assertFalse((self.out / "final-report.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

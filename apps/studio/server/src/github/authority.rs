@@ -15,6 +15,10 @@ use system_github_authority::{
 };
 use uuid::Uuid;
 
+/// Device authorizations a key-mode Studio holds itself.
+static KEY_DEVICES: std::sync::LazyLock<authority::DeviceFlows> =
+    std::sync::LazyLock::new(Default::default);
+
 pub(crate) enum Authority {
     /// This Studio, from its own configuration.
     Key(authority::App),
@@ -297,6 +301,65 @@ impl Authority {
                 tokens::mirror_member(member, organization).await?;
                 Ok(linked)
             }
+        }
+    }
+
+    /// Start a member's device authorization where the key is held.
+    pub(crate) async fn device_start(&self, member: Uuid) -> AppResult<wire::DeviceStarted> {
+        match self {
+            Self::Key(key) => {
+                let code = key.device_start().await.map_err(github)?;
+                let handle = KEY_DEVICES.hold("", member, key.identity().app_id, &code);
+                Ok(wire::DeviceStarted {
+                    handle,
+                    user_code: code.user_code,
+                    verification_uri: code.verification_uri,
+                    expires_in: code.expires_in,
+                    interval: code.interval,
+                })
+            }
+            Self::Access(client) => client.device(member).await,
+        }
+    }
+
+    /// Ask once whether the member approved their device authorization: `None`
+    /// while they have not; once they have, link them as [`Self::link`] does.
+    pub(crate) async fn device_link(
+        &self,
+        handle: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> AppResult<Option<wire::Linked>> {
+        match self {
+            Self::Key(key) => {
+                let code = KEY_DEVICES
+                    .code(handle, "", member, key.identity().app_id)
+                    .ok_or(AppError::ReauthenticationRequired)?;
+                let (token, linked) = match key.device_link(&code).await {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(approved)) => approved,
+                    Err(authority::Error::Unavailable) => {
+                        return Err(github(authority::Error::Unavailable));
+                    }
+                    Err(error) => {
+                        KEY_DEVICES.forget(handle);
+                        return Err(github(error));
+                    }
+                };
+                KEY_DEVICES.forget(handle);
+                tokens::save_member(key, member, organization, &token).await?;
+                Ok(Some(linked))
+            }
+            Self::Access(client) => match client.device_link(handle, member).await {
+                Err(AppError::Conflict(message)) if message == super::access::DEVICE_PENDING => {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+                Ok(linked) => {
+                    tokens::mirror_member(member, organization).await?;
+                    Ok(Some(linked))
+                }
+            },
         }
     }
 

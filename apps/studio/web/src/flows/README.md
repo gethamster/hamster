@@ -4,18 +4,60 @@ The recorded runs are the baseline: what the product did on each platform when i
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots, and Claude twice, as Claude and Claude Duet) and the capability table, one row per platform under the same name. The page reads every numbered flow file here, so adding or editing a flow needs no code.
 
-`overview.json` owns “How it works”: summaries, optional journey-step links, a top row and zoom strips. Cards without a truthful destination stay plain and noninteractive; a missing link does not mean missing implementation. Detailed journeys remain the source. Optional actions are not prerequisites, acceptance can have an access result, and reference facts are separate from accepted rules. There is no automatic learning loop from merge. When changing a linked step's actor, given/when/then, falsifier or resulting state, its owner must inspect the overview consumers and update, narrow or unlink them in the same change. Proof marks are hand-maintained with a proof-as-of date, are not test results, and distinguish implementation from hosted or local evidence.
+`overview.json` owns action identities, labels, actors, proof marks, order and exact journey links. `mcp-surface.json` adds associated operations, ordered moves and referenced facts without copying journey screens or labels. Complete authored chat is preferred. Otherwise, only a complete same-step recording with the right people and no setup, departure, blocked or stand-in qualification can supply the exchange. Platform hints affect preference, never eligibility. Native web, wireframe and product-card pieces keep the journey's existing renderer.
+
+`buildJourneyFlow` in `../journey-flow.mjs` derives actions, associated calls, ownership exits and filters, matrix cells and the mapped step-call index from these sources. Labels, conversation text and product cards resolve from their original sources. Proof marks remain hand-maintained.
+
+`overviewStep=<action.id>` opens a panel on the overview. Path and Matrix share the same actions and pane; `view=matrix` selects Matrix and remains in action deep links, modified clicks and copied links. Click, Enter and Space open a pane; Back or Escape closes it. Switching presentation keeps the open action and its panel-owned Back entry. **Open the journey** always appears when the action has a linked journey step.
+
+A person move never contains a call. Main moves and `otherPaths[].moves` record canonical `flowMap.places` IDs, ownership, browser requirements and referenced MCP equivalents. A verified supported departure can become an ownership exit; a verified absence cannot. Surface and ownership must agree. Unknown or unavailable MCP equivalents do not make a supported browser departure disappear, but cannot create hollow call marks. Initial entry and internal chat remain neutral.
+
+Calls use canonical `server:name` keys in chronological order. Calls on linked actions retain real journey ties and pinned source references. Only an unlinked source-guided action may contain a call with no authored journey tie; all its source references must still resolve. Card wrappers name their underlying operation with `runs`, never as a second invocation. `mcp-surface.json.payloadSchemas` stores registered inputs and operation result/refusal variants once, with deduplicated pinned source excerpts. Tool and operation witnesses use separate `tools:` and `operations:` namespaces, each validated independently. Only mapped journey projections and concrete variants needed to define conditional responses are retained. Each call selects its outcome and only proven optional inputs; `journey-flow.mjs` derives the exact method/path and field labels. Sends, Gets back and Refused stay inline with their monospace values; refusals show their real code instead of a successful result. Results show at most six actual fields, then a derived remainder. Conditional outputs use only `fields[].conditional`; unobserved return statuses expose only unconditional fields, without a fixed remainder for conditional fields.
+For path-style calls, the name already carries `path`; Sends lists only additional fields and is absent when none remain.
+
+Every panel uses the journey's existing agent frame and screen renderer. A call's `caller` distinguishes the bot from a card in the chat, with evidence in its existing references. Optional `after` coordinates identify a supported source message, card or card action; the resolved anchor is usable only for the selected source. Calls follow that event in order. A card action shows its existing initial state, calls and result. Calls without an anchor follow the conversation inside the same frame, never an inferred first request. No scenario prose, narrator, classification, eval list or cost summary is added.
+
+A linked action without content shows its title and **Open the journey**. Only an action with no linked journey and nothing to render shows “The journey has nothing for this step yet.” The sentence and journey link never appear together.
+
+The two ownership filters, Off platform and On platform, off bot, come from verified main and other-path exits and count distinct actions. Their quiet ExternalLink and AppWindow icons identify canonical places; compound places and aliases resolve to their leaves. Unknown or unavailable MCP equivalents do not remove a verified ownership exit. Path and Matrix share these filters.
+
+Matrix columns show account calls, instance calls, then places grouped by ownership. A filled neutral mark means a call is made here, by the bot or a card in the chat. A hollow mark means the person has an available MCP equivalent but opens our page instead; availability belongs to that person's move, not the action's summary actor. Mixed cells show both marks. The key and grid share the same marks. Cell titles retain main/other-path occurrence and equivalent provenance. Column totals count distinct actions with actual calls, not invocation sums or potential equivalents. Column labels filter matching actions; row labels open the same action pane. There are no row totals or finding-based row tints.
+
+`mcp-surface.json` holds associated operation definitions, pinned source references, groups, move facts and payload schemas. Like `bots.json` and `overview.json`, it is not a numbered journey. Associations do not prove invocation or authorization.
+
+Field names are checked against stored source excerpts; which branch returns them and which optional inputs a call sends are audited by hand.
+
+The step-to-tools index takes `buildToolIndex(catalog, flowFiles, model.byStep)`. Nonempty authored `screens[].chat[].mcp`, including nested `conversation.screens`, takes first precedence. Canonical mapped steps take next precedence, including intentionally empty person/system call sets. Only uncharted steps fall back to `operations[].journeySteps`; charted actions never fall back to broad inventory. Recordings do not create call associations. Known authored calls resolve conservatively to canonical families in first-use order; unknown or ambiguous strings remain visible as unlinked calls, not invented operations or Not built. Whole-journey lists union these effective step calls in actual step order.
+
+Tools is permanently removed as a page and route. Legacy `view=tools` links fall back to the clean Flows overview, discarding tool, group and group-scope route state. Associated operations appear on their action and journey call rows.
+
+`stepCoverage` is keyed by `file#step` and names unsupported operations. Every retained key resolves to a journey step; missing operations are checked at the pinned sources. Browser work does not become Not built. Operation state vocabulary comes from `MapLanguage.mjs`.
 
 Entry follows the homepage’s setup prompt into the person’s bot. Account creation and email verification are manual browser steps in the client’s authorization flow; direct manual registration remains an alternative.
 
-B6 stays plain because the target `2-sign-up.json#sign-in-to-tessera-and-connect-bot` friction falsely says consent offers only existing projects; current consent also offers first-project creation. Repeated entry actions in the summary row and zoom strips are intentional.
+B6 preserves the actual first-project consent flow and separates the person's approval from subsequent bot calls; it is not a plain, closed card.
+
+Getting in follows the fresh hosted GitHub-backed path through source setup and a coding subscription, then separates the optional team rule with a gap. The person names the team and confirms the instance’s address, size and price, adds credit, then the system creates the instance before project creation and bot connection. This fresh organization needs funding for customer compute: an eligible first card can provide starter credit without a cash charge, or a code can provide credit instead. Existing sufficient organization credit avoids a new funding action on a returning path; it does not make funding optional on this fresh path. The credit link opens the concrete eligible-card example, not the code alternative.
+
+GitHub authorization and bot-saved project repositories are separate acts. Source and coding providers are independent connections: B8 keeps its existing repository example, while B10 opens the concrete Claude coding-subscription example. The normal coding sign-in can instead use Codex or Cursor; the example’s Given scopes its provider. GitHub is the fresh hosted path shown here, not a universal requirement for every source configuration or every kind of work.
+
+Ask and decide keeps the question-and-answer path separate from proposing and accepting a decision. After the gap, E7 links Jordan’s proposal, E8 links Marcus’s review and acceptance, and E9 links Priya’s later lookup through her bot in `4-decide.json`. The last card promises finding accepted guidance, not automatic application to later work: that scenario shows retrieval, not a build using the decision. All three remain Not proven yet against their linked scenarios.
+
+The updates action follows coding setup and links to the existing `2-sign-up.json#turn-on-updates-in-this-chat` step; it does not copy that step’s conversation or outcome into the chart.
 
 **Overview proof**
 
 | Cards | Mark | Retained evidence and limit |
 | --- | --- | --- |
-| A3, Connect the repo | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
-| A8 and D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+| B8, GitHub connection | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 480–482, record a local Our Git setup, not a fresh hosted GitHub connection. No retained hosted connection run was found under `apps/studio/evals/`. |
+| D5, Approve and merge | Not proven yet | [Completed saved-carts delivery](../../../evals/collaboration/results.md#completed-saved-carts-delivery), lines 838–840, explicitly claims no merge, Source approval or release; line 3375 likewise separates Source publication from merge. No retained approve-and-merge run was found under `apps/studio/evals/`. |
+| B9, Your bot saves the chosen repositories | Not proven yet | The retained local Our Git setup does not demonstrate saving a hosted GitHub project selection. |
+| B10, Connect your coding subscription | Not proven yet | [Collaboration results](../../../evals/collaboration/results.md), lines 651–655, record an operator-authorized local Codex credential import, not the person completing provider sign-in; later use of that connection does not prove this sign-in step. |
+| B11, Your instance is created | Not proven yet | [`2-sign-up.json`](2-sign-up.json), `tesseras-instance-is-ready`, explicitly creates the instance and polls `get_instance` until ready, so it is a truthful link. No `observed` entry records this step; the hosted Grok funding run stops at the empty Stripe form, and the instance-connection run uses an existing instance. Existing readiness is not a fresh creation run. |
+| D8, A pull request is opened | Not proven yet | [`6-ship.json`](6-ship.json) has no pull-request-opening step: `delivered` starts with the pull request already delivered and then opens its thread card. D8 therefore stays unlinked. Its recorded runs stop at the initial request or encounter an existing blocked thread; they do not show a pull request opening. |
+| E7, Propose a decision for a teammate | Not proven yet | [`4-decide.json`](4-decide.json), `jordan-proposes-the-frankfurt-hold`: the Nov 10 ChatGPT test-instance recording saves a scope rather than the intended decision; Work and dots start with an already accepted hold and report a fresh proposal only after a follow-up. The Nov 9 hosted Claude recording visibly shows a Proposal, but the owner stands in for Jordan and the proposal is not locked to Marcus. None proves the scenario’s proposer, decider, rule link and permission boundary together. |
+| E8, Your teammate reviews and accepts it | Not proven yet | [`4-decide.json`](4-decide.json), `marcus-accepts-it-on-the-card`: the Nov 9 hosted ChatGPT recording visibly changes the card to Accepted guidance, but the owner stands in for Marcus, so it cannot prove Marcus’s receipt. Work’s retained hosted recording shows unchanged cards after Accept and then only a typed acceptance claim; the test-instance cards time out or are absent. |
+| E9, A teammate’s bot finds the accepted decision | Not proven yet | [`4-decide.json`](4-decide.json), `anyone-can-find-what-was-decided`: Nov 10 ChatGPT, Work and dots return the accepted rollback rule but omit the Frankfurt hold; Nov 9 hosted Grok gives text without a card or Marcus’s acceptance, and the hosted Claude recordings report duplicate rules. These are partial retrieval evidence, not the linked scenario’s hold accepted by Marcus plus its rollback rule. |
 
 An already connected repository does not prove a fresh connection, and publishing a Source change does not prove its merge.
 
@@ -30,16 +72,15 @@ Import `JOURNEY_PARTS`, `JourneyTag`, `ProofScale`, `MapLegend`, `MAP_STATE_NAME
 | Rule | Map language |
 | --- | --- |
 | Journey part | Colour only Getting in, Bringing the team in, Request to merged change, Ask and decide, and Operating the instance, mapped in that order to `--chart-1` through `--chart-5` via `--map-part-1` through `--map-part-5`. Use the canonical names and `JourneyTag`. |
-| Actor | Print You, Your bot, The system or A teammate as muted words, not coloured badges. |
+| Actor | Print You, Your bot, The system, A teammate or A teammate's bot as muted words, not coloured badges. |
 | Proof | Use the neutral two-cell `ProofScale`: 0 = Not proven yet, 1 = Proven locally, 2 = Proven on hosted. |
-| Hosted blocker | Replace the visible actor with the muted words Blocked on hosted now, using the same colour as actor words; retain the actor in accessible text or a tooltip. |
-| Optional | Use `optional: true` for conditional actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
+| Optional | Use `optional: true` for skippable actions; print `MAP_STATE_NAMES.optional` in the actor position and retain the actor in accessible text or a tooltip. |
 | Not built | Reserve dashed outlines for Not built; keep the deployment box. |
 | Kind, availability and coverage | Print operation kind and availability as words: Read, Write, Destructive, Hand-off to a person; Not live yet and Local or self-hosted only. Keep coverage in detail or filters only. |
-| Annotation limit | At most two discrete annotations per item: actor, blocker or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
-| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind, availability or blocker words already printed on items. Put the proof-as-of date last. |
+| Annotation limit | At most two discrete annotations per item: actor or Optional plus proof on charts; kind plus availability in Tools. Journey tint groups items without another badge. |
+| Legend | Use one `MapLegend` with only present entries, always in fixed registry order: journey parts, proof scale, then Not built. Do not add legends for actor, kind or availability words already printed on items. |
 
-Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained with a proof-as-of date, not a report of test results.
+Assign a map item's journey part explicitly; a documentary reference or step link identifies its source, not its part. Proof remains hand-maintained, not a report of test results.
 
 ## Our journey: `title`, `story`, `done` and `steps`
 
@@ -149,14 +190,15 @@ and in the step-through view; ordinary live card previews remain inert.
 
 Flows 14–17 illustrate the `LEARN-nn` contracts through connected clients.
 On an illustrated assistant turn, `mcp` lists the example calls in order as
-`verb path` strings. The **MCP calls** disclosure shows them beside the reply.
-Use placeholders for IDs, reviewed revisions and request keys. Keep private
-dreaming evidence in the scenario setup and show the subsequent client read.
+`verb path` strings. Those calls feed the shared step-level **Tool calls** list,
+not a per-turn disclosure. Use placeholders for IDs, reviewed revisions and
+request keys. Keep private dreaming evidence in the scenario setup and show the
+subsequent client read.
 Studio Knowledge screens use the actual components with fixture records.
 
 Flow 18 (`18-team.json`) contains one authored conversation each for `TEAM-01`
 and `TEAM-02`, defined in `../../../docs/team-eval-contracts.md` with their ledger
 in `../../../evals/team/results.md`. Both are **NOT RUN**, without an `observed`
-layer or live evidence. The member tools are source-supported at
-`oss-dashboard@5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14`, but are not deployed on
-hosted `cb271135`.
+layer or live execution evidence. The member tools are source-supported at
+`oss-dashboard@5bf62160ed33b7f4e4325c89e6c9c8bd58c5ea14` and registered on hosted
+build `70c48f53`; their availability does not change the evals’ **NOT RUN** status.

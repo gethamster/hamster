@@ -27,7 +27,7 @@ impl Authorization {
                 "Content steward".into(),
                 "Organization administrator".into(),
             ],
-            Some("member") => vec!["Viewer".into()],
+            Some("member") => INVITED_MEMBER_ROLES.into_iter().map(String::from).collect(),
             None => vec![],
             _ => return Err(AppError::Forbidden),
         };

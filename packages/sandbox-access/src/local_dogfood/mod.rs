@@ -217,6 +217,7 @@ async fn serve_real_gateway() -> Result<()> {
         limits: Default::default(),
         fences: Default::default(),
         github_apps: Default::default(),
+        device_flows: Default::default(),
         drain: Default::default(),
     };
     let authority = authority::Authority::new(

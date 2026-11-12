@@ -168,6 +168,85 @@ pub struct Repository {
     pub private: bool,
 }
 
+/// GitHub's OAuth grant type for a device authorization.
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+/// A device authorization GitHub started: what the member enters, where, and
+/// the device code. Whoever holds the device code gets the member's token once
+/// they approve, so it stays with the App's holder ([`DeviceFlows`]) and has no
+/// `Debug`.
+#[derive(Deserialize)]
+pub struct DeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+/// Device authorizations in progress, each by an opaque handle bound to the
+/// owner (a tenant), member and App that started it.
+// ponytail: in memory; a restart drops them and the member starts again.
+#[derive(Default)]
+pub struct DeviceFlows(std::sync::Mutex<BTreeMap<String, HeldDevice>>);
+
+struct HeldDevice {
+    owner: String,
+    member: Uuid,
+    app_id: u64,
+    device_code: String,
+    expires: std::time::Instant,
+}
+
+impl DeviceFlows {
+    /// Keep `code` until it expires; the handle names it.
+    pub fn hold(&self, owner: &str, member: Uuid, app_id: u64, code: &DeviceCode) -> String {
+        let handle = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let now = std::time::Instant::now();
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.retain(|_, device| device.expires > now);
+        held.insert(
+            handle.clone(),
+            HeldDevice {
+                owner: owner.to_owned(),
+                member,
+                app_id,
+                device_code: code.device_code.clone(),
+                expires: now + Duration::from_secs(code.expires_in),
+            },
+        );
+        handle
+    }
+
+    /// The unexpired device code `handle` names, only for the owner, member
+    /// and App that started it.
+    pub fn code(&self, handle: &str, owner: &str, member: Uuid, app_id: u64) -> Option<String> {
+        let held = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.get(handle)
+            .filter(|device| {
+                device.owner == owner
+                    && device.member == member
+                    && device.app_id == app_id
+                    && device.expires > std::time::Instant::now()
+            })
+            .map(|device| device.device_code.clone())
+    }
+
+    /// Drop `handle` once it linked or failed: GitHub answers a device code once.
+    pub fn forget(&self, handle: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(handle);
+    }
+}
+
 #[derive(Deserialize)]
 pub struct UserToken {
     pub access_token: String,
@@ -894,15 +973,63 @@ impl App {
             ("client_id", self.client_id.as_str()),
             ("client_secret", self.client_secret.as_str()),
         ];
+        self.oauth("login/oauth/access_token", &[&client[..], grant].concat())
+            .await
+    }
+
+    /// GitHub's JSON answer to a form posted to one of its OAuth endpoints.
+    async fn oauth(&self, endpoint: &str, form: &[(&str, &str)]) -> Result<Value> {
         let response = self
             .http
-            .post(format!("{}/login/oauth/access_token", self.web))
+            .post(format!("{}/{endpoint}", self.web))
             .header("accept", "application/json")
-            .form(&[&client[..], grant].concat())
+            .form(form)
             .send()
             .await
             .map_err(|_| Error::Unavailable)?;
         response.json().await.map_err(|_| Error::Unavailable)
+    }
+
+    /// Start a member's device authorization: they enter its user code on
+    /// GitHub, with no redirect back to Studio. GitHub refuses it while the
+    /// App's device flow is off.
+    pub async fn device_start(&self) -> Result<DeviceCode> {
+        let value = self
+            .oauth(
+                "login/device/code",
+                &[("client_id", self.client_id.as_str())],
+            )
+            .await?;
+        if value.get("error").is_some() {
+            return Err(Error::Refused);
+        }
+        serde_json::from_value(value).map_err(|_| Error::Unavailable)
+    }
+
+    /// Ask GitHub once whether the member approved a device authorization:
+    /// `None` while they have not, then the same link as [`App::link`].
+    /// Expired, denied or unknown, the member starts again.
+    pub async fn device_link(
+        &self,
+        device_code: &str,
+    ) -> Result<Option<(UserToken, wire::Linked)>> {
+        let value = self
+            .oauth(
+                "login/oauth/access_token",
+                &[
+                    ("client_id", self.client_id.as_str()),
+                    ("device_code", device_code),
+                    ("grant_type", DEVICE_GRANT),
+                ],
+            )
+            .await?;
+        match value.get("error").and_then(Value::as_str) {
+            None => {}
+            Some("authorization_pending" | "slow_down") => return Ok(None),
+            Some(_) => return Err(Error::Reauthenticate),
+        }
+        let token: UserToken = serde_json::from_value(value).map_err(|_| Error::Unavailable)?;
+        self.linked(token, None).await.map(Some)
     }
 
     /// Exchange an authorization code for the member's user token.
@@ -927,11 +1054,21 @@ impl App {
     /// `installation` is the one installation GitHub named on the callback, if any.
     pub async fn link(&self, request: &wire::LinkRequest) -> Result<(UserToken, wire::Linked)> {
         let token = self.exchange(&request.code, &request.redirect_uri).await?;
+        self.linked(token, request.installation).await
+    }
+
+    /// The link a member's fresh user token makes: their account, and what
+    /// they reach in this App's installations (only `named`, when given).
+    async fn linked(
+        &self,
+        token: UserToken,
+        named: Option<u64>,
+    ) -> Result<(UserToken, wire::Linked)> {
         let user = self.user(&token.access_token).await?;
         let (reach, installations) = self.reach(&token.access_token).await?;
         let installations: Vec<Installation> = installations
             .into_iter()
-            .filter(|found| request.installation.is_none_or(|named| named == found.id))
+            .filter(|found| named.is_none_or(|named| named == found.id))
             .collect();
         Ok((
             token,
@@ -940,7 +1077,7 @@ impl App {
                     github_user_id: user.id,
                     login: user.login,
                 },
-                forbidden: request.installation.is_some() && installations.is_empty(),
+                forbidden: named.is_some() && installations.is_empty(),
                 installations,
                 reach,
             },

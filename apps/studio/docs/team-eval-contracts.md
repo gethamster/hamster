@@ -35,4 +35,4 @@ Enum validation, permission matrices, persistence, successor eligibility and int
 
 A real run waits for a deployed, authorized connection whose actual inventory lists the member tools. A deployment containing `8dc8bb6` or its descendant and a recorded actual tool inventory enable that run; source main alone does not. Retain the full exchanges and raw all-connection/browser traces required above. No fixture edits, fake responses, authored chats or paid harness stand-ins qualify as hosted evidence. If the real ownership operation cannot finish, TEAM-02 is incomplete, not PASS.
 
-TEAM does not replace invitation contracts or change INV-38’s hosted source boundary. The catalog has **68 registered rules: 36 COL + 21 INV + 9 LEARN + 2 TEAM**; the INV+COL subtotal remains **57**.
+TEAM does not replace invitation contracts or change INV-38’s hosted source boundary. The catalog has **75 registered rules: 36 COL + 21 INV + 9 LEARN + 2 TEAM + 7 PERM**; the INV+COL subtotal remains **57**.

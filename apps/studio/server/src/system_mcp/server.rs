@@ -31,9 +31,9 @@ use std::time::Duration;
 /// which carries the events `suggestion`. Other clients weight the first 512 characters, so
 /// the six tools, that first call and the key rule come first.
 pub const INSTRUCTIONS: &str = concat!(
-    "Studio is your team's workspace: Discovery asks, delivery threads, published knowledge, vocabulary and your private memory, each in one project. ",
+    "Supabuild is your team's workspace: Discovery asks, delivery threads, published knowledge, vocabulary and your private memory, each in one project. ",
     "Six tools act on it by path: read and search look things up; create, update, delete and message change things, with a Markdown body where the path takes one. ",
-    r#"On a new connection, first call read with path "/": it returns the ontology (also the resource system://ontology), with every path and what each verb does on it, and any setup the person can opt into. "#,
+    r#"On a new connection, first call read with path "/": it returns the ontology (also the resource system://ontology), with every path and what each verb does, and any setup the person can opt into. "#,
     "A ?key=<key> in the path makes a change apply once: every create and message, update of a thread question or fact, and delete of a thread or fact carries one, so a retry with the same path, key and body is safe. ",
     "create discovery sends a Discovery ask to Chief, your team's agent, for research, a knowledge change or new delivery; it holds the call for about 50 seconds, longer while the client receives progress, and usually returns the answer, and read discovery/<invocationId> follows an ask still working. ",
     "A path acts in this connection's home project; read projects lists the projects it covers, and projects/<project>/ before any path acts in that one. ",
@@ -90,14 +90,14 @@ pub(super) fn invitation_handoff(
             format!("An organization administrator opens {account}, then Settings > Team > Invite, selects this instance ({origin}) in the Instance field if that field is available, and sends an email invitation."),
             "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.".into(),
             "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
-            format!("The teammate opens {origin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {origin}/#settings/access (Settings > Access)."),
-            "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
+            format!("The teammate opens {origin} and signs in through SSO. With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles, which a Supabuild administrator grants at {origin}/#settings/access (Settings > Access)."),
+            "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
         ]
     } else {
         vec![
             format!("An installation administrator opens {origin}/#settings/people, then Invitations > Invite a member > Create a new identity account."),
             "The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.".into(),
-            "Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.".into(),
+            "Supabuild returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.".into(),
             "The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.".into(),
             "Do not use Create an account on the login page to join this team. Use the private invitation link.".into(),
         ]
@@ -110,9 +110,9 @@ pub(super) fn invitation_handoff(
             "This connection cannot create an identity account or send an email. No invitation was sent."
         },
         "agentInstruction": if hosted {
-            "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
+            "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Supabuild or the account site for the person. Do not ask for a password."
         } else {
-            "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent."
+            "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
         },
         "steps": steps,
     });
@@ -377,7 +377,7 @@ impl SystemMcp {
                     (
                         format!("This connection covers no project {reference}."),
                         format!(
-                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in Studio with their own sign-in: send them {}/#settings/agents.",
+                            "Call read with path projects for the projects this connection covers, and use one's path. Only the person can add a project to this connection, in Supabuild with their own sign-in: send them {}/#settings/agents.",
                             self.state.config.origin()
                         ),
                     )
@@ -413,6 +413,9 @@ impl SystemMcp {
         access: &Access,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
+        if let Ok(tools::Resolved::Call(call)) = tools::route(verb, arguments) {
+            crate::tenant_activity::note_mcp(&access.grant, call.operation(), &call.arguments);
+        }
         Ok(match tools::route(verb, arguments) {
             Err(mut refused)
                 if refused["structuredContent"]["error"]["code"] == "method_not_allowed"
@@ -579,14 +582,13 @@ impl SystemMcp {
     /// person's own recent browser sign-in, and a provisioned hosted instance's account site
     /// owns its invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
-        let handoff = if call.operation() == people::INVITE
-            && call.arguments.get("subject").is_none()
-        {
-            self.invitations().await
-        } else {
-            crate::auth::identity::IdentityConfig::from_env()
-                .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
-        };
+        let handoff =
+            if call.operation() == people::INVITE && call.arguments.get("subject").is_none() {
+                self.invitations().await
+            } else {
+                crate::auth::identity::IdentityConfig::from_env()
+                    .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
+            };
         let handoff = match handoff {
             Ok(handoff) => handoff,
             Err(error) => return Ok(tools::outcome(call, Err(error))),
@@ -594,7 +596,7 @@ impl SystemMcp {
         let hosted = handoff["mode"] == "hosted";
         let refusal = match call.operation() {
             people::INVITE | people::REVOKE_INVITATION if hosted => Some(format!(
-                "This hosted instance's account site holds its invitations, not Studio. {}",
+                "This hosted instance's account site holds its invitations, not Supabuild. {}",
                 if call.operation() == people::INVITE {
                     "No invitation was sent."
                 } else {
@@ -602,7 +604,7 @@ impl SystemMcp {
                 }
             )),
             people::INVITE if call.arguments.get("subject").is_none() => Some(
-                "This connection cannot create a new identity account: that needs the person's own Studio sign-in within the last five minutes. No invitation was sent.".to_owned(),
+                "This connection cannot create a new identity account: that needs the person's own Supabuild sign-in within the last five minutes. No invitation was sent.".to_owned(),
             ),
             _ => None,
         };
@@ -664,7 +666,8 @@ impl SystemMcp {
     ) -> Result<Value, AppError> {
         let hosted = identity.is_some_and(|identity| {
             !identity.permits_private_invitations(&self.state.config.federation)
-        }) || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
+        }) || self.state.config.federation.mode
+            == crate::auth::federation::config::Mode::Tenant;
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
         let environment_origin = if hosted && configured_origin.is_none() {
             studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
@@ -798,6 +801,7 @@ impl SystemMcp {
                 serde_json::json!(grant.project_id.to_string()),
             );
         }
+        crate::tenant_activity::note_mcp(&grant, &format!("mcp.{tool}"), &arguments);
         Ok(Named {
             access: Access {
                 grant,
@@ -1382,7 +1386,7 @@ impl ServerHandler for SystemMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let dispatch_started = std::time::Instant::now();
         let observation = super::telemetry::Trace::from_context(&context);
-        let future = async {
+        let future = Box::pin(async {
             let arguments = Value::Object(request.arguments.unwrap_or_default());
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {
@@ -1392,6 +1396,11 @@ impl ServerHandler for SystemMcp {
                 }
                 None if request.name == feedback::NAME => {
                     let access = access(&context).ok_or_else(unavailable)?;
+                    crate::tenant_activity::note_mcp(
+                        &access.grant,
+                        &format!("mcp.{}", request.name),
+                        &arguments,
+                    );
                     self.feedback(&arguments, access, &context).await?
                 }
                 None if request.name == mcp_apps::DECIDE => {
@@ -1451,6 +1460,7 @@ impl ServerHandler for SystemMcp {
             if let Some(trace) = &observation {
                 trace.result(&result);
             }
+            crate::tenant_activity::mcp_result(&self.state, &result).await;
             let modern = context
                 .protocol_version()
                 .is_some_and(|version| version.as_str() >= ANY_STRUCTURED_CONTENT);
@@ -1460,7 +1470,18 @@ impl ServerHandler for SystemMcp {
                 ErrorData::internal_error("The server could not complete this tool call.", None)
             })?;
             Ok(result.into())
+        });
+        let future = async {
+            let result: Result<CallToolResponse, ErrorData> = future.await;
+            if result
+                .as_ref()
+                .is_err_and(|error| error.code == rmcp::model::ErrorCode::INTERNAL_ERROR)
+            {
+                crate::tenant_activity::mcp_result(&self.state, &Value::Null).await;
+            }
+            result
         };
+        let future = crate::tenant_activity::scope_mcp(future);
         let result = if let Some(trace) = &observation {
             trace.scope(future).await
         } else {
@@ -1479,7 +1500,7 @@ impl ServerHandler for SystemMcp {
     ) -> Result<ListResourcesResult, ErrorData> {
         let mut listed = vec![
             Resource::new(tools::ONTOLOGY_URI, "ontology")
-                .with_title("Studio ontology")
+                .with_title("Supabuild ontology")
                 .with_description(
                     "Every path the create, read, update, delete, search and message tools take, what each verb does on it, and the rules.",
                 )

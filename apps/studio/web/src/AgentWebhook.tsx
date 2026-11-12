@@ -13,7 +13,6 @@ const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
   { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
-  { value: 'message.updated', label: 'Messages: a teammate’s message to you, and acknowledgements of yours' },
 ];
 
 /**
@@ -50,10 +49,11 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     <Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field>
     <SettingsRow label="Events" control={<fieldset aria-label="Events" className="grid gap-1.5">
       {kinds.map(kind => <label key={kind.value} className="flex items-center gap-2"><input type="checkbox" checked={events.includes(kind.value)} disabled={busy} onChange={() => toggle(kind.value)} />{kind.label}</label>)}
+      <p className="text-muted-foreground">Messages from teammates always go to this webhook.</p>
     </fieldset>} />
     {error && <p role="alert" className="text-destructive">{error}</p>}
     <div className="settings-form-actions">
-      <Button size="sm" type="submit" disabled={busy || !url.trim() || !events.length}>{busy ? 'Testing…' : 'Test and save'}</Button>
+      <Button size="sm" type="submit" disabled={busy || !url.trim()}>{busy ? 'Testing…' : 'Test and save'}</Button>
       {current && <Button size="sm" type="button" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Remove webhook</Button>}
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
     </div>

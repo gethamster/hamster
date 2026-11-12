@@ -27,12 +27,14 @@ impl Engine<'_> {
     pub(in crate::host_update) fn maybe_apply_track(&self) -> Result<Option<Value>> {
         self.require_track(self.requested_track("")?)?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         self.state.remove("held-release.json")?;
         self.apply_track_locked(self.requested_track("")?, &BTreeMap::new(), None)
     }
     pub fn select_track(&self, track: Track) -> Result<Value> {
         self.require_track(track)?;
         let _lease = MaintenanceLease::acquire(&self.config.state_dir)?;
+        self.require_no_pending_resume()?;
         self.select_track_locked(track)?;
         self.status()
     }

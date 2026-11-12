@@ -5,6 +5,7 @@ mod federation;
 pub mod fences;
 mod fixed_profiles;
 mod github;
+pub mod handover;
 pub mod identity;
 pub mod image_registry;
 pub mod limits;
@@ -15,6 +16,7 @@ mod power;
 mod preparation_targets;
 pub mod provision;
 pub mod proxy;
+mod recheck;
 pub mod runtime;
 mod snapshot;
 mod source_credentials;
@@ -80,6 +82,8 @@ pub struct App {
     pub limits: limits::Limits,
     pub fences: fences::Fences,
     pub github_apps: github::TenantApps,
+    /// Members' device authorizations in progress, for every tenant.
+    pub device_flows: Arc<system_github_authority::DeviceFlows>,
     /// Hosted model calls in progress, which a stop waits for.
     pub drain: drain::Drain,
 }
@@ -166,6 +170,8 @@ pub fn router(app: App) -> Router {
                 .delete(github::remove_app),
         )
         .route(route::LINK, post(github::link))
+        .route(route::DEVICE, post(github::device))
+        .route(route::DEVICE_LINK, post(github::device_link))
         .route(route::LINKS, get(github::links))
         .route(route::MEMBER, delete(github::unlink))
         .route(route::REPOSITORIES, get(github::repositories))
@@ -190,8 +196,24 @@ pub async fn serve(
     app: App,
     stop: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
+    serve_handing_over(listener, app, stop, std::time::Duration::ZERO).await
+}
+
+/// As [`serve`], for a platform that starts the next instance beside this one. After a
+/// stop request this instance first serves as before for the `handover` time
+/// ([`handover`]). Then the stop goes on as in [`serve`].
+pub async fn serve_handing_over(
+    listener: tokio::net::TcpListener,
+    app: App,
+    stop: impl Future<Output = ()>,
+    handover: std::time::Duration,
+) -> std::io::Result<()> {
     let drain = app.drain.clone();
     let serve = axum::serve(listener, router(app));
+    let stop = async {
+        stop.await;
+        handover::hand_over(handover).await;
+    };
     tokio::select! {
         served = async { serve.await } => served,
         () = drain::stopped(&drain, stop) => Ok(()),

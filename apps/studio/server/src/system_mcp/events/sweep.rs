@@ -360,11 +360,12 @@ pub(super) async fn observe<K: Observed>(
             store::changed_threads(&pool, &scopes.home, &projects, only, since).await?,
             now,
         ),
+        // A message is for its member, not a project: the connection hears messages sent in
+        // any project its member reads, and reads each through its home project.
         MESSAGE_UPDATED => paged(
             crate::team_messages::changed(
                 &pool,
                 &scopes.home,
-                &projects,
                 only,
                 since,
                 store::CHANGED_LIMIT as i64,
@@ -406,6 +407,9 @@ pub(super) async fn observe<K: Observed>(
             .is_some_and(|host| mcp_apps::cards(&host));
     let origin = scopes.state.config.origin().to_owned();
     let public_origin = scopes.state.config.public_origin.clone();
+    // Messages that waited for the member before this subscription existed, per project:
+    // one goes out as itself, several as one catch-up event.
+    let mut waited: BTreeMap<Uuid, Vec<(Outgoing, Value)>> = BTreeMap::new();
     for (project, resource, at, read) in changed {
         let scope = match scopes.scope(project).await {
             Ok(Some(scope)) => scope,
@@ -443,6 +447,14 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
+        // A message from before the subscription existed is news only while it still waits
+        // for the member: one already answered, or an acknowledgement, is history.
+        if offer.name == MESSAGE_UPDATED
+            && at < subscription.created_at
+            && status["yourState"] != "pending"
+        {
+            continue;
+        }
         // A thread's payload carries the preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
@@ -497,16 +509,45 @@ pub(super) async fn observe<K: Observed>(
                 "eventId": id,
                 "name": subscription.event,
                 "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "data": data,
+                "data": &data,
                 "cursor": null,
             })
             .to_string();
-            outgoing.push(Outgoing {
+            let event = Outgoing {
                 subscription: subscription.clone(),
                 id,
                 body,
-            });
+            };
+            if offer.name == MESSAGE_UPDATED && at < subscription.created_at {
+                waited.entry(project).or_default().push((event, data));
+            } else {
+                outgoing.push(event);
+            }
         }
+    }
+    for (_, mut messages) in waited {
+        if messages.len() == 1 {
+            outgoing.extend(messages.pop().map(|(event, _)| event));
+            continue;
+        }
+        let first = &messages[0].0.id;
+        let id = event_id(&subscription.id, Uuid::nil(), 1, first);
+        let items: Vec<Value> = messages.iter().map(|(_, data)| data.clone()).collect();
+        let mut data = message::digest(&items, now);
+        data["project"] = items[0]["project"].clone();
+        let body = json!({
+            "eventId": id,
+            "name": subscription.event,
+            "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "data": data,
+            "cursor": null,
+        })
+        .to_string();
+        outgoing.push(Outgoing {
+            subscription: subscription.clone(),
+            id,
+            body,
+        });
     }
     if complete {
         store::observed_through(&pool, &subscription.id, through).await?;

@@ -4,47 +4,57 @@ import test from "node:test";
 import { BROWSER, SURFACES, fillBot, illustrated, indexHash, lane, parseIndexHash, seen, splice, state } from "./mcp-apps-index.mjs";
 import { putOver } from "./mcp-apps-fixtures.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
-import { JOURNEY_PARTS, PROOF_STATES } from "./MapLanguage.mjs";
+import { PROOF_STATES } from "./MapLanguage.mjs";
+import { buildToolIndex, toolException, toolKey, toolLabel } from "./mcp-surface-index.mjs";
+import { buildJourneyFlow } from "./journey-flow.mjs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
-/** The journey files the page reads, excluding the bot inventory and overview artboard. */
-const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && !["bots.json", "overview.json"].includes(name));
+/** The journey files the page reads, excluding catalogs and the overview artboard. */
+const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && !["bots.json", "overview.json", "mcp-surface.json"].includes(name));
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
 
-test("the overview has optional steps and detail strips, with unique boxes, valid proof states and journey links", () => {
+test("overview label definitions retain stable identities, canonical actors, proof and links", () => {
   const overview = flowFile("overview.json");
+  const catalog = flowFile("mcp-surface.json");
+  const map = catalog.flowMap;
   assert.ok(overview.entryName?.trim(), "overview entry name");
-  assert.match(overview.proofAsOf, /^\d{4}-\d{2}-\d{2}$/, "proof date in ISO format");
-  if (overview.steps !== undefined) assert.ok(Array.isArray(overview.steps), "optional overview steps");
-  assert.ok(Array.isArray(overview.strips), "overview strips");
-  const partIds = new Set(JOURNEY_PARTS.map(part => part.id));
   const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
-  for (const step of overview.steps ?? []) assert.ok(partIds.has(step.part), `${step.id}: journey part`);
-  for (const strip of overview.strips) {
-    assert.ok(partIds.has(strip.part), `${strip.id}: journey part`);
-    assert.ok(Array.isArray(strip.boxes), `${strip.id}: detail boxes`);
-    assert.ok(strip.boxes.length <= 7, `${strip.id}: at most seven detail boxes`);
-    for (const box of strip.boxes) assert.equal(box.part, undefined, `${box.id}: inherits the strip's part`);
-  }
-  const boxes = [...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)];
-  assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique overview box ids");
+  const actorIds = new Set(overview.actors.map(actor => actor.id));
+  const boxes = overview.strips.flatMap(group => group.boxes);
+  assert.equal(boxes.length, Object.keys(map.actions).length);
+  assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique action identities");
+  assert.deepEqual(Object.keys(map.actions).sort(), boxes.map(box => box.id).sort());
   for (const box of boxes) {
     assert.ok(box.id?.trim(), "box id");
     assert.ok(box.label?.trim(), `${box.id}: label`);
-    assert.ok(["you", "bot", "system", "teammate"].includes(box.actor), `${box.id}: actor`);
+    assert.ok(actorIds.has(box.actor), `${box.id}: canonical actor`);
+    assert.equal(Object.hasOwn(box, "surface"), false, `${box.id}: actions do not duplicate move surfaces`);
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
-    else assert.equal(box.proof, null, `${box.id}: unbuilt boxes have no proof scale`);
-    for (const flag of ["blockedOnHosted", "optional", "outsidePath", "breakBefore"]) {
-      if (box[flag] !== undefined) assert.equal(typeof box[flag], "boolean", `${box.id}: ${flag} flag`);
-    }
+    else assert.equal(box.proof, null, `${box.id}: unbuilt actions have no proof scale`);
     if (box.link) {
       assert.ok(FILES.includes(box.link.file), `${box.id}: journey file ${box.link.file}`);
-      assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: authored step ${box.link.step}`);
+      assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: exact authored destination`);
     }
   }
+  assert.equal(boxes.find(box => box.id === "B10").actor, "you");
+  const deployment = boxes.find(box => box.id === "D7");
+  assert.equal(deployment.built, false);
+  assert.equal(deployment.outsidePath, true);
+  for (const id of ["B8", "B9", "B10", "B11", "D5", "D8", "E7", "E8", "E9"]) {
+    assert.equal(boxes.find(box => box.id === id).proof, "unproven", `${id}: proof is not inferred from wiring`);
+  }
+});
+
+test("updates follows coding setup and retains its existing authored journey identity", () => {
+  const boxes = flowFile("overview.json").strips.flatMap(group => group.boxes);
+  const coding = boxes.findIndex(box => box.id === "B10");
+  const updates = boxes.findIndex(box => box.id === "B12");
+  assert.ok(coding >= 0 && updates === coding + 1, "updates follows the coding connection");
+  assert.deepEqual(boxes[updates].link, { file: "2-sign-up.json", step: "turn-on-updates-in-this-chat" });
+  assert.ok(flowFile(boxes[updates].link.file).steps.some(step => step.id === boxes[updates].link.step));
 });
 /** Every platform and bot bots.json names, as a word in our words. */
 const PLATFORM_NAMES = new RegExp(`\\b(${[...new Set(BOTS.platforms.flatMap(platform => [platform.label, platform.bot]))].sort((a, b) => b.length - a.length).join("|")})\\b`);
@@ -65,6 +75,117 @@ test("Flows is the default and shows every flow; a link restores a flow's step, 
   // Moving between steps keeps the platform; our journey laid over nothing is no layer at all.
   assert.equal(indexHash({ ...parseIndexHash("#dev/components?flow=decide&platform=grok"), step: 2 }), "#dev/components?flow=decide&step=2&platform=grok");
   assert.equal(indexHash(parseIndexHash("#dev/components?flow=decide&splices=1")), "#dev/components?flow=decide");
+});
+
+test("overview step links round-trip only on the overview chart", () => {
+  for (const id of ["C1", "card:with spaces/&"]) {
+    const view = { ...parseIndexHash("#dev/components"), overviewStep: id };
+    const hash = indexHash(view);
+    assert.equal(parseIndexHash(hash).overviewStep, id);
+    assert.equal(indexHash(parseIndexHash(hash)), hash);
+    for (const patch of [{ tab: "evals" }, { tab: "components" }, { tab: "brand" }, { flow: "ship" }, { artboard: "ship" }, { sub: "mcp" }]) {
+      assert.equal(new URLSearchParams(indexHash({ ...view, ...patch }).split("?")[1]).has("overviewStep"), false);
+    }
+  }
+  assert.equal(parseIndexHash("#dev/components?artboard=overview&overviewStep=C1").overviewStep, "C1");
+  for (const query of ["view=evals", "view=web", "view=mcp", "view=brand", "flow=ship", "artboard=ship"]) {
+    assert.equal(parseIndexHash(`#dev/components?${query}&overviewStep=C1`).overviewStep, undefined);
+  }
+  assert.equal(parseIndexHash("#dev/components?overviewStep=").overviewStep, undefined);
+});
+
+test("matrix presentation round-trips with action deep links and stays scoped to overview", () => {
+  for (const hash of ["#dev/components?view=matrix", "#dev/components?artboard=overview&view=matrix", "#dev/components?view=matrix&overviewStep=C1"]) {
+    const view = parseIndexHash(hash);
+    assert.equal(view.mapView, "matrix");
+    assert.equal(indexHash(view), hash);
+  }
+  const matrix = parseIndexHash("#dev/components?view=matrix&overviewStep=C1");
+  assert.equal(parseIndexHash(indexHash({ ...matrix, mapView: "path" })).mapView, undefined);
+  assert.equal(parseIndexHash(indexHash({ ...matrix, mapView: "path" })).overviewStep, "C1");
+  for (const patch of [{ tab: "evals" }, { tab: "components" }, { tab: "brand" }, { flow: "ship" }, { artboard: "ship" }]) {
+    const hash = indexHash({ ...matrix, ...patch });
+    assert.notEqual(new URLSearchParams(hash.split("?")[1]).get("view"), "matrix");
+    assert.equal(parseIndexHash(hash).mapView, undefined);
+  }
+  for (const query of ["view=matrix&flow=ship", "view=matrix&artboard=ship"]) {
+    assert.equal(parseIndexHash(`#dev/components?${query}`).mapView, undefined);
+  }
+});
+
+test("retired path and filter parameters do not become overview route state", () => {
+  for (const query of ["overviewPath=code", "overviewStep=B4&overviewPath=code",
+    "overviewStep=B4&filter=by-hand", "overviewStep=B4&kinds=by-hand,no-eval"]) {
+    const view = parseIndexHash(`#dev/components?${query}`);
+    const params = new URLSearchParams(indexHash(view).split("?")[1]);
+    for (const name of ["overviewPath", "filter", "kinds"]) assert.equal(params.has(name), false);
+  }
+});
+
+test("retired Tools links fall back to the clean Flows overview without tool route state", () => {
+  const overview = parseIndexHash("#dev/components");
+  for (const query of [
+    "view=tools",
+    "view=tools&tool=account%3Astatus",
+    "view=tools&group=workspace-access&groupScope=unreferenced",
+    "view=tools&flow=ship&step=4&platform=claude&overviewStep=B4&overviewPath=code",
+  ]) {
+    const view = parseIndexHash(`#dev/components?${query}`);
+    assert.deepEqual(view, { ...overview, artboard: "overview" });
+    assert.equal(indexHash(view), indexHash({ ...overview, artboard: "overview" }));
+  }
+  for (const tab of ["flows", "evals", "components", "brand"]) {
+    const view = { ...overview, tab, tool: "account:status", group: "workspace-access", groupScope: "unreferenced" };
+    const params = new URLSearchParams(indexHash(view).split("?")[1]);
+    for (const name of ["tool", "group", "groupScope"]) assert.equal(params.has(name), false);
+  }
+});
+
+test("tool labels retain canonical paths and exceptions use the shared vocabulary", () => {
+  assert.equal(toolLabel({ surface: "tool", name: "status" }), "status");
+  assert.equal(toolLabel({ surface: "path", verb: "read", path: "knowledge/<documentId>[?revision=<revision>]" }), "read knowledge/<documentId>");
+  assert.equal(toolLabel({ surface: "path", verb: "update", path: "changes/<changeId>/approval?key=<key>&head=<headSha>" }), "update changes/<changeId>/approval");
+  assert.equal(toolException({ availability: ["notLiveYet"], kind: "destructive" }), "Not live yet");
+  assert.equal(toolException({ availability: [], kind: "destructive" }), "Destructive");
+  assert.equal(toolException({ availability: [], kind: "handoff" }), "Hand-off to a person");
+  assert.equal(toolException({ availability: [], kind: "read" }), null);
+});
+
+test("effective journey calls use canonical mapped steps and aggregate their actual first-use order", () => {
+  const catalog = flowFile("mcp-surface.json");
+  const overview = flowFile("overview.json");
+  const files = Object.fromEntries(FILES.map(file => [`./flows/${file}`, flowFile(file)]));
+  const model = buildJourneyFlow({
+    map: catalog.flowMap, actions: overview.strips.flatMap(group => group.boxes),
+    groups: overview.strips.map(group => ({ id: group.id, name: group.name ?? group.id, side: Boolean(group.optional), actions: group.boxes.map(box => box.id) })),
+    actors: overview.actors, catalog, flowFiles: files,
+  });
+  const index = buildToolIndex(catalog, files, model.byStep);
+  for (const flow of FLOWS) {
+    const expectedTools = [];
+    const expectedMissing = [];
+    const expectedUnresolved = [];
+    for (const step of flow.steps) {
+      const key = `${flow.id}#${step.id}`;
+      const calls = index.byStep[key];
+      if (model.byStep[key]) {
+        const hasAuthored = screens => screens.some(screen =>
+          screen.chat?.some(turn => turn.mcp?.length) || hasAuthored(screen.conversation?.screens ?? []));
+        if (!hasAuthored(step.screens)) assert.deepEqual(calls, model.byStep[key], key);
+      }
+      for (const operation of calls.tools) if (!expectedTools.some(item => toolKey(item) === toolKey(operation))) expectedTools.push(operation);
+      for (const item of calls.missing) if (!expectedMissing.some(earlier => earlier.name === item.name)) expectedMissing.push(item);
+      for (const raw of calls.unresolved ?? []) if (!expectedUnresolved.includes(raw)) expectedUnresolved.push(raw);
+    }
+    assert.deepEqual(index.byFlow[flow.id], {
+      tools: expectedTools, missing: expectedMissing, ...(expectedUnresolved.length ? { unresolved: expectedUnresolved } : {}),
+    });
+  }
+  assert.deepEqual(buildToolIndex(catalog, Object.fromEntries(FILES.map(file => [file, flowFile(file)])), model.byStep), index);
+  const invalidReference = { ...catalog, operations: [{ ...catalog.operations[0], journeySteps: [{ flow: "unknown", step: "unknown" }] }] };
+  assert.throws(() => buildToolIndex(invalidReference, files, model.byStep), /Unknown tool journey step/);
+  const invalidCoverage = { ...catalog, stepCoverage: { "unknown.json#unknown": { kind: "not-built", missing: [] } } };
+  assert.throws(() => buildToolIndex(invalidCoverage, files, model.byStep), /Unknown tool coverage step/);
 });
 
 test("unknown values fall back instead of breaking the page", () => {

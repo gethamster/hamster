@@ -852,8 +852,6 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let mut gone = owner.clone();
     gone.client_id = format!("dcr_{}", "z".repeat(43));
     assert_eq!(settings::help(&state, &gone).await?["client"], "other");
-    let refused = settings::configure(&state, &owner, webhook(&[]), &Sender::loopback()).await;
-    assert!(refused.is_err(), "an event kind is required");
     settings::configure(
         &state,
         &owner,
@@ -872,9 +870,11 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let seen = received(&callback, 2).await;
     assert_eq!(seen[0].1["name"], "webhook.test");
     assert_eq!(seen[0].0["authorization"], "Bearer routine-token");
+    // Teammates' messages always ride along with the chosen events.
     let held = store::held(&pool, owner.id).await?;
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0].1, "studio");
+    let events: Vec<&str> = held.iter().map(|h| h.0.as_str()).collect();
+    assert_eq!(events, [MESSAGE_UPDATED, THREAD_UPDATED], "{held:?}");
+    assert!(held.iter().all(|h| h.1 == "studio"), "{held:?}");
 
     step(&state, thread, "UPDATE team_work SET state='running',progress='Reading the code',updated_at=now() WHERE thread_id=$1").await?;
     let (headers, started) = nth(&callback, 2).await.expect("started");
@@ -912,7 +912,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         progress["summary"],
         format!(
-            "“Events” reported progress: “Running tests.” Open in Studio: http://localhost/#thread={thread}"
+            "“Events” reported progress: “Running tests.” Open in Supabuild: http://localhost/#thread={thread}"
         )
     );
 
@@ -930,7 +930,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         theirs["summary"],
         format!(
-            "“Events” asked a teammate: “Which API?” Open in Studio: http://localhost/#thread={thread}"
+            "“Events” asked a teammate: “Which API?” Open in Supabuild: http://localhost/#thread={thread}"
         )
     );
     let mine = Uuid::new_v4();
@@ -1234,7 +1234,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "{help}"
     );
     // The person approves how a decision is told: in text, and the card when they ask for it.
-    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it.";
+    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it.";
     for said in [&help["suggestion"]["ask"], &help["suggestion"]["onYes"][1]] {
         assert!(
             said.as_str().is_some_and(|s| s.contains(text_first)),
@@ -1305,7 +1305,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         data["summary"],
         format!(
-            "{actor} proposed “Later proposal” for you to accept or reject. Open in Studio: {link}"
+            "{actor} proposed “Later proposal” for you to accept or reject. Open in Supabuild: {link}"
         )
     );
     assert_eq!(

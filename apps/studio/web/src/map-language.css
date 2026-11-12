@@ -65,7 +65,3 @@
   height: var(--space-3);
   border: 1px dashed currentColor;
 }
-
-.map-legend-date {
-  color: var(--text-muted, var(--muted-foreground));
-}

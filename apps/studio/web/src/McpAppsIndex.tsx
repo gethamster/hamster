@@ -1,5 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowLeft, ArrowUp, Ban, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, Clock, Code, Mic, Plus } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ArrowLeft, ArrowUp, Ban, Check, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, Clock, Code, Mic, Plus, X } from "lucide-react";
+import { Dialog } from "@base-ui/react/dialog";
+import { PanelContentHeader } from "./components/PanelContentHeader";
+import { useMountEffect } from "./hooks/useMountEffect";
+import { buildJourneyFlow, type FlowMap, type NormalizedAction } from "./journey-flow.mjs";
+import "./components/reorderable-panels.css";
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
 import { MessageBubble } from "@/components/MessageBubble";
@@ -16,24 +21,36 @@ import {
 import { JourneyArtboard, JourneyStep, JourneyFrame, JourneyScenario } from "./JourneyArtboard";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { EVALS, EvalArtboard, EvalStatus } from "./EvalArtboard";
+import { ToolCallsBlock } from "./McpToolCalls";
+import { TalkToolCall } from "./McpToolCallItem";
+import { buildToolIndex, type ToolCatalog } from "./mcp-surface-index.mjs";
+import surface from "./flows/mcp-surface.json";
 import { JourneyBrand } from "./JourneyBrand";
 import { JourneyNotification } from "./JourneyNotification";
 import { JourneyOverview, overview } from "./JourneyOverview";
+import { getJourneyPart } from "./MapLanguage.mjs";
 import "./components/nav-row.css";
 import "./mcp-apps-index.css";
 import "./journey-brand.css";
 import "./component-theme.css";
 
-/** Numbered journey files, in file-name order; the overview is a separate entry. */
-const FLOW_FILES = import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/overview.json"], { eager: true, import: "default" });
+/** Numbered journey files, in file-name order; catalogs and overview are separate entries. */
+const FLOW_FILES = import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json", "!./flows/overview.json", "!./flows/mcp-surface.json"], { eager: true, import: "default" });
 const FLOWS = Object.entries(FLOW_FILES)
   .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
-const OVERVIEW_LINKS = Object.fromEntries([...(overview.steps ?? []), ...overview.strips.flatMap(strip => strip.boxes)].flatMap(box => {
-  if (!("link" in box) || !box.link) return [];
-  const flow = FLOW_FILES[`./flows/${box.link.file}`];
-  return [[box.id, indexHash({ tab: "flows", sub: "web", artboard: flow.id, flow: flow.id,
-    step: flow.steps.findIndex(step => step.id === box.link!.step) + 1, platform: "", splices: false })]];
-}));
+const FLOW = buildJourneyFlow({
+  map: surface.flowMap as FlowMap,
+  actions: overview.strips.flatMap(strip => strip.boxes),
+  groups: overview.strips.map(strip => ({ id: strip.id, name: getJourneyPart(strip.part).name, actions: strip.boxes.map(box => box.id), side: strip.optional })),
+  actors: overview.actors,
+  catalog: surface as ToolCatalog,
+  flowFiles: FLOW_FILES,
+});
+const TOOL_CALLS = buildToolIndex(surface as ToolCatalog, FLOW_FILES, FLOW.byStep);
+const OVERVIEW_LINKS = Object.fromEntries((["path", "matrix"] as const).map(mapView => [mapView, Object.fromEntries(FLOW.actions.map(action => [action.id,
+  indexHash({ tab: "flows", sub: "web", artboard: "overview", flow: "", step: 1, platform: "", splices: false, mapView, overviewStep: action.id }),
+]))]));
+const ACTION_PANELS = FLOW.byId;
 const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: "default" })["./flows/bots.json"];
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
 const FULL_HEIGHT = 640;
@@ -56,11 +73,11 @@ function onPageTheme(change: () => void) {
 const pageTheme = () => document.documentElement.classList.contains("dark") ? "dark" : "light";
 
 /** A fresh frame per theme, as a host would open the card; `set` puts a step's own copy over its fixture. */
-function Card({ surface, state, set, branded = false }: { surface: Surface; state: IndexState; set?: Record<string, unknown>; branded?: boolean }) {
+function Card({ surface, state, set, branded = false, fit = false }: { surface: Surface; state: IndexState; set?: Record<string, unknown>; branded?: boolean; fit?: boolean }) {
   const mode = state.mode ?? "inline";
   const theme = useSyncExternalStore(onPageTheme, pageTheme);
   return <McpAppCard key={`${surface.id}:${state.id}:${mode}:${theme}`} surface={surface} state={state} mode={mode} theme={theme}
-    width={branded ? "100%" : mode === "fullscreen" ? 960 : CARD_WIDTH} fullHeight={FULL_HEIGHT} set={set} branded={branded} />;
+    width={branded || fit ? "100%" : mode === "fullscreen" ? 960 : CARD_WIDTH} fullHeight={FULL_HEIGHT} set={set} branded={branded} />;
 }
 
 /** The bot's mark, named for screen readers. */
@@ -95,23 +112,31 @@ function ChatText({ turn }: { turn: ChatTurn }) {
       : block.list === "ul"
       ? <ul key={index} className="mcp-index-chat-list" data-bullets>{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ul>
       : <span key={index}>{inline(block.lines.join("\n"))}</span>)}
-    {turn.mcp?.length ? <details className="mcp-index-chat-calls">
-      <summary>MCP calls</summary>
-      <ul>{turn.mcp.map(call => <li key={call}><code>{call}</code></li>)}</ul>
-    </details> : null}
     {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
   </>;
 }
 
+type JourneyCallMove = Extract<NormalizedAction["moves"][number], { kind: "call" }>;
+
+function ToolCallRows({ moves }: { moves: JourneyCallMove[] }): ReactNode {
+  if (!moves.length) return null;
+  return <div className="mcp-talk-calls" data-action-calls>
+    {moves.map(move => <div key={move.id} data-call-move={move.id} data-caller={move.call.caller}>
+      <TalkToolCall call={move.call} />
+    </div>)}
+  </div>;
+}
+
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
-function ScreenBody({ who, screen, bot, gap = false }: { who: string; screen: StepScreen; bot?: Bot; gap?: boolean }) {
+function ScreenBody({ who, screen, bot, gap = false, calls = [], fitCard = false }: { who: string; screen: StepScreen; bot?: Bot; gap?: boolean; calls?: JourneyCallMove[]; fitCard?: boolean }) {
   if ("notification" in screen) return <JourneyNotification notification={screen.notification} />;
-  if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} who={screen.conversation.who} bot={screen.conversation.bot} />;
+  if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} who={screen.conversation.who} bot={screen.conversation.bot} fitCards={fitCard} />;
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-    <MessageBubble key={index} author={turn.from === "person" ? who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
-      showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
+    <Fragment key={index}><MessageBubble author={turn.from === "person" ? who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
+      showAuthor={false}><ChatText turn={turn} /></MessageBubble>
+      <ToolCallRows moves={calls.filter(move => move.call.anchor?.turn === index)} /></Fragment>)}</div>;
   if ("missing" in screen) return <p className="mcp-index-missing" title={gap ? undefined : "What must be true here"}>{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
@@ -123,7 +148,17 @@ function ScreenBody({ who, screen, bot, gap = false }: { who: string; screen: St
   }
   const [id, stateId] = screen.card.split("/");
   const surface = SURFACES.find(item => item.id === id)!;
-  return <Card surface={surface} state={surface.states.find(item => item.id === stateId)!} set={screen.data} />;
+  const state = surface.states.find(item => item.id === stateId)!;
+  if (calls.some(move => move.call.anchor?.kind === "cardaction")) {
+    const initial = { ...state, act: undefined };
+    const result = { ...initial, result: state.calls![surface.tool] };
+    return <>
+      <div data-card-stage="before"><Card surface={surface} state={initial} set={screen.data} fit={fitCard} /></div>
+      <ToolCallRows moves={calls} />
+      <div data-card-stage="after"><Card surface={surface} state={result} set={screen.data} fit={fitCard} /></div>
+    </>;
+  }
+  return <><Card surface={surface} state={state} set={screen.data} fit={fitCard} /><ToolCallRows moves={calls} /></>;
 }
 
 /** Whether a screen is in the person's bot (chat, cards, what's missing) rather than a page in the browser. */
@@ -239,20 +274,29 @@ function LayerSwitch({ flow, platform, splices, set }: { flow: Flow; platform?: 
     options={[{ value: "", label: "Ground truth" }, { value: "1", label: "With our journey" }]} />;
 }
 
+function flattenScreens(screens: StepScreen[]): StepScreen[] {
+  return screens.flatMap(screen => "conversation" in screen ? flattenScreens(screen.conversation.screens) : [screen]);
+}
+
 /** One place in the journey, with its conversation inside its agent frame. */
-function JourneyScreens({ screens, who, bot, clientOverride, gap = false }: { screens: StepScreen[]; who: string; bot?: Bot; clientOverride?: Bot; gap?: boolean }) {
-  return <div className="mcp-index-screens" data-perspectives={screens.filter(screen => "conversation" in screen).length > 1 || undefined}>{frames(screens).map((group, index) => {
-    const conversation = "conversation" in group[0] ? group[0].conversation : undefined;
+function JourneyScreens({ screens, who, bot, clientOverride, gap = false, calls = [], fitCards = false, singleFrame = false, emptyContent }: { screens: StepScreen[]; who: string; bot?: Bot; clientOverride?: Bot; gap?: boolean; calls?: JourneyCallMove[]; fitCards?: boolean; singleFrame?: boolean; emptyContent?: ReactNode }): ReactNode {
+  const allScreens = flattenScreens(screens);
+  const groups = singleFrame ? [allScreens] : frames(screens);
+  return <div className="mcp-index-screens" data-perspectives={screens.filter(screen => "conversation" in screen).length > 1 || undefined}>{groups.map((group, index) => {
+    const conversation = group[0] && "conversation" in group[0] ? group[0].conversation : undefined;
     const contents = conversation?.screens ?? group;
     const client = clientOverride ?? conversation?.bot ?? bot;
     const person = conversation?.who ?? who;
-    const agent = Boolean(client) && inBot(group[0]);
-    const label = agent ? client ?? "Assistant" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
-    return <JourneyFrame key={`${person}:${index}`} agent={agent ? client : undefined}
+    const agent = singleFrame || Boolean(client) && inBot(group[0]);
+    const label = agent ? client ?? "Bot" : "web" in group[0] ? "Studio" : "wireframe" in group[0] ? group[0].wireframe.page : "Browser";
+    return <JourneyFrame key={`${person}:${index}`} agent={agent ? client ?? "Bot" : undefined}
       heading={<>{agent && <BotMark bot={client} />}{label}</>}
-      trailing={<strong className="journey-frame-person">{person}</strong>}
+      trailing={person && <strong className="journey-frame-person">{person}</strong>}
       footer={agent && <div className="journey-frame-composer" aria-hidden><Plus size={18} /><span>Message {client}</span><Mic size={16} /><span className="journey-send"><ArrowUp size={16} /></span></div>}>
-      {contents.map((screen, at) => <ScreenBody key={at} who={person} screen={screen} bot={client} gap={gap} />)}
+      {emptyContent}
+      {contents.map((screen, at) => <ScreenBody key={at} who={person} screen={screen} bot={client} gap={gap} fitCard={fitCards}
+        calls={calls.filter(move => move.call.anchor?.screen === allScreens.indexOf(screen))} />)}
+      {index === groups.length - 1 && <ToolCallRows moves={calls.filter(move => !move.call.anchor)} />}
     </JourneyFrame>;
   })}</div>;
 }
@@ -292,11 +336,11 @@ function FlowsCanvas({ platform, splices, artboard, set }: { platform?: Platform
   const flow = FLOWS.find(item => item.id === artboard) ?? FLOWS[0];
   const { title, story, done, ground } = heading(flow, platform, splices);
   return <ArtboardCanvas artboardId={flow.id} toolbar={<><PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} /><LayerSwitch flow={flow} platform={platform} splices={splices} set={set} /></>}>
-    <JourneyArtboard key={flow.id} id={flow.id} title={title} story={story} overall={ground ? undefined : done} status={<JourneyStatus flow={flow} platform={platform} />}>
+    <JourneyArtboard key={flow.id} id={flow.id} title={title} story={story} overall={ground ? undefined : done} overallAfter={<ToolCallsBlock calls={TOOL_CALLS.byFlow[flow.id]} />} status={<JourneyStatus flow={flow} platform={platform} />}>
       <ol className="mcp-index-lane" aria-label={`${title} steps`}>
       {lane(flow, platform?.id).map((item, index) => {
         const shown = present(item, flow, platform, splices);
-        return <JourneyStep key={index} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />} after={<Departure shown={shown} />}
+        return <JourneyStep key={index} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />} after={<><ToolCallsBlock calls={item.step ? TOOL_CALLS.byStep[`${flow.id}#${item.step.id}`] : undefined} /><Departure shown={shown} /></>}
           onOpen={{ label: `${title}, step ${index + 1}: ${shown.title}`, run: () => set({ flow: flow.id, step: index + 1 }) }}>
           <div className="journey-step-preview" inert={item.step?.evals?.length ? undefined : true}><JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} /></div>
           <StepEvidence step={item.step} />
@@ -305,6 +349,45 @@ function FlowsCanvas({ platform, splices, artboard, set }: { platform?: Platform
       </ol>
     </JourneyArtboard>
   </ArtboardCanvas>;
+}
+function StepOutcome({ scenario }: { scenario?: Pick<Scenario, "then"> }) {
+  return scenario ? <p className="journey-step-outcome">{scenario.then}</p> : null;
+}
+
+type OverviewStepPanelProps = {
+  panel: NormalizedAction;
+  onClose: () => void;
+  returnFocus: () => HTMLElement | null;
+};
+
+function OverviewStepPanel({ panel, onClose, returnFocus }: OverviewStepPanelProps): ReactNode {
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const hasCalls = panel.moves.some(move => move.kind === "call");
+  const empty = panel.conversation.length === 0 && !hasCalls;
+  const source = panel.conversation[0];
+  const flow = source?.flow ?? panel.journey?.flow;
+  const step = source?.flow.steps.find(step => step.id === source.step) ?? panel.journey?.step;
+  const cast = source?.cast ?? step?.cast ?? (flow ? flowCast(flow) : undefined);
+  const screens = source ? JSON.parse(fillBot(JSON.stringify(source.screens), PLATFORMS, { cast })) as StepScreen[] : [];
+  const calls = panel.moves.filter((move): move is JourneyCallMove => move.kind === "call");
+  return <div className="overview-step-panel-host" ref={setHost}><Dialog.Root open modal={false} onOpenChange={(open, details) => {
+    if (open) return;
+    if (details.reason !== "escape-key") { details.cancel(); return; }
+    onClose();
+  }}>
+    {host && <Dialog.Portal container={host}>
+    <Dialog.Popup id={`overview-step-panel-${panel.id}`} className="overview-step-panel" data-overview-step-panel={panel.id} aria-label={panel.label} aria-describedby={undefined} initialFocus={title} finalFocus={returnFocus}>
+      <div className="pane-content">
+        <PanelContentHeader title={<Dialog.Title ref={title} tabIndex={-1} className="panel-title-typography">{panel.label}</Dialog.Title>} actions={<Button variant="ghost" size="icon-sm" aria-label="Close step panel" onClick={onClose}><X aria-hidden="true" /></Button>} />
+        {empty ? !panel.journey && <p className="text-sm text-muted-foreground" data-action-empty>The journey has nothing for this step yet.</p> : <div data-action-conversation>
+          <JourneyScreens screens={screens} who={source?.who ?? step?.who ?? ""} bot={botOf(cast)} fitCards singleFrame calls={calls} />
+        </div>}
+        {panel.journey && <a className="overview-step-journey" href={panel.journey.href}>Open the journey<ChevronRight size={16} aria-hidden="true" /></a>}
+      </div>
+    </Dialog.Popup>
+    </Dialog.Portal>}
+  </Dialog.Root></div>;
 }
 
 /** One flow, one place at a time, with the flow's statement and the step arrows pinned above: each place's screens at
@@ -341,20 +424,19 @@ function StepThrough({ view, platform, set }: { view: IndexView; platform?: Plat
       </div>
     </div>
     <article className="mcp-index-step" aria-label={shown.title}>
-      <JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} gap={shown.gap} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} />
       <div className="mcp-index-step-text">
         <h3><span>{shown.title}</span><Marks shown={shown} /></h3>
-        {shown.scenario && <>
-          <p>{shown.scenario.then}</p>
-          <details className="journey-step-details"><summary>Scenario details</summary><dl>
+        <StepOutcome scenario={shown.scenario} />
+        <ToolCallsBlock calls={item.step ? TOOL_CALLS.byStep[`${flow.id}#${item.step.id}`] : undefined} />
+        {shown.scenario && <details className="journey-step-details"><summary>Scenario details</summary><dl>
             <dt>Given</dt><dd>{shown.scenario.given}</dd><dt>When</dt><dd>{shown.scenario.when}</dd><dt>Then</dt><dd>{shown.scenario.then}</dd>
             {shown.scenario.falsifier && <><dt>Falsifier</dt><dd>{shown.scenario.falsifier}</dd></>}
-          </dl><p>{shown.origin.text}</p></details>
-        </>}
+          </dl><p>{shown.origin.text}</p></details>}
         <Departure shown={shown} />
         <StepEvidence step={item.step} />
         {item.step?.friction && (item.kind === "intent" || view.splices) && <p className="mcp-index-friction"><span title="A real gap between our journey and what was recorded, and its fix">Friction</span> {item.step.friction}</p>}
       </div>
+      <JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} gap={shown.gap} clientOverride={item.step?.evals?.length ? platform?.bot : undefined} />
     </article>
   </section>;
 }
@@ -413,11 +495,49 @@ export function McpAppsIndex() {
   const [search, setSearch] = useState("");
   const [evalSearch, setEvalSearch] = useState("");
   const content = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const route = () => setView(parseIndexHash(window.location.hash));
+  const latestCard = useRef<HTMLElement | null>(null);
+  const panelEntry = useRef(false);
+  const panelPresentation = useRef<"path" | "matrix" | null>(null);
+  useMountEffect(() => {
+    const normalize = () => {
+      const current = parseIndexHash(window.location.hash);
+      if (new URLSearchParams(window.location.hash.split("?")[1]).get("view") === "tools" && current) {
+        history.replaceState({ ...history.state, overviewStepEntry: false }, "", indexHash({ ...current, tab: "flows", sub: "web", flow: "", artboard: "overview", overviewStep: undefined }));
+        return;
+      }
+      if (!current?.overviewStep || !ACTION_PANELS[current.overviewStep]?.opens) return;
+      if (!history.state?.overviewStepEntry) {
+        const base = indexHash({ ...current, overviewStep: undefined });
+        history.replaceState(history.state, "", base);
+        history.pushState({ ...history.state, overviewStepEntry: true }, "", indexHash({ ...current, sub: "web" }));
+      }
+      panelEntry.current = true;
+      panelPresentation.current = history.state?.overviewPresentation ?? null;
+    };
+    normalize();
+    const route = () => {
+      let current = parseIndexHash(window.location.hash);
+      if (new URLSearchParams(window.location.hash.split("?")[1]).get("view") === "tools" || current?.overviewStep) { normalize(); current = parseIndexHash(window.location.hash); }
+      if (!parseIndexHash(window.location.hash)?.overviewStep && panelEntry.current) {
+        panelEntry.current = false;
+        if (current && panelPresentation.current) {
+          current = { ...current, mapView: panelPresentation.current };
+          history.replaceState({ ...history.state, overviewPresentation: undefined }, "", indexHash(current));
+          panelPresentation.current = null;
+        }
+        latestCard.current?.focus({ preventScroll: true });
+      }
+      setView(current);
+    };
     window.addEventListener("hashchange", route);
-    return () => window.removeEventListener("hashchange", route);
-  }, []);
+    window.addEventListener("popstate", route);
+    return () => { window.removeEventListener("hashchange", route); window.removeEventListener("popstate", route); };
+  });
+  useLayoutEffect(() => {
+    if (!view?.overviewStep) return;
+    const card = document.querySelector<HTMLElement>(`[data-overview-box="${CSS.escape(view.overviewStep)}"]`);
+    if (card) { latestCard.current = card; card.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+  }, [view?.overviewStep, view?.mapView]);
   useLayoutEffect(() => { content.current?.scrollTo(0, 0); }, [view?.tab, view?.sub, view?.flow, view?.step, view?.eval]);
   if (!view) return null;
   const flow = FLOWS.find(item => item.id === view.flow);
@@ -428,9 +548,32 @@ export function McpAppsIndex() {
   const titled = FLOWS.map(item => ({ flow: item, title: heading(item, platform, view.splices).title }));
   const matchingFlows = titled.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const set: SetView = patch => {
-    const next = { ...view, ...patch };
+    const next = { ...view, overviewStep: undefined, ...patch };
+    panelPresentation.current = null;
+    panelEntry.current = false;
     setView(next);
-    history.replaceState(history.state, "", indexHash(next));
+    history.replaceState({ ...history.state, overviewStepEntry: false }, "", indexHash(next));
+  };
+  const setPresentation = (mapView: "path" | "matrix") => {
+    const next = { ...view, mapView };
+    if (panelEntry.current) panelPresentation.current = mapView;
+    history.replaceState({ ...history.state, overviewPresentation: panelEntry.current ? mapView : undefined }, "", indexHash(next));
+    setView(next);
+  };
+  const panel = view.tab === "flows" && !flow && activeArtboard === "overview" && view.overviewStep ? ACTION_PANELS[view.overviewStep] : undefined;
+  const openOverviewStep = (id: string, card: HTMLElement) => {
+    latestCard.current = card;
+    const next = { ...view, tab: "flows" as const, sub: "web" as const, flow: "", artboard: "overview", overviewStep: id };
+    if (panelEntry.current) history.replaceState(history.state, "", indexHash(next));
+    else {
+      history.pushState({ ...history.state, overviewStepEntry: true }, "", indexHash(next));
+      panelEntry.current = true;
+    }
+    setView(next);
+  };
+  const closeOverviewStep = () => {
+    if (panelEntry.current) history.back();
+    else { set({ overviewStep: undefined }); latestCard.current?.focus({ preventScroll: true }); }
   };
   // The step counts places in the view's lane; past the last it falls back to the first.
   const stepView = flow && view.step > lane(flow, platform?.id).length ? { ...view, step: 1 } : view;
@@ -469,13 +612,17 @@ export function McpAppsIndex() {
       {view.tab === "flows" ? flow ? <>
         <div className="journey-detail-controls"><PlatformSwitch value={platform?.id ?? ""} set={setPlatform} /><LayerSwitch flow={flow} platform={platform} splices={view.splices} set={set} /></div>
         <StepThrough view={stepView} platform={platform} set={set} />
-      </> : activeArtboard === "overview" ? <JourneyOverview links={OVERVIEW_LINKS} /> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
+      </> : activeArtboard === "overview" ? <div className="overview-with-panel" data-panel-open={panel?.opens || undefined}>
+        <JourneyOverview links={OVERVIEW_LINKS[view.mapView ?? "path"]} model={FLOW} selected={panel?.id} onOpen={openOverviewStep} presentation={view.mapView ?? "path"} onPresentation={setPresentation} />
+        {panel?.opens && <OverviewStepPanel panel={panel} onClose={closeOverviewStep} returnFocus={() => latestCard.current} />}
+      </div> : <FlowsCanvas platform={platform} splices={view.splices} artboard={view.artboard} set={set} />
         : view.tab === "evals" ? <ArtboardCanvas artboardId={scenario.id} label="Eval canvas" toolbar={<PlatformSwitch value={platform?.id ?? ""} set={next => set({ platform: next })} />}><EvalArtboard key={scenario.id} scenario={scenario} demonstrations={FLOWS.flatMap(flow => flow.steps.flatMap((step, index) => step.evals?.includes(scenario.id)
           ? [{ title: `${flow.title}: ${step.title}`, href: indexHash({ ...view, tab: "flows", flow: flow.id, step: index + 1 }) }] : []))}>
           <ol className="mcp-index-lane" aria-label={`${scenario.id} interactions`}>
             {FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)).map((step, index) => {
               const shown = present({ kind: "intent", step }, flow, platform);
               return <JourneyStep key={`${flow.id}:${step.id}`} index={index} title={shown.title} scenario={shown.scenario} mark={<Marks shown={shown} />}
+                after={<ToolCallsBlock calls={TOOL_CALLS.byStep[`${flow.id}#${step.id}`]} />}
                 onOpen={{ label: `${scenario.id}: ${shown.title}`, run: () => set({ tab: "flows", flow: flow.id, step: flow.steps.indexOf(step) + 1 }) }}>
                 <div className="journey-step-preview"><JourneyScreens screens={shown.screens} who={shown.who} bot={shown.bot} clientOverride={platform?.bot} /></div>
               </JourneyStep>;

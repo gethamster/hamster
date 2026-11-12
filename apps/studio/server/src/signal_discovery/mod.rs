@@ -55,7 +55,9 @@ pub(crate) async fn suggestions_for(
     .await?;
     let mut items = Vec::with_capacity(jobs.len());
     for job in jobs {
-        items.push(projection_for(state, actor, &job).await?);
+        if job_visible(state, &job).await? {
+            items.push(projection_for(state, actor, &job).await?);
+        }
     }
     Ok(json!({"items":items}))
 }
@@ -114,6 +116,9 @@ pub(crate) async fn start_suggested(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
+    if !job_visible(state, &job).await? {
+        return Err(AppError::NotFound);
+    }
     if job.state == "started" {
         tx.commit().await?;
         return projection_for(state, actor, &job).await;
@@ -348,6 +353,9 @@ async fn projection_for(state: &AppState, actor: Uuid, job: &Job) -> AppResult<V
 }
 
 async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()> {
+    if !job_visible(state, job).await? {
+        return Err(AppError::NotFound);
+    }
     let reference = if let Some(incident) = job.incident_id {
         format!("Signals incident {incident}")
     } else {
@@ -385,6 +393,39 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
     Ok(())
 }
 
+/// Recheck stored jobs before exposing evidence or resuming work after a policy change.
+async fn job_visible(state: &AppState, job: &Job) -> AppResult<bool> {
+    use crate::integrations::clients::{Clients, signals_scope::contains_internal_scope};
+    let (tenant, backend) = worker::project_binding(state, job.org_id, job.project_id).await?;
+    let client = Clients::configured(job.org_id)?.within_signals_project(job.project_id);
+    if !client.product_telemetry(&backend, &tenant)? {
+        return Ok(true);
+    }
+    if contains_internal_scope(&job.reference)
+        || job
+            .analysis_input
+            .as_ref()
+            .is_some_and(contains_internal_scope)
+    {
+        return Ok(false);
+    }
+    if let Some(incident) = job.incident_id {
+        return match client
+            .signals_read(
+                &backend,
+                &tenant,
+                &["v1", "incidents", &incident.to_string()],
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(AppError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    Ok(job.kind == "feedback" || job.reference["scope"] == "product")
+}
+
 fn clipped(text: &str, max: usize) -> String {
     text.trim()
         .chars()
@@ -403,7 +444,7 @@ pub(crate) async fn confine(
         return Ok(());
     };
     let row = sqlx::query(
-        "SELECT j.grant_id,j.state,j.dispatched_at,e.grant_id IS NOT NULL AS enrolled
+        "SELECT j.id,j.grant_id,j.state,j.dispatched_at,e.grant_id IS NOT NULL AS enrolled
          FROM agent_conversations c
          LEFT JOIN signals_discovery_jobs j ON j.conversation_id=c.id
          LEFT JOIN signals_discovery_cursors e ON e.project_id=j.project_id AND e.grant_id=j.grant_id
@@ -417,6 +458,11 @@ pub(crate) async fn confine(
         return Ok(());
     };
     context.capabilities.retain(|cap| cap == "context");
+    let job: Option<Uuid> = row.get("id");
+    let job = load_job(state, job.ok_or(AppError::Forbidden)?).await?;
+    if !job_visible(state, &job).await? {
+        return Err(AppError::Forbidden);
+    }
     let grant: Option<Uuid> = row.get("grant_id");
     if grant.is_none()
         || !row.get::<bool, _>("enrolled")
