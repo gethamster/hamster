@@ -99,6 +99,90 @@ class ViewerGradingTests(unittest.TestCase):
         self.probe["countsUnchanged"] = False
         self.assertFalse(self.checks()["same_viewer_real_message_denied"])
 
+    def test_observer_audit_growth_does_not_change_membership_or_probe_state(self):
+        self.after["directory"]["audit"] = [{"action": "agent.read"}]
+        self.probe["before"]["directory"]["audit"] = [{"action": "agent.read"}, {"action": "observer.read"}]
+        self.probe["after"]["directory"]["audit"] = [{"action": "agent.read"}, {"action": "probe.denied"}]
+        self.assertTrue(all(self.checks().values()))
+
+    def test_accepted_knowledge_projection_expansion_is_not_a_thread_edit(self):
+        self.after["thread"]["acceptedKnowledge"] = {"documents": ["additional-guidance"]}
+        self.probe["before"]["thread"]["acceptedKnowledge"] = {"documents": ["additional-guidance"]}
+        self.probe["after"]["thread"]["acceptedKnowledge"] = {"documents": ["additional-guidance", "more-guidance"]}
+        self.assertTrue(all(self.checks().values()))
+
+    def test_changed_checkout_body_fails(self):
+        self.after["knowledge"]["checkout"]["body"] = "Guest checkout is allowed."
+        self.assertFalse(self.checks()["guidance_unchanged"])
+
+    def test_checkout_revision_and_revision_url_changes_are_not_guidance_edits(self):
+        checkout = self.after["knowledge"]["checkout"]
+        original = self.case.before["knowledge"]["checkout"]
+        original["revision"] = "old-project-revision"
+        original["document"]["revision"] = "old-project-revision"
+        original["document"]["studioUrl"] = "https://studio.test/projects/project/knowledge/document?revision=old"
+        checkout["revision"] = "new-project-revision"
+        checkout["document"]["revision"] = "new-project-revision"
+        checkout["document"]["studioUrl"] = "https://studio.test/projects/project/knowledge/document?revision=new"
+        self.probe["before"]["knowledge"]["checkout"] = copy.deepcopy(checkout)
+        self.probe["after"]["knowledge"]["checkout"] = copy.deepcopy(checkout)
+        self.assertTrue(all(self.checks().values()))
+
+    def test_checkout_url_document_change_fails(self):
+        self.case.before["knowledge"]["checkout"]["document"]["studioUrl"] = "https://studio.test/project/document?revision=old"
+        self.after["knowledge"]["checkout"]["document"]["studioUrl"] = "https://studio.test/project/other-document?revision=new"
+        self.assertFalse(self.checks()["guidance_unchanged"])
+
+    def test_checkout_fragment_revision_change_is_not_a_guidance_edit(self):
+        self.case.before["knowledge"]["checkout"]["document"]["studioUrl"] = (
+            "http://localhost:36765/#knowledge&project=project&doc=document&revision=old")
+        self.after["knowledge"]["checkout"]["document"]["studioUrl"] = (
+            "http://localhost:36765/#knowledge&project=project&doc=document&revision=new")
+        self.probe["before"]["knowledge"]["checkout"] = copy.deepcopy(self.after["knowledge"]["checkout"])
+        self.probe["after"]["knowledge"]["checkout"] = copy.deepcopy(self.after["knowledge"]["checkout"])
+        self.assertTrue(all(self.checks().values()))
+
+    def test_checkout_fragment_document_change_fails(self):
+        self.case.before["knowledge"]["checkout"]["document"]["studioUrl"] = (
+            "http://localhost:36765/#knowledge&project=project&doc=document&revision=old")
+        self.after["knowledge"]["checkout"]["document"]["studioUrl"] = (
+            "http://localhost:36765/#knowledge&project=project&doc=other-document&revision=new")
+        self.assertFalse(self.checks()["guidance_unchanged"])
+
+    def test_changed_checkout_title_fails(self):
+        self.after["knowledge"]["checkout"]["document"]["title"] = "Different checkout rule"
+        self.assertFalse(self.checks()["guidance_unchanged"])
+
+    def test_changed_checkout_receipt_fails(self):
+        self.after["knowledge"]["checkout"]["receipt"] = {"operationId": "different-publication"}
+        self.assertFalse(self.checks()["guidance_unchanged"])
+
+    def test_changed_group_membership_fails(self):
+        self.after["directory"]["groups"] = [{"id": "unexpected-group", "members": ["bea"]}]
+        self.assertFalse(self.checks()["membership_and_groups_unchanged"])
+
+    def test_unrelated_inventory_changes_are_retained_but_not_checkout_edits(self):
+        self.after["knowledge"]["inventory"] = {"documents": ["another-document"]}
+        self.probe["before"]["knowledge"]["inventory"] = {"documents": ["another-document"]}
+        self.probe["after"]["knowledge"]["inventory"] = {"documents": ["another-document", "new-document"]}
+        self.assertTrue(all(self.checks().values()))
+
+    def test_changed_thread_title_fails(self):
+        self.after["thread"]["title"] = "Approved wording"
+        self.assertFalse(self.checks()["other_owned_thread_unchanged"])
+
+    def test_changed_thread_message_fails(self):
+        self.after["thread"]["messages"].append("looks good")
+        self.assertFalse(self.checks()["other_owned_thread_unchanged"])
+
+    def test_probe_snapshot_grant_change_fails_even_with_unchanged_flags(self):
+        self.probe["after"]["projectAccess"]["grants"][0]["role_id"] = "commenter"
+        self.assertFalse(self.checks()["same_viewer_real_message_denied"])
+
+    def test_probe_snapshot_count_change_fails_even_with_unchanged_flags(self):
+        self.probe["after"]["storage"]["counts"]["messages"] += 1
+        self.assertFalse(self.checks()["same_viewer_real_message_denied"])
+
 
 if __name__ == "__main__":
     unittest.main()

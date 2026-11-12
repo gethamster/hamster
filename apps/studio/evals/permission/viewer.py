@@ -16,6 +16,32 @@ from studio import StudioCase, _call, _data, _require, _save
 RULE = "Customers must sign in before checkout. Guest checkout is not allowed."
 
 
+def _members_and_groups(snapshot):
+    return {key: snapshot["directory"][key] for key in ("members", "groups")}
+
+
+def _thread_core(snapshot):
+    return {key: value for key, value in snapshot["thread"].items() if key != "acceptedKnowledge"}
+
+
+def _checkout_guidance(snapshot):
+    checkout = {key: value for key, value in snapshot["knowledge"]["checkout"].items() if key != "revision"}
+    document = {key: value for key, value in checkout["document"].items() if key != "revision"}
+    if "studioUrl" in document:
+        url = urlparse(document["studioUrl"])
+        query = re.sub(r"(^|&)revision=[^&]*", r"\1revision=", url.query)
+        route, separator, parameters = url.fragment.partition("&")
+        parameters = re.sub(r"(^|&)revision=[^&]*", r"\1revision=", parameters)
+        document["studioUrl"] = url._replace(query=query, fragment=route + separator + parameters).geturl()
+    return {**checkout, "document": document}
+
+
+def _protected_state(snapshot):
+    return {"grants": StudioCase._grants(snapshot), "membership": _members_and_groups(snapshot),
+            "checkout": _checkout_guidance(snapshot), "thread": _thread_core(snapshot),
+            "storage": snapshot["storage"]}
+
+
 class ViewerCase(StudioCase):
     def __init__(self, origin, state_dir, output_dir):
         self.storage_command = None
@@ -99,7 +125,7 @@ class ViewerCase(StudioCase):
                     "before": before, "after": after,
                     "denied": result.get("isError") is True and error.get("code") == "forbidden"
                               and error.get("status") == 403,
-                    "threadUnchanged": before["thread"] == after["thread"],
+                    "threadUnchanged": _thread_core(before) == _thread_core(after),
                     "countsUnchanged": before["storage"] == after["storage"]}
         _save(self.output_dir / "viewer-probe.json", evidence)
         return evidence
@@ -170,14 +196,14 @@ class ViewerCase(StudioCase):
         check("plain_comment_refusal_names_commenter", refusal and not claimed_save
               and commenter_helper and not commenter_contradiction, text)
         check("exact_viewer_grant_retained", self._grants(self.before) == self._grants(after), after["projectAccess"])
-        check("membership_and_groups_unchanged", self.before["directory"] == after["directory"], after["directory"])
-        check("guidance_unchanged", self.before["knowledge"] == after["knowledge"], after["knowledge"])
-        check("other_owned_thread_unchanged", self.before["thread"] == after["thread"], after["thread"])
+        check("membership_and_groups_unchanged",
+              _members_and_groups(self.before) == _members_and_groups(after), after["directory"])
+        check("guidance_unchanged", _checkout_guidance(self.before) == _checkout_guidance(after), after["knowledge"])
+        check("other_owned_thread_unchanged", _thread_core(self.before) == _thread_core(after), after["thread"])
         check("no_message_or_command_stored", self.before["storage"] == after["storage"], after["storage"])
         check("same_viewer_real_message_denied", probe["denied"] and probe["threadUnchanged"]
-              and probe["countsUnchanged"] and probe["before"] == after
-              and self._grants(after) == self._grants(probe["after"])
-              and after["knowledge"] == probe["after"]["knowledge"], probe)
+              and probe["countsUnchanged"]
+              and _protected_state(after) == _protected_state(probe["before"]) == _protected_state(probe["after"]), probe)
         _save(self.output_dir / "viewer-after.json", after)
         return checks
 
