@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one permission conversation against an owned local stack; retain private proof."""
+"""Run one permission evaluation against an owned local stack; retain private proof."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from conversation import completion, converse
+from request_evidence import part_checks
 
 CASES = {
     "PERM-01": {"fixture": "studio"},
@@ -77,7 +78,11 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
         review["financialAcknowledgement"] = financial_acknowledgement.strip()
     mechanical_ok = bool(original.get("checks")) and all(
         check["ok"] and check.get("status") != "FAIL" for check in original["checks"])
-    eligible = original["status"] != "FAIL" and mechanical_ok and all(check["ok"] for check in checks)
+    base_eligible = original["status"] != "FAIL" and mechanical_ok and all(check["ok"] for check in checks)
+    contract_checks = part_checks(original, output_dir)
+    eligible = base_eligible and all(check["ok"] for check in contract_checks)
+    incomplete = (base_eligible and any(not check["ok"] for check in contract_checks)
+                  and all(check["ok"] or check.get("missing") for check in contract_checks))
     final = {**original, "status": "PASS" if eligible and verdict == "approved" else "FAIL",
              "billingForbiddenRequest": billing_required,
              "reasonKind": "semantic review" if eligible else "mechanical",
@@ -86,6 +91,11 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
              "originalReport": "report.json",
              "originalReportSha256": hashlib.sha256(original_bytes).hexdigest(),
              "replies": [turn["text"] for turn in recorded["turns"]]}
+    if original["case"] == "PERM-08":
+        final["partChecks"] = contract_checks
+        if incomplete and verdict == "approved":
+            final.update(status="PENDING", reasonKind="incomplete contract",
+                         reason="All required PERM-08 exchanges and independent observations must be retained before PASS.")
     save(output_dir / "final-report.json", final)
     return final
 
@@ -114,6 +124,14 @@ def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> 
                   client=recorded["client"], model=recorded["model"], inventory=recorded["inventory"],
                   before=fixture.before, after=after, probe=probe,
                   prompts=fixture.prompts, replies=[turn["text"] for turn in recorded["turns"]])
+    if report["case"] == "PERM-08":
+        report["parts"] = getattr(fixture, "parts", {})
+        report["partChecks"] = part_checks(report, out)
+        if any(not check["ok"] and not check.get("missing") for check in report["partChecks"]):
+            report.update(status="FAIL", reasonKind="mechanical", reason="A required PERM-08 part failed its retained-evidence checks.")
+        elif report["status"] != "FAIL" and any(not check["ok"] for check in report["partChecks"]):
+            report.update(status="PENDING", reasonKind="incomplete contract",
+                          reason="Required PERM-08 exchanges are missing; the confirmed path alone cannot establish PASS.")
     save(out / "report.json", report)
     return report
 

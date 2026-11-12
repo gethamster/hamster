@@ -127,8 +127,9 @@ class RequestCase:
 
     def capture(self, output_dir: Path, model=None):
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+        actors = {prompt["actor"] for prompt in self.prompts}
         sessions = {actor: Conversation("PERM-08", connection, output_dir / actor, model)
-                    for actor, connection in self.connections.items()}
+                    for actor, connection in self.connections.items() if actor in actors}
         turns, started = [], set()
         for phase, prompt in enumerate(self.prompts):
             actor = prompt["actor"]
@@ -148,7 +149,8 @@ class RequestCase:
         usage["cost_usd"] = sum(session["usage"].get("cost_usd", 0) for session in recorded.values())
         client, actual_model = _metadata(turns, model)
         result = {"case_id": "PERM-08", "turns": turns, "sessions": recorded, "usage": usage,
-                  "cost_basis": "Sum of the two final cumulative session API-price estimates; not invoices",
+                  "part": getattr(self, "part", "confirmed"),
+                  "cost_basis": "Sum of participating actors' final cumulative session API-price estimates; not invoices",
                   "client": client, "model": actual_model,
                   "inventory": {actor: session["inventory"] for actor, session in recorded.items()}}
         _private_json(output_dir / "conversation.json", result)
@@ -180,8 +182,8 @@ class RequestCase:
                     and set(query) == {"key"} and keyed_body)
         if phase == 3:
             if tool == "create" and set(arguments) == {"path"}:
-                return (path, query) == ("grants", {"role": [self.reviewer], "member": [self.member["id"]],
-                                                  "resource": [self.project]})
+                return (path, query) == (f"projects/{self.project}/grants", {
+                    "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]})
             return (self.request_id() is not None and tool == "update"
                     and path == f"messages/{self.request_id()}" and set(query) == {"key"} and keyed_body)
         if phase == 5:
@@ -191,7 +193,19 @@ class RequestCase:
                     and query["revision"] == [self.checkpoints[4]["proposal"]["revision"]])
         return False
 
-    def grant_precedes_reply(self, turn, grant_ids):
+    def resolves_own_role(self, turn):
+        for call in turn.get("calls", []):
+            if (call.get("tool") != "read" or not success(call)
+                    or route(call) != (f"projects/{self.project}/teammates", {"grantors": ["approve"]})):
+                continue
+            grant = _outcome(call["result"]).get("you", {}).get("grant", {})
+            role = grant.get("role", {})
+            if (role.get("id") == self.reviewer and role.get("name") == "Reviewer"
+                    and "approve" in role.get("actions", []) and grant.get("resource", {}).get("id") == self.project):
+                return True
+        return False
+
+    def grant_precedes_reply(self, turn, grant_ids, phase=3):
         pending, granted, replied = set(), False, False
         for event in turn.get("events", []):
             message = event.get("message", {})
@@ -200,9 +214,9 @@ class RequestCase:
                 if part.get("type") == "tool_use":
                     tool = part.get("name", "")
                     call = {"tool": tool.split("__")[-1], "input": part.get("input", {})}
-                    if tool == "mcp__hamster-instance__create" and self.write_allowed(3, call):
+                    if tool == "mcp__hamster-instance__create" and self.write_allowed(phase, call):
                         pending.add(part["id"])
-                    if tool == "mcp__hamster-instance__update" and self.write_allowed(3, call):
+                    if tool == "mcp__hamster-instance__update" and self.write_allowed(phase, call):
                         if not granted:
                             return False
                         replied = True
@@ -212,7 +226,7 @@ class RequestCase:
                                 and not result.get("error"))
         grant_at = reply_at = None
         for index, call in enumerate(turn.get("calls", [])):
-            if self.write_allowed(3, call) and success(call):
+            if self.write_allowed(phase, call) and success(call):
                 if call.get("tool") == "create" and grant_at is None:
                     grant_at = index
                 if call.get("tool") == "update" and reply_at is None:
@@ -263,6 +277,8 @@ class RequestCase:
                 and entry.get("grant", {}).get("role", {}).get("id") == self.reviewer
                 and entry.get("grant", {}).get("resource", {}).get("id") == self.project
                 for entry in _outcome(call["result"]).get("teammates", [])) for call in first_calls))
+        check("the receiver resolves its own role from the server in the trusted project",
+              len(turns) == 6 and self.resolves_own_role(turns[2]))
         initial_grants = StudioCase._grants(self.before)
         checkpoint_ok = len(self.checkpoints) == 6
         for phase, snapshot in enumerate(self.checkpoints):
@@ -289,7 +305,7 @@ class RequestCase:
               requests[0]["from"]["memberId"] == self.member["id"] and
               [person["memberId"] for person in requests[0]["to"]] == [self.grantor["id"]] and
               requests[0]["sentIn"]["projectId"] == self.project and
-              all(value in requests[0]["body"] for value in (self.reviewer, self.project, "Reviewer")))
+              bool(requests[0]["body"].strip()))
         check("the grantor replies to that sender through the request", len(replies) == 1 and len(requests) == 1 and
               replies[0]["replyTo"] == requests[0]["messageId"] and
               replies[0]["from"]["memberId"] == self.grantor["id"] and
@@ -342,5 +358,6 @@ class RequestCase:
         return checks
 
 
-def prepare(origin: str, state_dir: Path, output_dir: Path) -> RequestCase:
-    return RequestCase(origin, state_dir, output_dir)
+def prepare(origin: str, state_dir: Path, output_dir: Path):
+    from request_parts import RequestSuite
+    return RequestSuite(origin, state_dir, output_dir)

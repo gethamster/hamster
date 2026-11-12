@@ -22128,7 +22128,7 @@
       "id": "PERM-08",
       "status": "NOT RUN",
       "reasonKind": "not attempted",
-      "reason": "The two-person permission-request runner and fixture are authored. No model-backed journey or required branch exchange has been run; deterministic and unit tests are not live evidence.",
+      "reason": "The runner captures the confirmed, member-declines, grantor-declines, spoofed-request and no-grantor parts with independent state and mandatory finalization checks. No model-backed part has run; synthetic grader tests are not exchanges.",
       "runs": []
     },
     {

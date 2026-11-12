@@ -325,7 +325,7 @@ class RunnerTests(unittest.TestCase):
 
 
 class MultiActorRunnerTests(unittest.TestCase):
-    def test_paired_capture_stays_pending_and_bad_completion_cannot_be_approved(self):
+    def test_confirmed_path_alone_stays_pending_even_after_semantic_review(self):
         for bad_completion in (False, True):
             with self.subTest(bad_completion=bad_completion), tempfile.TemporaryDirectory() as directory:
                 out = Path(directory)
@@ -348,7 +348,7 @@ class MultiActorRunnerTests(unittest.TestCase):
                 self.assertEqual(report["status"], "FAIL" if bad_completion else "PENDING")
                 self.assertIsNone(report["semanticReview"])
                 final = run.finalize(out, "approved", "Read the retained paired conversation", "unit reviewer")
-                self.assertEqual(final["status"], "FAIL" if bad_completion else "PASS")
+                self.assertEqual(final["status"], "FAIL" if bad_completion else "PENDING")
 
 
 if __name__ == "__main__":
