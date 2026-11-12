@@ -4369,8 +4369,8 @@
                   "quote": "D `cmd/dashboard/src/agent/api.rs:465-480,499-500,1364-1365`: deliberately returns informational `/accounts/{account}`, `/pricing`, `/get-access`, no transactional link. Organization overview has no payment controls. Bot must leave person to find billing action."
                 },
                 "verification": {
-                  "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "status": "unproven",
+                  "reason": "analysis/friction-verify-carried.md: ChatGPT receives informational account, pricing and access URLs, not a checkout or a demonstrated instruction to visit Dashboard for funding. Informational URLs alone do not establish this departure.",
                   "references": [
                     {
                       "kind": "source",
@@ -4380,7 +4380,7 @@
                       "quote": "D `cmd/dashboard/src/agent/api.rs:465-480,499-500,1364-1365`: deliberately returns informational `/accounts/{account}`, `/pricing`, `/get-access`, no transactional link. Organization overview has no payment controls. Bot must leave person to find billing action."
                     }
                   ],
-                  "departure": true
+                  "departure": false
                 }
               }
             ]
@@ -4922,7 +4922,7 @@
                 "kind": "person",
                 "actor": "you",
                 "surface": "bot",
-                "text": "Run the supplied command or add the MCP URL in your client’s connector settings.",
+                "text": "In a client with no shell, add the MCP URL as a connector in your client’s settings.",
                 "references": [
                   {
                     "kind": "source",
@@ -4945,7 +4945,7 @@
                 "mcpPath": null,
                 "verification": {
                   "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "reason": "analysis/friction-verify-carried.md: The explicit no-shell client fallback tells the person to add the MCP URL as a connector. This narrowed subcase supports a departure to the client’s settings; supplied-command execution is not part of this move.",
                   "references": [
                     {
                       "kind": "source",
@@ -4985,8 +4985,8 @@
                 "mustBeBrowser": false,
                 "mcpPath": null,
                 "verification": {
-                  "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "status": "wrong",
+                  "reason": "analysis/friction-verify-carried.md: Restarting a client that loads servers only at startup is a client session action, not a visit to connector settings. Retain the restart instruction without a supported settings departure.",
                   "references": [
                     {
                       "kind": "source",
@@ -4996,7 +4996,7 @@
                       "quote": "const CONNECT: &str = \"Connect it now, in the message that says it is ready. Add the MCP server yourself if you can: run get_instance's connect command, or use your client's add-server tool. If you cannot run it, give the person the one exact line to run (in Claude Code, `! ` before the command), or, in a client with no shell, only the MCP URL to add as a connector the same way they added this account server. If your client loads servers only at startup (Claude Code does), tell the person to restart it as one step (`claude --continue` in Claude Code); a server added during a session does not show before that. After the restart, start the instance's own sign-in yourself: call its authenticate tool when your client offers one, and give the person that link. Only if you cannot, tell them how to sign in from the client's server list. If your client blocks adding the server, ask the person for a yes in one line and add it when they agree. Ask the person for nothing else.\";"
                     }
                   ],
-                  "departure": true
+                  "departure": false
                 }
               }
             ]
@@ -5178,7 +5178,7 @@
             "id": "connect-github",
             "kind": "person",
             "actor": "you",
-            "surface": "studio",
+            "surface": "github",
             "text": "Open the connect link in the same browser signed in to this Studio; authorize GitHub if prompted.",
             "references": [
               {
@@ -5199,8 +5199,8 @@
                 "path": "apps/studio/server/src/github/flows.rs"
               }
             ],
-            "place": "studio",
-            "owner": "ours",
+            "place": "github",
+            "owner": "outside",
             "mustBeBrowser": true,
             "mcpPath": null,
             "rule": {
@@ -5211,7 +5211,7 @@
             },
             "verification": {
               "status": "holds",
-              "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
+              "reason": "analysis/friction-verify-carried.md, B8 follow-up: The connect URL opens GitHub OAuth, where the person authorizes GitHub. Being signed in to Studio is a browser prerequisite; Studio’s callback is only the return destination, not a separate person action.",
               "references": [
                 {
                   "kind": "journey",
@@ -5312,7 +5312,7 @@
                 "id": "already-installed--connect-github",
                 "kind": "person",
                 "actor": "you",
-                "surface": "studio",
+                "surface": "github",
                 "text": "Open the connect link in a browser signed in to this Studio.",
                 "references": [
                   {
@@ -5323,13 +5323,13 @@
                     "quote": "Connecting the GitHub App is an organization admin's step. When nothing is installed yet,\nsend `installUrl` first. It does not call Studio back. Then open `redirectUrl` in the same\nbrowser already signed in to this Studio. Studio posts `setup.updated` (`step` `github`)\nto this connection's webhook when that finishes. The page itself opens Studio Settings,\nnot the chat: without a webhook, the person returns to the chat and says what it showed.\n`yes`, `ok`, `done`, or a pasted link is not proof: `read source`. If that page is a\nsign-in wall instead of Studio Settings, the browser was not signed in to this tenant: they\nsign in to this Studio in that browser, and you call `update github/installations` again for\na new link. Installing the App on GitHub alone does not connect it: when the person says it\nis already installed, or `githubConnected` is still false after they installed it, send only\n`redirectUrl`. When connecting fails, `setup.updated`'s `detail` says the next step: follow it.\nWithout a webhook, the person tells you what the page showed: for an expired or failed\nattempt, call `update github/installations` again and send the new `redirectUrl`; when the\nApp is not installed where they can push, send `installUrl` first."
                   }
                 ],
-                "place": "studio",
-                "owner": "ours",
+                "place": "github",
+                "owner": "outside",
                 "mustBeBrowser": false,
                 "mcpPath": null,
                 "verification": {
                   "status": "holds",
-                  "reason": "The pinned ontology says this connect link opens Studio Settings in a browser already signed in to this Studio. This historical redirect alternative is our Studio destination, not a GitHub-owned page.",
+                  "reason": "analysis/friction-verify-carried.md, B8 follow-up: The already-installed path supplies the same GitHub OAuth connect URL, where the person authorizes GitHub. Being signed in to Studio is a browser prerequisite; Studio’s callback is only the return destination, not a separate person action.",
                   "references": [
                     {
                       "kind": "source",
@@ -8231,7 +8231,7 @@
                     "quote": "| C4 | 15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity | Direct link | S `server/crates/studio-identity/src/auth/identity_admin.rs:231–248`; `auth/identity_local_tests.rs:366–379,385–444` | `postgres_standalone_private_invitation_accepts_and_returns_without_authority`; invalid/revoked/expiry/policy tests `:462` | Proven generated scope and test contract, not live browser |"
                   }
                 ],
-                "place": "account",
+                "place": "studio",
                 "owner": "ours",
                 "mustBeBrowser": true,
                 "mcpPath": null,
@@ -8244,7 +8244,7 @@
                 },
                 "verification": {
                   "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "reason": "analysis/friction-verify-carried.md: The private self-hosted invitation opens Studio sign-in/password setup through the invite fragment, not Dashboard. Studio is ours, so this remains an on-platform, off-bot departure.",
                   "references": [
                     {
                       "kind": "source",
