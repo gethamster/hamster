@@ -85,11 +85,6 @@ pub enum Input {
 /// context, so a session of twenty minutes costs four calls at this limit and ten at 120 s.
 const INSPECT_WAIT_MAX_SECS: u64 = 300;
 
-/// What a coding session reads to prepare a thread's walkthrough, written beside the
-/// attempts so that a task names it by path and does not repeat it.
-pub const WALKTHROUGH_GUIDE: &str = include_str!("../delivery/walkthrough.md");
-const WALKTHROUGH_GUIDE_FILE: &str = "walkthrough.md";
-
 /// An inspect's wait: none by default, at most `INSPECT_WAIT_MAX_SECS`.
 fn inspect_wait(seconds: Option<u64>) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.unwrap_or(0).min(INSPECT_WAIT_MAX_SECS))
@@ -650,18 +645,6 @@ impl Supervisor {
         Ok(command)
     }
 
-    /// Puts the files a task names by path where the session reads them, replacing a copy
-    /// an earlier release wrote.
-    fn write_guides(&self) -> anyhow::Result<()> {
-        let path = self.root.join(WALKTHROUGH_GUIDE_FILE);
-        if std::fs::read_to_string(&path).is_ok_and(|current| current == WALKTHROUGH_GUIDE) {
-            return Ok(());
-        }
-        std::fs::create_dir_all(&self.root)?;
-        std::fs::write(&path, WALKTHROUGH_GUIDE)
-            .with_context(|| format!("write {}", path.display()))
-    }
-
     async fn launch(&self, attempt: &Attempt, turn: u32, text: &str) -> anyhow::Result<Turn> {
         let path = self.turn_path(&attempt.attempt_id, turn);
         if let Some(prior) = self.read::<Turn>(&path)? {
@@ -679,7 +662,6 @@ impl Supervisor {
             self.write(&path, &turn)?;
             return Ok(turn);
         }
-        self.write_guides()?;
         let mut command = self.command(attempt, turn > 1, text)?;
         let helper_command_id = if crate::minion::active()
             && std::env::var("SYSTEM_AGENT_SANDBOX_RUNTIME").as_deref() == Ok("standard")
@@ -1471,26 +1453,6 @@ mod tests {
         std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
         assert_eq!(summarize(&path).unwrap().last_error, None);
     }
-    #[test]
-    fn a_launch_leaves_the_walkthrough_guide_where_a_task_names_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("app");
-        std::fs::create_dir_all(&app).unwrap();
-        let root = dir.path().join("coding");
-        let s = Supervisor::at(&root, &app, 1);
-        s.write_guides().unwrap();
-        let path = root.join(WALKTHROUGH_GUIDE_FILE);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), WALKTHROUGH_GUIDE);
-        // A copy an earlier release wrote is replaced.
-        std::fs::write(&path, "old").unwrap();
-        s.write_guides().unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), WALKTHROUGH_GUIDE);
-        assert_eq!(
-            ROOT, "/sandbox/.coding",
-            "the guide and the minion name this path"
-        );
-    }
-
     #[test]
     fn start_and_steer_accept_a_wait() {
         use super::Input;

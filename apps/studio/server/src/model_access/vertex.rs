@@ -62,10 +62,21 @@ async fn selected(
     cfg: &Config,
     org: Uuid,
 ) -> AppResult<PgRow> {
+    connections::ensure_platform(
+        state,
+        conn,
+        &cfg.admission.tenant,
+        PROVIDER,
+        Some(cfg.binding.value()?),
+        org,
+    )
+    .await?;
     let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE")
-        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
+        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?.ok_or_else(|| super::no_hosted_connection(PROVIDER))?;
     if row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?) {
-        return Err(AppError::Forbidden);
+        return Err(super::denied(
+            "vertex: connection binding differs from configured model",
+        ));
     }
     connections::authorizer(
         state,

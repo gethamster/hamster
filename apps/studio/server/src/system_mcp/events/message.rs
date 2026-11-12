@@ -280,6 +280,12 @@ mod tests {
     use crate::{agent_access::Grant, error::AppError, team_messages};
     use chrono::{DateTime, Utc};
 
+    /// Message bodies are sealed with the Studio service secret.
+    fn with_secret() {
+        // SAFETY: database smokes run one at a time.
+        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    }
+
     async fn run(
         state: &crate::AppState,
         grant: &Grant,
@@ -292,6 +298,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_teammates_message_reply_and_acknowledge() -> anyhow::Result<()> {
+        with_secret();
         studio_db::test_util::isolated("team_messages", conversation).await
     }
 
@@ -332,6 +339,14 @@ mod tests {
         );
         assert_eq!(team_messages::pending(&pool, &bob).await?, 1);
         assert_eq!(team_messages::pending(&pool, &ana).await?, 0);
+        // Only the sealed body is stored: the database does not show the words.
+        let (plain, sealed): (Option<String>, Vec<u8>) =
+            sqlx::query_as("SELECT body,body_sealed FROM team_messages WHERE id=$1::uuid")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(plain.is_none());
+        assert!(!sealed.windows(9).any(|w| w == b"threads/x"));
         let again = run(&state, &ana, "messages.send", send).await?;
         assert_eq!(
             (again["messageId"].as_str(), &again["replayed"]),
@@ -427,12 +442,23 @@ mod tests {
         let for_bob = team_messages::changed(&pool, &bob, None, before, 10).await?;
         let ids: Vec<String> = for_bob.iter().map(|(_, m, _)| m.to_string()).collect();
         assert!(ids.contains(&id) && ids.contains(&reply_id), "{ids:?}");
+        // A message stored before bodies were sealed still reads.
+        let old: uuid::Uuid = sqlx::query_scalar("INSERT INTO team_messages(org_id,project_id,sender_id,body,operation_id,digest) VALUES($1,$2,$3,'Older words.','old',repeat('0',64)) RETURNING id")
+            .bind(ana.org_id).bind(ana.project_id).bind(ana.actor_id).fetch_one(&pool).await?;
+        sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) VALUES($1,$2)")
+            .bind(old)
+            .bind(bob.actor_id)
+            .execute(&pool)
+            .await?;
+        let older = run(&state, &bob, "messages.get", json!({"messageId": old})).await?;
+        assert_eq!(older["body"], "Older words.", "{older}");
         Ok(())
     }
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_an_older_webhook_gets_the_messages_still_waiting() -> anyhow::Result<()> {
+        with_secret();
         studio_db::test_util::isolated("team_messages_late_webhook", late_webhook).await
     }
 
@@ -498,6 +524,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_a_message_from_another_project_reaches_every_connection() -> anyhow::Result<()>
     {
+        with_secret();
         studio_db::test_util::isolated("team_messages_other_project", other_project).await
     }
 

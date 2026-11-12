@@ -1162,7 +1162,7 @@ fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
 }
 
 fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
-    let rest = "readWith returns its pull request and, when it took one, its walkthrough images.";
+    let rest = "readWith returns its pull request.";
     let titles = result_titles(data);
     let published = if titles.is_empty() {
         String::new()

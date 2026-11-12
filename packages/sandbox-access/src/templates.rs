@@ -382,7 +382,7 @@ pub(crate) async fn converge_owner_placement_locked(
     app: &crate::App,
     binding: &Binding,
     template: &str,
-    _mutation: &tokio::sync::MutexGuard<'_, ()>,
+    _mutation: &crate::store::MutationGuard<'_>,
 ) -> Result<(), ApiError> {
     let placement = app
         .config
