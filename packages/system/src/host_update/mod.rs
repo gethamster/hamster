@@ -18,6 +18,8 @@ mod stage;
 mod state;
 mod verify;
 
+#[cfg(test)]
+pub(crate) use engine::Host;
 pub(crate) use engine::NativeHost;
 pub(crate) use initial::verify_protected_installation;
 pub(crate) use initial::{prepare_initial_catalog, record_initial_catalog, verify_initial_catalog};

@@ -322,6 +322,16 @@ async fn investigate(
         .check(user.user_id, org, project, "create")
         .await?;
     let mut query = input.evidence;
+    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+    if Clients::configured(org)?
+        .within_signals_project(project)
+        .product_telemetry(&backend, &tenant)?
+    {
+        if query.get("scope").is_some_and(|value| value != "product") {
+            return Err(AppError::Forbidden);
+        }
+        query.insert("scope".into(), "product".into());
+    }
     for field in ["start", "end"] {
         let value = query
             .get(field)

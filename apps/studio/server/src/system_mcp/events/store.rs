@@ -21,6 +21,7 @@ pub struct Subscription {
     /// Sent as the `Authorization` header (Studio-configured webhooks only).
     pub auth_header: Option<String>,
     pub observed_through: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 pub struct New<'a> {
@@ -70,9 +71,29 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
         .fetch_one(&mut *tx).await?;
     if created {
         record_seen(&mut tx, new.id, new.seen).await?;
+        start_from_waiting_messages(&mut tx, new.id).await?;
     }
     tx.commit().await?;
     Ok(true)
+}
+
+/// A new `message.updated` subscription starts at the member's oldest message still waiting
+/// for them, so a message sent before the webhook existed still reaches it. The sweep skips
+/// older messages that no longer wait. Other events are untouched.
+async fn start_from_waiting_messages(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    subscription: &str,
+) -> AppResult<()> {
+    sqlx::query("UPDATE mcp_event_subscriptions s SET observed_through=least(s.observed_through,( \
+        SELECT min(t.created_at) FROM team_messages t JOIN team_message_recipients r ON r.message_id=t.id \
+        JOIN agent_connections c ON c.id=s.grant_id \
+        WHERE r.recipient_id=c.actor_id AND t.org_id=c.org_id AND r.state='pending')) \
+        WHERE s.id=$1 AND s.event=$2")
+        .bind(subscription)
+        .bind(super::MESSAGE_UPDATED)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Record the states a new subscription starts from.
@@ -218,8 +239,9 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .bind(minutes(super::ROTATION))
         .execute(pool)
         .await?;
+    add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -234,9 +256,39 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             previous_secret: row.get("previous_secret"),
             auth_header: row.get("auth_header"),
             observed_through: row.get("observed_through"),
+            created_at: row.get("created_at"),
         })
         .collect();
     Ok((now, subscriptions))
+}
+
+/// Teammates' messages always reach a Studio-configured webhook. One saved before
+/// `message.updated` existed gets its subscription here, under the webhook's URL, header and
+/// secret, and starts from the member's oldest waiting message.
+async fn add_message_events(pool: &PgPool) -> AppResult<()> {
+    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header FROM mcp_event_subscriptions s \
+        WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
+        AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
+        ORDER BY s.grant_id,s.id")
+        .bind(super::MESSAGE_UPDATED)
+        .bind(PER_GRANT)
+        .fetch_all(pool)
+        .await?;
+    let origin = serde_json::json!({"origin": "studio"});
+    for row in missing {
+        let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
+        let id = super::subscription_id(grant_id, &url, super::MESSAGE_UPDATED, &origin);
+        let mut tx = pool.begin().await?;
+        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now()) ON CONFLICT(id) DO NOTHING")
+            .bind(&id).bind(grant_id).bind(super::MESSAGE_UPDATED).bind(&url)
+            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header"))
+            .execute(&mut *tx).await?;
+        if added.rows_affected() == 1 {
+            start_from_waiting_messages(&mut tx, &id).await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
 }
 
 /// One Studio-configured webhook: the same URL, header and secret for each chosen event.
@@ -292,6 +344,7 @@ pub async fn replace_studio(
             if *event == super::DECISION_REQUESTED {
                 record_seen(&mut tx, &id, webhook.seen).await?;
             }
+            start_from_waiting_messages(&mut tx, &id).await?;
         }
     }
     tx.commit().await?;

@@ -36,6 +36,12 @@ pub(super) fn available(config: &Config) -> Result<()> {
 }
 fn os_available(config: &Config) -> Result<()> {
     available(config)?;
+    let resume = config.state_dir.join("updates/resume-pending.json");
+    config::no_symlinks(&resume)?;
+    ensure!(
+        !resume.exists(),
+        "an unfinished resume operation requires recovery before OS maintenance"
+    );
     let reader = config.state_dir.join("updates/reader-journal.json");
     config::no_symlinks(&reader)?;
     ensure!(

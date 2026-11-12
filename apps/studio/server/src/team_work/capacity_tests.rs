@@ -244,6 +244,96 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(want(&state, second).await?, "stop");
     assert_eq!(want(&state, unfinished).await?, "stop");
 
+    // Leave storage room for both queued starts; isolate the running-slot boundary.
+    unsafe {
+        std::env::set_var(RETAINED_VAR, "4");
+    }
+    // A failed thread lost its terminal coding callback and has no draft. A recent
+    // code checkpoint protects it independently of the expired coding observation.
+    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+        .bind(running)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '2 hours',last_preview_at=NULL WHERE thread_id=$1")
+        .bind(running).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id,updated_at) VALUES($1,'lost-terminal-callback','claude',1,'running',1,$2,now()-interval '2 hours')")
+        .bind(running).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,1,1,1,$4,'[]')")
+        .bind(Uuid::new_v4()).bind(running).bind("c".repeat(64)).bind(running.to_string()).execute(&pool).await?;
+    assert!(
+        !crate::team_work::minion::idle_one(&state).await?,
+        "a recent checkpoint protects coding even after its observation expires"
+    );
+    sqlx::query(
+        "UPDATE team_code_checkpoints SET created_at=now()-interval '2 hours' WHERE thread_id=$1",
+    )
+    .bind(running)
+    .execute(&pool)
+    .await?;
+    // Once both signs of life expire, the same stop handshake must free capacity.
+    // The unresolved running ledger must not veto this first idle decision forever.
+    assert!(crate::team_work::minion::idle_one(&state).await?);
+    assert_eq!(want(&state, second).await?, "stop");
+    let phase: String =
+        sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+            .bind(running)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(phase, "suspend_requested");
+    let coding: String =
+        sqlx::query_scalar("SELECT state FROM team_coding_attempts WHERE thread_id=$1")
+            .bind(running)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        coding, "running",
+        "lease expiration does not rewrite history"
+    );
+    // History quiescence is exercised by the minion lifecycle contract.
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
+        .bind(running)
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "stop");
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"acknowledge","threadId":running,"generation":1}),
+    )
+    .await?;
+    assert_eq!(
+        want(&state, second).await?,
+        "stop",
+        "acknowledgement is not physical stop"
+    );
+    let coding: String =
+        sqlx::query_scalar("SELECT state FROM team_coding_attempts WHERE thread_id=$1")
+            .bind(running)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(coding, "running", "acknowledgement is not physical stop");
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"stopped","threadId":running,"generation":1,"sandboxId":running.to_string()}),
+    ).await?;
+    assert_eq!(want(&state, second).await?, "run");
+    let coding: String =
+        sqlx::query_scalar("SELECT state FROM team_coding_attempts WHERE thread_id=$1")
+            .bind(running)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        coding, "interrupted",
+        "physical stop closes unresolved coding"
+    );
+    let retained: (String, Option<String>, String) = sqlx::query_as("SELECT e.phase,e.retire_reason,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.sandbox_id=$2")
+        .bind(running).bind(running.to_string()).fetch_one(&pool).await?;
+    assert_eq!(retained, ("suspended".into(), None, "failed".into()));
+    assert_eq!(
+        want(&state, running).await?,
+        "stop",
+        "no wake means no restart loop"
+    );
+
     // A deployment that declares no budget admits every start.
     unsafe {
         std::env::remove_var(RUNNING_VAR);

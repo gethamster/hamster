@@ -66,6 +66,8 @@ struct Scripted {
     delete_requests: Mutex<Vec<String>>,
     expected_delete_state: Mutex<Option<PathBuf>>,
     upload_denied: Mutex<bool>,
+    /// The answers the next uploads get instead of being stored, last one first.
+    uploads_declined: Mutex<Vec<tonic::Status>>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
@@ -75,6 +77,10 @@ struct Scripted {
     /// The gateway declines sandbox commands at its admission limit.
     exec_refused: Mutex<bool>,
     transfer_fails: Mutex<bool>,
+    /// Access answers the copy with this status.
+    transfer_refused: Mutex<Option<tonic::Status>>,
+    /// Access answers the thaw of the source with this status.
+    thaw_refused: Mutex<Option<tonic::Status>>,
     transfer_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     restore_definitions_fails: Mutex<bool>,
     docker_cli_missing: Mutex<bool>,
@@ -85,6 +91,7 @@ struct Scripted {
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
+    stop_observation: Mutex<Option<(String, Phase)>>,
     stop_denied_names: Mutex<std::collections::HashSet<String>>,
     stop_unavailable_once: Mutex<std::collections::HashSet<String>>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
@@ -187,6 +194,12 @@ impl Placement for Scripted {
             .unwrap()
             .insert(target_name.to_owned());
         self.set(source_name, source_id, Phase::Other)?;
+        if let Some(status) = self.transfer_refused.lock().unwrap().as_ref() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                status,
+            ));
+        }
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
         Ok(())
     }
@@ -483,9 +496,15 @@ impl Placement for Scripted {
             gate.notified().await;
         }
         self.set(name, id, Phase::Stopped)?;
+        let (id, phase) = self
+            .stop_observation
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| (id.to_owned(), Phase::Stopped));
         Ok(Sandbox {
-            id: id.to_owned(),
-            phase: Phase::Stopped,
+            id,
+            phase,
             unschedulable: false,
         })
     }
@@ -571,6 +590,12 @@ impl Placement for Scripted {
             );
         }
         if command.get(1).is_some_and(|value| value == "thaw") {
+            if let Some(status) = self.thaw_refused.lock().unwrap().as_ref() {
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell access returned",
+                    status,
+                ));
+            }
             ensure!(
                 self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Ready)),
                 "thaw requires a running verified source"
@@ -591,6 +616,13 @@ impl Placement for Scripted {
                 return Err(crate::openshell::rpc::status_error(
                     "OpenShell access returned",
                     &tonic::Status::permission_denied("upload denied"),
+                ));
+            }
+            if let Some(status) = self.uploads_declined.lock().unwrap().pop() {
+                self.log(format!("upload declined {name}"));
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell execution returned",
+                    &status,
                 ));
             }
             self.uploads
@@ -1764,13 +1796,68 @@ async fn a_quiesced_thread_is_stopped_after_acknowledging() {
         vec![lifecycle("acknowledge", 200), lifecycle("stopped", 200)],
     )
     .await;
+    let record = h.owner.store.get(THREAD).unwrap().clone();
     h.owner
         .converge(&desired("stop", "quiesced"))
         .await
         .unwrap();
     assert_eq!(h.sent("acknowledge").await.len(), 1);
     assert_eq!(h.placement.calls(), [format!("stop {NAME}")]);
-    assert_eq!(h.sent("stopped").await.len(), 1);
+    let receipts = h.sent("stopped").await;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["sandboxId"], SANDBOX);
+    assert_eq!(receipts[0]["generation"], 3);
+    assert_eq!(h.owner.store.get(THREAD).unwrap(), &record);
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap()[NAME],
+        (SANDBOX.to_owned(), Phase::Stopped)
+    );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_stop_withholds_receipt_and_retries_while_suspending() {
+    for (id, phase) in [
+        ("replacement-sandbox", Phase::Stopped),
+        ("replacement-sandbox", Phase::Ready),
+        (SANDBOX, Phase::Ready),
+    ] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("acknowledge", 200), lifecycle("stopped", 200)],
+        )
+        .await;
+        let record = h.owner.store.get(THREAD).unwrap().clone();
+        *h.placement.stop_observation.lock().unwrap() = Some((id.to_owned(), phase));
+        let error = h
+            .owner
+            .converge(&desired("stop", "quiesced"))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("thread sandbox stop is not confirmed")
+        );
+        assert_eq!(h.sent("acknowledge").await.len(), 1);
+        assert!(h.sent("stopped").await.is_empty());
+        assert_eq!(h.placement.calls(), [format!("stop {NAME}")]);
+        assert_eq!(h.owner.store.get(THREAD).unwrap(), &record);
+
+        h.owner
+            .converge(&desired("stop", "suspending"))
+            .await
+            .unwrap();
+        assert_eq!(h.sent("acknowledge").await.len(), 1);
+        let receipts = h.sent("stopped").await;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0]["sandboxId"], SANDBOX);
+        assert_eq!(receipts[0]["generation"], 3);
+        assert_eq!(
+            h.placement.calls(),
+            [format!("stop {NAME}"), format!("stop {NAME}")]
+        );
+        assert_eq!(h.owner.store.get(THREAD).unwrap(), &record);
+    }
 }
 
 #[tokio::test]
@@ -2038,7 +2125,7 @@ async fn a_running_workspace_reboots_in_place_under_any_grant() {
         old.execution_sha256 = Some(if previous_grant {
             "booted-under-the-previous-grant".into()
         } else {
-            boot::execution_sha256(&h.owner.config.root).unwrap()
+            boot::Grant::read(&h.owner.config.root).unwrap().sha256
         });
         let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
         h.placement
@@ -2090,46 +2177,195 @@ fn active_workspace() -> Value {
 
 #[tokio::test]
 async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
+    const QUIET: &str = "installed agent changed while the workspace was quiet";
+    const LIMIT: &str = "installed agent changed and the workspace was not quiet for 24 hours";
     let installed = "b".repeat(64);
-    for (booted, quiet, upgrades) in [
-        ("a".repeat(64), Some(299), false),
-        ("a".repeat(64), None, false),
-        (installed.clone(), Some(3600), false),
-        ("a".repeat(64), Some(300), true),
+    let day = 24 * 60 * 60;
+    // (booted agent, quiet seconds, seconds already behind, the reason it ends for)
+    for (booted, quiet, behind, ends) in [
+        ("a".repeat(64), Some(299), None, None),
+        ("a".repeat(64), None, None, None),
+        (installed.clone(), Some(3600), None, None),
+        ("a".repeat(64), Some(300), None, Some(QUIET)),
+        // In constant use: it moves anyway once it has been behind for a day.
+        ("a".repeat(64), Some(0), Some(day - 60), None),
+        ("a".repeat(64), Some(0), Some(day), Some(LIMIT)),
+        ("a".repeat(64), Some(300), Some(day), Some(QUIET)),
+        // A mark left from an earlier agent does not end a generation on the installed one.
+        (installed.clone(), Some(0), Some(day), None),
     ] {
         let mut h =
             Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
         h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
-        let key = workspace_key("project-1");
-        let mut record = h.owner.store.get(THREAD).unwrap().clone();
-        record.kind = Some("workspace".into());
-        record.name = "tw-project1".into();
-        record.generation = Some(3);
-        record.agent_digest = Some(booted.clone());
-        let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
-        h.placement
-            .sandboxes
-            .lock()
-            .unwrap()
-            .insert(record.name.clone(), prior);
-        h.owner.store.remove(THREAD).unwrap();
-        h.owner.store.put(&key, record).unwrap();
+        let key = serving_workspace(&mut h);
+        let now = super::workspace_image::now();
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                agent_digest: Some(booted.clone()),
+                agent_behind_since: behind.map(|behind| now - behind),
+                ..record
+            })
+            .unwrap();
         let mut env = active_workspace();
         env["quietSeconds"] = json!(quiet);
         h.owner.converge(&env).await.unwrap();
         let lost = h.sent("workspace_lost").await;
-        assert_eq!(
-            lost.len(),
-            usize::from(upgrades),
-            "{booted:.4} quiet {quiet:?}"
-        );
-        if upgrades {
-            assert_eq!(
-                lost[0]["reason"],
-                "installed agent changed while the workspace was quiet"
-            );
+        let case = format!("{booted:.4} quiet {quiet:?} behind {behind:?}");
+        assert_eq!(lost.len(), usize::from(ends.is_some()), "{case}");
+        if let Some(reason) = ends {
+            assert_eq!(lost[0]["reason"], reason, "{case}");
+        }
+        // The clock starts when the owner first sees the generation behind, and only then.
+        let since = h.owner.store.get(&key).unwrap().agent_behind_since;
+        assert_eq!(since.is_some(), booted != installed, "{case}");
+    }
+}
+
+fn execution_grant(runtime_url: &str, revision: &str) -> String {
+    execution_grant_of("t", runtime_url, revision)
+}
+
+fn execution_grant_of(tenant: &str, runtime_url: &str, revision: &str) -> String {
+    json!({"org-1": {"tenantId": tenant, "projectId": "p", "runtimeUrl": runtime_url,
+        "applicationId": "system-agent", "revision": revision}})
+    .to_string()
+}
+
+/// The harness's sandbox as team workspace `project-1`, serving generation 3.
+fn serving_workspace(h: &mut Harness) -> String {
+    let key = workspace_key("project-1");
+    let mut record = h.owner.store.get(THREAD).unwrap().clone();
+    record.kind = Some("workspace".into());
+    record.name = "tw-project1".into();
+    record.generation = Some(3);
+    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(record.name.clone(), prior);
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, record).unwrap();
+    key
+}
+
+#[tokio::test]
+async fn a_release_that_changes_only_the_revision_keeps_a_serving_workspace() {
+    const URL: &str = "http://127.0.0.1:1/";
+    // A Standalone install moves the host Agent to another port with its revision.
+    const MOVED: &str = "http://127.0.0.1:2/";
+    for (signed, released, loses) in [
+        (json!("source:a"), execution_grant(URL, "source:b"), false),
+        (json!("source:a"), execution_grant(MOVED, "source:b"), false),
+        // System signs new conversations for the released revision: an owner or a
+        // System from before the report, or a generation another owner booted.
+        (Value::Null, execution_grant(URL, "source:b"), true),
+        (json!("source:b"), execution_grant(URL, "source:b"), true),
+        (
+            json!("source:a"),
+            execution_grant_of("other", URL, "source:a"),
+            true,
+        ),
+    ] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let grant = h.owner.config.root.join("execution.json");
+        std::fs::write(&grant, execution_grant(URL, "source:a")).unwrap();
+        let booted = boot::Grant::read(&h.owner.config.root).unwrap();
+        let key = serving_workspace(&mut h);
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                execution_sha256: Some(booted.sha256.clone()),
+                execution_scope_sha256: Some(booted.scope_sha256.clone()),
+                execution_revision: booted.revision.clone(),
+                ..record
+            })
+            .unwrap();
+        std::fs::write(&grant, &released).unwrap();
+        let mut env = active_workspace();
+        env["applicationRevision"] = signed.clone();
+        h.owner.converge(&env).await.unwrap();
+        let lost = h.sent("workspace_lost").await;
+        assert_eq!(lost.len(), usize::from(loses), "{signed} {released}");
+        if loses {
+            assert_eq!(lost[0]["reason"], "organization execution grant changed");
         }
     }
+}
+
+#[tokio::test]
+async fn a_workspace_generation_reports_and_records_the_revision_it_boots_with() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    std::fs::write(
+        h.owner.config.root.join("execution.json"),
+        execution_grant("http://127.0.0.1:1/", "source:a"),
+    )
+    .unwrap();
+    let booted = boot::Grant::read(&h.owner.config.root).unwrap();
+    let key = serving_workspace(&mut h);
+    // A record an older owner kept from an earlier generation.
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            execution_scope_sha256: Some("earlier".into()),
+            execution_revision: Some("source:earlier".into()),
+            ..record
+        })
+        .unwrap();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindingId":"00000000-0000-4000-8000-000000000003",
+            "key":"test-generation-key-with-at-least-32-bytes",
+            "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+            "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+        })))
+        .mount(&h.system)
+        .await;
+    // This harness answers no readiness probe; the boot itself completes.
+    let _ = h.owner.boot_workspace("project-1", SANDBOX, 4).await;
+    let activation = h.sent("workspace_activate").await;
+    assert_eq!(activation[0]["applicationRevision"], "source:a");
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.execution_sha256, Some(booted.sha256));
+    assert_eq!(record.execution_scope_sha256, Some(booted.scope_sha256));
+    assert_eq!(record.execution_revision, booted.revision);
+}
+
+#[tokio::test]
+async fn a_grant_that_changes_during_the_boot_is_not_the_revision_the_generation_keeps() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let grant = h.owner.config.root.join("execution.json");
+    std::fs::write(&grant, execution_grant("http://127.0.0.1:1/", "source:a")).unwrap();
+    let key = serving_workspace(&mut h);
+    // The installer writes the next grant after the owner reported `source:a` and
+    // before the boot reads the grant for the sandbox.
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(move |_: &wiremock::Request| {
+            std::fs::write(&grant, execution_grant("http://127.0.0.1:1/", "source:b")).unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "bindingId":"00000000-0000-4000-8000-000000000003",
+                "key":"test-generation-key-with-at-least-32-bytes",
+                "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+                "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+            }))
+        })
+        .mount(&h.system)
+        .await;
+    let _ = h.owner.boot_workspace("project-1", SANDBOX, 4).await;
+    assert_eq!(
+        h.sent("workspace_activate").await[0]["applicationRevision"],
+        "source:a"
+    );
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(record.execution_revision, None);
+    // So System signing `source:a` does not keep this generation at the next change.
+    assert!(h.owner.booted_under_other_grant(&record, Some("source:a")));
 }
 
 #[tokio::test]
@@ -3628,6 +3864,141 @@ async fn a_starting_generation_without_a_boot_is_reported_lost_although_an_agent
     }
 }
 
+/// A team workspace whose generation 4 the owner activates and boots in the
+/// harness's running sandbox. Returns its key and the `starting` desired state.
+async fn activated_workspace(h: &mut Harness) -> (String, Value) {
+    let key = standard_workspace(h);
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    std::fs::write(h.owner.config.root.join("execution.json"), b"{}").unwrap();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindingId":BINDING_4,"key":"test-generation-key-with-at-least-32-bytes",
+            "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+            "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+        })))
+        .mount(&h.system)
+        .await;
+    let env = json!({"kind":"workspace","projectId":"project-1","want":"run",
+        "phase":"starting","generation":4,"sandboxId":SANDBOX,"organizationId":"org-1"});
+    (key, env)
+}
+
+/// The gateway's rate limit on one of the boot's calls.
+fn rate_limited() -> tonic::Status {
+    tonic::Status::resource_exhausted("gRPC rate limit exceeded")
+}
+
+/// Access's answer when it, or Studio, did not accept the owner's token.
+fn identity_not_accepted() -> tonic::Status {
+    tonic::Status::internal(
+        r#"HTTP 401 Unauthorized: {"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+    )
+}
+
+#[tokio::test]
+async fn a_boot_the_gateway_or_access_declined_is_placed_again_for_the_same_generation() {
+    // All tenants share the gateway's rate limit, and a release restarts Studio with
+    // the owner. Neither answer says anything about the sandbox, whose launcher still
+    // waits for that boot: losing the generation would cost a sandbox restart and
+    // more gateway calls.
+    for (declined, by_caller) in [(rate_limited(), true), (identity_not_accepted(), false)] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let (key, starting) = activated_workspace(&mut h).await;
+        let answer = declined.message().to_owned();
+        *h.placement.uploads_declined.lock().unwrap() = vec![declined];
+        let refused = h
+            .owner
+            .boot_workspace("project-1", SANDBOX, 4)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            backoff::refused_by_caller(&refused),
+            by_caller,
+            "{refused:#}"
+        );
+        assert!(!h.owner.booting.contains_key(&key), "no readiness wait yet");
+
+        h.owner.converge(&starting).await.unwrap();
+        assert!(
+            h.sent("workspace_lost").await.is_empty(),
+            "the generation is kept: {answer}"
+        );
+        assert_eq!(
+            h.sent("workspace_activate").await.len(),
+            1,
+            "activated once"
+        );
+        assert_eq!(
+            h.placement.calls(),
+            ["upload declined tw-project1"],
+            "the sandbox is neither stopped nor started"
+        );
+        let uploads = h.placement.uploads.lock().unwrap().clone();
+        let (ready, generation) = uploads.last().unwrap();
+        assert_eq!(ready, &format!("{BOOT}/ready"), "the whole boot is placed");
+        assert_eq!(generation, b"4");
+        assert!(
+            h.owner.awaiting_boot(&starting, "project-1"),
+            "the resumed boot waits for its agent"
+        );
+        assert!(h.owner.refused_boots.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_declined_boot_is_not_resumed_for_another_generation_or_past_the_window() {
+    for expired in [false, true] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let (key, mut starting) = activated_workspace(&mut h).await;
+        *h.placement.uploads_declined.lock().unwrap() = vec![rate_limited()];
+        assert!(
+            h.owner
+                .boot_workspace("project-1", SANDBOX, 4)
+                .await
+                .is_err()
+        );
+        if expired {
+            h.owner.refused_boots.get_mut(&key).unwrap().since =
+                Instant::now() - STARTUP_WINDOW - Duration::from_secs(1);
+        } else {
+            // System moved on: the boot this process holds is for generation 4.
+            starting["generation"] = json!(5);
+        }
+        assert!(h.owner.converge(&starting).await.is_err());
+        let lost = h.sent("workspace_lost").await;
+        assert_eq!(lost.len(), 1, "expired: {expired}");
+        assert_eq!(lost[0]["reason"], "starting with no boot in progress");
+        assert!(h.owner.refused_boots.is_empty());
+        assert!(!h.owner.booting.contains_key(&key));
+    }
+}
+
+#[tokio::test]
+async fn a_boot_that_failed_in_the_sandbox_is_not_kept() {
+    // The gateway's own Unauthenticated can mean the sandbox's supervisor lost its
+    // session, and a denial is Studio's decision: neither boot is placed again.
+    for failed in [
+        tonic::Status::unauthenticated("supervisor token rejected"),
+        tonic::Status::permission_denied("sandbox access denied"),
+    ] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        let (_, _) = activated_workspace(&mut h).await;
+        *h.placement.uploads_declined.lock().unwrap() = vec![failed];
+        assert!(
+            h.owner
+                .boot_workspace("project-1", SANDBOX, 4)
+                .await
+                .is_err()
+        );
+        assert!(h.owner.refused_boots.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_boot_that_never_answers_is_replaced_but_a_refused_boot_is_not() {
     // Three passes each report a starting generation lost, then recovery runs. Only
@@ -4617,7 +4988,10 @@ fn retained_cleanup_key(record: &Record) -> String {
         record.authority.as_ref().unwrap(),
     ))
     .unwrap();
-    format!("retained:{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+    format!(
+        "retained:{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(bytes)
+    )
 }
 
 fn two_retained_workspace_predecessors(h: &mut Harness) -> (String, String) {
@@ -4636,10 +5010,11 @@ fn two_retained_workspace_predecessors(h: &mut Harness) -> (String, String) {
             record
         })
         .unwrap();
-    h.placement.sandboxes.lock().unwrap().insert(
-        second.name.clone(),
-        ("predecessor-2".into(), Phase::Ready),
-    );
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(second.name.clone(), ("predecessor-2".into(), Phase::Ready));
     h.placement
         .stop_denied_names
         .lock()
@@ -4659,10 +5034,11 @@ async fn transient_retained_predecessor_retries_after_unrelated_permission_denia
             ..record
         })
         .unwrap();
-    h.placement.sandboxes.lock().unwrap().insert(
-        "tw-project1-4".into(),
-        ("successor-4".into(), Phase::Ready),
-    );
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tw-project1-4".into(), ("successor-4".into(), Phase::Ready));
     h.placement
         .stop_unavailable_once
         .lock()
@@ -5107,7 +5483,7 @@ async fn image_preflight_rejection_preserves_source_without_fencing() {
     h.owner.config.workspace_image_revision = Some("image-2".into());
     *h.placement.preflight_fails.lock().unwrap() = true;
     let before = h.owner.store.get(&key).unwrap().clone();
-    assert!(!h.owner.observe(&key, 3, Some(300)).await);
+    assert!(!h.owner.observe(&key, 3, Some(300), None).await);
     let after = h.owner.store.get(&key).unwrap().clone();
     assert!(after.image_behind_since.is_some());
     assert_eq!(

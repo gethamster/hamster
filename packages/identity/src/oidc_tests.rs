@@ -329,6 +329,43 @@ async fn only_an_unreachable_identity_service_is_unavailable() {
     assert!(misread.is_empty(), "{misread:#?}");
 }
 
+/// A 404 for the discovery document means nothing serves the issuer at its address, as
+/// for a hosted tenant whose public route is not published: `NotServed`, which names the
+/// route, not `Rejected`, which reads as refused credentials. No credential is sent. Any
+/// other 4xx for discovery, and a 404 from the token endpoint, stay `Rejected`.
+#[tokio::test]
+async fn an_issuer_address_that_serves_no_discovery_document_is_not_served() {
+    let grant = |authority: Authority| async move {
+        let principal = Principal::new(authority.issuer.clone(), "agent-123").unwrap();
+        authority
+            .client_credentials(&principal, "system", &["system:call"], "client", "bad", 60)
+            .await
+            .err()
+    };
+    for (discovery, expected) in [(404, Error::NotServed), (403, Error::Rejected)] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(discovery))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let authority = Authority::new(&server.uri(), None).unwrap();
+        assert_eq!(grant(authority).await, Some(expected), "{discovery}");
+    }
+    let (server, authority, _, _) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    assert_eq!(grant(authority).await, Some(Error::Rejected));
+}
+
 /// An issuer at `https://localhost` whose certificate no configured root signs.
 async fn untrusted_tls_issuer() -> String {
     use tokio_rustls::rustls::{

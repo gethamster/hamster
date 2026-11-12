@@ -151,6 +151,19 @@ Original application identity is diagnostic correlation, not a grant to act
 on that application. Delivery owns the journal cursor and durable outbox;
 repeated configuration must retain the original observation identities.
 
+Studio creates no project or Chief workspace for installation telemetry. Startup
+archives a previously generated private System Operations project when it matches
+the configured installation binding and has no repository. Its stored identity,
+conversations, and telemetry remain retained; the existing archive lifecycle stops
+its workspace and prevents further execution. Customer project Discovery reads
+only that project's Product telemetry. Provider diagnostics use the explicit
+private Platform Operations connection.
+
+Ordinary project Chief workspaces are always on by default. An explicitly configured
+`STUDIO_WORKSPACE_IDLE_SECONDS` (at least 5 seconds) enables idle sleep. Sleeping
+retains sandbox files and stored conversation history. Telemetry ingestion and
+diagnostic visibility run independently of Chief compute.
+
 A separate producer credential grants only `observations:create` within that
 operator scope. The bootstrap helper copies it and an immutable destination
 configuration into a private volume with mode 0600. Only Delivery's separate

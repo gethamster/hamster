@@ -39,6 +39,9 @@ or operator resolve it; unrelated infrastructure diagnosis is outside delivery s
 
 The thread has Node (npm, pnpm, yarn, nvm), Bun, Go, Rust (cargo, clippy,
 rustfmt), Python with uv, a C toolchain, and agent-browser with headless Chromium.
+A test runner that starts Chrome itself takes the binary from
+`$AGENT_BROWSER_EXECUTABLE_PATH` and needs the flags in `$AGENT_BROWSER_ARGS`
+(comma-separated); Chrome does not start in the thread without them.
 A project's pinned versions (`rust-toolchain.toml`, the `go.mod` toolchain,
 `.python-version`, `packageManager`, `.nvmrc` through `nvm exec`) install on demand
 into /sandbox and stay there. Package indexes are reachable read-only (publishing

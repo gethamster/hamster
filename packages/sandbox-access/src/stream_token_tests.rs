@@ -263,27 +263,111 @@ async fn a_token_that_is_not_the_callers_own_does_not_renew_the_stream() {
     }
 }
 
-/// Studio decides on the newer token: one it does not authorize is dropped, and the
-/// stream keeps presenting the token it had.
+/// Studio decides on the newer token. Its refusal is a revocation for the stream, which
+/// ends at once: here the rechecks present the opening token, which Studio authorizes,
+/// so only the renewal can have ended the stream.
 #[tokio::test]
-async fn a_newer_token_studio_does_not_authorize_is_not_taken() {
+async fn a_newer_token_studio_refuses_ends_the_stream() {
     let f = fixture().await;
     let opening = mint(&f.state, RUNTIME);
     let mut stream = open(&f, &opening).await;
     until("the stream is authorized", || studio_saw(&f, &opening)).await;
     let newer = mint(&f.state, RUNTIME);
-    *f.state.studio_reply.lock().expect("reply") = Some(serde_json::json!({"authorized": false}));
+    *f.state.studio_refuses.lock().expect("refuses") = Some(newer.clone());
     stream.send(renewal(&newer)).await;
-    until("Studio is asked with the newer token", || {
-        studio_saw(&f, &newer)
-    })
-    .await;
-    // Studio's answer is a revocation for the stream too: the next recheck ends it.
-    assert!(stream.ends_within(Duration::from_secs(3)).await);
-    let tokens = f.state.studio_tokens.lock().expect("tokens").clone();
+    let offered = std::time::Instant::now();
+    assert!(
+        stream.ends_within(Duration::from_secs(3)).await,
+        "Studio's refusal of the newer token ends the stream"
+    );
+    assert!(offered.elapsed() < Duration::from_millis(900), "at once");
+    let asked = f.state.studio_asked.lock().expect("asked").clone();
     assert_eq!(
-        tokens.iter().filter(|seen| **seen == newer).count(),
+        asked.iter().filter(|seen| **seen == newer).count(),
         1,
         "only the renewal itself presented the refused token"
+    );
+    assert_eq!(
+        forwarded(&f),
+        [init()],
+        "the renewal frame did not reach the gateway"
+    );
+}
+
+fn studio_answers(f: &Fixture, status: Option<StatusCode>) {
+    *f.state.studio_status.lock().expect("status") = status;
+}
+
+/// Studio restarts: for a while it decides nothing. The stream stays open on the token
+/// it holds and carries data meanwhile. Once Studio answers again, its refusal ends the
+/// stream within one recheck, as before.
+#[tokio::test]
+async fn a_stream_stays_open_while_studio_gives_no_decision_and_a_refusal_still_ends_it() {
+    let f = fixture().await;
+    let token = mint(&f.state, RUNTIME);
+    let mut stream = open(&f, &token).await;
+    until("the stream is authorized", || studio_saw(&f, &token)).await;
+    studio_answers(&f, Some(StatusCode::SERVICE_UNAVAILABLE));
+    assert!(
+        !stream.ends_within(Duration::from_millis(3500)).await,
+        "three rechecks without a decision do not end the stream"
+    );
+    stream.send(data(b"meanwhile")).await;
+    until("data passes while Studio gives no decision", || {
+        forwarded(&f) == [init(), data(b"meanwhile")]
+    })
+    .await;
+    studio_answers(&f, None);
+    assert!(
+        !stream.ends_within(Duration::from_millis(1500)).await,
+        "the stream stays open when Studio authorizes it again"
+    );
+    f.state.allowed.store(false, Ordering::SeqCst);
+    let revoked = std::time::Instant::now();
+    assert!(
+        stream.ends_within(Duration::from_secs(3)).await,
+        "a revoked stream ends within one recheck"
+    );
+    assert!(revoked.elapsed() < Duration::from_millis(2500));
+}
+
+/// The token a stream holds bounds it. While Studio gives no decision the stream takes
+/// no newer token, so it ends when the one it holds expires.
+#[tokio::test]
+async fn a_stream_ends_when_its_token_expires_before_studio_decides() {
+    let f = fixture().await;
+    let opening = mint_for(&f.state, RUNTIME, 4);
+    let mut stream = open(&f, &opening).await;
+    let opened = std::time::Instant::now();
+    studio_answers(&f, Some(StatusCode::BAD_GATEWAY));
+    let newer = mint(&f.state, RUNTIME);
+    stream.send(renewal(&newer)).await;
+    stream.send(data(b"after")).await;
+    until("data after the dropped renewal still passes", || {
+        forwarded(&f) == [init(), data(b"after")]
+    })
+    .await;
+    let still_open = Duration::from_millis(2500).saturating_sub(opened.elapsed());
+    assert!(
+        !stream.ends_within(still_open).await,
+        "the stream stays open while its token is valid"
+    );
+    assert!(
+        stream.ends_within(Duration::from_secs(4)).await,
+        "the stream ends when the token it holds expires"
+    );
+    assert!(
+        opened.elapsed() < Duration::from_millis(6500),
+        "the newer token did not move the bound"
+    );
+    let asked = f.state.studio_asked.lock().expect("asked").clone();
+    assert!(
+        asked.contains(&newer),
+        "the newer token was offered to Studio, which gave no decision on it"
+    );
+    assert_eq!(
+        asked.last().map(String::as_str),
+        Some(opening.as_str()),
+        "the rechecks presented the opening token to the end"
     );
 }

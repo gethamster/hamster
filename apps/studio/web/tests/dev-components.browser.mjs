@@ -22,6 +22,9 @@ const LEARNING = parseEvalCatalog(
 const TEAM = parseEvalCatalog(
   readFileSync(new URL('../../docs/team-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/team/results.md', import.meta.url), 'utf8'));
+const PERMISSION = parseEvalCatalog(
+  readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../evals/permission/results.md', import.meta.url), 'utf8'));
 const ours = (flow, text, step, platform) => fillBot(text, BOTS.platforms, { cast: step?.cast ?? flowCast(flow), selected: platform });
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -67,20 +70,21 @@ try {
   assert.equal(await index.locator('.nav-row').first().getAttribute('aria-current'), 'page');
   await index.locator('.nav-row').first().getByText(OVERVIEW.entryName, { exact: true }).waitFor();
   await overview.getByRole('heading', { name: OVERVIEW.title, exact: true }).waitFor();
-  const overviewBoxes = [...(OVERVIEW.steps ?? []), ...OVERVIEW.strips.flatMap(strip => strip.boxes)];
+  const overviewBoxes = OVERVIEW.strips.flatMap(strip => strip.boxes);
   assert.equal(await overview.locator('[data-overview-box]').count(), overviewBoxes.length);
-  assert.deepEqual(await overview.locator('.overview-main-row .overview-box-meta > span:first-child').allTextContents(),
-    (OVERVIEW.steps ?? []).map((_, index) => String(index + 1)));
-  assert.deepEqual(await overview.locator('.overview-strips .overview-box-meta > span:first-child').allTextContents(),
-    OVERVIEW.strips.flatMap(strip => strip.boxes.map(() => '')));
+  assert.deepEqual(await overview.locator('.overview-box-label').allTextContents(), overviewBoxes.map(box => box.label));
   assert.deepEqual(await overview.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => ({
     id: box.dataset.overviewBox, accessibleId: box.querySelector('.overview-box-meta .sr-only').textContent,
   }))), overviewBoxes.map(box => ({ id: box.id, accessibleId: box.id })));
+  assert.deepEqual(await overview.locator('.overview-strips > section h3').evaluateAll(headings => headings.map(heading => heading.id)),
+    OVERVIEW.strips.map(strip => `overview-strip-${strip.id}`));
   for (const strip of OVERVIEW.strips) {
     const section = overview.locator(`section[aria-labelledby="overview-strip-${strip.id}"]`);
     assert.equal(await section.locator('h3').getAttribute('id'), `overview-strip-${strip.id}`);
     assert.equal(await section.locator('h3').textContent(), getJourneyPart(strip.part).name);
-    assert.deepEqual(await section.locator('.overview-strip-heading > p').allTextContents(), strip.subtitle ? [strip.subtitle] : []);
+    assert.equal(await section.getByRole('list', { name: getJourneyPart(strip.part).name, exact: true }).count(), 1);
+    assert.deepEqual(await section.locator('[data-overview-box]').evaluateAll(boxes => boxes.map(box => box.dataset.overviewBox)),
+      strip.boxes.map(box => box.id));
     assert.deepEqual(await section.locator('[data-overview-strip-optional]').allTextContents(), strip.optional ? [MAP_STATE_NAMES.optional] : []);
   }
   const usedProof = PROOF_STATES.filter(proof => overviewBoxes.some(box => box.built && box.proof === proof.id));
@@ -90,7 +94,7 @@ try {
   assert.equal(await overview.locator('.map-legend time').count(), 0);
   assert.equal(await overview.locator('.overview-zoom').count(), 0);
   assert.equal(await overview.locator('.overview-loop').count(), 0);
-  const overviewRows = [OVERVIEW.steps ?? [], ...OVERVIEW.strips.map(strip => strip.boxes)];
+  const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
   assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
     separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
@@ -137,8 +141,57 @@ try {
   assert.equal(await overview.locator('.overview-box-actor').evaluateAll(words =>
     new Set(words.map(word => getComputedStyle(word).color)).size), 1,
     'actor and Optional words share the same muted ink');
+  const initialViewport = page.viewportSize();
+  const initiallyDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 1568, height: 1000 }]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector('.journey-canvas-viewport').getBoundingClientRect();
+        const board = document.querySelector('[data-artboard="overview"]').getBoundingClientRect();
+        return board.left >= viewport.left - 1 && board.right <= viewport.right + 1
+          && board.top >= viewport.top - 1 && board.bottom <= viewport.bottom + 1;
+      });
+      const geometry = await overview.evaluate(board => {
+        const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+          && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+        return {
+          rowsFit: [...board.querySelectorAll('.overview-row-scroll')].every(row => row.scrollWidth <= row.clientWidth + 1),
+          labels: [...board.querySelectorAll('.overview-box-label')].map(label => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+            const lineTops = [];
+            for (const rect of rects) if (!lineTops.some(top => Math.abs(top - rect.top) < 1)) lineTops.push(rect.top);
+            const bounds = label.getBoundingClientRect();
+            const card = label.closest('[data-overview-box]');
+            return {
+              id: card.dataset.overviewBox,
+              fontSize: getComputedStyle(label).fontSize,
+              lines: lineTops.length,
+              unclipped: label.scrollHeight <= label.clientHeight + 1 && label.scrollWidth <= label.clientWidth + 1
+                && contains(card.getBoundingClientRect(), bounds) && rects.every(rect => contains(bounds, rect)),
+            };
+          }),
+        };
+      });
+      const context = `${theme} ${viewport.width}x${viewport.height}`;
+      assert.ok(geometry.rowsFit, `${context}: all overview rows fit without horizontal clipping`);
+      for (const label of geometry.labels) {
+        assert.equal(label.fontSize, '14px', `${context} ${label.id}: unchanged label font`);
+        assert.ok(label.lines >= 1 && label.lines <= 3, `${context} ${label.id}: ${label.lines} label lines`);
+        assert.ok(label.unclipped, `${context} ${label.id}: full label fits inside its card`);
+      }
+    }
+  }
+  await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), initiallyDark);
+  await page.setViewportSize(initialViewport);
+  console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with unclipped 14px labels of at most three lines');
   const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
+  assert.equal(await overview.locator('a[data-overview-box]').count(), linkedBoxes.length);
   for (const box of linkedBoxes) {
     await page.getByRole('button', { name: 'Fit journey', exact: true }).click();
     const linkedFlow = JSON.parse(readFileSync(new URL(box.link.file, flowsDir), 'utf8'));
@@ -455,10 +508,12 @@ try {
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
-  // Every contract in the owning documents is listed; a new one needs no change here.
-  const scenarioCount = ['collaboration', 'invite', 'learning', 'team'].reduce((count, family) =>
+  // Every contract in the registered families is listed.
+  const scenarioCount = ['collaboration', 'invite', 'learning', 'team', 'permission'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
+  assert.equal(PERMISSION.length, 7);
+  assert.equal(scenarioCount, 75);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -486,16 +541,58 @@ try {
   assert.match(page.url(), /view=evals&eval=TEAM-01$/);
   console.log('PASS: Evals search opens the separate TEAM contract');
 
-  for (const scenario of [...INVITES, ...LEARNING, ...TEAM]) {
+  await page.getByRole('textbox', { name: 'Search evals' }).fill('PERM-04');
+  assert.equal(await evals.locator('.nav-row').count(), 1);
+  await evals.locator('.nav-row').click();
+  await page.getByRole('heading', { name: PERMISSION[3].title, exact: true }).waitFor();
+  assert.match(page.url(), /view=evals&eval=PERM-04$/);
+
+  for (const scenario of [...INVITES, ...LEARNING, ...TEAM, ...PERMISSION]) {
     await page.goto(`${server.resolvedUrls.local[0]}#dev/components?view=evals&eval=${scenario.id}`);
     const artboard = page.locator(`.journey-artboard[data-artboard="${scenario.id}"]`);
     await artboard.getByRole('heading', { name: scenario.title, exact: true }).waitFor();
     assert.equal(await artboard.locator('.artboard-status').getAttribute('data-status'), 'NOT RUN');
-    assert.ok((await artboard.innerText()).includes('written and not yet run'));
     assert.doesNotMatch(await artboard.innerText(), /validated system behavior|recorded live evaluation evidence|Recorded evidence/);
     assert.equal(await artboard.getByRole('link', { name: 'Read the validated evidence ledger' }).count(), 0);
     const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
-    assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
+    if (scenario.id.startsWith('PERM-')) {
+      assert.equal(steps.length, 0, `${scenario.id}: contract only, no authored journey`);
+      assert.ok((await artboard.innerText()).includes('Written contract, not yet run'));
+      assert.doesNotMatch(await artboard.innerText(), /Illustrated interaction|Conversations illustrate|Conversations are illustrations/);
+      assert.equal(await artboard.getByRole('heading', { name: 'Explore the interaction', exact: true }).count(), 0);
+      assert.equal(await artboard.locator(`ol[aria-label="${scenario.id} interactions"]`).count(), 0, `${scenario.id}: no empty interaction lane`);
+      assert.equal(await artboard.locator('section.journey-overall[aria-label="Demonstrations and evidence"] > ul').count(), 0,
+        `${scenario.id}: no empty interaction links`);
+      const scenarioEvidence = artboard.locator('.journey-scenario-note').filter({ has: page.getByRole('heading', { name: 'Required evidence', exact: true }) });
+      const evidenceText = await scenarioEvidence.locator('h5').evaluate(heading => heading.nextElementSibling.innerText);
+      assert.equal((await page.locator('body').innerText()).split(evidenceText).length - 1, 1,
+        `${scenario.id}: the scenario's evidence appears once on the page, beside its Given/When/Then`);
+      const sharedRules = artboard.locator('details').filter({ has: page.locator('summary', { hasText: 'Required shared permission rules' }) });
+      assert.equal(await sharedRules.count(), 1, `${scenario.id}: owning contract rules are reachable`);
+      assert.equal(await sharedRules.evaluate(details => details.parentElement.matches('section.journey-overall[aria-label="Demonstrations and evidence"]')), true,
+        `${scenario.id}: shared rules stay inside the existing evidence column`);
+      assert.equal(await sharedRules.evaluate(details => details.open), false);
+      const evidenceColumn = sharedRules.locator('..');
+      assert.equal((await evidenceColumn.innerText()).trim(), (await sharedRules.locator('summary').innerText()).trim(),
+        `${scenario.id}: the closed evidence column contains only the shared-rules control`);
+      assert.equal(await evidenceColumn.locator(':scope > *').count(), 1,
+        `${scenario.id}: no scenario-specific summary remains beside the closed disclosure`);
+      await sharedRules.locator('summary').click();
+      await sharedRules.getByRole('heading', { name: 'Setup, grading and evidence', exact: true }).waitFor({ state: 'visible' });
+      const preamble = readFileSync(new URL('../../docs/permission-eval-contracts.md', import.meta.url), 'utf8').split('\n## Permission-item coverage inventory\n', 1)[0];
+      for (const [, heading] of preamble.matchAll(/^## (.+)$/gm)) {
+        assert.ok(await sharedRules.getByRole('heading', { name: heading, exact: true }).isVisible(), `${scenario.id}: ${heading}`);
+      }
+      assert.equal(await sharedRules.getByRole('table').count(), 0, `${scenario.id}: the disclosure contains only common setup and evidence rules`);
+      assert.equal(await sharedRules.getByRole('heading', { name: 'Contracts', exact: true }).count(), 0);
+      assert.equal((await page.locator('body').innerText()).split(evidenceText).length - 1, 1,
+        `${scenario.id}: opening shared rules does not repeat the scenario's evidence`);
+    } else {
+      assert.ok(steps.length > 0, `${scenario.id}: linked interaction`);
+      assert.ok((await artboard.innerText()).includes('Illustrated interaction, written and not yet run'));
+      assert.ok((await artboard.innerText()).includes('Conversations illustrate written scenarios, not evaluated behavior or captures from the named hosts.'));
+      assert.equal(await artboard.getByRole('heading', { name: 'Explore the interaction', exact: true }).count(), 1);
+    }
     assert.equal(await artboard.locator('.journey-scenario').count(), steps.length + 1);
     assert.equal(await artboard.locator('figure').count(), steps.flatMap(step => step.screens).length);
     if (scenario.id.startsWith('LEARN-')) {
@@ -510,7 +607,7 @@ try {
           `${scenario.id}: client frames switch and Studio stays in place`);
       }
     }
-    console.log(`PASS: ${scenario.id} shows its written interaction as Not run without validation claims`);
+    console.log(`PASS: ${scenario.id} shows its written ${steps.length ? 'interaction' : 'contract'} as Not run without validation claims`);
   }
 
   const catalog = parseEvalCatalog(

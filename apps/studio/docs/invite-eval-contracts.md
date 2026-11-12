@@ -4,7 +4,7 @@ Status: written acceptance contracts, not live evaluation results.
 
 There are **21 bot Evals** and **21 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-36 COL rules, the subtotal is **57 rules**; 9 LEARN rules and 2 separate TEAM contracts make **68 registered rules**.
+36 COL rules, the subtotal is **57 rules**; 9 LEARN rules, 2 separate TEAM contracts and 7 PERM contracts make **75 registered rules**.
 Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
 INV-23–24, INV-29–30 and INV-33–40. INV-20 is unused.
 The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with three partial hosted observations, not passes.
@@ -155,7 +155,7 @@ not full evidence-section mappings or completed live Evals.
 - Today’s hosted verification, second sign-in and explicit Accept invitation path
   contradicts the intent of [3-teammate](../web/src/flows/3-teammate.json), step
   `marcus-creates-an-account-and-joins`; this records the discrepancy, not a new policy.
-- Hosted Member access currently arrives as read-only Viewer access in Studio.
+- Hosted Member access grants Editor and Executor at the Studio organization root, matching self-hosted invited contributors: read, comment, edit, create and execute, without approval, release, Git merge, access management, organization management or delegation.
 - Self-hosted private-link joining and login-page signup are existing Studio/browser
   facts, not new Evals or another browser copy in the invitation flow.
 - Missing, insufficient or expired account authorization belongs to INV-34's
