@@ -18,21 +18,14 @@ export function ToolCallItem({ operation, groupName }: ToolCallItemProps): React
 
 type TalkToolCallProps = { call: ResolvedCall };
 
-function payloadLabel(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.trim();
-  if (!text || text === "[]" || /\b(?:unrecorded|unspecified|not established|unknown)\b/i.test(text)) return undefined;
-  return text;
-}
-
 export function TalkToolCall({ call }: TalkToolCallProps): ReactNode {
-  const sends = payloadLabel(call.payload?.sends);
-  const getsBack = payloadLabel(call.payload?.getsBack);
+  const { name, sends, getsBack, refused } = call.payload;
   return <div className="mcp-talk-call" data-operation={call.tool.name} data-server={call.tool.server}>
-    <code className="mcp-talk-call-name">{call.displayName ?? toolLabel(call.tool)}</code>
-    {(sends || getsBack) && <dl className="mcp-talk-payload">
-      {sends && <div><dt>Sends</dt><dd>{sends}</dd></div>}
-      {getsBack && <div><dt>Gets back</dt><dd>{getsBack}</dd></div>}
+    <code className="mcp-talk-call-name">{name}</code>
+    {(sends || getsBack || refused) && <dl className="mcp-talk-payload">
+      {sends && <div><dt>Sends</dt>{" "}<dd><code>{sends}</code></dd></div>}
+      {getsBack && <div><dt>Gets back</dt>{" "}<dd><code>{getsBack}</code></dd></div>}
+      {refused && <div><dt>Refused</dt>{" "}<dd><code>{refused}</code></dd></div>}
     </dl>}
   </div>;
 }

@@ -138,9 +138,79 @@ function summarizeOutOfBot(action) {
   return { outOfBotMarks: [...marks.values()], outOfBotCounts: counts, missingMcpPaths };
 }
 
+export function validatePayloadSchemas(schemas, sources) {
+  if (!schemas) fail("missing payload schemas");
+  const records = { ...schemas.tools, ...schemas.operations };
+  const texts = new Map();
+  for (const [key, schema] of Object.entries(records)) {
+    texts.set(key, (schema.sourceRefs ?? []).map(id => {
+      const witness = schemas.witnesses[id];
+      if (!witness || !witness.path || !witness.lines || !witness.excerpt
+        || !sources.some(source => source.server === witness.server && source.commit === witness.commit)) fail(`unknown payload source ${key}/${id}`);
+      return witness.excerpt;
+    }).join("\n"));
+  }
+  function grounded(name, refs, context) {
+    if (!refs?.length || refs.some(ref => !texts.has(ref))) fail(`unknown payload witness ${context}`);
+    const text = refs.map(ref => texts.get(ref)).join("\n");
+    const tokens = name.match(/[A-Za-z_][A-Za-z_0-9]*/g) ?? [];
+    if (!tokens.length || tokens.some(token => !new RegExp(`\\b${token}\\b`).test(text))) fail(`unsourced payload field ${context}/${name}`);
+  }
+  for (const [key, schema] of Object.entries(schemas.tools)) {
+    if (key !== `${schema.server}:${schema.registeredToolName}`) fail(`invalid registered method ${key}`);
+    for (const field of schema.inputs) grounded(field.name, field.witnessRefs, key);
+  }
+  for (const [key, schema] of Object.entries(schemas.operations)) {
+    const tool = schemas.tools[schema.toolSchema];
+    if (!tool || schema.method !== tool.registeredToolName) fail(`unknown payload method ${key}`);
+    for (const field of schema.routeInputs ?? []) {
+      grounded(field.name, field.witnessRefs, key);
+      if (!tool.inputs.some(input => input.name === field.name)) fail(`unknown route input ${key}/${field.name}`);
+    }
+    for (const variant of [...Object.values(schema.resultVariants), ...Object.values(schema.refusals)]) {
+      for (const field of variant.fields) grounded(field.name, field.witnessRefs, key);
+      if (variant.code) grounded(variant.code, variant.witnessRefs, key);
+      if ((variant.preferred ?? []).some(name => !variant.fields.some(field => field.name === name))) fail(`unknown preferred payload field ${key}`);
+    }
+  }
+}
+
+export function deriveCallPayload(schemas, operation, selection) {
+  const schema = schemas?.operations[operation];
+  const tool = schemas?.tools[schema?.toolSchema];
+  if (!schema || !tool || !selection) fail(`missing payload projection ${operation}`);
+  const optional = selection.optionalInputs ?? [];
+  if (new Set(optional).size !== optional.length
+    || optional.some(name => !tool.inputs.some(field => field.name === name && !field.required))) fail(`invalid optional input ${operation}`);
+  if (Boolean(selection.result) === Boolean(selection.refusal)) fail(`select one payload outcome ${operation}`);
+  const refusal = selection.refusal && schema.refusals[selection.refusal];
+  const variant = refusal || schema.resultVariants[selection.result];
+  if (!variant) fail(`unknown payload outcome ${operation}`);
+  const required = new Set((schema.routeInputs ?? []).filter(field => field.required).map(field => field.name));
+  const inputFields = tool.inputs.filter(field => field.required || required.has(field.name) || optional.includes(field.name)).map(field => field.name);
+  // A union with unobserved return status cannot promise any conditional field or a fixed remainder.
+  const fields = variant.fields.filter(field => !field.conditional).map(field => field.name);
+  const outputFields = unique([...(variant.preferred ?? []).filter(name => fields.includes(name)), ...fields]).slice(0, 6);
+  const remaining = variant.fields.some(field => field.conditional) ? 0 : fields.length - outputFields.length;
+  const summary = outputFields.join(", ") + (remaining ? ` +${remaining}` : "");
+  const payload = {
+    name: schema.path === null ? schema.method : `${schema.method} ${schema.path}`,
+    inputFields, outputFields,
+  };
+  if (inputFields.length) payload.sends = inputFields.join(", ");
+  if (refusal) {
+    payload.refused = `${refusal.code}${summary ? ` · ${summary}` : ""}`;
+  } else if (summary) {
+    payload.getsBack = summary;
+  }
+  return payload;
+}
+
+
 export function buildJourneyFlow({ map, actions: definitions, groups, actors, surfaces, catalog, flowFiles, evals = [] }) {
   const files = Object.fromEntries(Object.entries(flowFiles).map(([file, flow]) => [file.split("/").at(-1), flow]));
   const operations = new Map(catalog.operations.map(operation => [toolKey(operation), operation]));
+  validatePayloadSchemas(catalog.payloadSchemas, catalog.sources);
   const actorLabels = new Map(actors.map(actor => [actor.id, actor.label]));
   const surfaceLabels = new Map(surfaces.map(surface => [surface.id, surface.label]));
   const placesById = new Map();
@@ -230,8 +300,10 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, su
           references(move.call.references, `call ${id}/${move.id}`);
           const noJourney = !definition.link || findings.some(finding => finding.kind === "no-journey" && finding.path === path && (!finding.move || finding.move === move.id) && (!finding.call || finding.call === move.call.operation));
           if (!move.call.references.some(ref => ref.kind === "source") || !noJourney && !move.call.references.some(ref => ref.kind === "journey")) fail(`call needs source and journey references ${id}/${move.id}`);
-          const { runs, ...call } = move.call;
-          return { ...move, flowKind: null, call: { ...call, tool: operation(call.operation), ...(runs ? { run: operation(runs) } : {}) } };
+          const { runs, selection, ...call } = move.call;
+          const tool = operation(call.operation);
+          const payload = deriveCallPayload(catalog.payloadSchemas, call.operation, selection);
+          return { ...move, flowKind: null, call: { ...call, payload, tool, ...(runs ? { run: operation(runs) } : {}) } };
         }
         if (!["handoff", "system", "missing"].includes(move.kind)) fail(`unknown move kind ${move.kind}`);
         return { ...move, flowKind: null };

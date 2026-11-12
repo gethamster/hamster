@@ -61,3 +61,4 @@
 .mcp-talk-payload > div { overflow-wrap: anywhere; }
 .mcp-talk-payload :is(dt, dd) { display: inline; margin: 0; }
 .mcp-talk-payload dt::after { content: ": "; }
+.mcp-talk-payload code { font-family: var(--brand-font-mono, monospace); font-size: inherit; }

@@ -1,5 +1,5 @@
 import type { Flow } from "./mcp-apps-index.mjs";
-import type { FlowMap } from "./journey-flow.mjs";
+import type { FlowMap, PayloadSchemas } from "./journey-flow.mjs";
 import type { JourneyPartId, MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
 
 export type ToolRecord = {
@@ -29,6 +29,7 @@ export type ToolCatalog = {
   partWires: { part: JourneyPartId; group: string; evidence: { step: string; operation: string }[] }[];
   notBotButtons: MissingToolCall[];
   stepCoverage?: Record<string, { kind: "person-only" | "partial" | "not-built"; missing?: MissingToolCall[] }>;
+  payloadSchemas: PayloadSchemas;
   flowMap?: FlowMap;
 };
 export function toolKey(operation: Pick<ToolRecord, "server" | "name">): string;

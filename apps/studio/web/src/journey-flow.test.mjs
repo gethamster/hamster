@@ -12,13 +12,26 @@ function fixture() {
     return { server, name, journeySteps: [], availability: [], kind: "read", surface: "tool" };
   }
   function call(operation = "instance:show_thread", id = "read") {
-    return { id, kind: "call", actor: "bot", surface: "bot", references, call: { operation, references, payload: { sends: "Thread ID", getsBack: "The question" } } };
+    return { id, kind: "call", actor: "bot", surface: "bot", references, call: { operation, references, selection: { result: "success" } } };
   }
   function person(id, place, owner, extra = {}) {
     return { id, kind: "person", actor: "you", surface: "bot", text: id, references, verification: { ...verification }, place, owner, mustBeBrowser: false, mcpPath: null, ...extra };
   }
   function action() {
     return { moves: [call()], findings: [], otherPaths: [], evalIds: [] };
+  }
+  const operations = [tool("show_thread"), tool("read_thread"), tool("inventory"), tool("status", "account")];
+  const payloadSchemas = { tools: {}, operations: {}, witnesses: {
+    fixture: { server: "instance", commit: "pinned", path: "src/tools.rs", lines: "1", excerpt: '"thread_id" "title"' },
+  } };
+  for (const operation of operations) {
+    const key = toolKey(operation);
+    payloadSchemas.tools[key] = { server: operation.server, registeredToolName: operation.name, inputs: [
+      { name: "thread_id", required: true, witnessRefs: [key] },
+    ], sourceRefs: ["fixture"] };
+    payloadSchemas.operations[key] = { toolSchema: key, method: operation.name, path: null, resultVariants: {
+      success: { fields: [{ name: "title", witnessRefs: [key] }], witnessRefs: [key] },
+    }, refusals: {}, sourceRefs: ["fixture"] };
   }
   return {
     map: {
@@ -33,7 +46,7 @@ function fixture() {
     groups: [{ id: "first", name: "First", actions: ["A", "B"] }, { id: "side", name: "Side", side: true, actions: ["C"] }],
     actors: ["you", "bot", "system", "teammate"].map(id => ({ id, label: id })),
     surfaces: ["bot", "github", "studio", "client"].map(id => ({ id, label: id })),
-    catalog: { sources: [{ server: "instance", commit: "pinned" }], operations: [tool("show_thread"), tool("read_thread"), tool("inventory"), tool("status", "account")], capabilityGroups: [{ id: "threads", name: "Threads", operations: ["instance:show_thread"] }], stepCoverage: {} },
+    catalog: { sources: [{ server: "instance", commit: "pinned" }], operations, payloadSchemas, capabilityGroups: [{ id: "threads", name: "Threads", operations: ["instance:show_thread"] }], stepCoverage: {} },
     flowFiles: { "/flows/sample.json": { id: "sample", steps: [{ id: "first", screens: [{ chat: [{ from: "person", text: "Show the thread" }] }, { card: "thread", data: { title: "Actual thread" } }] }] } },
     evals: [{ id: "passed", status: "PASS" }, { id: "pending", status: "NOT RUN" }],
     source, journey, references, verification, call, person,
@@ -534,14 +547,12 @@ test("regular calls need journey references; an absent chart link permits source
   assert.equal(model.byStep["sample#first"].tools.some(tool => tool.name === "read_thread"), false);
 });
 
-test("the generic metadata call retains its display and one underlying read", () => {
+test("the generic metadata call derives its exact name and retains one underlying read", () => {
   const input = fixture(), call = input.map.actions.A.moves[0].call;
   call.runs = "instance:read_thread";
-  call.displayName = "read knowledge/<document>";
-  call.addressing = "id-or-path";
   const action = buildJourneyFlow(input).byId.A;
   assert.equal(action.moves[0].call.run, input.catalog.operations[1]);
-  assert.equal(action.moves[0].call.displayName, call.displayName);
+  assert.equal(action.moves[0].call.payload.name, "show_thread");
   assert.deepEqual(action.calls.tools, [input.catalog.operations[0]]);
   input.map.actions.A.moves.push(input.call("instance:read_thread", "underlying"));
   assert.throws(() => buildJourneyFlow(input), /wrapper and underlying/);

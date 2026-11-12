@@ -8579,8 +8579,8 @@
                   "path": "cmd/dashboard/src/agent/mcp.rs"
                 }
               ],
-              "payload": {
-                "getsBack": "Sign-in required"
+              "selection": {
+                "refusal": "invalid_token"
               }
             }
           },
@@ -8898,8 +8898,8 @@
                   "path": "cmd/dashboard/src/agent/mcp.rs"
                 }
               ],
-              "payload": {
-                "getsBack": "Account, Verified email, Next step"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -9032,8 +9032,8 @@
                   "path": "cmd/dashboard/src/agent/next_step.rs"
                 }
               ],
-              "payload": {
-                "getsBack": "Sizes, Rates, Currency"
+              "selection": {
+                "result": "success"
               }
             }
           },
@@ -9113,9 +9113,12 @@
                   "path": "cmd/dashboard/src/agent/next_step.rs"
                 }
               ],
-              "payload": {
-                "sends": "Organization name, Slug, Size, Request ID",
-                "getsBack": "Payment required, Save-card link"
+              "selection": {
+                "refusal": "payment_required",
+                "optionalInputs": [
+                  "size",
+                  "organizationName"
+                ]
               }
             }
           }
@@ -9239,8 +9242,8 @@
                   "path": "cmd/dashboard/src/agent/next_step.rs"
                 }
               ],
-              "payload": {
-                "getsBack": "Starter credit"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -9476,9 +9479,12 @@
                   "path": "cmd/dashboard/src/agent/next_step.rs"
                 }
               ],
-              "payload": {
-                "sends": "Slug, Size, Request ID",
-                "getsBack": "Instance being created"
+              "selection": {
+                "result": "pending",
+                "optionalInputs": [
+                  "size",
+                  "organizationName"
+                ]
               }
             }
           },
@@ -9535,9 +9541,8 @@
                   "path": "cmd/dashboard/src/agent/mcp.rs"
                 }
               ],
-              "payload": {
-                "sends": "Instance ID",
-                "getsBack": "Instance ready, Instance URL, MCP URL"
+              "selection": {
+                "result": "ready"
               }
             }
           }
@@ -9706,8 +9711,8 @@
                   "path": "apps/studio/server/src/system_mcp/tools/route.rs"
                 }
               ],
-              "payload": {
-                "sends": "Path"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -10136,8 +10141,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "getsBack": "Install link, Connect link, Link expiry"
+              "selection": {
+                "result": "success"
               }
             }
           },
@@ -10306,8 +10311,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "getsBack": "GitHub connected"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -10499,8 +10504,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "getsBack": "Repositories, Default branch, Repository selection, Base branch"
+              "selection": {
+                "result": "success"
               }
             }
           },
@@ -10549,9 +10554,11 @@
                   "path": "apps/studio/server/src/system_mcp/source.rs"
                 }
               ],
-              "payload": {
-                "sends": "Repository, Base branch",
-                "getsBack": "Repository readiness, Subscription setup"
+              "selection": {
+                "result": "success",
+                "optionalInputs": [
+                  "body"
+                ]
               }
             }
           }
@@ -10807,9 +10814,11 @@
                   "path": "apps/studio/server/src/providers/oauth.rs"
                 }
               ],
-              "payload": {
-                "sends": "Provider",
-                "getsBack": "Sign-in attempt, Authorization link, Provider code, Code requirement"
+              "selection": {
+                "result": "success",
+                "optionalInputs": [
+                  "body"
+                ]
               }
             }
           },
@@ -10919,9 +10928,11 @@
                   "path": "apps/studio/server/src/system_mcp/tools/route.rs"
                 }
               ],
-              "payload": {
-                "sends": "Sign-in attempt, Authorization code",
-                "getsBack": "Sign-in status, Authorization link"
+              "selection": {
+                "result": "Submitted",
+                "optionalInputs": [
+                  "body"
+                ]
               }
             }
           },
@@ -10970,9 +10981,8 @@
                   "path": "apps/studio/server/src/system_mcp/tools/route.rs"
                 }
               ],
-              "payload": {
-                "sends": "Sign-in attempt",
-                "getsBack": "Sign-in status, Error details"
+              "selection": {
+                "result": "success"
               }
             }
           },
@@ -11009,8 +11019,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "getsBack": "Subscription connected, Ready to build"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -11289,9 +11299,11 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "sends": "Retry key, Rule document",
-                "getsBack": "Document ID, Published revision, Document link"
+              "selection": {
+                "result": "success",
+                "optionalInputs": [
+                  "body"
+                ]
               }
             }
           },
@@ -11328,9 +11340,11 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "sends": "Rule, Decision key, Reviewed revision, Decision",
-                "getsBack": "Receipt link"
+              "selection": {
+                "result": "new",
+                "optionalInputs": [
+                  "body"
+                ]
               }
             }
           },
@@ -11367,8 +11381,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "getsBack": "Accepted guidance, Decision receipts, Decider, Receipt channel"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -11614,8 +11628,11 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "sends": "Delivery request"
+              "selection": {
+                "result": "invocation",
+                "optionalInputs": [
+                  "body"
+                ]
               }
             }
           },
@@ -11648,7 +11665,7 @@
             ],
             "call": {
               "operation": "instance:show_thread",
-              "runs": "instance:read threads/<threadId>",
+              "runs": "instance:read threads",
               "references": [
                 {
                   "kind": "journey",
@@ -11671,9 +11688,8 @@
                   ]
                 }
               ],
-              "payload": {
-                "sends": "Thread",
-                "getsBack": "Thread ID, Delivery artifacts, Thread link"
+              "selection": {
+                "result": "listThreads"
               }
             }
           }
@@ -11928,9 +11944,11 @@
                   "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
                 }
               ],
-              "payload": {
-                "sends": "Thread",
-                "getsBack": "Thread ID, Delivery artifacts, Thread link"
+              "selection": {
+                "optionalInputs": [
+                  "thread_id"
+                ],
+                "result": "singleThread"
               }
             }
           },
@@ -12426,9 +12444,11 @@
                   "path": "cmd/dashboard/src/agent/mcp.rs"
                 }
               ],
-              "payload": {
-                "sends": "Instance, Recipient emails, Roles",
-                "getsBack": "Invitation outcomes, Invitation guidance"
+              "selection": {
+                "result": "success",
+                "optionalInputs": [
+                  "instanceId"
+                ]
               }
             }
           }
@@ -12851,7 +12871,7 @@
               {
                 "id": "team-m07",
                 "kind": "person",
-                "actor": "teammate",
+                "actor": "you",
                 "surface": "account",
                 "text": "7. Existing member needs higher organization/instance role: invitation result still tells inviter to open Settings → Team",
                 "references": [
@@ -13447,10 +13467,16 @@
               {
                 "id": "team-m18",
                 "kind": "person",
-                "actor": "teammate",
+                "actor": "you",
                 "surface": "studio",
                 "text": "18. Hosted entrant arrives Viewer: handoff tells admin to grant working roles in Settings → Access",
                 "references": [
+                  {
+                    "kind": "journey",
+                    "file": "3-teammate.json",
+                    "step": "give-marcus-approve",
+                    "quote": "Lena gives him a role with approve on the Tessera project"
+                  },
                   {
                     "kind": "source",
                     "server": "instance",
@@ -13653,7 +13679,10 @@
                   "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                   "path": "apps/studio/server/src/system_mcp/server.rs"
                 }
-              ]
+              ],
+              "selection": {
+                "result": "success"
+              }
             }
           }
         ],
@@ -13841,9 +13870,8 @@
                   ]
                 }
               ],
-              "payload": {
-                "sends": "Planned change",
-                "getsBack": "Accepted decisions, Open proposals"
+              "selection": {
+                "result": "publishedKnowledge"
               }
             }
           }
@@ -14075,9 +14103,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "sends": "Ask ID",
-                "getsBack": "Teammate ask indicator, Routed question"
+              "selection": {
+                "result": "teammate"
               }
             }
           }
@@ -14335,9 +14362,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "sends": "Routed question, Answer, Selected option",
-                "getsBack": "Committed answer, Retry outcome"
+              "selection": {
+                "result": "teammateAnswer"
               }
             }
           }
@@ -14491,9 +14517,8 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "payload": {
-                "sends": "Ask",
-                "getsBack": "State, Completed answer, Visible questions"
+              "selection": {
+                "result": "completed"
               }
             }
           }
@@ -14588,9 +14613,8 @@
                   "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
                 }
               ],
-              "payload": {
-                "sends": "Decision proposal, Hold request, Decider, Rollback context, Reason",
-                "getsBack": "Ask ID, Drafting state, Chief result, Knowledge page"
+              "selection": {
+                "result": "invocation"
               }
             }
           },
@@ -14639,9 +14663,8 @@
                   "path": "apps/studio/server/src/system_mcp/tools/route.rs"
                 }
               ],
-              "payload": {
-                "sends": "Proposal ID",
-                "getsBack": "Proposal author, Decision receipts, Document link"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -14926,9 +14949,8 @@
                   "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
                 }
               ],
-              "payload": {
-                "sends": "Proposal, Reviewed revision, Decision, Decision key",
-                "getsBack": "Document, Decision, Reviewed revision, Resulting revision, Replay indicator, Document link"
+              "selection": {
+                "result": "success"
               }
             }
           },
@@ -14978,9 +15000,8 @@
                   "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
                 }
               ],
-              "payload": {
-                "sends": "Proposal ID",
-                "getsBack": "Current revision, Accepted document, Decider, Decision time"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -15288,9 +15309,8 @@
                   "path": "apps/studio/server/src/system_mcp/mcp_apps.rs"
                 }
               ],
-              "payload": {
-                "sends": "Search terms",
-                "getsBack": "Knowledge revision, Decision records, Decision standing, Knowledge page"
+              "selection": {
+                "result": "success"
               }
             }
           }
@@ -16392,5 +16412,4657 @@
         ]
       }
     ]
+  },
+  "payloadSchemas": {
+    "tools": {
+      "account:create_instance": {
+        "server": "account",
+        "registeredToolName": "create_instance",
+        "inputs": [
+          {
+            "name": "slug",
+            "required": true,
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          },
+          {
+            "name": "name",
+            "required": false,
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          },
+          {
+            "name": "size",
+            "required": false,
+            "default": "micro",
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          },
+          {
+            "name": "organizationId",
+            "required": false,
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          },
+          {
+            "name": "organizationName",
+            "required": false,
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          },
+          {
+            "name": "requestId",
+            "required": false,
+            "serverDerivedWhenOmitted": true,
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "account:create_instance"
+        ],
+        "sourceRefs": [
+          "w1",
+          "w2",
+          "w3",
+          "w4",
+          "w5",
+          "w6",
+          "w7",
+          "w8",
+          "w9",
+          "w10"
+        ]
+      },
+      "account:get_instance": {
+        "server": "account",
+        "registeredToolName": "get_instance",
+        "inputs": [
+          {
+            "name": "instanceId",
+            "required": true,
+            "witnessRefs": [
+              "account:get_instance"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "account:get_instance"
+        ],
+        "sourceRefs": [
+          "w11",
+          "w6",
+          "w12",
+          "w5",
+          "w9"
+        ]
+      },
+      "account:get_pricing": {
+        "server": "account",
+        "registeredToolName": "get_pricing",
+        "inputs": [],
+        "witnessRefs": [
+          "account:get_pricing"
+        ],
+        "sourceRefs": [
+          "w13",
+          "w5",
+          "w14",
+          "w9",
+          "w15"
+        ]
+      },
+      "account:status": {
+        "server": "account",
+        "registeredToolName": "status",
+        "inputs": [],
+        "witnessRefs": [
+          "account:status"
+        ],
+        "sourceRefs": [
+          "w16",
+          "w5",
+          "w17",
+          "w9"
+        ]
+      },
+      "account:invite_teammate": {
+        "server": "account",
+        "registeredToolName": "invite_teammate",
+        "inputs": [
+          {
+            "name": "teammates",
+            "required": true,
+            "minItems": 1,
+            "maxItems": 25,
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "teammates[].email",
+            "required": true,
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "teammates[].role",
+            "required": false,
+            "enum": [
+              "member",
+              "admin"
+            ],
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "instanceId",
+            "required": false,
+            "conditionalRequired": "Unless exactly one eligible visible instance",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "sendAgain",
+            "required": false,
+            "default": false,
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "account:invite_teammate"
+        ],
+        "sourceRefs": [
+          "w18",
+          "w19",
+          "w5",
+          "w6",
+          "w20",
+          "w21",
+          "w22",
+          "w9",
+          "w23"
+        ]
+      },
+      "instance:show_thread": {
+        "server": "instance",
+        "registeredToolName": "show_thread",
+        "inputs": [
+          {
+            "name": "thread_id",
+            "required": false,
+            "type": "UUID string",
+            "witnessRefs": [
+              "instance:show_thread"
+            ]
+          },
+          {
+            "name": "project",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:show_thread"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:show_thread"
+        ],
+        "sourceRefs": [
+          "w24",
+          "w25",
+          "w26",
+          "w27",
+          "w28",
+          "w29",
+          "w30",
+          "w31",
+          "w32",
+          "w33"
+        ]
+      },
+      "instance:get_guidance": {
+        "server": "instance",
+        "registeredToolName": "get_guidance",
+        "inputs": [
+          {
+            "name": "request",
+            "required": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000,
+            "witnessRefs": [
+              "instance:get_guidance"
+            ]
+          },
+          {
+            "name": "project",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:get_guidance"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:get_guidance"
+        ],
+        "sourceRefs": [
+          "w34",
+          "w25",
+          "w35",
+          "w33",
+          "w28",
+          "w29",
+          "w36",
+          "w37",
+          "w38"
+        ]
+      },
+      "instance:find_decisions": {
+        "server": "instance",
+        "registeredToolName": "find_decisions",
+        "inputs": [
+          {
+            "name": "query",
+            "required": true,
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "witnessRefs": [
+              "instance:find_decisions"
+            ]
+          },
+          {
+            "name": "project",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:find_decisions"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:find_decisions"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w39",
+          "w33",
+          "w28",
+          "w29",
+          "w40",
+          "w41"
+        ]
+      },
+      "instance:capture": {
+        "server": "instance",
+        "registeredToolName": "capture",
+        "inputs": [
+          {
+            "name": "kind",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "decision",
+              "intent"
+            ],
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          },
+          {
+            "name": "title",
+            "required": true,
+            "type": "string",
+            "maxLength": 200,
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          },
+          {
+            "name": "statement",
+            "required": true,
+            "type": "string",
+            "maxLength": 4000,
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          },
+          {
+            "name": "rationale",
+            "required": false,
+            "type": "string",
+            "maxLength": 4000,
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          },
+          {
+            "name": "context",
+            "required": false,
+            "type": "string",
+            "maxLength": 8000,
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          },
+          {
+            "name": "project",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:capture"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w42",
+          "w43",
+          "w44",
+          "w45",
+          "w28",
+          "w29",
+          "w46",
+          "w36",
+          "w47",
+          "w48",
+          "w49",
+          "w38",
+          "w50"
+        ]
+      },
+      "instance:decide_proposal": {
+        "server": "instance",
+        "registeredToolName": "decide_proposal",
+        "inputs": [
+          {
+            "name": "document_id",
+            "required": true,
+            "type": "UUID string",
+            "witnessRefs": [
+              "instance:decide_proposal"
+            ]
+          },
+          {
+            "name": "revision",
+            "required": true,
+            "type": "UUID string",
+            "witnessRefs": [
+              "instance:decide_proposal"
+            ]
+          },
+          {
+            "name": "action",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "accept",
+              "reject"
+            ],
+            "witnessRefs": [
+              "instance:decide_proposal"
+            ]
+          },
+          {
+            "name": "operation_id",
+            "required": true,
+            "type": "UUID string",
+            "witnessRefs": [
+              "instance:decide_proposal"
+            ]
+          },
+          {
+            "name": "project",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:decide_proposal"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:decide_proposal"
+        ],
+        "sourceRefs": [
+          "w51",
+          "w25",
+          "w52",
+          "w53",
+          "w54",
+          "w55",
+          "w56",
+          "w29",
+          "w57"
+        ]
+      },
+      "instance:show_decision": {
+        "server": "instance",
+        "registeredToolName": "show_decision",
+        "inputs": [
+          {
+            "name": "document_id",
+            "required": true,
+            "type": "UUID string",
+            "witnessRefs": [
+              "instance:show_decision"
+            ]
+          },
+          {
+            "name": "project",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:show_decision"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:show_decision"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w58",
+          "w59",
+          "w28",
+          "w29",
+          "w60",
+          "w36",
+          "w61",
+          "w62",
+          "w40",
+          "w63",
+          "w33"
+        ]
+      },
+      "instance:read": {
+        "server": "instance",
+        "registeredToolName": "read",
+        "inputs": [
+          {
+            "name": "path",
+            "required": true,
+            "type": "string",
+            "witnessRefs": [
+              "instance:read /"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:read /"
+        ],
+        "sourceRefs": [
+          "w64",
+          "w65"
+        ]
+      },
+      "instance:update": {
+        "server": "instance",
+        "registeredToolName": "update",
+        "inputs": [
+          {
+            "name": "path",
+            "required": true,
+            "type": "string",
+            "witnessRefs": [
+              "instance:read /"
+            ]
+          },
+          {
+            "name": "body",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:read /"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:read /"
+        ],
+        "sourceRefs": [
+          "w64",
+          "w65"
+        ]
+      },
+      "instance:create": {
+        "server": "instance",
+        "registeredToolName": "create",
+        "inputs": [
+          {
+            "name": "path",
+            "required": true,
+            "type": "string",
+            "witnessRefs": [
+              "instance:read /"
+            ]
+          },
+          {
+            "name": "body",
+            "required": false,
+            "type": "string",
+            "witnessRefs": [
+              "instance:read /"
+            ]
+          }
+        ],
+        "witnessRefs": [
+          "instance:read /"
+        ],
+        "sourceRefs": [
+          "w64",
+          "w65"
+        ]
+      }
+    },
+    "operations": {
+      "account:create_instance": {
+        "toolSchema": "account:create_instance",
+        "method": "create_instance",
+        "path": null,
+        "resultVariants": {
+          "pending": {
+            "fields": [
+              {
+                "name": "instanceId",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "organizationId",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "state",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "statusUrl",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "retryAfter",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              }
+            ],
+            "preferred": [
+              "instanceId",
+              "organizationId",
+              "state",
+              "statusUrl",
+              "retryAfter"
+            ],
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          }
+        },
+        "refusals": {
+          "payment_required": {
+            "code": "payment_required",
+            "fields": [
+              {
+                "name": "type",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "title",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "detail",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "code",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "organizationId",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action.type",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action.url",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action.sessionId",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action.expiresAt",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action.paymentEnvironment",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "next_action.mode",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              }
+            ],
+            "preferred": [
+              "code",
+              "organizationId",
+              "next_action",
+              "next_action.url"
+            ],
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          },
+          "invalid_token": {
+            "code": "invalid_token",
+            "fields": [
+              {
+                "name": "error",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              },
+              {
+                "name": "error_description",
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              }
+            ],
+            "preferred": [
+              "error",
+              "error_description"
+            ],
+            "headers": [
+              {
+                "name": "WWW-Authenticate",
+                "parameters": [
+                  "resource_metadata",
+                  "scope"
+                ],
+                "witnessRefs": [
+                  "account:create_instance"
+                ]
+              }
+            ],
+            "witnessRefs": [
+              "account:create_instance"
+            ]
+          }
+        },
+        "witnessRefs": [
+          "account:create_instance"
+        ],
+        "nestedFields": [],
+        "sourceRefs": [
+          "w1",
+          "w2",
+          "w3",
+          "w4",
+          "w5",
+          "w6",
+          "w7",
+          "w8",
+          "w9",
+          "w10"
+        ]
+      },
+      "account:get_instance": {
+        "toolSchema": "account:get_instance",
+        "method": "get_instance",
+        "path": null,
+        "resultVariants": {
+          "ready": {
+            "fields": [
+              {
+                "name": "instanceId",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "organizationId",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "slug",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "name",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "state",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "size",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "ready",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "url",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "mcpUrl",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "error",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              },
+              {
+                "name": "connect",
+                "witnessRefs": [
+                  "account:get_instance"
+                ]
+              }
+            ],
+            "preferred": [
+              "instanceId",
+              "state",
+              "ready",
+              "url",
+              "mcpUrl",
+              "connect"
+            ],
+            "witnessRefs": [
+              "account:get_instance"
+            ]
+          }
+        },
+        "refusals": {},
+        "witnessRefs": [
+          "account:get_instance"
+        ],
+        "nestedFields": [
+          "connect.claudeCode",
+          "connect.cursor",
+          "connect.cursor.mcpServers",
+          "connect.cursor.mcpServers.<serverName>.url",
+          "connect.codex",
+          "connect.signIn"
+        ],
+        "sourceRefs": [
+          "w11",
+          "w6",
+          "w12",
+          "w5",
+          "w9"
+        ]
+      },
+      "account:get_pricing": {
+        "toolSchema": "account:get_pricing",
+        "method": "get_pricing",
+        "path": null,
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "currency",
+                "witnessRefs": [
+                  "account:get_pricing"
+                ]
+              },
+              {
+                "name": "version",
+                "witnessRefs": [
+                  "account:get_pricing"
+                ]
+              },
+              {
+                "name": "sizes",
+                "witnessRefs": [
+                  "account:get_pricing"
+                ]
+              },
+              {
+                "name": "rates",
+                "witnessRefs": [
+                  "account:get_pricing"
+                ]
+              },
+              {
+                "name": "payments",
+                "witnessRefs": [
+                  "account:get_pricing"
+                ]
+              },
+              {
+                "name": "trial",
+                "witnessRefs": [
+                  "account:get_pricing"
+                ]
+              }
+            ],
+            "preferred": [
+              "currency",
+              "version",
+              "sizes",
+              "rates",
+              "payments",
+              "trial"
+            ],
+            "witnessRefs": [
+              "account:get_pricing"
+            ]
+          }
+        },
+        "refusals": {},
+        "witnessRefs": [
+          "account:get_pricing"
+        ],
+        "nestedFields": [
+          "sizes[].id",
+          "sizes[].vcpus",
+          "sizes[].memoryGib",
+          "sizes[].diskGib",
+          "sizes[].includedGcsGib",
+          "sizes[].monthlyUsd",
+          "rates.sandboxCpuHour",
+          "rates.sandboxMemoryGibHour",
+          "rates.gcsGibMonth",
+          "rates.retainedDiskGibMonth",
+          "rates.millionTokens",
+          "payments.available",
+          "trial.creditCents",
+          "trial.requiresCard"
+        ],
+        "sourceRefs": [
+          "w13",
+          "w5",
+          "w14",
+          "w9",
+          "w15"
+        ]
+      },
+      "account:status": {
+        "toolSchema": "account:status",
+        "method": "status",
+        "path": null,
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "claimed",
+                "witnessRefs": [
+                  "account:status"
+                ]
+              },
+              {
+                "name": "accountCreated",
+                "witnessRefs": [
+                  "account:status"
+                ]
+              },
+              {
+                "name": "user",
+                "witnessRefs": [
+                  "account:status"
+                ]
+              },
+              {
+                "name": "organizations",
+                "witnessRefs": [
+                  "account:status"
+                ]
+              },
+              {
+                "name": "nextStep",
+                "witnessRefs": [
+                  "account:status"
+                ]
+              }
+            ],
+            "preferred": [
+              "claimed",
+              "accountCreated",
+              "user",
+              "organizations",
+              "nextStep"
+            ],
+            "witnessRefs": [
+              "account:status"
+            ]
+          }
+        },
+        "refusals": {},
+        "witnessRefs": [
+          "account:status"
+        ],
+        "nestedFields": [
+          "user.name",
+          "user.email",
+          "user.emailVerified",
+          "organizations[].id",
+          "organizations[].name",
+          "organizations[].role",
+          "organizations[].tenantQuota",
+          "organizations[].instances",
+          "organizations[].billing",
+          "organizations[].instances[].id",
+          "organizations[].instances[].slug",
+          "organizations[].instances[].name",
+          "organizations[].instances[].state",
+          "organizations[].instances[].size",
+          "organizations[].instances[].mcpUrl",
+          "organizations[].billing.available",
+          "organizations[].billing.card",
+          "organizations[].billing.pendingCreditCents",
+          "organizations[].billing.paymentEnvironment",
+          "organizations[].billing.starterCredit",
+          "organizations[].billing.starterCredit.amountCents",
+          "organizations[].billing.starterCredit.state"
+        ],
+        "sourceRefs": [
+          "w16",
+          "w5",
+          "w17",
+          "w9"
+        ]
+      },
+      "account:invite_teammate": {
+        "toolSchema": "account:invite_teammate",
+        "method": "invite_teammate",
+        "path": null,
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "instanceId",
+                "witnessRefs": [
+                  "account:invite_teammate"
+                ]
+              },
+              {
+                "name": "organizationName",
+                "witnessRefs": [
+                  "account:invite_teammate"
+                ]
+              },
+              {
+                "name": "instanceName",
+                "witnessRefs": [
+                  "account:invite_teammate"
+                ]
+              },
+              {
+                "name": "results",
+                "witnessRefs": [
+                  "account:invite_teammate"
+                ]
+              },
+              {
+                "name": "guidance",
+                "witnessRefs": [
+                  "account:invite_teammate"
+                ]
+              }
+            ],
+            "preferred": [
+              "instanceId",
+              "organizationName",
+              "instanceName",
+              "results",
+              "guidance"
+            ],
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          }
+        },
+        "refusals": {},
+        "witnessRefs": [
+          "account:invite_teammate"
+        ],
+        "nestedFields": [
+          "results[].email",
+          "results[].status",
+          "results[].message",
+          "results[].role",
+          "results[].organizationRole",
+          "results[].instanceRole",
+          "results[].reason",
+          "results[].code",
+          "results[].warning",
+          "results[].instanceId",
+          "results[].instanceUrl"
+        ],
+        "recipientResultFields": [
+          {
+            "name": "results[].email",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].status",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].message",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].role",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].organizationRole",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].instanceRole",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].reason",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].code",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].warning",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].instanceId",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          },
+          {
+            "name": "results[].instanceUrl",
+            "witnessRefs": [
+              "account:invite_teammate"
+            ]
+          }
+        ],
+        "sourceRefs": [
+          "w18",
+          "w19",
+          "w5",
+          "w6",
+          "w20",
+          "w21",
+          "w22",
+          "w9",
+          "w23"
+        ]
+      },
+      "instance:show_thread": {
+        "toolSchema": "instance:show_thread",
+        "method": "show_thread",
+        "path": null,
+        "resultVariants": {
+          "singleThread": {
+            "fields": [
+              {
+                "name": "threadId",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "title",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "attention",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "results",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "scopeBinding",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "codingAttempts",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "validationRuns",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "recovery",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "startImages",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "previews",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "screenshots",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "deliveries",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "workspaceId",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "workspace",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "respondents",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "state",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "progress",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "pullRequest",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "pullRequests",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "questions",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "sourceChange",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "sourceChanges",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              }
+            ],
+            "preferred": [
+              "threadId",
+              "state",
+              "attention",
+              "progress",
+              "questions",
+              "deliveries"
+            ],
+            "witnessRefs": [
+              "instance:show_thread"
+            ]
+          },
+          "listThreads": {
+            "fields": [
+              {
+                "name": "threads",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:show_thread"
+                ]
+              }
+            ],
+            "preferred": [
+              "threads",
+              "studioUrl",
+              "untrusted"
+            ],
+            "witnessRefs": [
+              "instance:show_thread"
+            ],
+            "conditionalFields": [
+              "project"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "questions[]": [
+            "state",
+            "id",
+            "question",
+            "respondentId",
+            "waitForAnswer",
+            "answer",
+            "answeredBy",
+            "answeredAt"
+          ]
+        },
+        "witnessRefs": [
+          "instance:show_thread"
+        ],
+        "sourceRefs": [
+          "w24",
+          "w25",
+          "w26",
+          "w27",
+          "w28",
+          "w29",
+          "w30",
+          "w31",
+          "w32",
+          "w33"
+        ]
+      },
+      "instance:get_guidance": {
+        "toolSchema": "instance:get_guidance",
+        "method": "get_guidance",
+        "path": null,
+        "resultVariants": {
+          "publishedKnowledge": {
+            "fields": [
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "request",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "applicableDecisions",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "method",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "selection",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "openProposals",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "documents",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "historical",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "openQuestions",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "relatedWork",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "guidance",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:get_guidance"
+                ]
+              }
+            ],
+            "preferred": [
+              "revision",
+              "applicableDecisions",
+              "method",
+              "selection",
+              "openProposals",
+              "openQuestions"
+            ],
+            "witnessRefs": [
+              "instance:get_guidance"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:get_guidance"
+        ],
+        "sourceRefs": [
+          "w34",
+          "w25",
+          "w35",
+          "w33",
+          "w28",
+          "w29",
+          "w36",
+          "w37",
+          "w38"
+        ]
+      },
+      "instance:find_decisions": {
+        "toolSchema": "instance:find_decisions",
+        "method": "find_decisions",
+        "path": null,
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              },
+              {
+                "name": "query",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              },
+              {
+                "name": "decisions",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              },
+              {
+                "name": "canDecide",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              },
+              {
+                "name": "decisionGuidance",
+                "witnessRefs": [
+                  "instance:find_decisions"
+                ]
+              }
+            ],
+            "preferred": [
+              "revision",
+              "query",
+              "decisions",
+              "canDecide",
+              "decisionGuidance",
+              "studioUrl"
+            ],
+            "witnessRefs": [
+              "instance:find_decisions"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "decisions[]": [
+            "id",
+            "path",
+            "revision",
+            "type",
+            "title",
+            "status",
+            "standing",
+            "appliesTo",
+            "deciders",
+            "score",
+            "snippet",
+            "rationale",
+            "studioUrl"
+          ]
+        },
+        "witnessRefs": [
+          "instance:find_decisions"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w39",
+          "w33",
+          "w28",
+          "w29",
+          "w40",
+          "w41"
+        ]
+      },
+      "instance:capture": {
+        "toolSchema": "instance:capture",
+        "method": "capture",
+        "path": null,
+        "resultVariants": {
+          "working": {
+            "fields": [
+              {
+                "name": "invocationId",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "createdAt",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "progress",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "pollAfterMs",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              }
+            ],
+            "preferred": [
+              "invocationId",
+              "createdAt",
+              "status",
+              "progress",
+              "pollAfterMs",
+              "studioUrl"
+            ],
+            "witnessRefs": [
+              "instance:capture"
+            ]
+          },
+          "invocation": {
+            "fields": [
+              {
+                "name": "invocationId",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "createdAt",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "result",
+                "witnessRefs": [
+                  "instance:capture"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:capture"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:capture"
+                ]
+              },
+              {
+                "name": "inputRequests",
+                "witnessRefs": [
+                  "instance:capture"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "progress",
+                "witnessRefs": [
+                  "instance:capture"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "pollAfterMs",
+                "witnessRefs": [
+                  "instance:capture"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "error",
+                "witnessRefs": [
+                  "instance:capture"
+                ],
+                "conditional": true
+              }
+            ],
+            "preferred": [
+              "invocationId",
+              "createdAt",
+              "status",
+              "result",
+              "inputRequests",
+              "progress"
+            ],
+            "witnessRefs": [
+              "instance:capture"
+            ],
+            "conditionalFields": [
+              "result",
+              "untrusted",
+              "inputRequests",
+              "progress",
+              "pollAfterMs",
+              "error"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:capture"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w42",
+          "w43",
+          "w44",
+          "w45",
+          "w28",
+          "w29",
+          "w46",
+          "w36",
+          "w47",
+          "w48",
+          "w49",
+          "w38",
+          "w50"
+        ]
+      },
+      "instance:decide_proposal": {
+        "toolSchema": "instance:decide_proposal",
+        "method": "decide_proposal",
+        "path": null,
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "documentId",
+                "witnessRefs": [
+                  "instance:decide_proposal"
+                ]
+              },
+              {
+                "name": "action",
+                "witnessRefs": [
+                  "instance:decide_proposal"
+                ]
+              },
+              {
+                "name": "reviewedRevision",
+                "witnessRefs": [
+                  "instance:decide_proposal"
+                ]
+              },
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:decide_proposal"
+                ]
+              },
+              {
+                "name": "replayed",
+                "witnessRefs": [
+                  "instance:decide_proposal"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:decide_proposal"
+                ]
+              }
+            ],
+            "preferred": [
+              "documentId",
+              "action",
+              "reviewedRevision",
+              "revision",
+              "replayed",
+              "studioUrl"
+            ],
+            "witnessRefs": [
+              "instance:decide_proposal"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:decide_proposal"
+        ],
+        "sourceRefs": [
+          "w51",
+          "w25",
+          "w52",
+          "w53",
+          "w54",
+          "w55",
+          "w56",
+          "w29",
+          "w57"
+        ]
+      },
+      "instance:show_decision": {
+        "toolSchema": "instance:show_decision",
+        "method": "show_decision",
+        "path": null,
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "document",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "links",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "receipts",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "proposedBy",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "canDecide",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              },
+              {
+                "name": "decisionGuidance",
+                "witnessRefs": [
+                  "instance:show_decision"
+                ]
+              }
+            ],
+            "preferred": [
+              "revision",
+              "document",
+              "links",
+              "receipts",
+              "proposedBy",
+              "canDecide"
+            ],
+            "witnessRefs": [
+              "instance:show_decision"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "document": [
+            "id",
+            "path",
+            "revision",
+            "type",
+            "title",
+            "status",
+            "standing",
+            "appliesTo",
+            "deciders",
+            "content",
+            "rationale",
+            "studioUrl"
+          ],
+          "documentConditional": [
+            "term"
+          ],
+          "links": [
+            "outgoing",
+            "backlinks",
+            "unresolved"
+          ],
+          "receipts[]": [
+            "id",
+            "action",
+            "reviewedRevision",
+            "revision",
+            "rationale",
+            "superseded",
+            "at",
+            "actor",
+            "channel"
+          ],
+          "proposedBy": [
+            "actor",
+            "actorId",
+            "at"
+          ]
+        },
+        "witnessRefs": [
+          "instance:show_decision"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w58",
+          "w59",
+          "w28",
+          "w29",
+          "w60",
+          "w36",
+          "w61",
+          "w62",
+          "w40",
+          "w63",
+          "w33"
+        ]
+      },
+      "instance:read /": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "/",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:read /"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "uri",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              },
+              {
+                "name": "ontology",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              },
+              {
+                "name": "knowledgeTypes",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              },
+              {
+                "name": "source",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              },
+              {
+                "name": "suggestion",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              },
+              {
+                "name": "pendingMessages",
+                "witnessRefs": [
+                  "instance:read /"
+                ]
+              }
+            ],
+            "preferred": [
+              "uri",
+              "ontology",
+              "knowledgeTypes",
+              "source",
+              "suggestion",
+              "pendingMessages"
+            ],
+            "witnessRefs": [
+              "instance:read /"
+            ],
+            "conditionalFields": [
+              "source",
+              "suggestion",
+              "pendingMessages"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "knowledgeTypes": [
+            "revision",
+            "types",
+            "complete"
+          ],
+          "knowledgeTypes.types[]": [
+            "type",
+            "documents"
+          ],
+          "source": "Same readiness object as instance:read source"
+        },
+        "witnessRefs": [
+          "instance:read /"
+        ],
+        "sourceRefs": [
+          "w66",
+          "w67",
+          "w68",
+          "w69",
+          "w70"
+        ]
+      },
+      "instance:read source": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "source",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:read source"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "ready",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "sourceReady",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "provider",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "githubConnected",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "appConfigured",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "githubUnavailable",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "repositories",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "missing",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "sourceMissing",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "codingSubscription",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "githubConnectLink",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "githubDeviceCode",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "githubDeviceDetail",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "canConfigure",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              },
+              {
+                "name": "nextStep",
+                "witnessRefs": [
+                  "instance:read source"
+                ]
+              }
+            ],
+            "preferred": [
+              "ready",
+              "sourceReady",
+              "provider",
+              "githubConnected",
+              "appConfigured",
+              "githubUnavailable"
+            ],
+            "witnessRefs": [
+              "instance:read source"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "repositories[]": [
+            "fullName",
+            "baseBranch"
+          ]
+        },
+        "witnessRefs": [
+          "instance:read source"
+        ],
+        "sourceRefs": [
+          "w71",
+          "w72",
+          "w73",
+          "w74",
+          "w75",
+          "w76",
+          "w77",
+          "w78",
+          "w79",
+          "w80",
+          "w81",
+          "w82",
+          "w83",
+          "w84",
+          "w85"
+        ]
+      },
+      "instance:update github/installations": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "github/installations",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:update github/installations"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "installUrl",
+                "witnessRefs": [
+                  "instance:update github/installations"
+                ]
+              },
+              {
+                "name": "redirectUrl",
+                "witnessRefs": [
+                  "instance:update github/installations"
+                ]
+              },
+              {
+                "name": "expiresInMinutes",
+                "witnessRefs": [
+                  "instance:update github/installations"
+                ]
+              },
+              {
+                "name": "userCode",
+                "witnessRefs": [
+                  "instance:update github/installations"
+                ]
+              },
+              {
+                "name": "verificationUri",
+                "witnessRefs": [
+                  "instance:update github/installations"
+                ]
+              },
+              {
+                "name": "codeExpiresInMinutes",
+                "witnessRefs": [
+                  "instance:update github/installations"
+                ]
+              }
+            ],
+            "preferred": [
+              "installUrl",
+              "redirectUrl",
+              "expiresInMinutes",
+              "userCode",
+              "verificationUri",
+              "codeExpiresInMinutes"
+            ],
+            "witnessRefs": [
+              "instance:update github/installations"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:update github/installations"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w56",
+          "w86",
+          "w87",
+          "w88",
+          "w89",
+          "w90",
+          "w91",
+          "w92",
+          "w84",
+          "w93"
+        ]
+      },
+      "instance:read source/repositories": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "source/repositories",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:read source/repositories"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "available",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "availableNote",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "mustConnectGitHub",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "connectStep",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "unreachableAccounts",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "waiting",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "ready",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "sourceReady",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "provider",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "githubConnected",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "appConfigured",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "githubUnavailable",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "repositories",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "missing",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "sourceMissing",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "codingSubscription",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "githubConnectLink",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "githubDeviceCode",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "githubDeviceDetail",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "canConfigure",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              },
+              {
+                "name": "nextStep",
+                "witnessRefs": [
+                  "instance:read source/repositories"
+                ]
+              }
+            ],
+            "preferred": [
+              "sourceReady",
+              "nextStep"
+            ],
+            "witnessRefs": [
+              "instance:read source/repositories"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "available[]": [
+            "fullName",
+            "account",
+            "installationId",
+            "defaultBranch",
+            "private",
+            "selected",
+            "baseBranch"
+          ],
+          "repositories[]": [
+            "fullName",
+            "baseBranch"
+          ],
+          "waiting[]": [
+            "fullName",
+            "reason"
+          ]
+        },
+        "witnessRefs": [
+          "instance:read source/repositories"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w94",
+          "w71",
+          "w95",
+          "w72",
+          "w73",
+          "w56",
+          "w75",
+          "w87",
+          "w76",
+          "w96",
+          "w77",
+          "w78",
+          "w79",
+          "w97",
+          "w81",
+          "w98",
+          "w99",
+          "w82",
+          "w83",
+          "w84",
+          "w85"
+        ]
+      },
+      "instance:update source/repositories": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "source/repositories",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:update source/repositories"
+            ]
+          },
+          {
+            "name": "body",
+            "required": true,
+            "definitionRequired": false,
+            "routeRequired": true,
+            "witnessRefs": [
+              "instance:update source/repositories"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "available",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "availableNote",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "mustConnectGitHub",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "connectStep",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "unreachableAccounts",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "waiting",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "ready",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "sourceReady",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "provider",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "githubConnected",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "appConfigured",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "githubUnavailable",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "repositories",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "missing",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "sourceMissing",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "codingSubscription",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "githubConnectLink",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "githubDeviceCode",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "githubDeviceDetail",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "canConfigure",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              },
+              {
+                "name": "nextStep",
+                "witnessRefs": [
+                  "instance:update source/repositories"
+                ]
+              }
+            ],
+            "preferred": [
+              "sourceReady",
+              "sourceMissing",
+              "codingSubscription",
+              "nextStep"
+            ],
+            "witnessRefs": [
+              "instance:update source/repositories"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "available[]": [
+            "fullName",
+            "account",
+            "installationId",
+            "defaultBranch",
+            "private",
+            "selected",
+            "baseBranch"
+          ],
+          "repositories[]": [
+            "fullName",
+            "baseBranch"
+          ],
+          "waiting[]": [
+            "fullName",
+            "reason"
+          ]
+        },
+        "witnessRefs": [
+          "instance:update source/repositories"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w94",
+          "w71",
+          "w95",
+          "w72",
+          "w67",
+          "w73",
+          "w100",
+          "w56",
+          "w101",
+          "w75",
+          "w87",
+          "w76",
+          "w96",
+          "w77",
+          "w78",
+          "w79",
+          "w97",
+          "w81",
+          "w98",
+          "w99",
+          "w82",
+          "w83",
+          "w85"
+        ]
+      },
+      "instance:update providers/subscription": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "providers/subscription",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:update providers/subscription"
+            ]
+          },
+          {
+            "name": "body",
+            "required": true,
+            "definitionRequired": false,
+            "routeRequired": true,
+            "witnessRefs": [
+              "instance:update providers/subscription"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "attemptId",
+                "witnessRefs": [
+                  "instance:update providers/subscription"
+                ]
+              },
+              {
+                "name": "authorizationUrl",
+                "witnessRefs": [
+                  "instance:update providers/subscription"
+                ]
+              },
+              {
+                "name": "userCode",
+                "witnessRefs": [
+                  "instance:update providers/subscription"
+                ]
+              },
+              {
+                "name": "codeEntry",
+                "witnessRefs": [
+                  "instance:update providers/subscription"
+                ]
+              }
+            ],
+            "preferred": [
+              "attemptId",
+              "authorizationUrl",
+              "userCode",
+              "codeEntry"
+            ],
+            "witnessRefs": [
+              "instance:update providers/subscription"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:update providers/subscription"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w102",
+          "w67",
+          "w100",
+          "w56",
+          "w103",
+          "w101"
+        ]
+      },
+      "instance:update providers/subscription/code?attempt=<attemptId>": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "providers/subscription/code?attempt=<attemptId>",
+        "pathFields": [
+          {
+            "name": "attempt",
+            "location": "query",
+            "required": true,
+            "handlerArg": "attemptId",
+            "type": "UUID"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:update providers/subscription/code?attempt=<attemptId>"
+            ]
+          },
+          {
+            "name": "body",
+            "required": true,
+            "definitionRequired": false,
+            "routeRequired": true,
+            "witnessRefs": [
+              "instance:update providers/subscription/code?attempt=<attemptId>"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "Submitted": {
+            "fields": [
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:update providers/subscription/code?attempt=<attemptId>"
+                ]
+              }
+            ],
+            "preferred": [
+              "status"
+            ],
+            "witnessRefs": [
+              "instance:update providers/subscription/code?attempt=<attemptId>"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:update providers/subscription/code?attempt=<attemptId>"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w67",
+          "w100",
+          "w103",
+          "w101",
+          "w104"
+        ]
+      },
+      "instance:read providers/subscription/<attemptId>": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "providers/subscription/<attemptId>",
+        "pathFields": [
+          {
+            "name": "attemptId",
+            "location": "segment",
+            "required": true,
+            "type": "UUID"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:read providers/subscription/<attemptId>"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:read providers/subscription/<attemptId>"
+                ]
+              },
+              {
+                "name": "message",
+                "witnessRefs": [
+                  "instance:read providers/subscription/<attemptId>"
+                ]
+              }
+            ],
+            "preferred": [
+              "status",
+              "message"
+            ],
+            "witnessRefs": [
+              "instance:read providers/subscription/<attemptId>"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:read providers/subscription/<attemptId>"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w100",
+          "w103",
+          "w84"
+        ]
+      },
+      "instance:create discovery?key=<key>": {
+        "toolSchema": "instance:create",
+        "method": "create",
+        "path": "discovery?key=<key>",
+        "pathFields": [
+          {
+            "name": "key",
+            "location": "query",
+            "required": true,
+            "handlerArg": "idempotencyKey"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:create discovery?key=<key>"
+            ]
+          },
+          {
+            "name": "body",
+            "required": true,
+            "definitionRequired": false,
+            "routeRequired": true,
+            "witnessRefs": [
+              "instance:create discovery?key=<key>"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "invocation": {
+            "fields": [
+              {
+                "name": "invocationId",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ]
+              },
+              {
+                "name": "createdAt",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ]
+              },
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ]
+              },
+              {
+                "name": "result",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "inputRequests",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "progress",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "pollAfterMs",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "error",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              },
+              {
+                "name": "startedThreads",
+                "witnessRefs": [
+                  "instance:create discovery?key=<key>"
+                ],
+                "conditional": true
+              }
+            ],
+            "preferred": [
+              "invocationId",
+              "createdAt",
+              "status",
+              "result",
+              "inputRequests",
+              "progress"
+            ],
+            "witnessRefs": [
+              "instance:create discovery?key=<key>"
+            ],
+            "conditionalFields": [
+              "result",
+              "untrusted",
+              "inputRequests",
+              "progress",
+              "pollAfterMs",
+              "error",
+              "startedThreads"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "result": [
+            "text"
+          ],
+          "progress": [
+            "summary",
+            "stepsCompleted",
+            "recentTools",
+            "lastActivityAt",
+            "stalled"
+          ],
+          "error": [
+            "code",
+            "message",
+            "recovery"
+          ],
+          "startedThreads[]": [
+            "threadId",
+            "state"
+          ]
+        },
+        "witnessRefs": [
+          "instance:create discovery?key=<key>"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w105",
+          "w67",
+          "w106",
+          "w107",
+          "w108",
+          "w56",
+          "w103",
+          "w86",
+          "w101",
+          "w109",
+          "w110",
+          "w49",
+          "w50"
+        ]
+      },
+      "instance:read discovery/<invocationId>": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "discovery/<invocationId>",
+        "pathFields": [
+          {
+            "name": "invocationId",
+            "location": "segment",
+            "required": true,
+            "type": "UUID"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:read discovery/<invocationId>"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "completed": {
+            "fields": [
+              {
+                "name": "invocationId",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "createdAt",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "result",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              }
+            ],
+            "preferred": [
+              "invocationId",
+              "createdAt",
+              "status",
+              "result",
+              "untrusted"
+            ],
+            "witnessRefs": [
+              "instance:read discovery/<invocationId>"
+            ]
+          },
+          "teammate": {
+            "fields": [
+              {
+                "name": "invocationId",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "status",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "teammateAsk",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "inputRequests",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "answeredRequests",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:read discovery/<invocationId>"
+                ]
+              }
+            ],
+            "preferred": [
+              "invocationId",
+              "status",
+              "teammateAsk",
+              "inputRequests",
+              "answeredRequests",
+              "untrusted"
+            ],
+            "witnessRefs": [
+              "instance:read discovery/<invocationId>"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "inputRequests.<requestId>": [
+            "requestId",
+            "kind",
+            "prompt",
+            "options",
+            "allowFreeform"
+          ],
+          "answeredRequests[]": [
+            "requestId",
+            "state",
+            "prompt",
+            "answer",
+            "respondentId",
+            "repliedBy",
+            "repliedAt"
+          ]
+        },
+        "witnessRefs": [
+          "instance:read discovery/<invocationId>"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w105",
+          "w107",
+          "w108",
+          "w111",
+          "w112",
+          "w56",
+          "w103",
+          "w113",
+          "w86",
+          "w110",
+          "w49",
+          "w50",
+          "w114"
+        ]
+      },
+      "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "discovery/<invocationId>/requests/<requestId>[?option=<optionId>]",
+        "pathFields": [
+          {
+            "name": "invocationId",
+            "location": "segment",
+            "required": true,
+            "type": "UUID"
+          },
+          {
+            "name": "requestId",
+            "location": "segment",
+            "required": true
+          },
+          {
+            "name": "option",
+            "location": "query",
+            "required": false,
+            "journeySends": true,
+            "handlerArg": "optionId"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+            ]
+          },
+          {
+            "name": "body",
+            "required": false,
+            "journeySends": true,
+            "witnessRefs": [
+              "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "teammateAnswer": {
+            "fields": [
+              {
+                "name": "invocationId",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "teammateAsk",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "answered",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "held",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "alreadyAnswered",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "answeredRequests",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "summary",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+                ]
+              }
+            ],
+            "preferred": [
+              "invocationId",
+              "answered",
+              "held",
+              "alreadyAnswered",
+              "answeredRequests",
+              "summary"
+            ],
+            "witnessRefs": [
+              "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w115",
+          "w67",
+          "w106",
+          "w56",
+          "w103",
+          "w113",
+          "w86",
+          "w101",
+          "w116",
+          "w36",
+          "w117",
+          "w118"
+        ]
+      },
+      "instance:create knowledge/<document path>?key=<key>": {
+        "toolSchema": "instance:create",
+        "method": "create",
+        "path": "knowledge/<document path>?key=<key>",
+        "pathFields": [
+          {
+            "name": "document path",
+            "location": "remaining segments",
+            "required": true,
+            "handlerArg": "path"
+          },
+          {
+            "name": "key",
+            "location": "query",
+            "required": true,
+            "handlerArg": "operationId"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:create knowledge/<document path>?key=<key>"
+            ]
+          },
+          {
+            "name": "body",
+            "required": true,
+            "definitionRequired": false,
+            "routeRequired": true,
+            "witnessRefs": [
+              "instance:create knowledge/<document path>?key=<key>"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "documentId",
+                "witnessRefs": [
+                  "instance:create knowledge/<document path>?key=<key>"
+                ]
+              },
+              {
+                "name": "path",
+                "witnessRefs": [
+                  "instance:create knowledge/<document path>?key=<key>"
+                ]
+              },
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:create knowledge/<document path>?key=<key>"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:create knowledge/<document path>?key=<key>"
+                ]
+              }
+            ],
+            "preferred": [
+              "documentId",
+              "path",
+              "revision",
+              "studioUrl"
+            ],
+            "witnessRefs": [
+              "instance:create knowledge/<document path>?key=<key>"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:create knowledge/<document path>?key=<key>"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w119",
+          "w120",
+          "w100",
+          "w56",
+          "w103",
+          "w101",
+          "w121"
+        ]
+      },
+      "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "knowledge/<documentId>/decision?key=<key>&revision=<revision>",
+        "pathFields": [
+          {
+            "name": "documentId",
+            "location": "segment",
+            "required": true,
+            "type": "UUID",
+            "handlerArg": "id"
+          },
+          {
+            "name": "key",
+            "location": "query",
+            "required": true,
+            "handlerArg": "operationId"
+          },
+          {
+            "name": "revision",
+            "location": "query",
+            "required": true,
+            "type": "UUID"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+            ]
+          },
+          {
+            "name": "body",
+            "required": true,
+            "definitionRequired": false,
+            "routeRequired": true,
+            "witnessRefs": [
+              "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "new": {
+            "fields": [
+              {
+                "name": "fileId",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "action",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "reviewedRevision",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "superseded",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "supersedes",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "replayed",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "repaired",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              },
+              {
+                "name": "studioUrl",
+                "witnessRefs": [
+                  "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+                ]
+              }
+            ],
+            "preferred": [
+              "fileId",
+              "action",
+              "reviewedRevision",
+              "revision",
+              "superseded",
+              "supersedes"
+            ],
+            "witnessRefs": [
+              "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+        ],
+        "sourceRefs": [
+          "w122",
+          "w25",
+          "w67",
+          "w100",
+          "w56",
+          "w103",
+          "w101",
+          "w123",
+          "w124"
+        ]
+      },
+      "instance:read knowledge/<documentId>[?revision=<revision>]": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "knowledge/<documentId>[?revision=<revision>]",
+        "pathFields": [
+          {
+            "name": "documentId",
+            "location": "segment",
+            "required": true,
+            "type": "UUID",
+            "handlerArg": "id"
+          },
+          {
+            "name": "revision",
+            "location": "query",
+            "required": false,
+            "type": "UUID"
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "instance:read knowledge/<documentId>[?revision=<revision>]"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "revision",
+                "witnessRefs": [
+                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                ]
+              },
+              {
+                "name": "document",
+                "witnessRefs": [
+                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                ]
+              },
+              {
+                "name": "links",
+                "witnessRefs": [
+                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                ]
+              },
+              {
+                "name": "receipts",
+                "witnessRefs": [
+                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                ]
+              },
+              {
+                "name": "proposedBy",
+                "witnessRefs": [
+                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                ]
+              },
+              {
+                "name": "untrusted",
+                "witnessRefs": [
+                  "instance:read knowledge/<documentId>[?revision=<revision>]"
+                ]
+              }
+            ],
+            "preferred": [
+              "revision",
+              "document",
+              "links",
+              "receipts",
+              "proposedBy",
+              "untrusted"
+            ],
+            "witnessRefs": [
+              "instance:read knowledge/<documentId>[?revision=<revision>]"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {
+          "document": [
+            "id",
+            "path",
+            "revision",
+            "type",
+            "title",
+            "status",
+            "standing",
+            "appliesTo",
+            "deciders",
+            "term",
+            "content",
+            "rationale",
+            "studioUrl"
+          ],
+          "links": [
+            "outgoing",
+            "backlinks",
+            "unresolved"
+          ],
+          "receipts[]": [
+            "id",
+            "action",
+            "reviewedRevision",
+            "revision",
+            "rationale",
+            "superseded",
+            "at",
+            "actor",
+            "channel"
+          ],
+          "proposedBy": [
+            "actor",
+            "actorId",
+            "at"
+          ]
+        },
+        "witnessRefs": [
+          "instance:read knowledge/<documentId>[?revision=<revision>]"
+        ],
+        "sourceRefs": [
+          "w25",
+          "w125",
+          "w126",
+          "w56",
+          "w103",
+          "w101",
+          "w36",
+          "w127"
+        ]
+      }
+    },
+    "witnesses": {
+      "w1": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1367",
+        "excerpt": "            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\"},\"organizationId\":{\"type\":\"string\",\"format\":\"uuid\"},\"state\":{\"type\":\"string\"},\"statusUrl\":{\"type\":\"string\"},\"retryAfter\":{\"type\":\"integer\"}},\"required\":[\"instanceId\",\"organizationId\",\"state\",\"statusUrl\",\"retryAfter\"]}),"
+      },
+      "w2": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/next_step.rs",
+        "lines": "141",
+        "excerpt": "        step.push_str(\" Without a code, create_instance answers payment_required with a funding link: give the person next_action.url exactly as returned, then retry with the same requestId once status shows funds.\");"
+      },
+      "w3": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/next_step.rs",
+        "lines": "36",
+        "excerpt": "            \"The person has no organization. If they have not said what their organization (their company or team) is called, ask only that, and wait; do not make one up from their name or email. Then, with a slug from that name and size micro unless they named others: {} Pass organizationName set to the name they gave; create_instance creates the organization too. If they only want an organization for now, call create_organization.\","
+      },
+      "w4": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "486",
+        "excerpt": "    json!({\"type\":\"url\",\"url\":checkout.link,\"sessionId\":checkout.session_id,\"expiresAt\":expires,\"paymentEnvironment\":checkout.payment_environment})"
+      },
+      "w5": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/tokens.rs",
+        "lines": "408",
+        "excerpt": "            error: \"invalid_token\","
+      },
+      "w6": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "308",
+        "excerpt": "        let mut body = json!({\"type\":format!(\"{}/problems/{}\",issuer(app),self.code),\"title\":self.title,\"status\":self.status.as_u16(),\"detail\":self.detail,\"code\":self.code});"
+      },
+      "w7": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "1196",
+        "excerpt": "            \"email_unverified\","
+      },
+      "w8": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "1215",
+        "excerpt": "                    \"not_permitted\","
+      },
+      "w9": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "469",
+        "excerpt": "        \", error_description=\\\"{}\\\"\","
+      },
+      "w10": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "516",
+        "excerpt": "    result[\"mode\"] = json!(\"payment\");"
+      },
+      "w11": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1376",
+        "excerpt": "            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\"},\"organizationId\":{\"type\":\"string\",\"format\":\"uuid\"},\"slug\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"ready\":{\"type\":\"boolean\"},\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]},\"error\":{\"type\":[\"string\",\"null\"]},\"retryAfter\":{\"type\":\"integer\"},\"connect\":{\"type\":\"object\"}},\"required\":[\"instanceId\",\"state\",\"ready\"]}),"
+      },
+      "w12": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1372",
+        "excerpt": "            \"get_instance\","
+      },
+      "w13": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1317",
+        "excerpt": "            json!({\"type\":\"object\",\"properties\":{\"currency\":{\"type\":\"string\"},\"version\":{\"type\":\"integer\"},\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"rates\":{\"type\":\"object\"},\"payments\":{\"type\":\"object\",\"properties\":{\"available\":{\"type\":\"boolean\"}}},\"next_action\":next_action_schema()}}),"
+      },
+      "w14": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1313",
+        "excerpt": "            \"get_pricing\","
+      },
+      "w15": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "563",
+        "excerpt": "    body[\"trial\"] = json!({\"creditCents\":billing::credits::STARTER_CENTS,\"requiresCard\":true});"
+      },
+      "w16": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1327",
+        "excerpt": "            json!({\"type\":\"object\",\"properties\":{\"claimed\":{\"type\":\"boolean\"},\"accountCreated\":{\"type\":\"boolean\"},\"user\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"email\":{\"type\":[\"string\",\"null\"]},\"emailVerified\":{\"type\":\"boolean\"}}},\"organizations\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"nextStep\":{\"type\":\"string\",\"description\":\"What to do next for this person.\"}},\"required\":[\"claimed\",\"nextStep\"]}),"
+      },
+      "w17": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "641",
+        "excerpt": "    Ok(status)"
+      },
+      "w18": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1393",
+        "excerpt": "                \"results\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"email\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"sent\",\"already_invited\",\"role_updated\",\"already_member\",\"access_granted\",\"refused\"]},\"message\":{\"type\":\"string\",\"description\":\"Repeat verbatim to the person.\"},\"role\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"organizationRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\",\"auditor\"]},\"instanceRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"reason\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"code\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"warning\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"instanceId\":{\"type\":\"string\"},\"instanceUrl\":{\"type\":\"string\"}},\"required\":[\"email\",\"status\",\"message\"],\"additionalProperties\":false}},"
+      },
+      "w19": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1395",
+        "excerpt": "            },\"required\":[\"instanceId\",\"organizationName\",\"instanceName\",\"results\",\"guidance\"],\"additionalProperties\":false}),"
+      },
+      "w20": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1381",
+        "excerpt": "            \"invite_teammate\","
+      },
+      "w21": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "944",
+        "excerpt": "            \"instance_required\","
+      },
+      "w22": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/api.rs",
+        "lines": "738",
+        "excerpt": "    pub teammates: Vec<Teammate>,"
+      },
+      "w23": {
+        "server": "account",
+        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1387",
+        "excerpt": "                \"sendAgain\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Send a new invitation email only when the person explicitly asks to send again; otherwise leave false. A pending role edit sends no email even when true.\"}"
+      },
+      "w24": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/team_work.rs",
+        "lines": "261",
+        "excerpt": "        json!({\"threadId\":thread,\"title\":title,\"attention\":attention,\"results\":results,\"scopeBinding\":work.as_ref().and_then(|r|r.get::<Option<Value>,_>(\"scope_binding\")),\"codingAttempts\":coding,\"validationRuns\":validation::list(state, thread).await?,\"recovery\":recovery::latest(state, thread).await?,\"startImages\":start_image::list(state, org, thread).await?,\"previews\":preview::list(state, actor, org, thread).await?,\"screenshots\":screenshot::list(state, org, thread).await?,\"deliveries\":deliveries,\"workspaceId\":work.as_ref().map(|r|r.get::<Uuid,_>(\"workspace_id\")),\"workspace\":work.as_ref().and_then(|r|r.get::<Option<Value>,_>(\"workspace_observation\")),\"respondents\":respondents,\"state\":work.as_ref().map(|r|r.get::<String,_>(\"state\")),\"progress\":progress,\"pullRequest\":pull_request,\"pullRequests\":pull_requests,\"questions\":questions.iter().map(|r|json!({\"state\":if r.get::<Option<String>,_>(\"answer\").is_some() { \"answered\" } else if stopped { \"withdrawn\" } else { \"pending\" },\"id\":r.get::<Uuid,_>(\"id\"),\"question\":r.get::<String,_>(\"question\"),\"respondentId\":r.get::<Uuid,_>(\"respondent_id\"),\"waitForAnswer\":r.get::<bool,_>(\"wait_for_answer\"),\"answer\":r.get::<Option<String>,_>(\"answer\"),\"answeredBy\":r.get::<Option<Uuid>,_>(\"answered_by\"),\"answeredAt\":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>(\"answered_at\")})).collect::<Vec<_>>()}),"
+      },
+      "w25": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "652",
+        "excerpt": "    json!({\"error\":{\"code\":code,\"status\":status,\"message\":message,\"retryable\":status >= 500 && status != 501,\"recovery\":recovery}})"
+      },
+      "w26": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1278",
+        "excerpt": "                json!({\"threads\": list(content), \"studioUrl\": page, \"untrusted\": [\"threads\"]})"
+      },
+      "w27": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/links.rs",
+        "lines": "106",
+        "excerpt": "                result[\"sourceChange\"][\"studioUrl\"] = json!(change(origin, project, &change_id));"
+      },
+      "w28": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "308",
+        "excerpt": "                \"internal\","
+      },
+      "w29": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "931",
+        "excerpt": "            \"invalid_input\","
+      },
+      "w30": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1205",
+        "excerpt": "                    thread_id: Some(id),"
+      },
+      "w31": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/team_work.rs",
+        "lines": "333",
+        "excerpt": "    status[\"sourceChanges\"] = json!(changes);"
+      },
+      "w32": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "957",
+        "excerpt": "            Card::ShowThread => \"show_thread\","
+      },
+      "w33": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "65",
+        "excerpt": "    json!({\"type\":\"string\",\"minLength\":1,\"maxLength\":200,\"description\":\"The project to act in, by slug or id: a card's own project.slug, or one from read projects. Omit it for the home project.\"})"
+      },
+      "w34": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/context.rs",
+        "lines": "330",
+        "excerpt": "        \"guidance\": \"applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals and historical records are context, not guidance.\","
+      },
+      "w35": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/mod.rs",
+        "lines": "460",
+        "excerpt": "            \"selection\":{\"complete\":true,\"unresolved\":[]},\"openProposals\":[],\"documents\":[],\"historical\":[],\"openQuestions\":[],\"relatedWork\":[]}),"
+      },
+      "w36": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1194",
+        "excerpt": "                    untrusted(field)"
+      },
+      "w37": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "958",
+        "excerpt": "            Card::GetGuidance => \"get_guidance\","
+      },
+      "w38": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1282",
+        "excerpt": "                    object.insert(\"studioUrl\".into(), json!(page));"
+      },
+      "w39": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1275",
+        "excerpt": "                json!({\"revision\": content[\"revision\"], \"query\": query, \"decisions\": list(content[\"results\"].take()), \"studioUrl\": page, \"untrusted\": [\"decisions\"], \"canDecide\": can_decide})"
+      },
+      "w40": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1295",
+        "excerpt": "            content[\"decisionGuidance\"] = json!("
+      },
+      "w41": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "954",
+        "excerpt": "            Card::FindDecisions => \"find_decisions\","
+      },
+      "w42": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1408",
+        "excerpt": "                \".\\n\\nTitle: {title}\\n{label}: {statement}\\nWhy: {rationale}\\nContext from the conversation:\\n{context}\\n\\nPublish it as one proposed document using your team's own type for it: {team_type}. Before publishing, check it against accepted decisions: if it replaces one, link it with supersedes and name it; if it conflicts with one, say so in its rationale. Do not start delivery. Reply with the proposed document's title and path.\""
+      },
+      "w43": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "72",
+        "excerpt": "/// A schema with the optional `project` argument or result field added."
+      },
+      "w44": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1078",
+        "excerpt": "                    \"kind\": {\"type\":\"string\",\"enum\":[\"decision\",\"intent\"],\"description\":\"decision for a choice the team made; intent for a goal or scope\"},"
+      },
+      "w45": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "460",
+        "excerpt": "        \"invocationId\": id,"
+      },
+      "w46": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "364",
+        "excerpt": "    let mut report = progress(turn);"
+      },
+      "w47": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "956",
+        "excerpt": "            Card::Capture => \"capture\","
+      },
+      "w48": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "479",
+        "excerpt": "            value[\"inputRequests\"] = json!("
+      },
+      "w49": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "510",
+        "excerpt": "                    value[\"pollAfterMs\"] = json!(POLL_AFTER_MS);"
+      },
+      "w50": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "461",
+        "excerpt": "        \"createdAt\": created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),"
+      },
+      "w51": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "236",
+        "excerpt": "                \"required\": [\"documentId\", \"action\", \"reviewedRevision\", \"revision\", \"replayed\", \"studioUrl\"],"
+      },
+      "w52": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "385",
+        "excerpt": "        \"not_found\" | \"conflict\" => \"Already decided or changed.\","
+      },
+      "w53": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "234",
+        "excerpt": "                    \"studioUrl\": string(), \"project\": project_output(),"
+      },
+      "w54": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "386",
+        "excerpt": "        \"unavailable\" | \"internal\" => \"Nothing was decided. Try again.\","
+      },
+      "w55": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "272",
+        "excerpt": "            \"required\": [\"document_id\", \"revision\", \"action\", \"operation_id\"],"
+      },
+      "w56": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "818",
+        "excerpt": "        403 => \"forbidden\","
+      },
+      "w57": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "259",
+        "excerpt": "/// `decide_proposal`'s input: the card's click carries no rationale."
+      },
+      "w58": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/retrieval.rs",
+        "lines": "193",
+        "excerpt": "            Ok(json!({\"revision\":graph.revision,\"document\":document,\"links\":graph.links(node.id)}))"
+      },
+      "w59": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/retrieval.rs",
+        "lines": "246",
+        "excerpt": "    let mut receipts = super::acceptance::receipts(state, project, file).await?;"
+      },
+      "w60": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1074",
+        "excerpt": "                &[\"document_id\"],"
+      },
+      "w61": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/retrieval.rs",
+        "lines": "268",
+        "excerpt": "    found[\"proposedBy\"] = proposed_by;"
+      },
+      "w62": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "1294",
+        "excerpt": "        if content.get(\"canDecide\").is_some() {"
+      },
+      "w63": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/mcp_apps.rs",
+        "lines": "955",
+        "excerpt": "            Card::ShowDecision => \"show_decision\","
+      },
+      "w64": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "130",
+        "excerpt": "                json!({\"type\":\"object\",\"properties\":{\"path\":path},\"required\":[\"path\"],\"additionalProperties\":false})"
+      },
+      "w65": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "127",
+        "excerpt": "        let body = json!({\"type\":\"string\",\"description\":\"Freeform Markdown for this call. Only paths that say they take a body use it.\"});"
+      },
+      "w66": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "794",
+        "excerpt": "        \"structuredContent\": {\"uri\": ONTOLOGY_URI, \"ontology\": ONTOLOGY, \"knowledgeTypes\": listed, \"untrusted\": [\"knowledgeTypes\"]},"
+      },
+      "w67": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "137",
+        "excerpt": "                json!({\"type\":\"object\",\"properties\":{\"path\":path,\"body\":body},\"required\":[\"path\"],\"additionalProperties\":false})"
+      },
+      "w68": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1065",
+        "excerpt": "    source[\"ready\"] == false"
+      },
+      "w69": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1020",
+        "excerpt": "    if suggestion.is_null() {"
+      },
+      "w70": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1057",
+        "excerpt": "    result[\"structuredContent\"][\"pendingMessages\"] = json!(pending);"
+      },
+      "w71": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "86",
+        "excerpt": "        \"sourceMissing\": missing,"
+      },
+      "w72": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "235",
+        "excerpt": "    if readiness[\"sourceReady\"] != false && readiness[\"codingSubscription\"] != false {"
+      },
+      "w73": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "78",
+        "excerpt": "        \"ready\": true,"
+      },
+      "w74": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "80",
+        "excerpt": "        \"provider\": \"github\","
+      },
+      "w75": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "87",
+        "excerpt": "        \"studioUrl\": studio_url,"
+      },
+      "w76": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "41",
+        "excerpt": "            \"appConfigured\": null,"
+      },
+      "w77": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "40",
+        "excerpt": "            \"githubConnected\": null,"
+      },
+      "w78": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "273",
+        "excerpt": "    readiness[\"nextStep\"] = json!(next);"
+      },
+      "w79": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "83",
+        "excerpt": "        \"githubUnavailable\": unavailable,"
+      },
+      "w80": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "84",
+        "excerpt": "        \"repositories\": repositories(linked),"
+      },
+      "w81": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "233",
+        "excerpt": "    readiness[\"canConfigure\"] = json!(admin);"
+      },
+      "w82": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "132",
+        "excerpt": "    readiness[\"githubConnectLink\"] = json!(match open {"
+      },
+      "w83": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "142",
+        "excerpt": "            readiness[\"githubDeviceDetail\"] = json!(detail);"
+      },
+      "w84": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools/route.rs",
+        "lines": "557",
+        "excerpt": "    // A read takes no query, so the attempt is a path segment."
+      },
+      "w85": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/source/readiness.rs",
+        "lines": "138",
+        "excerpt": "    readiness[\"githubDeviceCode\"] = json!(match crate::github::device::progress(org, actor) {"
+      },
+      "w86": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "825",
+        "excerpt": "        503 => \"unavailable\","
+      },
+      "w87": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "824",
+        "excerpt": "        501 => \"not_configured\","
+      },
+      "w88": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/github/device.rs",
+        "lines": "78",
+        "excerpt": "        \"userCode\": started.user_code,"
+      },
+      "w89": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/github/flows.rs",
+        "lines": "328",
+        "excerpt": "        \"installUrl\": app.install_url(),"
+      },
+      "w90": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/github/flows.rs",
+        "lines": "330",
+        "excerpt": "        \"expiresInMinutes\": FLOW_MINUTES,"
+      },
+      "w91": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/github/device.rs",
+        "lines": "79",
+        "excerpt": "        \"verificationUri\": started.verification_uri,"
+      },
+      "w92": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/github/device.rs",
+        "lines": "80",
+        "excerpt": "        \"codeExpiresInMinutes\": started.expires_in / 60,"
+      },
+      "w93": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/github/flows.rs",
+        "lines": "329",
+        "excerpt": "        \"redirectUrl\": app.authorize_url(&flow, app.redirect_uri()?),"
+      },
+      "w94": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "151",
+        "excerpt": "    if result[\"provider\"] == \"github\" && (answer.unavailable || !waiting.is_empty()) {"
+      },
+      "w95": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "104",
+        "excerpt": "    let repositories: Vec<Value> = available"
+      },
+      "w96": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "133",
+        "excerpt": "    result[\"availableNote\"] = json!("
+      },
+      "w97": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "140",
+        "excerpt": "    result[\"unreachableAccounts\"] = json!("
+      },
+      "w98": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "137",
+        "excerpt": "        result[\"mustConnectGitHub\"] = json!(true);"
+      },
+      "w99": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/source.rs",
+        "lines": "138",
+        "excerpt": "        result[\"connectStep\"] = json!(MUST_CONNECT);"
+      },
+      "w100": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "820",
+        "excerpt": "        409 => \"conflict\","
+      },
+      "w101": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "816",
+        "excerpt": "        400 => \"invalid_input\","
+      },
+      "w102": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/providers/oauth.rs",
+        "lines": "360",
+        "excerpt": "        json!({\"attemptId\":id,\"authorizationUrl\":authorization_url,\"userCode\":user_code,\"codeEntry\":code_entry}),"
+      },
+      "w103": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "819",
+        "excerpt": "        404 => \"not_found\","
+      },
+      "w104": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/providers/oauth.rs",
+        "lines": "239",
+        "excerpt": "            \"authorizationUrl\":authorization_url,"
+      },
+      "w105": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1156",
+        "excerpt": "/// Adds `untrusted` to an object result naming the given fields it carries."
+      },
+      "w106": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "872",
+        "excerpt": "        (\"conflict\", _) => \"Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.\".into(),"
+      },
+      "w107": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "891",
+        "excerpt": "    \"progress\","
+      },
+      "w108": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "884",
+        "excerpt": "    \"inputRequests\","
+      },
+      "w109": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "822",
+        "excerpt": "        424 => \"workspace_start_failed\","
+      },
+      "w110": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "474",
+        "excerpt": "                value[\"startedThreads\"] = json!(started);"
+      },
+      "w111": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "885",
+        "excerpt": "    \"answeredRequests\","
+      },
+      "w112": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "163",
+        "excerpt": "        \"invocationId\": id,"
+      },
+      "w113": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "165",
+        "excerpt": "        \"teammateAsk\": true,"
+      },
+      "w114": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools/route.rs",
+        "lines": "1217",
+        "excerpt": "        // One answer per call: the request named by the path, answered by option or text."
+      },
+      "w115": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "167",
+        "excerpt": "        \"answeredRequests\": answered,"
+      },
+      "w116": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "738",
+        "excerpt": "                    } else if held {"
+      },
+      "w117": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "750",
+        "excerpt": "                        \"summary\": summary,"
+      },
+      "w118": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/integrations/external_agents/chief.rs",
+        "lines": "748",
+        "excerpt": "                        \"alreadyAnswered\": already_answered,"
+      },
+      "w119": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/create.rs",
+        "lines": "39",
+        "excerpt": "    json!({\"documentId\":id,\"path\":path,\"revision\":revision})"
+      },
+      "w120": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1207",
+        "excerpt": "            Ok(body)"
+      },
+      "w121": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/links.rs",
+        "lines": "76",
+        "excerpt": "            item[\"studioUrl\"] = json!(document(origin, project, &id, at.as_deref()));"
+      },
+      "w122": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/acceptance.rs",
+        "lines": "216",
+        "excerpt": "            json!({\"fileId\":input.file_id,\"action\":input.action,\"reviewedRevision\":input.revision,\"revision\":input.revision,\"superseded\":[],\"supersedes\":null,\"replayed\":false,\"unchanged\":true}),"
+      },
+      "w123": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/server.rs",
+        "lines": "762",
+        "excerpt": "        receipt[\"studioUrl\"] = serde_json::json!(links::document("
+      },
+      "w124": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/acceptance.rs",
+        "lines": "303",
+        "excerpt": "        json!({\"fileId\":input.file_id,\"action\":action,\"reviewedRevision\":input.revision,\"revision\":result,\"superseded\":superseded,\"supersedes\":previous,\"replayed\":false,\"repaired\":outcome.repair}),"
+      },
+      "w125": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1106",
+        "excerpt": "        \"knowledge.get\" => &[\"document\", \"receipts\", \"proposedBy\"],"
+      },
+      "w126": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/retrieval.rs",
+        "lines": "182",
+        "excerpt": "                .map_err(|_| invalid(\"Provide id or path and an optional revision.\"))?;"
+      },
+      "w127": {
+        "server": "instance",
+        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "path": "apps/studio/server/src/knowledge_files/graph.rs",
+        "lines": "380",
+        "excerpt": "    pub fn links(&self, id: Uuid) -> Value {"
+      }
+    }
   }
 }

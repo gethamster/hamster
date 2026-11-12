@@ -12,7 +12,16 @@ export type ExitGroupId = "off-platform" | "on-platform-off-bot";
 /** Ownership chips count distinct matching cards across all paths. */
 export type ExitChip = { id: ExitGroupId; label: string; actionIds: string[]; count: number };
 export type ExitPlace = { place: string; label: string; group: ExitGroupId; pathNames: string[]; operations: ToolOperation[] };
-export type Call = { operation: string; references: Reference[]; runs?: string; displayName?: string; addressing?: "id-or-path"; payload?: { sends?: string; getsBack?: string } };
+export type PayloadSelection = { optionalInputs?: string[] } & ({ result: string; refusal?: never } | { refusal: string; result?: never });
+export type PayloadField = { name: string; required?: boolean; conditional?: boolean; type?: string; witnessRefs: string[] };
+export type PayloadVariant = { fields: PayloadField[]; preferred?: string[]; witnessRefs: string[]; code?: string };
+export type PayloadSchemas = {
+  tools: Record<string, { server: string; registeredToolName: string; inputs: PayloadField[]; sourceRefs: string[] }>;
+  operations: Record<string, { toolSchema: string; method: string; path: string | null; routeInputs?: PayloadField[]; resultVariants: Record<string, PayloadVariant>; refusals: Record<string, PayloadVariant>; sourceRefs: string[] }>;
+  witnesses: Record<string, { server: string; commit: string; path: string; lines: string; excerpt: string }>;
+};
+export type CallPayload = { name: string; inputFields: string[]; outputFields: string[]; sends?: string; getsBack?: string; refused?: string };
+export type Call = { operation: string; references: Reference[]; runs?: string; selection: PayloadSelection };
 export type Verification = { status: "holds" | "wrong" | "unproven"; reason: string; references: Reference[]; available?: boolean | null };
 export type McpPath = { operations: string[]; available?: boolean | null; references: Reference[] };
 export type PersonSubact = { id: string; text: string; references: Reference[] };
@@ -38,7 +47,7 @@ export type FlowGroup = { id: string; name: string; actions: string[]; side?: bo
 export type FlowMap = { actions: Record<string, MappedAction>; places?: Place[]; evalReferences?: Record<string, unknown> };
 export type EvalStatus = { id: string; status?: string | null; state?: "passed" | "not run" | "no record"; reference?: unknown };
 export type ResolvedEval = EvalStatus & { status: string | null; state: "passed" | "not run" | "no record" };
-export type ResolvedCall = Omit<Call, "runs"> & { tool: ToolRecord; run?: ToolRecord };
+export type ResolvedCall = Omit<Call, "runs" | "selection"> & { tool: ToolRecord; run?: ToolRecord; payload: CallPayload };
 export type ResolvedMove = (
   | Exclude<Move, { kind: "call" | "person" }>
   | (Omit<Extract<Move, { kind: "call" }>, "call"> & { call: ResolvedCall })
@@ -61,4 +70,6 @@ export const FLOW_KINDS: KindDescriptor[];
 export function deriveMoveKind(move: Move | ResolvedMove): PersonKind | null;
 export function isOutMove(move: Move | ResolvedMove): boolean;
 export function measureFlow(actions: NormalizedAction[]): FlowTotals;
+export function validatePayloadSchemas(schemas: PayloadSchemas, sources: { server: string; commit: string }[]): void;
+export function deriveCallPayload(schemas: PayloadSchemas, operation: string, selection: PayloadSelection): CallPayload;
 export function buildJourneyFlow(input: { map: FlowMap; actions: ActionDefinition[]; groups: FlowGroup[]; actors: { id: string; label: string }[]; surfaces: { id: string; label: string }[]; catalog: ToolCatalog; flowFiles: Record<string, Flow>; evals?: EvalStatus[] }): JourneyFlow;

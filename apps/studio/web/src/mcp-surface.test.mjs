@@ -4,7 +4,7 @@ import test from "node:test";
 import { JOURNEY_PARTS, MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
 import { buildToolIndex, toolException, toolKey, toolLabel } from "./mcp-surface-index.mjs";
 import { parseIndexHash } from "./mcp-apps-index.mjs";
-import { buildJourneyFlow, FLOW_KINDS } from "./journey-flow.mjs";
+import { buildJourneyFlow, deriveCallPayload, validatePayloadSchemas, FLOW_KINDS } from "./journey-flow.mjs";
 import { parseEvalCatalog } from "./eval-catalog.mjs";
 
 const atlas = JSON.parse(readFileSync(new URL("./flows/mcp-surface.json", import.meta.url), "utf8"));
@@ -717,16 +717,148 @@ test("ownership exits retain unavailable hosted invitation and Source branches w
   }
 });
 
-test("recipient outreach reads do not disclose the sender's result", () => {
-  const reads = map.actions.E2.moves.filter(move => move.kind === "call" && move.call.operation.startsWith("instance:read "));
-  assert.ok(reads.length, "recipient reads the outreach");
-  for (const move of reads) {
-    const returned = move.call.payload?.getsBack;
-    if (returned) {
-      assert.match(returned, /question/i);
-      assert.doesNotMatch(returned, /\b(?:result|answer)\b/i);
+test("recipient and requester reads retain their distinct visibility projections", () => {
+  const read = id => map.actions[id].moves.find(move => move.kind === "call" && move.call.operation.startsWith("instance:read ")).call;
+  const recipient = read("E2"), requester = read("E4");
+  const recipientFields = deriveCallPayload(atlas.payloadSchemas, recipient.operation, recipient.selection).outputFields;
+  const requesterFields = deriveCallPayload(atlas.payloadSchemas, requester.operation, requester.selection).outputFields;
+  assert.ok(recipientFields.includes("teammateAsk"));
+  assert.ok(recipientFields.includes("inputRequests"));
+  assert.equal(recipientFields.includes("result"), false);
+  assert.ok(requesterFields.includes("result"));
+  assert.equal(requesterFields.includes("teammateAsk"), false);
+  assert.equal(requester.selection.refusal, undefined);
+});
+
+test("every primary call resolves source-backed fields from one shared schema", () => {
+  validatePayloadSchemas(atlas.payloadSchemas, atlas.sources);
+  for (const action of Object.values(map.actions)) {
+    for (const move of action.moves.filter(move => move.kind === "call")) {
+      const { operation, selection } = move.call;
+      assert.equal(Object.hasOwn(move.call, "payload"), false);
+      const payload = deriveCallPayload(atlas.payloadSchemas, operation, selection);
+      const schema = atlas.payloadSchemas.operations[operation];
+      const tool = atlas.payloadSchemas.tools[schema.toolSchema];
+      assert.equal(payload.name, [schema.method, schema.path].filter(value => value !== null).join(" "));
+      assert.deepEqual(payload.inputFields, tool.inputs.filter(field => field.required
+        || schema.routeInputs?.some(input => input.name === field.name && input.required)
+        || selection.optionalInputs?.includes(field.name)).map(field => field.name));
+      const variant = selection.refusal ? schema.refusals[selection.refusal] : schema.resultVariants[selection.result];
+      assert.ok(payload.outputFields.length <= 6);
+      for (const name of payload.outputFields) assert.ok(variant.fields.some(field => field.name === name && !field.conditional));
+      if (selection.refusal) {
+        assert.equal(payload.getsBack, undefined);
+        assert.ok(payload.refused.startsWith(variant.code));
+      } else {
+        assert.equal(payload.refused, undefined);
+        const remainder = variant.fields.length - payload.outputFields.length;
+        if (remainder && !variant.fields.some(field => field.conditional)) assert.ok(payload.getsBack.endsWith(` +${remainder}`));
+      }
     }
   }
+});
+
+test("payload projections retain only mapped outcomes and the concrete Capture working shape", () => {
+  const selected = new Map();
+  for (const action of Object.values(map.actions)) {
+    for (const route of [action, ...action.otherPaths]) {
+      for (const move of route.moves.filter(move => move.kind === "call")) {
+        const { operation, selection } = move.call;
+        const outcomes = selected.get(operation) ?? { results: new Set(), refusals: new Set() };
+        if (selection.result) outcomes.results.add(selection.result);
+        if (selection.refusal) outcomes.refusals.add(selection.refusal);
+        selected.set(operation, outcomes);
+      }
+    }
+  }
+  selected.get("instance:capture").results.add("working");
+  assert.deepEqual(Object.keys(atlas.payloadSchemas.operations).sort(), [...selected.keys()].sort());
+  for (const [operation, outcomes] of selected) {
+    const schema = atlas.payloadSchemas.operations[operation];
+    assert.deepEqual(Object.keys(schema.resultVariants).sort(), [...outcomes.results].sort());
+    assert.deepEqual(Object.keys(schema.refusals).sort(), [...outcomes.refusals].sort());
+  }
+});
+
+test("creation outcomes render authorization, payment and pending shapes without card-specific labels", () => {
+  const project = (card, id) => {
+    const call = map.actions[card].moves.find(move => move.id === id).call;
+    return deriveCallPayload(atlas.payloadSchemas, call.operation, call.selection);
+  };
+  const authorization = project("B1", "authorization-attempt");
+  const payment = project("B5", "first-create");
+  const pending = project("B11", "funded-create");
+  assert.match(authorization.refused, /^invalid_token\b/);
+  assert.match(payment.refused, /^payment_required\b/);
+  assert.ok(payment.outputFields.includes("next_action.url"));
+  assert.equal(payment.outputFields.includes("setupUrl"), false);
+  assert.equal(payment.inputFields.includes("requestId"), false);
+  assert.equal(payment.getsBack, undefined);
+  assert.equal(pending.refused, undefined);
+  assert.ok(pending.outputFields.includes("instanceId"));
+  assert.ok(pending.outputFields.includes("state"));
+  assert.equal(pending.inputFields.includes("requestId"), false, "retry instructions do not establish a client-sent requestId");
+  assert.deepEqual(pending.inputFields, payment.inputFields, "the funded retry retains only the proven initial arguments");
+});
+
+test("universal calls retain path and string body while card inputs omit unproved options", () => {
+  for (const name of ["read", "create", "update"]) {
+    const inputs = atlas.payloadSchemas.tools[`instance:${name}`].inputs;
+    assert.deepEqual(inputs.map(field => field.name), name === "read" ? ["path"] : ["path", "body"]);
+    assert.equal(inputs[0].required, true);
+    if (name !== "read") {
+      assert.equal(inputs[1].type, "string");
+      assert.equal(inputs[1].required, false);
+    }
+  }
+  const projection = (card, move) => {
+    const call = map.actions[card].moves.find(item => item.id === move).call;
+    return deriveCallPayload(atlas.payloadSchemas, call.operation, call.selection);
+  };
+  assert.deepEqual(projection("D1", "move-3").inputFields, []);
+  assert.equal(map.actions.D1.moves.find(move => move.id === "move-3").call.runs, "instance:read threads");
+  assert.deepEqual(projection("D8", "move-3").inputFields, ["thread_id"]);
+  const capture = projection("E7", "capture");
+  for (const name of ["rationale", "context", "project"]) assert.equal(capture.inputFields.includes(name), false);
+  assert.equal(capture.outputFields.includes("result"), false, "unobserved return status does not imply completion");
+  assert.doesNotMatch(capture.getsBack, /\+\d/);
+  assert.equal(capture.outputFields.includes("untrusted"), false, "working responses do not carry an untrusted designation");
+  const workingCapture = deriveCallPayload(atlas.payloadSchemas, "instance:capture", { result: "working" });
+  assert.equal(workingCapture.outputFields.includes("untrusted"), false);
+  assert.equal(atlas.payloadSchemas.operations["instance:capture"].resultVariants.working.fields.some(field => field.name === "untrusted"), false);
+  assert.ok(workingCapture.outputFields.includes("progress"));
+  assert.ok(workingCapture.outputFields.includes("pollAfterMs"));
+  assert.ok(workingCapture.outputFields.includes("studioUrl"));
+  assert.doesNotMatch(workingCapture.getsBack, /\+\d/);
+  const invite = projection("C1", "move-2");
+  assert.ok(invite.inputFields.includes("teammates[].email"));
+  assert.equal(invite.inputFields.includes("teammates[].role"), false);
+  assert.equal(invite.inputFields.includes("sendAgain"), false);
+  assert.deepEqual(projection("E3", "send-answer").inputFields, ["path"]);
+  assert.equal(map.actions.B12.moves.some(move => move.kind === "call"), false);
+});
+
+test("payload mutations reject invented wire names, refusal codes, sources and optional selections", () => {
+  for (const mutate of [
+    schemas => { schemas.tools["account:create_instance"].inputs[0].name = "madeUpInput"; },
+    schemas => { schemas.operations["account:create_instance"].resultVariants.pending.fields[0].name = "madeUpOutput"; },
+    schemas => { schemas.operations["account:create_instance"].refusals.payment_required.code = "made_up_refusal"; },
+    schemas => { schemas.tools["account:create_instance"].inputs[0].witnessRefs = ["missing:schema"]; },
+    schemas => { schemas.operations["account:create_instance"].sourceRefs = ["missing-witness"]; },
+    schemas => { Object.values(schemas.witnesses)[0].commit = "unpinned"; },
+  ]) {
+    const schemas = structuredClone(atlas.payloadSchemas);
+    mutate(schemas);
+    assert.throws(() => validatePayloadSchemas(schemas, atlas.sources), /payload/);
+  }
+  assert.throws(() => deriveCallPayload(atlas.payloadSchemas, "account:create_instance", {
+    result: "pending", optionalInputs: ["setupUrl"],
+  }), /invalid optional input/);
+  assert.throws(() => deriveCallPayload(atlas.payloadSchemas, "account:create_instance", {
+    result: "pending", optionalInputs: ["slug"],
+  }), /invalid optional input/);
+  assert.throws(() => deriveCallPayload(atlas.payloadSchemas, "account:create_instance", { result: "missing" }), /unknown payload outcome/);
+  assert.throws(() => deriveCallPayload(atlas.payloadSchemas, "account:create_instance", { result: "pending", refusal: "invalid_token" }), /select one/);
 });
 
 test("source setup and manual merge never inherit unrelated inventory calls", () => {
@@ -755,7 +887,7 @@ test("conversation selection prefers authored chat and otherwise keeps one compl
       groups: [{ id: "example", name: "Example", actions: ["X"] }],
       actors: ["bot", "system", "you"].map(id => ({ id, label: id })),
       surfaces: [{ id: "bot", label: "Bot" }, { id: "studio", label: "Studio" }],
-      catalog: { operations: [], sources: [], capabilityGroups: [] },
+      catalog: { operations: [], sources: [], capabilityGroups: [], payloadSchemas: { tools: {}, operations: {}, witnesses: {} } },
       map: { places: [], actions: { X: {
         moves: [
           ...(actor === "bot" ? [{ id: "request", kind: "person", actor: "you", surface: "bot", text: "Ask the bot.",
