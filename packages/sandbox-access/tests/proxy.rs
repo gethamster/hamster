@@ -37,6 +37,7 @@ use system_sandbox_access::{
     proxy::Upstream,
     store::Store,
 };
+#[cfg(test)]
 use tower::ServiceExt;
 
 #[path = "support/signer.rs"]
@@ -325,7 +326,8 @@ pub(crate) async fn fixture() -> Fixture {
             use base64::Engine;
             let auth=headers["authorization"].to_str().expect("valid test fixture").strip_prefix("Basic ").expect("valid test fixture");
             let decoded=String::from_utf8(base64::engine::general_purpose::STANDARD.decode(auth).expect("valid test fixture")).expect("valid test fixture");
-            let subject=if decoded.starts_with("policy:") { "tenant:tenant-a:network-policy" } else { "verifier" };
+            let client=decoded.split_once(':').expect("client credentials").0;
+            let subject=if client=="policy" { "tenant:tenant-a:network-policy" } else if client=="studio" { "studio:tenant" } else { "verifier" };
             Json(json!({"access_token":mint(&s,subject),"token_type":"Bearer"}))
         }))
         .route("/introspect", post(|State(s):State<ServerState>, axum::Form(form):axum::Form<std::collections::HashMap<String,String>>| async move {
@@ -460,6 +462,8 @@ pub(crate) async fn fixture() -> Fixture {
         image_read: None,
         owner_installation_providers: Default::default(),
         owner_image_repository: None,
+        studio_placements: Vec::new(),
+        sign_in_policy: None,
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         local_provisioner_token_file: None,
@@ -528,6 +532,37 @@ pub(crate) async fn fixture() -> Fixture {
         token,
         standard_endpoint,
     }
+}
+
+/// Register a Studio using the fixture's existing issuer and gateway binding.
+pub(crate) fn register(fixture: &Fixture, tenant: &str) {
+    let store = &fixture.app.store;
+    let issuer = fixture.app.config.issuer.clone();
+    let ca = store
+        .registration("tenant-a")
+        .expect("registration")
+        .and_then(|r| r.issuer_ca_pem);
+    if store.binding(tenant).expect("binding").is_none() {
+        let mut binding = store.prepare(tenant).expect("prepare");
+        binding.tenant_principal =
+            system_identity::Principal::new(&issuer, format!("tenant:{tenant}"))
+                .expect("principal")
+                .gateway_subject();
+        store.publish(binding).expect("publish");
+    }
+    store
+        .register_identity(
+            tenant,
+            &system_sandbox_access::store::Registration {
+                owner_subject: None,
+                studio_subject: Some(format!("studio:{tenant}")),
+                principal: system_identity::Principal::new(&issuer, format!("tenant:{tenant}"))
+                    .expect("principal"),
+                audience: fixture.app.config.audience.clone(),
+                issuer_ca_pem: ca,
+            },
+        )
+        .expect("register");
 }
 
 async fn serve(
@@ -1240,35 +1275,37 @@ async fn upstream(
                 )
             }
             "CreateProvider" | "UpdateProvider" => {
-                let provider = if method == "CreateProvider" {
-                    v::CreateProviderRequest::decode(&body[5..])
-                        .expect("provider create")
-                        .provider
+                let (provider, workspace) = if method == "CreateProvider" {
+                    let request = v::CreateProviderRequest::decode(&body[5..])
+                        .expect("provider create");
+                    (request.provider, request.workspace_scope)
                 } else {
-                    v::UpdateProviderRequest::decode(&body[5..])
-                        .expect("provider update")
-                        .provider
-                }
-                .expect("provider");
+                    let request = v::UpdateProviderRequest::decode(&body[5..])
+                        .expect("provider update");
+                    (request.provider, request.workspace_scope)
+                };
+                let provider = provider.expect("provider");
                 let name = provider.metadata.clone().expect("provider name").name;
-                let mut writes = state
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(workspace),
+                    name
+                );
+                {
+                    let mut providers = state.providers.lock().await;
+                    // A provider is created once per gateway and workspace,
+                    // then only updated until it is deleted.
+                    if method == "CreateProvider" && providers.contains_key(&key) {
+                        return grpc(Vec::new(), 6);
+                    }
+                    providers.insert(key, provider.clone());
+                }
+                state
                     .provider_writes
                     .lock()
-                    .expect("fixture provider writes");
-                // As the gateway: a provider is created once, then only updated,
-                // until it is deleted.
-                let exists = writes
-                    .iter()
-                    .rev()
-                    .find(|(written, existing, _)| {
-                        *existing == name && written != "ConfigureProviderRefresh"
-                    })
-                    .is_some_and(|(written, ..)| written != "DeleteProvider");
-                if method == "CreateProvider" && exists {
-                    return grpc(Vec::new(), 6);
-                }
-                writes.push((method.clone(), name, provider.credentials.clone()));
-                drop(writes);
+                    .expect("fixture provider writes")
+                    .push((method.clone(), name, provider.credentials.clone()));
                 grpc(
                     v::ProviderResponse {
                         provider: Some(provider),
@@ -1487,8 +1524,8 @@ async fn refused_create_returns_grpc_permission_denied_without_json_frames() {
             "tenant:tenant-a:studio",
             "tenant-a",
             None,
-            "method_denied",
-            "unsupported method",
+            "target_denied",
+            "sandbox name is not the caller's",
         ),
         (
             "tenant:tenant-a:owner",

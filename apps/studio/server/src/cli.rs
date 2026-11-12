@@ -283,6 +283,9 @@ async fn serve() -> anyhow::Result<()> {
     // Our Git repositories created before migration 0121 get the base-branch rules
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = tokio::spawn(crate::source::converge_policies(state.clone()));
+    // Provider sign-in sandboxes whose attempt ended, including those of a Studio that
+    // stopped mid-sign-in, are deleted at start and then every minute.
+    let sign_in_sandboxes = tokio::spawn(crate::providers::sweep_sign_in_sandboxes(state.clone()));
     // Members who accepted an email invitation before recovery verified addresses can
     // still hold an unverified one, which Our Git refuses; verify them once.
     let member_emails = tokio::spawn(crate::auth::email_verification::heal_at_startup(
@@ -324,6 +327,7 @@ async fn serve() -> anyhow::Result<()> {
     vocabulary_watch.abort();
     continuation_links.abort();
     our_git_policies.abort();
+    sign_in_sandboxes.abort();
     member_emails.abort();
     if let Some(poller) = update_poller {
         poller.abort();

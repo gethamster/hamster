@@ -218,12 +218,22 @@ pub struct DeviceStarted {
     pub interval: u64,
 }
 
-/// `POST /v1/github/device/link`: answers [`Linked`], or [`Refusal::DevicePending`].
+/// `POST /v1/github/device/link`: answers [`Linked`] or [`Refusal::DevicePending`].
+/// Optional `error.deviceState` distinguishes nonterminal outcomes for newer Studios.
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DeviceLinkRequest {
     pub handle: String,
     pub member: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceState {
+    Pending,
+    NotHeld,
+    Refused,
+    SlowDown,
 }
 
 /// A member a request stands on for one repository. Names the member, never

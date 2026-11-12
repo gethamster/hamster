@@ -150,7 +150,7 @@
         },
         "signup": {
           "value": "Yes (registers as Cursor)",
-          "note": "Live run: the consent page named it Cursor, marked it an unverified app and returned to www.cursor.com. The Grok Bot app is built by Anysphere (com.anysphere.sand), which is why it registers as Cursor."
+          "note": "Live run: the consent page named it Cursor, marked it an unverified app and returned to www.cursor.com. The Grok Bot app is built by Anysphere (com.anysphere.sand), which is why it registers as Cursor. Historical capture: 2026-11-09, Grok Bot client, not today’s grok.com custom connector. Separately, 2026-11-12 Run 6 on grok.com: a fresh account connector showed Connected without observed sign-in/consent, then one status request was refused HTTP401 access_missing; no authorize/reconnect/sign-in control was offered (r6-status-auth-failure.png, r6-connected-no-reauthorize.png). Account sign-up was not established. Separately, 2026-11-12 Run 7 on grok.com: the hosted instance connector opened “Connect Grok” consent within 15 seconds of Add MCP, before chat; the owner selected only Tessera and approved once without entering a password, then authenticated project reads succeeded. Independent server sequence: initial401s, discovery200, registration201, authorization200, token200, subsequent MCP2xx; owner Agents independently showed the new Grok connection (r7-owner-consent.png, r7-new-grok-agent-grant.png, r7-agent-connected-before-cleanup.png). Instance sign-in and consent work in this bounded run; this is not evidence of account sign-up support. Run 7 did not independently recapture the Studio build; full exchanges remain in chats/r6-grok.md and chats/r7-grok.md with the run records."
         }
       }
     },

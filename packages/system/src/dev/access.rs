@@ -60,6 +60,12 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
             {"template": "team-workspace", "image": workspace_image, "resources": "owner-4cpu-8gib",
              "policy_file": layout.path("policies/team-workspace.yaml")},
         ],
+        // Studio runs subscription sign-in clients in this template's sandboxes when
+        // `STUDIO_PROVIDER_SIGNIN=hosted` (a loopback stack signs in in process).
+        "studio_placements": [
+            {"template": "provider-sign-in", "image": minion_image, "resources": "sign-in-500m-512mi",
+             "policy_file": layout.path("policies/provider-sign-in.yaml")},
+        ],
         "owner_installation_providers": ["vertex-local"],
         "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports().studio),
         "google_audience": origin(),

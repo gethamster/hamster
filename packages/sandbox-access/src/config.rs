@@ -35,6 +35,8 @@ impl DeploymentProfile {
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
 /// The per-thread placement whose resources and policy project placements inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
+/// The template Studio places a member's short-lived subscription sign-in from.
+pub const SIGN_IN_TEMPLATE: &str = "provider-sign-in";
 
 /// One operator-pinned workload template (image and resources) and the exact
 /// native policy the lifecycle owner must place it with.
@@ -72,6 +74,9 @@ pub enum SandboxResourceProfile {
     /// One owner-placed thread or team environment.
     #[serde(rename = "owner-4cpu-8gib")]
     Owner4Cpu8Gib,
+    /// One member's short-lived provider sign-in: the native `claude` or `codex` client.
+    #[serde(rename = "sign-in-500m-512mi")]
+    SignIn500m512Mi,
 }
 impl SandboxResourceProfile {
     pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
@@ -80,6 +85,7 @@ impl SandboxResourceProfile {
             Self::Local1Cpu2Gib => ("1", "2Gi"),
             Self::Standalone32Cpu128Gib => ("32", "128Gi"),
             Self::Owner4Cpu8Gib => ("4", "8Gi"),
+            Self::SignIn500m512Mi => ("500m", "512Mi"),
         };
         crate::proto::openshell::v1::SandboxResources {
             cpu: cpu.into(),
@@ -124,6 +130,14 @@ pub struct Config {
     pub network_profile: Option<crate::network_profile::Profile>,
     /// The thread-minion and team-workspace templates with their exact policies.
     pub owner_placements: Vec<OwnerPlacement>,
+    /// Templates Studio itself places: at most the `provider-sign-in` template, from
+    /// which Studio runs a member's short-lived subscription sign-in client. Absent,
+    /// Studio places nothing and signs in with its own clients.
+    #[serde(default)]
+    pub studio_placements: Vec<OwnerPlacement>,
+    /// Canonical policy of the `provider-sign-in` placement, loaded once at startup.
+    #[serde(skip)]
+    pub sign_in_policy: Option<Vec<u8>>,
     /// Hosted operator ceiling for tenant owner images: a registry repository
     /// (`host/project/repository`). With it, the provisioner may give an enrolled
     /// tenant its own digest-pinned owner images from that repository (its release
@@ -265,6 +279,9 @@ impl Config {
             config.sandbox_resource_profile = standard.sandbox_resource_profile;
             config.owner_placements = standard.owner_placements.clone();
             config.owner_policies = standard.owner_policies.clone();
+            // Studio's sign-in placements run on the original Docker gateway only.
+            config.studio_placements = Vec::new();
+            config.sign_in_policy = None;
             config.provider_execution_scope = system_provider_library::ExecutionScope::Process;
         }
         Ok(config)
@@ -334,6 +351,14 @@ impl Config {
                     .map(|policy| (placement.template.clone(), policy.canonical()))
             })
             .collect::<anyhow::Result<_>>()?;
+        let sign_in_policy = config
+            .studio_placements
+            .first()
+            .map(|placement| {
+                system_sandbox_placement_policy::SandboxPolicy::load(&placement.policy_file)
+                    .map(|policy| policy.canonical())
+            })
+            .transpose()?;
         let github = config
             .github_app
             .as_ref()
@@ -342,6 +367,7 @@ impl Config {
         let loaded = Self {
             network_profile,
             owner_policies,
+            sign_in_policy,
             github,
             ..config
         };
@@ -398,11 +424,14 @@ impl Config {
     }
     /// The installation-owned templates the lifecycle owner may place.
     pub fn placements(&self) -> impl Iterator<Item = Placement<'_>> {
-        self.owner_placements.iter().map(|placement| Placement {
-            template: &placement.template,
-            image: &placement.image,
-            resources: placement.resources,
-        })
+        self.owner_placements
+            .iter()
+            .chain(&self.studio_placements)
+            .map(|placement| Placement {
+                template: &placement.template,
+                image: &placement.image,
+                resources: placement.resources,
+            })
     }
     /// Resolve an explicitly configured placement.
     pub fn placement<'a>(&'a self, template: &str) -> Option<Placement<'a>> {
@@ -413,6 +442,41 @@ impl Config {
     pub(crate) fn thread_image(&self) -> Option<&str> {
         self.placement(THREAD_TEMPLATE)
             .map(|placement| placement.image)
+    }
+    /// At most the one `provider-sign-in` template, sized for one sign-in client,
+    /// with its policy loaded and admissible like an owner policy.
+    fn validate_studio_placements(&self, local: bool) -> anyhow::Result<()> {
+        ensure!(
+            self.studio_placements.len() <= 1
+                && self
+                    .studio_placements
+                    .iter()
+                    .all(|placement| placement.template == SIGN_IN_TEMPLATE),
+            "studio_placements may define only the provider-sign-in template"
+        );
+        ensure!(
+            self.studio_placements.len() == usize::from(self.sign_in_policy.is_some()),
+            "the sign-in placement policy must be loaded before startup"
+        );
+        for placement in &self.studio_placements {
+            validate_image(&placement.image, local)?;
+            ensure!(
+                placement.resources == SandboxResourceProfile::SignIn500m512Mi,
+                "the provider-sign-in placement requires sign-in-500m-512mi"
+            );
+            ensure!(
+                placement.policy_file.is_absolute(),
+                "sign-in policy paths must be absolute"
+            );
+        }
+        if let Some(policy) = &self.sign_in_policy {
+            crate::policy::validate_owner_policy(
+                policy,
+                self.provider_execution_scope,
+                self.network_profile.as_ref(),
+            )?;
+        }
+        Ok(())
     }
     /// Reject insecure or ambiguous production endpoints.
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -480,9 +544,11 @@ impl Config {
             );
         }
         ensure!(
-            self.sandbox_resource_profile != SandboxResourceProfile::Owner4Cpu8Gib,
-            "the owner profile is only for owner placements"
+            self.sandbox_resource_profile != SandboxResourceProfile::Owner4Cpu8Gib
+                && self.sandbox_resource_profile != SandboxResourceProfile::SignIn500m512Mi,
+            "the owner and sign-in profiles are only for their placements"
         );
+        self.validate_studio_placements(local)?;
         for provider in &self.owner_installation_providers {
             ensure!(
                 provider_name(provider)
@@ -873,6 +939,75 @@ mod tests {
                 .to_string()
                 .contains("owner placements require")
         );
+    }
+
+    #[test]
+    fn studio_sign_in_placement_is_optional_pinned_and_small() {
+        let root = tempfile::tempdir().expect("private configuration directory");
+        let policy = root.path().join("provider-sign-in.yaml");
+        std::fs::write(
+            &policy,
+            include_str!("../../../apps/studio/server/examples/provider-sign-in/policy.yaml"),
+        )
+        .expect("policy");
+        let config = root.path().join("config.json");
+        let image = format!("registry.example/thread@sha256:{}", "b".repeat(64));
+        let mut value = serde_json::json!({
+            "listen":"127.0.0.1:8080", "issuer":"https://localhost", "audience":"openshell-cli",
+            "gateway_endpoint":"https://localhost:29670", "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+            "studio_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
+            "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
+            "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity", "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
+            "admin_client_key_file":"/tmp/key",
+            "owner_placements": super::test_owner_placements().0.iter().map(|placement| serde_json::json!({
+                "template": placement.template, "image": placement.image,
+                "resources": "owner-4cpu-8gib", "policy_file": placement.policy_file,
+            })).collect::<Vec<_>>(),
+        });
+        let load = |value: &serde_json::Value| {
+            std::fs::write(&config, serde_json::to_vec(value).expect("configuration"))
+                .expect("config");
+            super::Config::load(&config)
+        };
+        let absent = load(&value).expect("no sign-in placement");
+        assert!(absent.studio_placements.is_empty() && absent.sign_in_policy.is_none());
+        value["studio_placements"] = serde_json::json!([{
+            "template": super::SIGN_IN_TEMPLATE, "image": image,
+            "resources": "sign-in-500m-512mi", "policy_file": policy,
+        }]);
+        let loaded = load(&value).expect("sign-in placement");
+        assert!(loaded.sign_in_policy.is_some());
+        let placement = loaded
+            .placement(super::SIGN_IN_TEMPLATE)
+            .expect("placeable");
+        assert_eq!(
+            placement.resources.resources().memory,
+            "512Mi",
+            "the sign-in client gets a small guest"
+        );
+        assert!(
+            loaded
+                .for_runtime(crate::runtime::Runtime::Docker)
+                .expect("docker")
+                .placement(super::SIGN_IN_TEMPLATE)
+                .is_some()
+        );
+        for (field, refused) in [
+            ("template", serde_json::json!("thread-minion")),
+            ("resources", serde_json::json!("owner-4cpu-8gib")),
+            ("image", serde_json::json!("registry.example/thread:latest")),
+        ] {
+            let mut wrong = value.clone();
+            wrong["studio_placements"][0][field] = refused;
+            assert!(load(&wrong).is_err(), "{field}");
+        }
+        let mut twice = value.clone();
+        let entry = twice["studio_placements"][0].clone();
+        twice["studio_placements"]
+            .as_array_mut()
+            .expect("list")
+            .push(entry);
+        assert!(load(&twice).is_err(), "one sign-in template only");
     }
 
     #[test]

@@ -118,7 +118,7 @@ async fn models(
     let row = connection(&state, user.user_id, input.connection_id).await?;
     let models = match row.get::<String, _>("library_id").as_str() {
         "openrouter" => catalog::openrouter().await?,
-        "codex" => crate::providers::codex_models().await?,
+        "codex" => crate::providers::codex_models(&state, user.user_id).await?,
         _ => Vec::new(),
     };
     Ok(response(json!({"models":models})))

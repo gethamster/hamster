@@ -1003,6 +1003,11 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
         let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
         fixture.server.abort();
         fixture.server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        // Occupy every connection: the deadline must not restart after SQL waits.
+        let mut connections = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            connections.push(pool.acquire().await?);
+        }
         let started_at = chrono::Utc::now();
         let start = super::super::device::start(&fixture.state, &app, fixture.member, fixture.org);
         tokio::pin!(start);
@@ -1013,10 +1018,15 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
             }
         })
         .await?;
-        while chrono::Utc::now().timestamp_micros() <= received_at.timestamp_micros() {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         fixture.release.notify_one();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut start)
+                .await
+                .is_err(),
+            "device start must still be waiting for a database connection"
+        );
+        drop(connections);
         let code = tokio::time::timeout(std::time::Duration::from_secs(5), start)
             .await?
             .ok_or_else(|| anyhow::anyhow!("device code unavailable"))?;
@@ -1030,6 +1040,17 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
         assert!(
             returned.timestamp_micros() <= (received_at + lifetime).timestamp_micros(),
             "authority response latency extended the authorization lifetime"
+        );
+        let stored: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(fixture.org)
+        .bind(fixture.member)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            stored.timestamp_micros(), returned.timestamp_micros(),
+            "SQL and the returned code must have exactly the same request-anchored expiry"
         );
         Ok(())
     })
@@ -1305,3 +1326,937 @@ async fn postgres_viewer_source_preserves_own_waiting_authorization() -> anyhow:
         Ok(())
     }).await
 }
+
+struct PollingChild {
+    process: tokio::process::Child,
+    input: tokio::process::ChildStdin,
+    output: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+}
+
+
+impl PollingChild {
+    async fn spawn(
+        schema: &studio_db::test_util::TestSchema,
+        fixture: &NotificationFixture,
+        gateway: &super::super::tokens::tests::Gateway,
+        api: &str,
+        access: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        use tokio::io::AsyncBufReadExt;
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact", "github::flows::tests::postgres_device_polling_process",
+                "--ignored", "--nocapture", "--test-threads=1",
+            ])
+            .env("STUDIO_TEST_POLLING_SCHEMA", schema.name())
+            .env("STUDIO_TEST_POLLING_ORG", fixture.org.to_string())
+            .env("STUDIO_TEST_POLLING_MEMBER", fixture.member.to_string())
+            .env("STUDIO_TEST_POLLING_API", api)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(access) = access {
+            command.env("STUDIO_TEST_POLLING_ACCESS", access);
+        } else {
+            command.env_remove("STUDIO_TEST_POLLING_ACCESS");
+        }
+        gateway.configure(&mut command);
+        let mut process = command.spawn()?;
+        let input = process.stdin.take().expect("piped stdin");
+        let output = tokio::io::BufReader::new(process.stdout.take().expect("piped stdout")).lines();
+        let mut child = Self { process, input, output };
+        child.command("ready").await?;
+        Ok(child)
+    }
+
+    async fn command(&mut self, action: &str) -> anyhow::Result<Value> {
+        use tokio::io::AsyncWriteExt;
+        self.input.write_all(format!("{action}\n").as_bytes()).await?;
+        self.input.flush().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(line) = self.output.next_line().await? {
+                if let Some(reply) = line.strip_prefix("POLLING_REPLY ") {
+                    return Ok(serde_json::from_str(reply)?);
+                }
+            }
+            anyhow::bail!("polling child exited before replying to {action}")
+        }).await?
+    }
+
+    async fn close(mut self) -> anyhow::Result<()> {
+        self.command("stop").await?;
+        self.process.kill().await?;
+        Ok(())
+    }
+}
+
+struct PollingRun(tokio::task::JoinHandle<()>);
+
+impl Drop for PollingRun {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[tokio::test]
+#[ignore = "subprocess helper for real PostgreSQL polling regressions"]
+async fn postgres_device_polling_process() -> anyhow::Result<()> {
+    use std::str::FromStr;
+    use tokio::io::AsyncBufReadExt;
+    let Ok(schema) = std::env::var("STUDIO_TEST_POLLING_SCHEMA") else {
+        return Ok(());
+    };
+    super::super::authority::reset_key_device_clock();
+    let options = sqlx::postgres::PgConnectOptions::from_str(&std::env::var("TEST_DATABASE_URL")?)?
+        .options([("search_path", schema.as_str())]);
+    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(10)
+        .connect_with(options).await?;
+    let (state, ..) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let api = std::env::var("STUDIO_TEST_POLLING_API")?;
+    let source = if let Ok(endpoint) = std::env::var("STUDIO_TEST_POLLING_ACCESS") {
+        super::super::app::Source::Access {
+            access: crate::sandbox_access::SandboxAccess::new(
+                endpoint, "tenant".into(), None,
+                std::env::var("SYSTEM_SERVICE_IDENTITY_FILE")?.into(),
+            ),
+            api: api.clone(),
+            web: api.clone(),
+        }
+    } else {
+        super::super::app::Source::Key(GitHubApp::fixture(&api))
+    };
+    super::super::app::GitHub::new(source, "http://localhost").install()?;
+    let org = Uuid::parse_str(&std::env::var("STUDIO_TEST_POLLING_ORG")?)?;
+    let member = Uuid::parse_str(&std::env::var("STUDIO_TEST_POLLING_MEMBER")?)?;
+    let mut input = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let mut running: Option<PollingRun> = None;
+    while let Some(action) = input.next_line().await? {
+        let reply = match action.as_str() {
+            "ready" => json!(true),
+            "start" => {
+                let app = GitHubApp::current().await?;
+                super::super::device::start(&state, &app, member, org).await
+                    .ok_or_else(|| anyhow::anyhow!("device start failed"))?
+            }
+            "run" => {
+                anyhow::ensure!(running.is_none(), "poller already running");
+                running = Some(PollingRun(tokio::spawn(super::super::device::run_for_test(state.clone()))));
+                json!(true)
+            }
+            "stop" => {
+                drop(running.take());
+                json!(true)
+            }
+            "claim" => json!(super::super::device_store::claim_due(&pool).await?.len()),
+            "views" => {
+                let response = account(
+                    State(state.clone()),
+                    CurrentUser { user_id: member, session_id: Uuid::new_v4() },
+                ).await?;
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+                let settings: Value = serde_json::from_slice(&bytes)?;
+                let source = browser_terminal_tool(
+                    &state, &"l".repeat(43), "read", json!({"path": "source"}),
+                ).await?;
+                json!({"settings": settings, "source": source})
+            }
+            _ => anyhow::bail!("unknown polling action {action}"),
+        };
+        println!("\nPOLLING_REPLY {reply}");
+    }
+    Ok(())
+}
+
+async fn polling_due(fixture: &NotificationFixture) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE github_device_codes SET poll_seconds=1,next_poll_at=now()-interval '1 second'
+         WHERE org_id=$1 AND user_id=$2",
+    ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+    Ok(())
+}
+
+async fn polling_wait(mut condition: impl AsyncFnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if condition().await? {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }).await?
+}
+
+async fn polling_no_event(fixture: &mut NotificationFixture) {
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(1200), fixture.events.recv())
+            .await.is_err(),
+        "a waiting or already settled authorization must not emit another notice"
+    );
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real subprocesses, GitHub and credential gateway"]
+async fn postgres_nonholder_tick_preserves_waiting_until_holder_connects() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_holder", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        let mut stranger = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        polling_due(&fixture).await?;
+        stranger.command("run").await?;
+        polling_no_event(&mut fixture).await;
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Waiting),
+            "a different keyholder cannot expire an authorization it does not hold"
+        );
+        assert!(github.calls("POST", "login/oauth/access_token").is_empty());
+        stranger.close().await?;
+        holder.command("run").await?;
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], true, "{event}");
+        assert_eq!(event["data"]["detail"], "connected", "{event}");
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            None
+        );
+        assert_eq!(gateway.calls().iter().filter(|(method, _)| method == "UpdateProvider").count(), 2,
+            "redemption must save the real credential and mirror it to the standard runtime");
+        let linked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM member_github_accounts WHERE user_id=$1",
+        ).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(linked, 1);
+        polling_no_event(&mut fixture).await;
+        holder.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real subprocesses, GitHub and credential gateway"]
+async fn postgres_finalization_outlasts_poll_pace_without_duplicate_redemption() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_finalize", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        let mut stranger = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        sqlx::query(
+            "INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,99,'before')",
+        ).bind(fixture.member).execute(&fixture.state.pool).await?;
+        let mut blocker = fixture.state.pool.begin().await?;
+        sqlx::query("SELECT user_id FROM member_github_accounts WHERE user_id=$1 FOR UPDATE")
+            .bind(fixture.member).execute(&mut *blocker).await?;
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker).await?;
+        polling_due(&fixture).await?;
+        holder.command("run").await?;
+        stranger.command("run").await?;
+        polling_wait(async || Ok(gateway.calls().len() >= 2)).await?;
+        polling_wait(async || {
+            Ok(sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                 WHERE $1=ANY(pg_blocking_pids(pid))
+                 AND query LIKE 'INSERT INTO member_github_accounts%')",
+            ).bind(blocker_pid).fetch_one(&fixture.state.pool).await?)
+        }).await?;
+        // Longer than the one-second pace and several scaled renewal periods.
+        let first_lease: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Waiting),
+            "the active finalizer retains its claim even after forgetting the redeemed key handle"
+        );
+        assert_eq!(github.calls("POST", "login/oauth/access_token").len(), 1);
+        assert_eq!(
+            gateway.calls().iter().filter(|(method, _)| method == "UpdateProvider").count(), 2
+        );
+        let renewed_lease: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert!(renewed_lease > first_lease,
+            "the blocked finalizer must actually renew, not merely avoid another redemption");
+        assert!(fixture.events.try_recv().is_err());
+        blocker.rollback().await?;
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], true, "{event}");
+        assert_eq!(event["data"]["detail"], "connected", "{event}");
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            None
+        );
+        polling_no_event(&mut fixture).await;
+        holder.close().await?;
+        stranger.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real subprocesses and GitHub"]
+async fn postgres_claim_without_reschedule_recovers_only_after_lease() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_crash", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let (endpoint, ..) = polling_access(&mut fixture, &api).await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        let mut survivor = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        holder.command("start").await?;
+        polling_due(&fixture).await?;
+        assert_eq!(holder.command("claim").await?, json!(1));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(holder.command("claim").await?, json!(0), "an unexpired lease is exclusive");
+        holder.close().await?;
+        assert_eq!(survivor.command("claim").await?, json!(0),
+            "a process crash cannot release an unexpired lease");
+        let remaining: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM next_poll_at-clock_timestamp())::float8
+             FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        anyhow::ensure!(remaining > 0.0 && remaining <= 65.0, "claim lease outside test bound");
+        tokio::time::sleep(std::time::Duration::from_secs_f64(remaining + 0.1)).await;
+        assert_eq!(survivor.command("claim").await?, json!(1),
+            "a crashed process leaves its unrescheduled claim recoverable after the lease");
+        survivor.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real subprocesses and GitHub"]
+async fn postgres_holder_gone_waits_until_expiry_and_notifies_once() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_gone", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        holder.close().await?;
+        let mut stranger = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        polling_due(&fixture).await?;
+        stranger.command("run").await?;
+        polling_no_event(&mut fixture).await;
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Waiting)
+        );
+        sqlx::query(
+            "UPDATE github_device_codes SET expires_at=now()-interval '1 second',
+             next_poll_at=now()+interval '5 minutes' WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+        polling_no_event(&mut fixture).await;
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(status, "waiting", "elapsed approval deadline cannot sweep a still-valid lease");
+        sqlx::query(
+            "UPDATE github_device_codes SET next_poll_at=clock_timestamp()-interval '1 second'
+             WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], false, "{event}");
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Expired)
+        );
+        polling_no_event(&mut fixture).await;
+        stranger.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; two real access-mode subprocesses"]
+async fn postgres_access_workers_keep_at_most_one_redemption_in_flight() -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    let schema = studio_db::test_util::TestSchema::create("github_poll_access", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let (endpoint, calls, in_flight, peak) = polling_access(&mut fixture, &api).await?;
+        let mut first = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        let mut second = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        first.command("start").await?;
+        polling_due(&fixture).await?;
+        first.command("run").await?;
+        second.command("run").await?;
+        polling_wait(async || Ok(calls.load(Ordering::SeqCst) > 0)).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        assert_eq!(peak.load(Ordering::SeqCst), 1,
+            "two access-mode processes must renew the same exclusive claim through slow HTTP");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Waiting)
+        );
+        assert!(fixture.events.try_recv().is_err());
+        sqlx::query(
+            "UPDATE github_device_codes SET poll_seconds=30 WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+        fixture.release.notify_waiters();
+        polling_wait(async || {
+            Ok(in_flight.load(Ordering::SeqCst) == 0
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT next_poll_at>now()+interval '20 seconds'
+                     FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+                ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?)
+        }).await?;
+        let rescheduled: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let stopped: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(stopped, rescheduled,
+            "late renewal must not override the normal pending reschedule");
+        first.close().await?;
+        second.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real subprocess, SQL finalizer and replacement"]
+async fn postgres_old_claim_renewal_cannot_move_replacement() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_replace", 10).await?;
+    let result = polling_bounded(async {
+        let fixture = NotificationFixture::new(schema.pool()).await?;
+        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        sqlx::query(
+            "INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,99,'before')",
+        ).bind(fixture.member).execute(&fixture.state.pool).await?;
+        let mut blocker = fixture.state.pool.begin().await?;
+        sqlx::query("SELECT user_id FROM member_github_accounts WHERE user_id=$1 FOR UPDATE")
+            .bind(fixture.member).execute(&mut *blocker).await?;
+        polling_due(&fixture).await?;
+        holder.command("run").await?;
+        polling_wait(async || Ok(gateway.calls().len() >= 2)).await?;
+        // A fresh handle replaces the blocked worker's row; its future schedule
+        // is intentionally distinct from both the pace and the claim lease.
+        holder.command("start").await?;
+        let scheduled: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE github_device_codes SET next_poll_at=now()+interval '5 minutes'
+             WHERE org_id=$1 AND user_id=$2 RETURNING next_poll_at",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let current: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(current, scheduled, "old renewal cannot extend a replacement handle");
+        blocker.rollback().await?;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let after_completion: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(after_completion, scheduled, "completed old work cannot keep renewing its replacement");
+        assert_eq!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Waiting)
+        );
+        holder.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+async fn polling_access(
+    fixture: &mut NotificationFixture,
+    api: &str,
+) -> anyhow::Result<(
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+)> {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use axum::{Router, routing::{get, post}};
+        let key = Arc::new(system_github_authority::App::fixture(1, api));
+        let identity = key.identity();
+        let devices = Arc::new(system_github_authority::DeviceFlows::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let released = fixture.release.clone();
+        let router = Router::new()
+            .route(wire::route::APP, get(move || {
+                let identity = identity.clone();
+                async move { Json(identity) }
+            }))
+            .route(wire::route::DEVICE, post(move |Json(request): Json<wire::DeviceRequest>| {
+                let (key, devices) = (key.clone(), devices.clone());
+                async move {
+                    let code = key.device_start().await.expect("real device start");
+                    Json(wire::DeviceStarted {
+                        handle: devices.hold("", request.member, key.identity().app_id, &code),
+                        user_code: code.user_code,
+                        verification_uri: code.verification_uri,
+                        expires_in: code.expires_in,
+                        interval: code.interval,
+                    })
+                }
+            }))
+            .route(wire::route::DEVICE_LINK, post({
+                let (calls, in_flight, peak) = (calls.clone(), in_flight.clone(), peak.clone());
+                move |Json(_request): Json<wire::DeviceLinkRequest>| {
+                    let (calls, in_flight, peak, released) =
+                        (calls.clone(), in_flight.clone(), peak.clone(), released.clone());
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let active = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(active, Ordering::SeqCst);
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(10), released.notified(),
+                        ).await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        (StatusCode::CONFLICT, Json(json!({
+                            "error": {"code": "github_device_pending"}
+                        })))
+                    }
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        // Track the access server separately from the fixture's webhook receiver.
+        fixture.deliveries.push(tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("access stand-in");
+        }));
+    Ok((endpoint, calls, in_flight, peak))
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; active access worker process crash"]
+async fn postgres_active_worker_crash_stops_renewal_then_allows_reclaim() -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    let schema = studio_db::test_util::TestSchema::create("github_poll_active_crash", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let (endpoint, calls, ..) = polling_access(&mut fixture, &api).await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        let mut survivor = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        holder.command("start").await?;
+        polling_due(&fixture).await?;
+        holder.command("run").await?;
+        polling_wait(async || Ok(calls.load(Ordering::SeqCst) == 1)).await?;
+        let first: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        polling_wait(async || Ok(sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await? > first)).await?;
+        holder.close().await?;
+        assert_eq!(survivor.command("claim").await?, json!(0), "the last renewed lease remains exclusive after process death");
+        let last: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        let remaining = (last - chrono::Utc::now()).to_std().unwrap_or_default();
+        tokio::time::sleep(remaining + std::time::Duration::from_millis(100)).await;
+        let stopped: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(stopped, last, "a dead active process cannot keep renewing");
+        assert_eq!(survivor.command("claim").await?, json!(1));
+        assert!(fixture.events.try_recv().is_err());
+        survivor.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; accepted redemption finalizes after its approval deadline"]
+async fn postgres_accepted_redemption_connects_after_deadline_with_healthy_lease() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_late_finish", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        let mut observer = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        sqlx::query("UPDATE agent_connections SET token_hash=$1 WHERE actor_id=$2")
+            .bind(hash(&"l".repeat(43))).bind(fixture.member).execute(&fixture.state.pool).await?;
+        let mut blocker = polling_block_finalization(&fixture).await?;
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker).await?;
+        polling_due(&fixture).await?;
+        holder.command("run").await?;
+        polling_finalization_blocked(&fixture, blocker_pid).await?;
+        assert_eq!(github.calls("POST", "login/oauth/access_token").len(), 1);
+        assert_eq!(gateway.calls().iter().filter(|(method, _)| method == "UpdateProvider").count(), 2);
+        let initial: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE github_device_codes SET expires_at=clock_timestamp()+interval '2 seconds'
+             WHERE org_id=$1 AND user_id=$2 RETURNING next_poll_at",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        observer.command("run").await?;
+        polling_wait(async || Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT clock_timestamp()>expires_at+interval '1 second' AND next_poll_at>$3
+             AND next_poll_at>clock_timestamp() FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).bind(initial).fetch_one(&fixture.state.pool).await?)).await?;
+        let raw: String = sqlx::query_scalar(
+            "SELECT status FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(raw, "waiting", "a healthy finalization lease must prevent the time-only expiry sweep");
+        let views = holder.command("views").await?;
+        assert_eq!(views["source"]["githubDeviceCode"], "expired", "{views}");
+        assert_eq!(views["settings"]["githubWaitingAuthorizations"], json!([]), "{views}");
+        assert!(fixture.events.try_recv().is_err(), "effective Expired reads must not emit expiry");
+        blocker.rollback().await?;
+        polling_connected_once(&mut fixture).await?;
+        let connected = holder.command("views").await?;
+        assert_eq!(connected["source"]["githubConnected"], true, "{connected}");
+        assert_eq!(connected["source"]["githubMemberAuthorized"], true, "{connected}");
+        assert_eq!(connected["source"]["githubDeviceCode"], "none", "{connected}");
+        assert_eq!(connected["settings"]["githubWaitingAuthorizations"], json!([]), "{connected}");
+        assert_eq!(github.calls("POST", "login/oauth/access_token").len(), 1);
+        holder.close().await?;
+        observer.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; failed finalization after approval deadline remains Failed"]
+async fn postgres_finalization_failure_after_deadline_remains_failed() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_late_failure", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        let mut blocker = polling_block_finalization(&fixture).await?;
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker).await?;
+        sqlx::query(
+            "ALTER TABLE github_installations ADD CONSTRAINT test_reject_finalization CHECK (false) NOT VALID",
+        ).execute(&fixture.state.pool).await?;
+        polling_due(&fixture).await?;
+        holder.command("run").await?;
+        polling_finalization_blocked(&fixture, blocker_pid).await?;
+        sqlx::query(
+            "UPDATE github_device_codes SET expires_at=clock_timestamp()+interval '1 second'
+             WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(fixture.events.try_recv().is_err(), "healthy finalization must not emit expiry");
+        blocker.rollback().await?;
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], false, "{event}");
+        assert!(matches!(
+            super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Failed(_))
+        ), "the real installation write failure must remain Failed, not become Expired");
+        let retained: String = sqlx::query_scalar(
+            "SELECT status FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(retained, "failed");
+        assert_eq!(github.calls("POST", "login/oauth/access_token").len(), 1);
+        polling_no_event(&mut fixture).await;
+        holder.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+async fn polling_block_finalization(
+    fixture: &NotificationFixture,
+) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,99,'before')")
+        .bind(fixture.member).execute(&fixture.state.pool).await?;
+    let mut blocker = fixture.state.pool.begin().await?;
+    sqlx::query("SELECT user_id FROM member_github_accounts WHERE user_id=$1 FOR UPDATE")
+        .bind(fixture.member).execute(&mut *blocker).await?;
+    Ok(blocker)
+}
+
+async fn polling_finalization_blocked(fixture: &NotificationFixture, blocker_pid: i32) -> anyhow::Result<()> {
+    polling_wait(async || Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+         AND query LIKE 'INSERT INTO member_github_accounts%')",
+    ).bind(blocker_pid).fetch_one(&fixture.state.pool).await?)).await
+}
+
+async fn polling_connected_once(fixture: &mut NotificationFixture) -> anyhow::Result<()> {
+    let event = fixture.event().await?;
+    assert_eq!(event["data"]["ok"], true, "{event}");
+    assert_eq!(event["data"]["detail"], "connected", "{event}");
+    let login: String = sqlx::query_scalar("SELECT login FROM member_github_accounts WHERE user_id=$1")
+        .bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+    assert_eq!(login, "writer");
+    let installations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM github_installations WHERE org_id=$1 AND connected_by=$2",
+    ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+    assert!(installations > 0, "accepted grant must finish recording its installations");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+    ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+    assert_eq!(rows, 0, "Connected removes the same-handle waiting row");
+    polling_no_event(fixture).await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; pending HTTP answer crosses approval deadline"]
+async fn postgres_pending_poll_returning_after_deadline_expires_once() -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    let schema = studio_db::test_util::TestSchema::create("github_poll_late_pending", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let (endpoint, calls, active, _) = polling_access(&mut fixture, &api).await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        holder.command("start").await?;
+        polling_due(&fixture).await?;
+        holder.command("run").await?;
+        polling_wait(async || Ok(calls.load(Ordering::SeqCst) == 1 && active.load(Ordering::SeqCst) == 1)).await?;
+        sqlx::query(
+            "UPDATE github_device_codes SET expires_at=clock_timestamp()+interval '1 second',
+             poll_seconds=30 WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(fixture.events.try_recv().is_err(), "an active renewed poll must not be expired by the sweep");
+        fixture.release.notify_waiters();
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], false, "{event}");
+        assert_eq!(super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Expired));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "late Pending must expire rather than poll again");
+        polling_no_event(&mut fixture).await;
+        holder.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; foreign process sweeps an unleased expired authorization"]
+async fn postgres_unleased_expired_row_notifies_once_from_any_process() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_unleased_expiry", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut holder = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        holder.command("start").await?;
+        holder.close().await?;
+        sqlx::query(
+            "UPDATE github_device_codes SET expires_at=clock_timestamp()-interval '1 second',
+             next_poll_at=clock_timestamp()-interval '1 second' WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).execute(&fixture.state.pool).await?;
+        let mut stranger = PollingChild::spawn(&schema, &fixture, &gateway, &api, None).await?;
+        stranger.command("run").await?;
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], false, "{event}");
+        assert_eq!(super::super::device::progress(&fixture.state.pool, fixture.org, fixture.member).await?,
+            Some(super::super::device::Progress::Expired));
+        assert!(github.calls("POST", "login/oauth/access_token").is_empty());
+        polling_no_event(&mut fixture).await;
+        stranger.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+async fn polling_redeeming_access(
+    fixture: &mut NotificationFixture,
+    api: &str,
+    gateway: &super::super::tokens::tests::Gateway,
+) -> anyhow::Result<(String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>)> {
+    use axum::{Router, response::IntoResponse, routing::{get, post}};
+    use std::sync::{Arc, Mutex};
+    let key = Arc::new(system_github_authority::App::fixture(1, api));
+    let identity = key.identity();
+    let devices = Arc::new(system_github_authority::DeviceFlows::default());
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let credentials = Arc::new(gateway.access());
+    let organization = fixture.org;
+    let router = Router::new()
+        .route(wire::route::APP, get(move || {
+            let identity = identity.clone();
+            async move { Json(identity) }
+        }))
+        .route(wire::route::DEVICE, post({
+            let (key, devices) = (key.clone(), devices.clone());
+            move |Json(request): Json<wire::DeviceRequest>| {
+                let (key, devices) = (key.clone(), devices.clone());
+                async move {
+                    let code = key.device_start().await.expect("real device start");
+                    Json(wire::DeviceStarted {
+                        handle: devices.hold("tenant", request.member, key.identity().app_id, &code),
+                        user_code: code.user_code, verification_uri: code.verification_uri,
+                        expires_in: code.expires_in, interval: code.interval,
+                    })
+                }
+            }
+        }))
+        .route(wire::route::DEVICE_LINK, post({
+            let replies = replies.clone();
+            move |Json(request): Json<wire::DeviceLinkRequest>| {
+                let (key, devices, replies, credentials) =
+                    (key.clone(), devices.clone(), replies.clone(), credentials.clone());
+                async move {
+                    match devices.link(&key, &request.handle, "tenant", request.member).await.expect("real redemption") {
+                        system_github_authority::DeviceLink::Linked(token, approved_linked) => {
+                            devices.forget(&request.handle);
+                            credentials.save(
+                                &system_github_authority::user_provider(request.member),
+                                system_github_authority::USER_PROVIDER_TYPE,
+                                system_github_authority::USER_CREDENTIAL,
+                                &token.access_token, request.member, organization,
+                            ).await.expect("store the actual redeemed credential through Gateway");
+                            replies.lock().unwrap().push((request.handle, "linked".into()));
+                            // The host boundary returns the actual accepted grant. Studio still
+                            // mirrors credentials through Gateway before its blocked finish_link.
+                            Json(approved_linked).into_response()
+                        }
+                        system_github_authority::DeviceLink::NotHeld => {
+                            replies.lock().unwrap().push((request.handle, "not_held".into()));
+                            (StatusCode::CONFLICT, Json(json!({"error": {
+                                "code": "github_device_pending", "deviceState": "not_held"
+                            }}))).into_response()
+                        }
+                        system_github_authority::DeviceLink::Pending { state, interval } => {
+                            replies.lock().unwrap().push((request.handle, "pending".into()));
+                            (StatusCode::CONFLICT, Json(json!({"error": {
+                                "code": "github_device_pending", "deviceState": state, "interval": interval
+                            }}))).into_response()
+                        }
+                    }
+                }
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    fixture.deliveries.push(tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("redeeming access stand-in");
+    }));
+    Ok((endpoint, replies))
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; owned process stall loses lease without fencing accepted work"]
+async fn postgres_access_lease_loss_does_not_fence_accepted_redemption() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("github_poll_lease_loss", 10).await?;
+    let result = polling_bounded(async {
+        let mut fixture = NotificationFixture::new(schema.pool()).await?;
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let (endpoint, replies) = polling_redeeming_access(&mut fixture, &api, &gateway).await?;
+        let mut first = PollingChild::spawn(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        let mut second = slowdown_child(&schema, &fixture, &gateway, &api, Some(&endpoint)).await?;
+        first.command("start").await?;
+        let mut blocker = polling_block_finalization(&fixture).await?;
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker).await?;
+        polling_due(&fixture).await?;
+        first.command("run").await?;
+        polling_finalization_blocked(&fixture, blocker_pid).await?;
+        assert_eq!(github.calls("POST", "login/oauth/access_token").len(), 1);
+        assert!(!gateway.calls().is_empty(), "accepted access redemption must use the credential gateway");
+        let original_handle = replies.lock().unwrap()[0].0.clone();
+        let initial: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE github_device_codes SET expires_at=clock_timestamp()+interval '6 seconds'
+             WHERE org_id=$1 AND user_id=$2 RETURNING next_poll_at",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        polling_wait(async || Ok(sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "SELECT next_poll_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await? > initial)).await?;
+        let pid = first.process.id().ok_or_else(|| anyhow::anyhow!("owned polling child exited"))?;
+        anyhow::ensure!(tokio::process::Command::new("/bin/kill")
+            .args(["-STOP", &pid.to_string()]).status().await?.success(), "could not stop owned child");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let claimable: bool = sqlx::query_scalar(
+            "SELECT next_poll_at<clock_timestamp() AND expires_at>clock_timestamp()
+             FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert!(claimable, "A's runtime stall must lapse its real one-second lease before approval expiry");
+        second.command("run").await?;
+        polling_wait(async || Ok(replies.lock().unwrap().len() >= 2)).await?;
+        {
+            let observed = replies.lock().unwrap();
+            assert_eq!(observed.as_slice(), &[
+                (original_handle.clone(), "linked".into()),
+                (original_handle, "not_held".into()),
+            ], "B must observe the real holder forgetting A's accepted handle, never a terminal rejection");
+        }
+        let retained: (String, bool, bool) = sqlx::query_as(
+            "SELECT status,expires_at>clock_timestamp(),next_poll_at>clock_timestamp()+interval '30 seconds'
+             FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert_eq!(retained, ("waiting".into(), true, true),
+            "interleaving A accepted/blocked, A stopped, lease elapsed, B NotHeld must retain waiting under B's production lease");
+        assert!(fixture.events.try_recv().is_err(), "B NotHeld must never terminally settle A's accepted redemption");
+        polling_wait(async || Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT expires_at<clock_timestamp() FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?)).await?;
+        anyhow::ensure!(tokio::process::Command::new("/bin/kill")
+            .args(["-CONT", &pid.to_string()]).status().await?.success(), "could not resume owned child");
+        first.command("ready").await?;
+        let protected: bool = sqlx::query_scalar(
+            "SELECT next_poll_at>clock_timestamp()+interval '20 seconds'
+             FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        ).bind(fixture.org).bind(fixture.member).fetch_one(&fixture.state.pool).await?;
+        assert!(protected, "A must resume after approval expiry but before B's lease horizon");
+        blocker.rollback().await?;
+        polling_connected_once(&mut fixture).await?;
+        assert_eq!(github.calls("POST", "login/oauth/access_token").len(), 1);
+        first.close().await?;
+        second.close().await?;
+        Ok(())
+    }).await;
+    let cleanup = schema.drop().await;
+    result.and(cleanup)
+}
+
+async fn polling_bounded(
+    exercise: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    use futures::FutureExt;
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        std::panic::AssertUnwindSafe(exercise).catch_unwind(),
+    ).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => anyhow::bail!("polling regression panicked; cleaning up its shared schema"),
+        Err(_) => anyhow::bail!("polling regression exceeded its 90-second bound"),
+    }
+}
+
+include!("device_poll_regressions.rs");

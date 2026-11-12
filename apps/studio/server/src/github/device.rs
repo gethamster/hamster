@@ -63,13 +63,13 @@ pub(super) async fn start(
         }
     };
     let expires_at = requested_at + chrono::Duration::seconds(started.expires_in as i64);
-    let pace = started.interval.max(5) + 5;
+    let pace = system_github_authority::device_poll_interval(started.interval);
     if let Err(error) = device_store::begin(
         &state.pool,
         org,
         member,
         &started.handle,
-        started.expires_in,
+        expires_at,
         pace,
     )
     .await
@@ -108,16 +108,50 @@ async fn until_settled_within(
     Ok(())
 }
 
-/// Each pod claims due rows; only one pod polls a code per pace.
+/// Healthy renewal keeps one pod polling a code; a lost lease does not fence
+/// already-running work, and another pod may claim it. Older holders also lack
+/// the newer holder's in-flight guard.
 pub async fn run(state: AppState) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    run_with_timing(state, system_github_authority::DEVICE_POLL_LEASE, system_github_authority::DEVICE_POLL_RENEW).await;
+}
+
+#[cfg(test)]
+pub(crate) async fn run_for_test(state: AppState) {
+    run_with_timing(state, Duration::from_secs(1), Duration::from_millis(250)).await;
+}
+
+#[cfg(test)]
+pub(crate) async fn run_fast_for_test(state: AppState) {
+    run_with_tick(state, system_github_authority::DEVICE_POLL_LEASE, system_github_authority::DEVICE_POLL_RENEW, Duration::from_millis(1)).await;
+}
+
+async fn run_with_timing(state: AppState, lease: Duration, renew: Duration) {
+    run_with_tick(state, lease, renew, Duration::from_secs(1)).await;
+}
+
+async fn run_with_tick(state: AppState, lease: Duration, renew: Duration, tick: Duration) {
+    let mut tick = tokio::time::interval(tick);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        match device_store::claim_due(&state.pool).await {
+        // Deadline settlement must not depend on discovering a reachable authority.
+        match device_store::claim_due_for(&state.pool, Some(&[]), lease).await {
+            Ok(expired) => {
+                for code in expired {
+                    tokio::spawn(poll(state.clone(), code, lease, renew));
+                }
+            }
+            Err(error) => tracing::warn!(%error, "GitHub device expiry sweep pending"),
+        }
+        let handles = match GitHubApp::current().await {
+            Ok(app) => app.authority.device_handles(),
+            // An unavailable authority may still sweep elapsed durable deadlines.
+            Err(_) => Some(Vec::new()),
+        };
+        match device_store::claim_due_for(&state.pool, handles.as_deref(), lease).await {
             Ok(due) => {
                 for code in due {
-                    tokio::spawn(poll(state.clone(), code));
+                    tokio::spawn(poll(state.clone(), code, lease, renew));
                 }
             }
             Err(error) => tracing::warn!(%error, "GitHub device codes pending"),
@@ -125,27 +159,76 @@ pub async fn run(state: AppState) {
     }
 }
 
-async fn poll(state: AppState, code: device_store::Due) {
-    let device_store::Due {
-        org,
-        member,
-        handle,
-        expired,
-    } = code;
-    if expired {
-        return settle(&state, org, member, &handle, Err(AppError::LoginExpired)).await;
+async fn poll(state: AppState, code: device_store::Due, lease: Duration, renew: Duration) {
+    if code.expired {
+        return settle(&state, code.org, code.member, &code.handle, Err(AppError::LoginExpired)).await;
     }
+    let mut expected = code.lease_until;
+    // A runtime stall can consume a claim's lease before its task first runs.
+    // Activate stale, unstarted claims with a CAS; never start behind a new owner.
+    if expected <= Utc::now() {
+        match device_store::renew(&state.pool, &code, expected, lease).await {
+            Ok(Some(next)) => expected = next,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, member=%code.member, "GitHub device claim could not be activated");
+                return;
+            }
+        }
+    }
+    let work = poll_work(&state, &code);
+    tokio::pin!(work);
+    let retry = loop {
+        tokio::select! {
+            retry = &mut work => break retry,
+            () = tokio::time::sleep(renew) => {}
+        }
+        let renewal = device_store::renew(&state.pool, &code, expected, lease);
+        tokio::pin!(renewal);
+        // Drain started SQL before retry scheduling: dropping its future cannot
+        // guarantee that the database did not already commit a newer lease.
+        let (renewed, completed) = tokio::select! {
+            retry = &mut work => (renewal.await, Some(retry)),
+            renewed = &mut renewal => (renewed, None),
+        };
+        match renewed {
+            Ok(Some(next)) => expected = next,
+            Ok(None) => break match completed { Some(retry) => retry, None => work.await },
+            Err(error) => tracing::warn!(%error, member=%code.member, "GitHub device claim could not be renewed"),
+        }
+        if let Some(retry) = completed {
+            break retry;
+        }
+    };
+    if let Work::Retry(interval) = retry {
+        if let Err(error) = device_store::reschedule(&state.pool, &code, expected, interval).await {
+            tracing::warn!(%error, member=%code.member, "GitHub device retry could not be scheduled");
+        }
+    }
+}
+
+enum Work {
+    Settled,
+    Retry(Option<u64>),
+}
+
+async fn poll_work(state: &AppState, code: &device_store::Due) -> Work {
+    use super::authority::DeviceAnswer;
     let answer = match GitHubApp::current().await {
-        Ok(app) => app.authority.device_link(&handle, member, org).await,
+        Ok(app) => app.authority.device_link(&code.handle, code.member, code.org).await,
         Err(error) => Err(error),
     };
     let result = match answer {
-        Ok(None) | Err(AppError::Unavailable(_)) => return,
-        Ok(Some(linked)) => flows::finish_link(&state, member, Some(org), &linked).await,
+        Ok(DeviceAnswer::NotHeldByThisProcess) => return Work::Settled,
+        Ok(DeviceAnswer::Pending { interval }) => return Work::Retry(interval),
+        Ok(DeviceAnswer::SlowDown { interval }) => return Work::Retry(Some(interval)),
+        Err(AppError::Unavailable(_)) => return Work::Retry(None),
+        Ok(DeviceAnswer::Linked(linked)) => flows::finish_link(state, code.member, Some(code.org), &linked).await,
         Err(AppError::ReauthenticationRequired) => Err(AppError::LoginExpired),
         Err(error) => Err(error),
     };
-    settle(&state, org, member, &handle, result).await;
+    settle(state, code.org, code.member, &code.handle, result).await;
+    Work::Settled
 }
 
 async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result: AppResult<()>) {
@@ -323,7 +406,7 @@ pub(crate) async fn set_progress_for_test(
     member: Uuid,
     progress: Option<Progress>,
 ) -> AppResult<()> {
-    device_store::begin(pool, org, member, "fixture", 900, 10).await?;
+    device_store::begin(pool, org, member, "fixture", Utc::now() + chrono::Duration::seconds(900), 10).await?;
     match progress {
         Some(Progress::Waiting) => {}
         Some(Progress::Expired) => {

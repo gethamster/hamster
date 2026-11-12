@@ -89,6 +89,8 @@ COMPILED_MARKDOWN_FILES = frozenset({
 SANDBOX_ACCESS_PROFILES = frozenset({
     'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
     'apps/studio/server/examples/thread-minion/github-installation.profile.yaml',
+    # Not a profile: its config tests pin the provider sign-in policy (src/config.rs).
+    'apps/studio/server/examples/provider-sign-in/policy.yaml',
 })
 
 # Agent files Studio's tests read to pin Studio's copies: the delivery branch name
@@ -177,6 +179,9 @@ def affected(path):
     if (under(path, 'apps/agent/extensions/sandbox-network-profile')
             or under(path, 'apps/agent/extensions/sandbox-placement-policy')):
         jobs.update(('agent_runtime', 'sandbox_access'))
+        # Studio encodes its provider sign-in placement's policy with this crate.
+        if under(path, 'apps/agent/extensions/sandbox-placement-policy'):
+            jobs.update(('studio_runtime', 'studio_database'))
     elif under(path, 'apps/agent/extensions/model-federation'):
         jobs.update(('agent_runtime', 'model_broker'))
     elif under(path, 'apps/agent'):
