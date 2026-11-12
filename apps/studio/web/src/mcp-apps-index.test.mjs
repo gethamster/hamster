@@ -7,7 +7,6 @@ import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { PROOF_STATES } from "./MapLanguage.mjs";
 import { buildToolIndex, toolException, toolKey, toolLabel } from "./mcp-surface-index.mjs";
 import { buildJourneyFlow } from "./journey-flow.mjs";
-import { parseEvalCatalog } from "./eval-catalog.mjs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
@@ -20,15 +19,6 @@ test("overview label definitions retain stable identities, canonical actors and 
   const overview = flowFile("overview.json");
   const catalog = flowFile("mcp-surface.json");
   const map = catalog.flowMap;
-  const model = buildJourneyFlow({
-    map, actions: overview.strips.flatMap(group => group.boxes),
-    groups: overview.strips.map(group => ({ id: group.id, name: group.name ?? group.id, side: Boolean(group.optional), actions: group.boxes.map(box => box.id) })),
-    actors: overview.actors, surfaces: overview.surfaces, catalog,
-    flowFiles: Object.fromEntries(FILES.map(file => [file, flowFile(file)])),
-    evals: ["collaboration", "invite", "learning", "team"].flatMap(name => parseEvalCatalog(
-      readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8"),
-      readFileSync(new URL(`../../evals/${name}/results.md`, import.meta.url), "utf8"))),
-  });
   assert.ok(overview.entryName?.trim(), "overview entry name");
   const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
   const actorIds = new Set(overview.actors.map(actor => actor.id));
@@ -53,7 +43,6 @@ test("overview label definitions retain stable identities, canonical actors and 
     assert.ok(box.label?.trim(), `${box.id}: label`);
     assert.ok(actorIds.has(box.actor), `${box.id}: canonical actor`);
     assert.equal(Object.hasOwn(box, "surface"), false, `${box.id}: surface is derived from moves`);
-    assert.ok(surfaceIds.has(model.byId[box.id].surface), `${box.id}: canonical derived surface`);
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
     else assert.equal(box.proof, null, `${box.id}: unbuilt actions have no proof scale`);
@@ -63,7 +52,6 @@ test("overview label definitions retain stable identities, canonical actors and 
     }
   }
   assert.equal(boxes.find(box => box.id === "B10").actor, "each-person");
-  assert.equal(model.byId.B10.surface, "claude");
   const deployment = boxes.find(box => box.id === "D7");
   assert.equal(deployment.built, false);
   assert.equal(deployment.outsidePath, true);
@@ -182,10 +170,7 @@ test("effective journey calls use canonical mapped steps and aggregate their act
   const model = buildJourneyFlow({
     map: catalog.flowMap, actions: overview.strips.flatMap(group => group.boxes),
     groups: overview.strips.map(group => ({ id: group.id, name: group.name ?? group.id, side: Boolean(group.optional), actions: group.boxes.map(box => box.id) })),
-    actors: overview.actors, surfaces: overview.surfaces, catalog, flowFiles: files,
-    evals: ["collaboration", "invite", "learning", "team"].flatMap(name => parseEvalCatalog(
-      readFileSync(new URL(`../../docs/${name}-eval-contracts.md`, import.meta.url), "utf8"),
-      readFileSync(new URL(`../../evals/${name}/results.md`, import.meta.url), "utf8"))),
+    actors: overview.actors, catalog, flowFiles: files,
   });
   const index = buildToolIndex(catalog, files, model.byStep);
   for (const flow of FLOWS) {

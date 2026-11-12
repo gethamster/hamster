@@ -5,13 +5,12 @@ import type { ResolvedCall } from "./journey-flow.mjs";
 import "./map-language.css";
 import "./mcp-tool-call-item.css";
 
-type ToolCallItemProps = { operation: ToolRecord; groupName?: string };
+type ToolCallItemProps = { operation: ToolRecord };
 
-export function ToolCallItem({ operation, groupName }: ToolCallItemProps): ReactNode {
+export function ToolCallItem({ operation }: ToolCallItemProps): ReactNode {
   const exception = toolException(operation);
   return <div className="mcp-tool-call-row" data-operation={operation.name} data-server={operation.server} data-context="journey" title={operation.description}>
     <code>{toolLabel(operation)}</code>
-    {groupName && <span className="mcp-tool-call-group">{groupName}</span>}
     {exception && <span className="mcp-tool-call-exception">{exception}</span>}
   </div>;
 }

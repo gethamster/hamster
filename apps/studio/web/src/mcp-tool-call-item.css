@@ -20,11 +20,6 @@
   font-size: max(14px, var(--text-meta));
 }
 
-.mcp-tool-call-group {
-  color: var(--brand-muted);
-  font-size: max(14px, var(--text-meta));
-}
-
 .mcp-tool-call-exception {
   display: inline-flex;
   align-items: center;

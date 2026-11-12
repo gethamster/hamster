@@ -30,14 +30,10 @@ const LEARNING = parseEvalCatalog(
 const TEAM = parseEvalCatalog(
   readFileSync(new URL('../../docs/team-eval-contracts.md', import.meta.url), 'utf8'),
   readFileSync(new URL('../../evals/team/results.md', import.meta.url), 'utf8'));
-const COLLABORATION = parseEvalCatalog(
-  readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
-  readFileSync(new URL('../../evals/collaboration/results.md', import.meta.url), 'utf8'));
 const JOURNEY_FLOW = buildJourneyFlow({
   map: MCP_SURFACE.flowMap, actions: OVERVIEW_BOXES, actors: OVERVIEW.actors,
-  evals: [...COLLABORATION, ...INVITES, ...LEARNING, ...TEAM],
   groups: OVERVIEW.strips.map(group => ({ id: group.id, name: group.name ?? group.id, side: Boolean(group.optional), actions: group.boxes.map(box => box.id) })),
-  surfaces: OVERVIEW.surfaces, catalog: MCP_SURFACE, flowFiles: FLOW_FILES,
+  catalog: MCP_SURFACE, flowFiles: FLOW_FILES,
 });
 const STEP_PANELS = JOURNEY_FLOW.byId;
 const emptyPane = action => action.conversation.length === 0 && !action.moves.some(move => move.kind === 'call');

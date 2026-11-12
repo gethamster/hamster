@@ -43,10 +43,8 @@ const FLOW = buildJourneyFlow({
   actions: overview.strips.flatMap(strip => strip.boxes),
   groups: overview.strips.map(strip => ({ id: strip.id, name: getJourneyPart(strip.part).name, actions: strip.boxes.map(box => box.id), side: strip.optional })),
   actors: overview.actors,
-  surfaces: overview.surfaces,
   catalog: surface as ToolCatalog,
   flowFiles: FLOW_FILES,
-  evals: EVALS,
 });
 const TOOL_CALLS = buildToolIndex(surface as ToolCatalog, FLOW_FILES, FLOW.byStep);
 const OVERVIEW_LINKS = Object.fromEntries((["path", "matrix"] as const).map(mapView => [mapView, Object.fromEntries(FLOW.actions.map(action => [action.id,

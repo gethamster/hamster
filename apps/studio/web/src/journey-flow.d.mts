@@ -6,8 +6,7 @@ export type SourceRef = { kind: "source"; server: string; commit: string; path: 
 export type Reference = JourneyRef | SourceRef;
 export type PersonKind = "direct-link" | "by-hand" | "client";
 export type FindingKind = "merge" | "repeat-ask" | "forced" | "not-reachable" | "not-built" | "no-journey" | "no-step" | "no-eval";
-export type Kind = FindingKind | PersonKind | "no-chat" | "proof-unproven" | "proof-local" | "proof-hosted";
-export type KindDescriptor = { id: Kind; label: string; family: "out" | "redundant" | "missing" | "proof" };
+export type Kind = FindingKind | PersonKind | "no-chat";
 export type ExitGroupId = "off-platform" | "on-platform-off-bot";
 /** Ownership chips count distinct matching cards across all paths. */
 export type ExitChip = { id: ExitGroupId; label: string; actionIds: string[]; count: number };
@@ -29,9 +28,6 @@ export type PersonSubact = { id: string; text: string; references: Reference[] }
 export type Place = { id: string; label: string; placeIds?: string[] };
 export type ToolOperation = ToolRecord;
 export type ResolvedMcpPath = Omit<McpPath, "operations"> & { operations: ToolOperation[] };
-export type OutOfBotMark = { kind: PersonKind; place: string; placeLabel: string; main: boolean; operations: ToolOperation[] };
-export type OutOfBotCount = { main: number; other: number; cards: number; mainCards: number; otherOnlyCards: number };
-export type OutOfBotCounts = Record<PersonKind, OutOfBotCount>;
 export type MissingMcpPath = { action: string; move: string; path?: string; place: string; placeLabel: string; main: boolean; kind: "not-reachable"; references: Reference[] };
 export type Move = { id: string; actor: string; surface?: string; text?: string; references: Reference[]; verification?: Verification } & (
   | { kind: "call"; call: Call }
@@ -43,11 +39,9 @@ export type OtherPath = { id: string; name: string; references: Reference[]; mov
 export type ResolvedOtherPath = Omit<OtherPath, "moves" | "findings"> & { moves: ResolvedMove[]; findings: Finding[] };
 export type ScreenRef = { file: string; step: string };
 export type ActionDefinition = { id: string; label: string; actor: string; built: boolean; proof?: unknown; link?: ScreenRef; breakBefore?: boolean };
-export type MappedAction = { moves: Move[]; findings: Finding[]; otherPaths: OtherPath[]; evalIds: string[] };
+export type MappedAction = { moves: Move[]; findings: Finding[]; otherPaths: OtherPath[] };
 export type FlowGroup = { id: string; name: string; actions: string[]; side?: boolean; after?: string };
-export type FlowMap = { actions: Record<string, MappedAction>; places?: Place[]; evalReferences?: Record<string, unknown> };
-export type EvalStatus = { id: string; status?: string | null; state?: "passed" | "not run" | "no record"; reference?: unknown };
-export type ResolvedEval = EvalStatus & { status: string | null; state: "passed" | "not run" | "no record" };
+export type FlowMap = { actions: Record<string, MappedAction>; places?: Place[] };
 export type ResolvedCall = Omit<Call, "runs" | "selection"> & { tool: ToolRecord; run?: ToolRecord; payload: CallPayload };
 export type ResolvedMove = (
   | Exclude<Move, { kind: "call" | "person" }>
@@ -56,9 +50,8 @@ export type ResolvedMove = (
 ) & { flowKind: PersonKind | null };
 export type JourneyDestination = { flow: Flow; step: FlowStep; index: number; href: string };
 export type ResolvedScreenRef = ScreenRef & { flow: Flow; screens: StepScreen[]; cast?: string; who: string; source: { kind: "authored" | "recorded"; platform?: string; index?: number } };
-export type NormalizedAction = Omit<ActionDefinition, "actor"> & { surface: string; actorId: string; actor: string; opens: true; moves: ResolvedMove[]; calls: ToolCalls; findings: Finding[]; conversation: ResolvedScreenRef[]; conversationHole: "no-journey" | "no-chat" | null; otherPaths: ResolvedOtherPath[]; outOfBotMarks: OutOfBotMark[]; outOfBotCounts: OutOfBotCounts; exitPlaces: ExitPlace[]; missingMcpPaths: MissingMcpPath[]; evals: ResolvedEval[]; journey?: JourneyDestination; mainKinds: Kind[]; alternativeKinds: Kind[]; kindTypes: Kind[] };
+export type NormalizedAction = ActionDefinition & { opens: true; moves: ResolvedMove[]; calls: ToolCalls; findings: Finding[]; conversation: ResolvedScreenRef[]; otherPaths: ResolvedOtherPath[]; exitPlaces: ExitPlace[]; missingMcpPaths: MissingMcpPath[]; journey?: JourneyDestination };
 export type GroupModel = FlowGroup & { items: NormalizedAction[] };
-export type FlowTotals = { actions: number; trips: number; byHand: number; client: number; calls: number };
 /** count/totals count distinct actions with actual occurrences; main/other count occurrences, never potentials. */
 export type MatrixColumn = { id: string; kind: "call" | "place"; label: string; tool?: ToolRecord; group?: CapabilityGroup; exitGroup?: ExitGroupId; count: number; main: number; other: number };
 export type MatrixCallMarkId = "actual" | "potential";
@@ -68,12 +61,9 @@ export type MatrixMoveRef = { id: string; main: boolean; path?: string };
 export type MatrixCell = { column: string; title: string; count: number; main: number; other: number; moves: string[]; moveRefs: MatrixMoveRef[]; potentialRefs: MatrixMoveRef[]; findings: Finding[]; kinds: Kind[]; state: "call" | "person" | "missing" | "potential" };
 export type MatrixRow = { id: string; action: NormalizedAction; group?: string; cells: Record<string, MatrixCell> };
 export type FlowMatrix = { columns: MatrixColumn[]; rows: MatrixRow[]; totals: Record<string, number> };
-export type JourneyFlow = { actions: NormalizedAction[]; byId: Record<string, NormalizedAction>; groups: GroupModel[]; stages: GroupModel[]; sideFlows: GroupModel[]; byStep: Record<string, ToolCalls>; totals: FlowTotals; exitChips: ExitChip[]; chipCounts: Record<Kind, number>; outOfBotCounts: OutOfBotCounts; missingMcpPaths: MissingMcpPath[]; matrix: FlowMatrix; kinds: KindDescriptor[] };
-export const FLOW_KINDS: KindDescriptor[];
+export type JourneyFlow = { actions: NormalizedAction[]; byId: Record<string, NormalizedAction>; groups: GroupModel[]; byStep: Record<string, ToolCalls>; exitChips: ExitChip[]; missingMcpPaths: MissingMcpPath[]; matrix: FlowMatrix };
 export const MATRIX_CALL_MARKS: MatrixCallMarkDescriptor[];
 export function deriveMoveKind(move: Move | ResolvedMove): PersonKind | null;
-export function isOutMove(move: Move | ResolvedMove): boolean;
-export function measureFlow(actions: NormalizedAction[]): FlowTotals;
 export function validatePayloadSchemas(schemas: PayloadSchemas, sources: { server: string; commit: string }[]): void;
 export function deriveCallPayload(schemas: PayloadSchemas, operation: string, selection: PayloadSelection): CallPayload;
-export function buildJourneyFlow(input: { map: FlowMap; actions: ActionDefinition[]; groups: FlowGroup[]; actors: { id: string; label: string }[]; surfaces: { id: string; label: string }[]; catalog: ToolCatalog; flowFiles: Record<string, Flow>; evals?: EvalStatus[] }): JourneyFlow;
+export function buildJourneyFlow(input: { map: FlowMap; actions: ActionDefinition[]; groups: FlowGroup[]; actors: { id: string; label: string }[]; catalog: ToolCatalog; flowFiles: Record<string, Flow> }): JourneyFlow;

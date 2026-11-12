@@ -1,18 +1,14 @@
 import type { Flow } from "./mcp-apps-index.mjs";
 import type { FlowMap, PayloadSchemas } from "./journey-flow.mjs";
-import type { JourneyPartId, MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
+import type { MAP_STATE_NAMES, OPERATION_KINDS } from "./MapLanguage.mjs";
 
 export type ToolRecord = {
   server: string;
   name: string;
   description: string;
   kind: keyof typeof OPERATION_KINDS;
-  object: string;
   caller: string;
-  journeyParts: JourneyPartId[];
-  journeySteps: { flow: string; step: string; label: string }[];
-  evalRules: { id: string; label: string }[];
-  hosted: boolean | null;
+  journeySteps: { flow: string; step: string }[];
   surface: string;
   cardOnly: boolean;
   verb?: string;
@@ -26,9 +22,7 @@ export type ToolCatalog = {
   sources: { server: string; commit: string }[];
   operations: ToolRecord[];
   capabilityGroups: CapabilityGroup[];
-  partWires: { part: JourneyPartId; group: string; evidence: { step: string; operation: string }[] }[];
-  notBotButtons: MissingToolCall[];
-  stepCoverage?: Record<string, { kind: "person-only" | "partial" | "not-built"; missing?: MissingToolCall[] }>;
+  stepCoverage?: Record<string, { missing?: MissingToolCall[] }>;
   payloadSchemas: PayloadSchemas;
   flowMap?: FlowMap;
 };
