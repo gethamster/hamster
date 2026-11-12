@@ -318,6 +318,7 @@ class Perm08SavedOutputTests(unittest.TestCase):
             f"jq -r '.ontology | split(\"\\n\")[]' /tmp/unannounced.txt",
             f"jq -r 'select(test(\"x\"))' {SAVED} > /tmp/output",
             f"jq -r '.ontology | ascii_downcase' {SAVED} | tee /tmp/output",
+            f"jq -r -- {SAVED}", f"jq - {SAVED}", f"jq -r -n {SAVED}",
         ]
         for command in attacks:
             call = builtin(command=command)

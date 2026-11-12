@@ -64,8 +64,8 @@ _JQ_PURE = frozenset({
 
 
 def _jq_filter(source: str) -> bool:
-    """Accept a filter of field access and pure builtins only: no variables, interpolation or formats."""
-    if any(text in source for text in ("$", "\\(", "@", "#")):
+    """Accept a filter of field access and pure builtins only: no options, variables, interpolation or formats."""
+    if source.startswith("-") or any(text in source for text in ("$", "\\(", "@", "#")):
         return False
     code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', source)
     return '"' not in code.replace('""', "") and all(
