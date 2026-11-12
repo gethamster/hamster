@@ -282,8 +282,6 @@
 @media (hover: hover) and (pointer: fine) {
   .journeys-overview :is(a, button).overview-box:hover {
     background: var(--brand-raised);
-    text-decoration: underline;
-    text-underline-offset: 3px;
   }
 }
 

@@ -559,6 +559,7 @@ try {
         card.contains(hit), bounds: bounds.toJSON(), viewport: viewport.toJSON(), panel: panel.toJSON(), hit: hit?.tagName };
     });
     assert.ok(selection.visible, `${id}: selected card stays visible and pointer-interactive beside panel: ${JSON.stringify(selection)}`);
+    assert.equal(await cardFor(id).evaluate(card => getComputedStyle(card).textDecorationLine), 'none', `${id}: selected card text is not underlined`);
     return panel;
   };
   for (const theme of ['light', 'dark']) {
@@ -570,6 +571,8 @@ try {
     }, theme);
     for (const { id } of overviewBoxes.filter(box => STEP_PANELS[box.id].opens)) {
       assert.equal(await cardFor(id).getAttribute('href'), OVERVIEW_LINKS[id], `${theme} ${id}: exact pane deep link`);
+      await cardFor(id).hover();
+      assert.equal(await cardFor(id).evaluate(card => getComputedStyle(card).textDecorationLine), 'none', `${theme} ${id}: hovered card text is not underlined`);
       await cardFor(id).click();
       await assertStepPanel(id);
       assert.equal(new URL(page.url()).hash, OVERVIEW_LINKS[id], `${theme} ${id}: clicking selects the exact pane URL`);
@@ -587,6 +590,10 @@ try {
       assert.ok(await cardFor(id).evaluate(card => card === document.activeElement), `${theme} ${id}: Escape returns focus`);
       assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined);
       await cardFor(id).focus();
+      assert.ok(await cardFor(id).evaluate(card => {
+        const style = getComputedStyle(card);
+        return card.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2 && style.textDecorationLine === 'none';
+      }), `${theme} ${id}: keyboard focus has a visible outline without underlining text`);
       await page.keyboard.press('Enter');
       await page.getByRole('dialog', { name: STEP_PANELS[id].label, exact: true }).waitFor();
       assert.equal(await page.locator('[data-overview-step-panel]').count(), 1, `${theme} ${id}: Enter opens one pane`);
