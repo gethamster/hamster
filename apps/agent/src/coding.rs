@@ -791,7 +791,9 @@ impl Supervisor {
         };
         self.launch(&attempt, 1, prompt).await?;
         drop(guard);
-        let mut receipt = self.inspect(&attempt_id)?;
+        let mut receipt = self
+            .inspect(&attempt_id)
+            .map_err(|error| applied(&attempt_id, error))?;
         receipt["replayed"] = json!(replay);
         Ok(receipt)
     }
@@ -851,6 +853,7 @@ impl Supervisor {
         self.launch(&attempt, turn, message).await?;
         drop(guard);
         self.inspect(attempt_id)
+            .map_err(|error| applied(attempt_id, error))
     }
 
     pub async fn cancel(&self, operation_id: &str, attempt_id: &str) -> anyhow::Result<Value> {
@@ -1396,22 +1399,38 @@ fn coding_report(generation: u64, operation: Option<String>, result: &Value) -> 
         "cancelled":result["cancelled"],"outputBytes":result["outputBytes"]})
 }
 
-/// A start, steer or cancel had its effect, and what followed failed: waiting on the turn,
-/// System recording it, or an uncertain launch. Only the same operation ID may follow it,
-/// never other work in its place: a replay reports the same turn and launches nothing.
-/// Holds the failure, because a tool error shows the model only the outermost message.
+/// A start, steer or cancel had its effect on `attempt_id`, and what followed failed:
+/// inspecting or waiting on the turn, System recording it, or an uncertain launch. Only
+/// the same operation ID may follow it, never other work in its place: a replay reports
+/// the same turn and launches nothing. Holds the failure, because a tool error shows the
+/// model only the outermost message.
 #[derive(Debug)]
-pub(crate) struct Applied(pub(crate) String);
+pub(crate) struct Applied {
+    pub(crate) attempt_id: String,
+    pub(crate) failure: String,
+}
 
 impl std::fmt::Display for Applied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "The coding session took this request, but what followed failed: {}. Never start \
-             other work in its place: repeat this operation ID, or inspect the attempt",
-            self.0
+             other work in its place: repeat this operation ID, or inspect attempt {}",
+            self.failure, self.attempt_id
         )
     }
+}
+
+/// Marks `error` as following an effect on `attempt_id`, once.
+fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<Applied>() {
+        return error;
+    }
+    let failure = format!("{error:#}");
+    error.context(Applied {
+        attempt_id: attempt_id.to_owned(),
+        failure,
+    })
 }
 
 /// Tool entry: execute, then record the attempt's observable state in System.
@@ -1458,7 +1477,9 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             std::time::Duration::ZERO,
         ),
     };
-    let applied = operation.is_some();
+    // Start, steer and cancel had their effect on this attempt; inspect has none.
+    let effect = operation.is_some();
+    let attempt = started["attemptId"].as_str().map(str::to_owned);
     let reported: anyhow::Result<Value> = async move {
         let mut result = supervisor.waited(started, wait).await?;
         record(&client, supervisor.generation, operation, &result).await?;
@@ -1468,7 +1489,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         result["codeCheckpoint"] = crate::code_checkpoint::save(&client, settled)
             .await
             .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-        if applied && result["state"] == "uncertain_launch" {
+        if effect && result["state"] == "uncertain_launch" {
             bail!(
                 "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
                 result["attemptId"]
@@ -1477,13 +1498,9 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         Ok(result)
     }
     .await;
-    if applied {
-        reported.map_err(|error| {
-            let failure = format!("{error:#}");
-            error.context(Applied(failure))
-        })
-    } else {
-        reported
+    match attempt {
+        Some(attempt) if effect => reported.map_err(|error| applied(&attempt, error)),
+        _ => reported,
     }
 }
 
@@ -2539,6 +2556,52 @@ mod tests {
             "One primary coding session is already running"
         );
         assert_eq!(s.attempt("att-a").unwrap().turns, 1);
+    }
+
+    #[tokio::test]
+    async fn a_steer_that_fails_after_its_turn_launched_is_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        let attempt = Attempt {
+            attempt_id: "att-a".into(),
+            harness: Harness::Codex,
+            native_session_id: Some("t-1".into()),
+            turns: 2,
+        };
+        s.write(&s.attempt_dir("att-a").join("attempt.json"), &attempt)
+            .unwrap();
+        // The steer was admitted and its turn launched, and the turn's output names
+        // another native session, so the inspect after the launch fails.
+        s.admit(
+            "op-steer",
+            Operation {
+                attempt_id: "att-a".into(),
+                turn: 2,
+                kind: "steer".into(),
+                fingerprint: fingerprint(&json!({"attempt":"att-a","message":"more"})),
+            },
+        )
+        .unwrap();
+        s.write(
+            &s.turn_path("att-a", 2),
+            &Turn {
+                pid: Some(1),
+                generation: 3,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            s.output_path("att-a", 2),
+            "{\"type\":\"thread.started\",\"thread_id\":\"t-2\"}\n",
+        )
+        .unwrap();
+        let error = s.steer("op-steer", "att-a", "more").await.unwrap_err();
+        assert!(error.is::<Applied>(), "{error:#}");
+        assert!(format!("{error:#}").contains("Native session identity changed"));
     }
 
     #[tokio::test]

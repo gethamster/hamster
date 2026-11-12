@@ -437,14 +437,26 @@ async fn turn<E: Effects>(
                 Some(message) => format!("{task}\n\n{message}"),
                 None => task.to_owned(),
             };
-            effects
-                .session(Session::Start {
-                    operation_id: format!("{round}:start:{number}"),
-                    harness,
-                    prompt,
-                    wait_seconds: Some(SESSION_WAIT_SECS),
-                })
-                .await?
+            let start = Session::Start {
+                operation_id: format!("{round}:start:{number}"),
+                harness,
+                prompt,
+                wait_seconds: Some(SESSION_WAIT_SECS),
+            };
+            match effects.session(start).await {
+                Ok(result) => result,
+                Err(error) => {
+                    // The new session runs: the same call again waits on it, never on the
+                    // session it replaced.
+                    if let Some(applied) = error.downcast_ref::<crate::coding::Applied>() {
+                        progress.attempt_id = Some(applied.attempt_id.clone());
+                        progress.harness = Some(harness);
+                        progress.turns = number;
+                        effects.save(progress)?;
+                    }
+                    return Err(error);
+                }
+            }
         }
     };
     progress.attempt_id = result["attemptId"]
