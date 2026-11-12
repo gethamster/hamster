@@ -85,11 +85,12 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now());
   function ownResponseWaiting():boolean {
-    if(ownContact.current.accessStatus!==null)return false;
     const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
+    if(waitingForDelivery)return true;
+    if(ownContact.current.accessStatus!==null)return false;
     const lifecycle=ownResponse.current.sessionId?ownResponse.current.sessions.get(ownResponse.current.sessionId):undefined;
     const hasActiveTurn=!!lifecycle&&!lifecycle.terminal&&lifecycle.active.size>0;
-    return waitingForDelivery||hasActiveTurn;
+    return hasActiveTurn;
   }
   function publish(next:any[],runtimeEvent?:Parameters<typeof observeChiefResponse>[0][number]){
     const changed=next!==events.current;events.current=next;
