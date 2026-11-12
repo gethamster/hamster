@@ -16,14 +16,35 @@ use system_github_authority::{
 use uuid::Uuid;
 
 /// Device authorizations a key-mode Studio holds itself.
+#[cfg(not(test))]
 static KEY_DEVICES: std::sync::LazyLock<authority::DeviceFlows> =
     std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(super) static KEY_DEVICE_CLOCK: std::sync::LazyLock<authority::TestClock> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+static KEY_DEVICES: std::sync::LazyLock<authority::DeviceFlows> =
+    std::sync::LazyLock::new(|| authority::DeviceFlows::with_clock(KEY_DEVICE_CLOCK.clone()));
+
+#[cfg(test)]
+pub(super) fn reset_key_device_clock() {
+    KEY_DEVICES.reset_clock();
+}
 
 pub(crate) enum Authority {
     /// This Studio, from its own configuration.
     Key(authority::App),
     /// Sandbox access, for this Studio's tenant only. This Studio holds no App secret.
     Access(Client),
+}
+
+pub(crate) enum DeviceAnswer {
+    NotHeldByThisProcess,
+    Pending { interval: Option<u64> },
+    SlowDown { interval: u64 },
+    Linked(wire::Linked),
 }
 
 /// A repository and the member whose linked GitHub account it stands on.
@@ -322,22 +343,30 @@ impl Authority {
         }
     }
 
-    /// Ask once whether the member approved their device authorization: `None`
-    /// while they have not; once they have, link them as [`Self::link`] does.
+    /// Restrict live claims to this process's App-bound handles in key mode.
+    pub(crate) fn device_handles(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Key(key) => Some(KEY_DEVICES.handles("", key.identity().app_id)),
+            Self::Access(_) => None,
+        }
+    }
+
+    /// Ask once whether the member approved their device authorization.
     pub(crate) async fn device_link(
         &self,
         handle: &str,
         member: Uuid,
         organization: Uuid,
-    ) -> AppResult<Option<wire::Linked>> {
+    ) -> AppResult<DeviceAnswer> {
         match self {
             Self::Key(key) => {
-                let code = KEY_DEVICES
-                    .code(handle, "", member, key.identity().app_id)
-                    .ok_or(AppError::ReauthenticationRequired)?;
-                let (token, linked) = match key.device_link(&code).await {
-                    Ok(None) => return Ok(None),
-                    Ok(Some(approved)) => approved,
+                let (token, linked) = match KEY_DEVICES.link(key, handle, "", member).await {
+                    Ok(authority::DeviceLink::NotHeld) => return Ok(DeviceAnswer::NotHeldByThisProcess),
+                    Ok(authority::DeviceLink::Pending { state: wire::DeviceState::SlowDown, interval }) =>
+                        return Ok(DeviceAnswer::SlowDown { interval }),
+                    Ok(authority::DeviceLink::Pending { interval, .. }) =>
+                        return Ok(DeviceAnswer::Pending { interval: Some(interval) }),
+                    Ok(authority::DeviceLink::Linked(token, linked)) => (token, linked),
                     Err(authority::Error::Unavailable) => {
                         return Err(github(authority::Error::Unavailable));
                     }
@@ -348,18 +377,15 @@ impl Authority {
                 };
                 KEY_DEVICES.forget(handle);
                 tokens::save_member(key, member, organization, &token).await?;
-                Ok(Some(linked))
+                Ok(DeviceAnswer::Linked(linked))
             }
-            Self::Access(client) => match client.device_link(handle, member).await {
-                Err(AppError::Conflict(message)) if message == super::access::DEVICE_PENDING => {
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-                Ok(linked) => {
+            Self::Access(client) => {
+                let answer = client.device_link(handle, member).await?;
+                if matches!(&answer, DeviceAnswer::Linked(_)) {
                     tokens::mirror_member(member, organization).await?;
-                    Ok(Some(linked))
                 }
-            },
+                Ok(answer)
+            }
         }
     }
 

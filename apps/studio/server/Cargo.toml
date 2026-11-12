@@ -106,10 +106,12 @@ zeroize = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
+prost.workspace = true
 studio-db = { workspace = true, features = ["test-util"] }
 system-github-authority = { path = "../../../packages/github-authority", features = ["test-util"] }
 system-identity = { workspace = true, features = ["test-util"] }
 studio-identity = { workspace = true, features = ["test-util"] }
+system-sandbox-access = { path = "../../../packages/sandbox-access", features = ["test-util"] }
 
 [lints]
 workspace = true
