@@ -135,7 +135,7 @@ pub(crate) async fn with_connect_link(
         None => "none",
     });
     use crate::github::device::Progress;
-    readiness["githubDeviceCode"] = json!(match crate::github::device::progress(org, actor) {
+    readiness["githubDeviceCode"] = json!(match crate::github::device::progress(pool, org, actor).await? {
         Some(Progress::Waiting) => "waiting",
         Some(Progress::Expired) => "expired",
         Some(Progress::Failed(detail)) => {

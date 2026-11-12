@@ -271,6 +271,8 @@ async fn serve() -> anyhow::Result<()> {
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
     // Installation tokens for project repositories, renewed before they expire.
     let github_rotation = tokio::spawn(crate::github::tokens::run(state.clone()));
+    // Device codes members started for GitHub: any pod finishes them, so a release loses none.
+    let github_devices = tokio::spawn(crate::github::device::run(state.clone()));
     let source_merges = tokio::spawn(crate::source::run(state.clone()));
     let dependency_preparations = tokio::spawn(crate::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
@@ -316,6 +318,7 @@ async fn serve() -> anyhow::Result<()> {
     owner_move.abort();
     event_sweep.abort();
     github_rotation.abort();
+    github_devices.abort();
     source_merges.abort();
     dependency_preparations.abort();
     vocabulary_watch.abort();
