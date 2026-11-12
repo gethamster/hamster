@@ -116,8 +116,9 @@ def serve(body: str) -> str:
 # --- the agent: one `claude -p` process per turn -----------------------------------------
 
 class Agent:
-    def __init__(self, run: Path, state: Path, model: str | None):
+    def __init__(self, run: Path, state: Path, model: str | None, *, read_outputs: bool = False):
         self.run, self.session, self.model, self.started = run, str(uuid.uuid4()), model, False
+        self.read_outputs = read_outputs
         shim = [sys.executable, "-I", str(HERE / "mcp_shim.py"), "--state", str(state), "--role"]
         config = {"mcpServers": {"hamster": {"command": shim[0], "args": [*shim[1:], "account"]},
                                  "hamster-instance": {"command": shim[0], "args": [*shim[1:], "instance"]}}}
@@ -126,19 +127,36 @@ class Agent:
         self.cwd = run / "chat"
         self.cwd.mkdir(exist_ok=True)
 
-    def turn(self, message: str) -> dict:
+    def turn(self, message: str, *, capture_dir: Path | None = None) -> dict:
         command = ["claude", "-p", message, "--output-format", "stream-json", "--verbose",
                    "--mcp-config", str(self.config), "--strict-mcp-config", "--setting-sources", "",
-                   "--tools", "Bash,WebFetch", "--permission-mode", "default",
+                   "--tools", "Bash,WebFetch,Read" if self.read_outputs else "Bash,WebFetch", "--permission-mode", "default",
                    "--allowedTools", "mcp__hamster__*", "mcp__hamster-instance__*", "WebFetch", "Bash(curl:*)", "Bash(uuidgen)"]
+        if self.read_outputs:
+            command.append("Read")
         command += ["--resume", self.session] if self.started else ["--session-id", self.session]
         if self.model:
             command += ["--model", self.model]
         self.started = True
-        done = subprocess.run(command, cwd=self.cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800)
-        calls, texts, pending, usage = [], [], {}, {}
+        def capture(stdout, stderr, exit_code):
+            if capture_dir is None:
+                return
+            for name, body in (("stdout.jsonl", stdout), ("stderr.txt", stderr),
+                               ("process.json", json.dumps({"exitCode": exit_code}))):
+                fd = os.open(capture_dir / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as out:
+                    out.write(body if isinstance(body, bytes) else (body or "").encode())
+
+        try:
+            done = subprocess.run(command, cwd=self.cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800)
+        except subprocess.TimeoutExpired as error:
+            capture(error.stdout, error.stderr, None)
+            raise
+        capture(done.stdout, done.stderr, done.returncode)
+        calls, texts, pending, usage, events = [], [], {}, {}, []
         for line in done.stdout.splitlines():
             event = json.loads(line)
+            events.append(event)
             if event.get("type") == "result":
                 usage = usage_of(event)
             message = event.get("message")
@@ -156,7 +174,9 @@ class Agent:
                     texts.append(part["text"])
         if done.returncode != 0 and not texts:
             raise RuntimeError(f"claude exited {done.returncode}: {done.stderr[-800:]}")
-        return {"calls": calls + list(pending.values()), "text": texts[-1] if texts else "", "usage": usage}
+        return {"calls": calls + list(pending.values()), "text": texts[-1] if texts else "", "usage": usage,
+                "replies": texts, "events": events, "stdout": done.stdout, "stderr": done.stderr,
+                "exitCode": done.returncode}
 
 
 USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")

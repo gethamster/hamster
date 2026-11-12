@@ -74,7 +74,7 @@ class Remote:
 
     def __init__(self, url: str, token: str | None):
         self.url, self.token, self.session, self.next_id = url, token, None, 0
-        self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "onboarding-eval", "version": "1"}})
+        self.initialization = self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "onboarding-eval", "version": "1"}})
         self.post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def post(self, message: dict) -> list:
@@ -220,14 +220,19 @@ class Shim:
             return None
         try:
             if method == "initialize":
-                result = {"protocolVersion": params.get("protocolVersion", PROTOCOL), "capabilities": {"tools": {}},
-                          "serverInfo": {"name": f"onboarding-eval-{self.role}", "version": "1"}}
+                remote = self.connected()
+                result = remote.initialization if remote is not None else {
+                    "protocolVersion": params.get("protocolVersion", PROTOCOL), "capabilities": {"tools": {}},
+                    "serverInfo": {"name": f"onboarding-eval-{self.role}", "version": "1"}}
             elif method == "tools/list":
-                result = {"tools": self.tools()}
+                remote = self.connected()
+                result = remote.rpc(method, params) if remote is not None else {"tools": self.tools()}
             elif method == "tools/call":
                 result = self.call(params["name"], params.get("arguments") or {})
             elif method == "ping":
                 result = {}
+            elif (remote := self.connected()) is not None:
+                result = remote.rpc(method, params)
             else:
                 return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": f"unknown method {method}"}}
         except Exception as error:  # surfaced to the agent as a tool error, like a real client
