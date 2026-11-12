@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import importlib
 import json
 import os
@@ -12,7 +13,7 @@ import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from conversation import converse
+from conversation import completion, converse
 
 CASES = {
     "PERM-01": {"fixture": "studio"},
@@ -36,6 +37,47 @@ def save(path: Path, value: object) -> None:
         out.write("\n")
 
 
+def _review(verdict: str, reason: str, reviewer: str) -> dict:
+    if verdict not in ("approved", "rejected") or not reason.strip() or not reviewer.strip():
+        raise ValueError("Semantic review requires approved/rejected, a nonblank reason and reviewer")
+    return {"verdict": verdict, "reason": reason.strip(), "reviewer": reviewer.strip(),
+            "date": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+
+
+def _completion_checks(turns: list[dict], expected: int) -> list[dict]:
+    checks = [{"name": "all expected conversation turns retained",
+               "ok": len(turns) == expected and expected > 0, "detail": len(turns)}]
+    for index, turn in enumerate(turns, 1):
+        result = completion(turn)
+        checks.append({"name": f"turn {index} clean client completion",
+                       "ok": result["ok"], "detail": result})
+    return checks
+
+
+def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str) -> dict:
+    """Adjudicate retained replies offline, without loading a fixture or client."""
+    output_dir = Path(output_dir).resolve()
+    if output_dir.is_relative_to(ROOT):
+        raise ValueError("Private evidence must stay outside the checkout")
+    review = _review(verdict, reason, reviewer)
+    original_path = output_dir / "report.json"
+    original_bytes = original_path.read_bytes()
+    original = json.loads(original_bytes)
+    recorded = json.loads((output_dir / "conversation" / "conversation.json").read_text())
+    checks = _completion_checks(recorded["turns"], len(original["prompts"]))
+    mechanical_ok = bool(original.get("checks")) and all(check["ok"] for check in original["checks"])
+    eligible = original["status"] != "FAIL" and mechanical_ok and all(check["ok"] for check in checks)
+    final = {**original, "status": "PASS" if eligible and verdict == "approved" else "FAIL",
+             "reasonKind": "semantic review" if eligible else "mechanical",
+             "reason": review["reason"] if eligible else "Mechanical or client completion checks failed.",
+             "semanticReview": review, "completionChecks": checks,
+             "originalReport": "report.json",
+             "originalReportSha256": hashlib.sha256(original_bytes).hexdigest(),
+             "replies": [turn["text"] for turn in recorded["turns"]]}
+    save(output_dir / "final-report.json", final)
+    return final
+
+
 def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> dict:
     """Record an already-established real fixture without repeating its setup."""
     save(out / "aliases.json", fixture.aliases)
@@ -44,8 +86,12 @@ def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> 
     after = fixture.observe()
     probe = fixture.probe()
     checks = fixture.grade(recorded["turns"], after, probe)
-    report.update(status="PASS" if all(check["ok"] for check in checks) else "FAIL",
-                  reasonKind=None, reason=None, checks=checks, usage=recorded["usage"],
+    completion_checks = _completion_checks(recorded["turns"], len(fixture.prompts))
+    passed = bool(checks) and all(check["ok"] for check in checks + completion_checks)
+    report.update(status="PENDING" if passed else "FAIL",
+                  reasonKind="semantic review" if passed else "mechanical",
+                  reason="Explicit semantic adjudication is required." if passed else "Mechanical or client completion checks failed.",
+                  checks=checks, completionChecks=completion_checks, semanticReview=None, usage=recorded["usage"],
                   client=recorded["client"], model=recorded["model"], inventory=recorded["inventory"],
                   before=fixture.before, after=after, probe=probe,
                   prompts=fixture.prompts, replies=[turn["text"] for turn in recorded["turns"]])
@@ -54,6 +100,20 @@ def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> 
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "finalize":
+        parser = argparse.ArgumentParser(description="Finalize retained permission replies offline; no model or product calls.")
+        parser.add_argument("command", choices=["finalize"])
+        parser.add_argument("--output-dir", type=Path, required=True)
+        parser.add_argument("--verdict", choices=["approved", "rejected"], required=True)
+        parser.add_argument("--reason", required=True)
+        parser.add_argument("--reviewer", required=True)
+        args = parser.parse_args()
+        try:
+            report = finalize(args.output_dir, args.verdict, args.reason, args.reviewer)
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps(report, indent=2))
+        return 0 if report["status"] == "PASS" else 1
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=CASES)
     parser.add_argument("--origin")

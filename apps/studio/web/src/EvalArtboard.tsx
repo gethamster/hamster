@@ -26,6 +26,7 @@ const permissionSharedRules = permissionContracts.split("\n## Permission-item co
 const STATUS = {
   PASS: { label: "Passed", Icon: CircleCheck },
   PARTIAL: { label: "Partial", Icon: CircleDashed },
+  PENDING: { label: "Pending", Icon: Clock },
   "NOT RUN": { label: "Not run", Icon: Clock },
   FAIL: { label: "Failed", Icon: CircleX },
   BLOCKED: { label: "Blocked", Icon: Circle },
