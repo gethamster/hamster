@@ -1382,11 +1382,29 @@ async fn record(
     Ok(())
 }
 
+/// A start, steer or cancel had its effect, and what followed failed: waiting on the turn,
+/// System recording it, or an uncertain launch. Only the same operation ID may follow it,
+/// never other work in its place: a replay reports the same turn and launches nothing.
+/// Holds the failure, because a tool error shows the model only the outermost message.
+#[derive(Debug)]
+pub(crate) struct Applied(pub(crate) String);
+
+impl std::fmt::Display for Applied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The coding session took this request, but what followed failed: {}. Never start \
+             other work in its place: repeat this operation ID, or inspect the attempt",
+            self.0
+        )
+    }
+}
+
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
     let supervisor = Supervisor::in_sandbox()?;
     watch_captures(&client);
-    let (operation, result) = match &input {
+    let (operation, started, wait) = match &input {
         Input::Start {
             operation_id,
             harness,
@@ -1394,12 +1412,8 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             wait_seconds,
         } => (
             Some(operation_id.clone()),
-            supervisor
-                .waited(
-                    supervisor.start(operation_id, *harness, prompt).await?,
-                    inspect_wait(*wait_seconds),
-                )
-                .await?,
+            supervisor.start(operation_id, *harness, prompt).await?,
+            inspect_wait(*wait_seconds),
         ),
         Input::Steer {
             operation_id,
@@ -1408,12 +1422,8 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             wait_seconds,
         } => (
             Some(operation_id.clone()),
-            supervisor
-                .waited(
-                    supervisor.steer(operation_id, attempt_id, message).await?,
-                    inspect_wait(*wait_seconds),
-                )
-                .await?,
+            supervisor.steer(operation_id, attempt_id, message).await?,
+            inspect_wait(*wait_seconds),
         ),
         Input::Cancel {
             operation_id,
@@ -1421,6 +1431,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         } => (
             Some(operation_id.clone()),
             supervisor.cancel(operation_id, attempt_id).await?,
+            std::time::Duration::ZERO,
         ),
         Input::Inspect {
             attempt_id,
@@ -1430,24 +1441,36 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             supervisor
                 .inspect_waiting(attempt_id, inspect_wait(*wait_seconds))
                 .await?,
+            std::time::Duration::ZERO,
         ),
     };
-    record(&client, supervisor.generation, operation, &result).await?;
-    // Code leaves the sandbox after every supervised step, so a replacement
-    // continues from here. A failed checkpoint is reported, never fatal.
-    let settled = result["state"] != "running";
-    let checkpoint = crate::code_checkpoint::save(&client, settled)
-        .await
-        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-    let mut result = result;
-    result["codeCheckpoint"] = checkpoint;
-    if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
-        bail!(
-            "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
-            result["attemptId"]
-        );
+    let applied = operation.is_some();
+    let reported: anyhow::Result<Value> = async move {
+        let mut result = supervisor.waited(started, wait).await?;
+        record(&client, supervisor.generation, operation, &result).await?;
+        // Code leaves the sandbox after every supervised step, so a replacement
+        // continues from here. A failed checkpoint is reported, never fatal.
+        let settled = result["state"] != "running";
+        result["codeCheckpoint"] = crate::code_checkpoint::save(&client, settled)
+            .await
+            .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+        if applied && result["state"] == "uncertain_launch" {
+            bail!(
+                "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
+                result["attemptId"]
+            );
+        }
+        Ok(result)
     }
-    Ok(result)
+    .await;
+    if applied {
+        reported.map_err(|error| {
+            let failure = format!("{error:#}");
+            error.context(Applied(failure))
+        })
+    } else {
+        reported
+    }
 }
 
 #[cfg(test)]
