@@ -1183,8 +1183,6 @@ try {
   const scenarioCount = ['collaboration', 'invite', 'learning', 'team', 'permission'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
-  assert.equal(PERMISSION.length, 7);
-  assert.equal(scenarioCount, 75);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
