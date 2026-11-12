@@ -6,6 +6,7 @@ export type ReleaseChange = {
   repositoryId: string; repository: string; branch: string; baseBranch: string;
   headSha: string; baseSha?: string; threadId?: string; url?: string; author?: string;
   state: ChangeState;
+  latestChangeId?: string;
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: { name: string; state: 'pending' | 'passed' | 'failed' }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
