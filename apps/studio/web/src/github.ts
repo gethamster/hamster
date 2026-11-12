@@ -35,15 +35,15 @@ export const disconnectGitHubInstallation = (org: string, installation: number) 
 export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number; baseBranch?: string }[]) =>
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
 
-/** Callback parameters: an installation or account connection (`githubConnected`, `githubConnectionError`, `githubScope`) and an App created from a manifest (`githubApp`, `githubAppError`). */
-const callbackParams = ['githubConnected', 'githubConnectionError', 'githubScope', 'githubApp', 'githubAppError'];
+/** Callback parameters: an installation or account connection (`githubConnected`, `githubScope`) and an App created from a manifest (`githubApp`, `githubAppError`). */
+const callbackParams = ['githubConnected', 'githubScope', 'githubApp', 'githubAppError'];
 
 /** The callback's result, read once and removed from the address bar. */
-export function takeGitHubCallbackResult(): { connected: boolean; error: string | null; organization: boolean; appCreated: boolean; appError: string | null } | null {
+export function takeGitHubCallbackResult(): { connected: boolean; organization: boolean; appCreated: boolean; appError: string | null } | null {
   if (!gitHubCallbackPending()) return null;
   const params = new URLSearchParams(window.location.search);
   const result = {
-    connected: params.has('githubConnected'), error: params.get('githubConnectionError'), organization: params.get('githubScope') === 'organization',
+    connected: params.has('githubConnected'), organization: params.get('githubScope') === 'organization',
     appCreated: params.get('githubApp') === 'created', appError: params.get('githubAppError'),
   };
   callbackParams.forEach(name => params.delete(name));
@@ -62,13 +62,6 @@ export const gitHubCallbackPending = () => {
   const params = new URLSearchParams(window.location.search);
   return callbackParams.some(name => name !== 'githubScope' && params.has(name));
 };
-
-export const gitHubErrorMessage = (code: string | null) => ({
-  forbidden: 'Your GitHub account has no write access to a repository in that installation, or you can’t manage this organization. Check your access on GitHub, then connect again.',
-  expired: 'That GitHub connection attempt expired. Start again.',
-  conflict: 'That GitHub connection conflicts with an existing one.',
-  'not-installed': 'Your GitHub account needs write access to a repository the App is installed on. Install it where you can push, or get write access to one of its repositories, then connect. If you asked an organization owner to install it, connect again once they approve.',
-}[code ?? ''] ?? 'Connecting GitHub failed. Try again.');
 
 /** The GitHub App this Studio uses. `available`: this Studio can take its own App; when false, it offers no change. `own`: the tenant's own App is in use, or the platform App (false); null where this Studio cannot tell. `connected`: the installations connected and the members linked; the App changes only while both are zero. */
 export type GitHubAppData = { available: boolean; app: { slug: string; own: boolean | null } | null; callbackUrl: string; connected: { installations: number; members: number } };

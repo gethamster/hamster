@@ -38,6 +38,7 @@ recovery. While the member's code is waiting, reads and selection recovery retur
 the existing `userCode` and `verificationUri` instead of starting another attempt.
 Expired and failed attempts need a new authorization; `githubDeviceDetail` retains
 the failure context.
+Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
 
 Notification delivery never blocks a replacement code: the attempt's currency is
 checked before each send and each retry, but a request already in flight when the

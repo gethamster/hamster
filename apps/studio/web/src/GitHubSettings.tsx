@@ -14,7 +14,7 @@ import { RepositoryPicker, type PickedRepository } from './components/Repository
 import { Field, FormSection, formValue } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
 import {
-  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage, gitHubErrorMessage,
+  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage,
   linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, returnToHamsterGitHubApp, saveOwnGitHubApp,
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
@@ -89,7 +89,6 @@ export function GitHubAccount() {
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
     if (result?.connected) setNotice('GitHub connected.');
-    if (result?.error) setError(gitHubErrorMessage(result.error));
     const load = () => {
       if (document.visibilityState === 'visible' && !pending.current) void refresh().catch(failure => { if (mounted.current) setError(userMessage(failure)); });
     };
@@ -286,7 +285,6 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
     if (result?.connected) setNotice(result.organization ? 'GitHub installations connected. Return to the chat where you started setup and say connected.' : 'Your GitHub account is connected.');
-    if (result?.error) setError(`${gitHubErrorMessage(result.error)}${result.organization ? ' Return to the chat and say what this page showed.' : ''}`);
     if (result?.appCreated || result?.appError) setAppCallback({ created: result.appCreated, error: result.appError });
     const load = () => {
       if (document.visibilityState === 'visible' && !pending.current) void refresh().catch(failure => { if (mounted.current) setError(userMessage(failure)); });
