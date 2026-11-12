@@ -3326,7 +3326,7 @@ async fn workspace_admits_a_native_root_under_its_booted_revision(
 
 /// Passive reads preserve the owner's quiet clock; messages and workspace callbacks
 /// refresh it. Copied-output accounting is exercised through real HTTP transcripts in
-/// `diagnostic::postgres_diagnostic_workspace_demand_and_retained_sleep`.
+/// `diagnostic::postgres_ordinary_silent_running_turn_stays_active`.
 async fn only_traffic_counts_as_workspace_activity(
     state: &AppState,
     pool: &PgPool,
