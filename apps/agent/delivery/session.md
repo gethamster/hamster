@@ -41,8 +41,15 @@ git config --global url."/sandbox/repos/<repository>".insteadOf "<the dependency
 ```
 
 Cargo fetches with the `git` command here, so it obeys this. Do not change the
-manifest or the lockfile for it. If no checkout has the commit, report that as
-blocked and give the dependency's URL and commit.
+manifest or the lockfile for it. If no checkout has the commit, report blocked
+with the dependency in the report, as the lockfile has it:
+
+```json
+{"status":"blocked","blocked":"<the dependency that cannot be fetched>","dependency":{"url":"<URL>","commit":"<full commit>"}}
+```
+
+System then looks for the commit in the project's other repositories, checks out
+the one that has it and tells you where it is. Do not look for it another way.
 
 ## Branches and publishing
 
