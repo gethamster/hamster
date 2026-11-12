@@ -26,10 +26,8 @@ pub(super) const START_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const LIVE_SECONDS: i64 = 300;
 /// A record older than this has outlived its attempt: its sandbox is deleted.
 const ABANDONED_SECONDS: i64 = 330;
-/// Readiness is polled after this long, doubling up to [`READY_POLL_MAX`]; every
-/// poll is one sandbox access call.
-const READY_POLL: Duration = Duration::from_secs(1);
-const READY_POLL_MAX: Duration = Duration::from_secs(5);
+/// Readiness is polled this often; every poll is one sandbox access call.
+const READY_POLL: Duration = Duration::from_secs(2);
 /// The largest output a one-shot exec (a version or a saved sign-in) may print.
 const MAX_CAPTURE: usize = 65_536;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -151,7 +149,6 @@ impl Placed {
 
     async fn wait_ready(&self) -> AppResult<()> {
         let deadline = Instant::now() + START_TIMEOUT;
-        let mut pause = READY_POLL;
         loop {
             let found = self
                 .access
@@ -168,11 +165,10 @@ impl Placed {
                     tracing::warn!(%error, sandbox = %self.name, "Provider sign-in sandbox readiness check failed");
                 }
             }
-            if Instant::now() + pause > deadline {
+            if Instant::now() + READY_POLL > deadline {
                 break;
             }
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(READY_POLL_MAX);
+            tokio::time::sleep(READY_POLL).await;
         }
         Err(unavailable("The sign-in client did not start. Try again."))
     }
@@ -281,9 +277,6 @@ async fn remove(
             }
         },
     };
-    // A create whose answer never came can still be placing the sandbox: "not found"
-    // clears the record only once the attempt is long over, else the sweep looks again.
-    let settled = id.is_some();
     if let Some(id) = id
         && let Err(error) = access
             .delete_sign_in_sandbox(name, &id, member.actor, member.organization)
@@ -292,15 +285,10 @@ async fn remove(
         tracing::warn!(%error, sandbox = name, "Could not delete the provider sign-in sandbox; the sweep retries");
         return;
     }
-    if let Err(error) = sqlx::query(
-        "DELETE FROM oauth_signin_sandboxes WHERE attempt_id=$1
-         AND ($2 OR created_at < now() - make_interval(secs => $3))",
-    )
-    .bind(attempt)
-    .bind(settled)
-    .bind(ABANDONED_SECONDS as f64)
-    .execute(pool)
-    .await
+    if let Err(error) = sqlx::query("DELETE FROM oauth_signin_sandboxes WHERE attempt_id=$1")
+        .bind(attempt)
+        .execute(pool)
+        .await
     {
         tracing::warn!(%error, sandbox = name, "Could not clear the provider sign-in sandbox record");
     }

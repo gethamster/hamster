@@ -295,17 +295,8 @@ fn local_origin(state: &AppState) -> bool {
 
 /// The Codex model catalog, read by the client in a sign-in sandbox where sign-in
 /// runs there, and in Studio otherwise.
-///
-/// A sandbox's catalog is kept for this process: it depends only on the template's
-/// pinned client, which changes with a release. One read at a time places a
-/// sandbox, so catalog requests never place more than one.
 pub(crate) async fn codex_models(state: &AppState, actor: Uuid) -> AppResult<Vec<Value>> {
-    static CATALOG: Mutex<Option<Vec<Value>>> = Mutex::const_new(None);
     if (!local_origin(state) || forced_hosted()) && super::oauth_sandbox::configured() {
-        let mut catalog = CATALOG.lock().await;
-        if let Some(models) = &*catalog {
-            return Ok(models.clone());
-        }
         let sandbox = super::oauth_native::SandboxStart {
             pool: state.pool.clone(),
             attempt: Uuid::new_v4(),
@@ -314,9 +305,7 @@ pub(crate) async fn codex_models(state: &AppState, actor: Uuid) -> AppResult<Vec
                 organization: super::context_org(&state.pool, actor).await?,
             },
         };
-        let models = super::oauth_native::codex_models(Some(sandbox)).await?;
-        *catalog = Some(models.clone());
-        return Ok(models);
+        return super::oauth_native::codex_models(Some(sandbox)).await;
     }
     super::oauth_native::codex_models(None).await
 }
