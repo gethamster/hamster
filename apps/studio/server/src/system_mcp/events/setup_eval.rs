@@ -114,12 +114,15 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         Ok(tools::Resolved::Ontology) => {
             let mut result = tools::ontology(None);
             let readiness = source::readiness(state, grant).await;
-            let setup_missing = readiness.as_ref().is_ok_and(tools::setup_missing);
-            if let Ok(help) = settings::help(state, grant).await {
-                tools::with_suggestion(&mut result, &help["suggestion"], setup_missing);
-            }
             if let Ok(readiness) = readiness {
                 tools::with_source(&mut result, &readiness);
+            }
+            if let Ok(help) = settings::help(state, grant).await {
+                tools::with_message_delivery(&mut result, &help["messageDelivery"]);
+                tools::with_suggestion(&mut result, &help["suggestion"]);
+            }
+            if let Ok(pending) = crate::team_messages::pending(&state.pool, grant).await {
+                tools::with_messages(&mut result, pending);
             }
             return tools::for_era(result, true);
         }

@@ -966,12 +966,32 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         view.last_delivery_error.as_deref(),
         Some("Not delivered after retries. The webhook answered with a client error status.")
     );
+    // A thread-only failure does not yet establish that message delivery failed.
+    assert_eq!(
+        settings::help(&state, &owner).await?["messageDelivery"]["connection"],
+        "receiving"
+    );
+    // Record the same outcome for the message subscription before checking its repair offer.
+    sqlx::query(
+        "UPDATE mcp_event_subscriptions SET last_delivery_error=$3 WHERE grant_id=$1 AND event=$2",
+    )
+    .bind(owner.id)
+    .bind(MESSAGE_UPDATED)
+    .bind(&view.last_delivery_error)
+    .execute(&pool)
+    .await?;
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");
     assert_eq!(help["webhooks"][0]["host"], "127.0.0.1");
-    assert!(
-        help.get("suggestion").is_none(),
-        "a held webhook ends the offer"
+    assert_eq!(
+        help["messageDelivery"],
+        json!({"connection": "failing", "member": "failing"}),
+        "{help}"
+    );
+    assert_eq!(
+        help["suggestion"]["ask"],
+        "Supabuild has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?",
+        "a failing webhook must offer repair: {help}"
     );
 
     // The connection's own agent sets the same webhook through the MCP.
@@ -1266,6 +1286,25 @@ async fn decisions_seen(callback: &Callback, count: usize) -> Vec<(Value, Value)
         .collect()
 }
 
+/// A decision-only watch does not deliver a teammate's message.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_only_subscription_still_offers_message_delivery() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("decision_only_offer", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Decision-only").await?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','https://receiver.example/decisions',$3,now()+interval '1 day',now())")
+            .bind(owner.id).bind(DECISION_REQUESTED).bind(secret()).execute(&pool).await?;
+        let help = settings::help(&state, &owner).await?;
+        assert!(
+            help["suggestion"]["ask"].is_string(),
+            "decision.requested does not deliver teammates' messages: {help}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let sender = Sender::loopback();
@@ -1285,7 +1324,8 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let help = settings::help(&state, &decider).await?;
     assert_eq!(help["client"], "openai", "{help}");
     assert_eq!(
-        help["steps"][1], "Until then this connection hears no events.",
+        help["steps"][1],
+        "Until message delivery is set up, teammates' messages wait for the next time you use this bot.",
         "{help}"
     );
     let first_step = help["steps"][0].as_str().unwrap_or_default();
@@ -1330,12 +1370,15 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     let help = settings::help(&state, &decider).await?;
     assert_eq!(
-        help["steps"],
-        json!([
-            "Nothing to set up: this client subscribed itself (events/subscribe) to decision.requested."
-        ])
+        help["steps"][0],
+        "This client subscribed itself (events/subscribe) to decision.requested. This alone does not establish teammate message delivery."
     );
-    assert!(help.get("suggestion").is_none(), "{help}");
+    assert_eq!(
+        help["messageDelivery"],
+        json!({"connection": "none", "member": "none"}),
+        "{help}"
+    );
+    assert!(help["suggestion"]["ask"].is_string(), "{help}");
 
     // It was seeded at subscribe: no backfill burst.
     sweep_and_settle(&state).await?;

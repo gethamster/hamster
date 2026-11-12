@@ -447,13 +447,13 @@ fn search_and_read_split_queries_from_lookups() {
 #[test]
 fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None);
-    with_suggestion(&mut result, &Value::Null, false);
+    with_suggestion(&mut result, &Value::Null);
     assert!(result["structuredContent"].get("suggestion").is_none());
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
-    with_suggestion(&mut result, &offer, false);
+    with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
-    assert!(text.contains("## Ask the person first"), "{text}");
+    assert!(text.contains("## Messages from teammates"), "{text}");
     assert!(
         text.ends_with("> Do you want Supabuild updates in this chat?\n"),
         "{text}"
@@ -462,17 +462,16 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 }
 
 #[test]
-fn read_root_offers_updates_after_setup_while_setup_is_missing() {
+fn read_root_offers_message_delivery_without_waiting_for_setup() {
     let mut result = ontology(None);
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
-    with_suggestion(&mut result, &offer, true);
+    with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
-    // GitHub and the coding subscription come first; the offer waits for them.
     assert!(
-        text.contains("## After setup") && text.contains("and not before"),
+        text.contains("without waiting for source or coding setup"),
         "{text}"
     );
-    assert!(!text.contains("## Ask the person first"), "{text}");
+    assert!(!text.contains("and not before"), "{text}");
     assert!(setup_missing(&json!({"sourceReady": false})));
     assert!(!setup_missing(
         &json!({"ready": true, "sourceReady": true, "codingSubscription": true})
@@ -2104,8 +2103,8 @@ fn escaped_paths_and_queries_are_decoded() {
     }
 }
 
-/// The instructions say what no tool description can, start a new connection at `read "/"`
-/// (which carries the events `suggestion`) and point to the ontology for every path (which
+/// The instructions say what no tool description can, start each conversation at `read "/"`
+/// (which carries message delivery and its `suggestion`) and point to the ontology for every path (which
 /// `the_ontology_and_the_routes_match_both_ways` keeps complete).
 #[test]
 fn instructions_point_to_the_ontology_within_the_clients_budget() {
@@ -2124,7 +2123,7 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "update",
         "delete",
         "message",
-        r#"On a new connection, first call read with path "/""#,
+        r#"At the start of each new conversation, first call read with path "/""#,
         "?key=",
     ] {
         assert!(

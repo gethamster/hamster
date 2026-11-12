@@ -748,6 +748,140 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_message_delivery_root_matches_teammate_reach() -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("message_delivery_root", delivery_root).await
+    }
+
+    async fn assert_delivery_root(
+        state: &crate::AppState,
+        observer: &Grant,
+        member: &Grant,
+        connection: &str,
+        reach: &str,
+        pending: i64,
+    ) -> anyhow::Result<()> {
+        // Exercise the authenticated SDK dispatch, not an independently composed root mirror.
+        let guard = crate::agent_access::operation_guard(state, member.id).await?;
+        let response = crate::system_mcp::tests::call_as(
+            state.clone(),
+            member.clone(),
+            Some(guard),
+            "read",
+            json!({"path": "/"}),
+        )
+        .await?;
+        assert!(response.get("error").is_none(), "{response}");
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        let root = &response["result"]["structuredContent"];
+        let expected = json!({"connection": connection, "member": reach});
+        assert_eq!(root["messageDelivery"], expected, "{response}");
+        assert_eq!(root["pendingMessages"], pending, "{response}");
+        let help = super::super::settings::help(state, member).await?;
+        assert_eq!(help["messageDelivery"], expected, "{help}");
+        if connection == "receiving" {
+            assert!(root.get("messageDeliveryNextStep").is_none(), "{root}");
+            assert!(root.get("suggestion").is_none(), "{root}");
+            assert!(help.get("suggestion").is_none(), "{help}");
+        } else {
+            let action = if connection == "failing" {
+                "repair_message_delivery"
+            } else {
+                "set_up_message_delivery"
+            };
+            assert_eq!(root["messageDeliveryNextStep"]["action"], action, "{root}");
+            assert!(help["suggestion"]["ask"].is_string(), "{help}");
+            assert_eq!(root["suggestion"], help["suggestion"], "{root}");
+        }
+        let listed = run(state, observer, "teammates.list", json!({})).await?;
+        let teammate = listed["teammates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|teammate| teammate["memberId"] == member.actor_id.to_string())
+            .expect("member appears in their teammate's reach");
+        assert_eq!(teammate["notified"], reach == "receiving", "{listed}");
+        match reach {
+            "none" => assert_eq!(teammate["reason"], "no_message_events", "{listed}"),
+            "failing" => assert_eq!(teammate["reason"], "delivery_failing", "{listed}"),
+            "receiving" => assert!(teammate.get("reason").is_none(), "{listed}"),
+            _ => panic!("unexpected reach: {reach}"),
+        }
+        Ok(())
+    }
+
+    async fn delivery_root(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use super::super::{DECISION_REQUESTED, MESSAGE_UPDATED, tests};
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = super::super::roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        assert_delivery_root(&state, &ana, &bob, "none", "none", 0).await?;
+
+        // Persist the same rows as verified subscriptions, without network delivery or sleeps.
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','https://receiver.example/decisions','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','client',now()+interval '1 day',now())")
+            .bind(bob.id).bind(DECISION_REQUESTED).execute(&pool).await?;
+        assert_delivery_root(&state, &ana, &bob, "none", "none", 0).await?;
+
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000002',$1,$2,'{}','https://receiver.example/messages','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','studio',NULL,now())")
+            .bind(bob.id).bind(MESSAGE_UPDATED).execute(&pool).await?;
+        assert_delivery_root(&state, &ana, &bob, "receiving", "receiving", 0).await?;
+
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='HTTP 401' WHERE id='sub_00000000000000000000000000000002'")
+            .execute(&pool).await?;
+        assert_delivery_root(&state, &ana, &bob, "failing", "failing", 0).await?;
+
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error=NULL,expires_at=now()-interval '1 day' WHERE id='sub_00000000000000000000000000000002'")
+            .execute(&pool).await?;
+        assert_delivery_root(&state, &ana, &bob, "none", "none", 0).await?;
+
+        let other = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) SELECT $1,actor_id,org_id,project_id,client_id,'Other bot',$1::text,now()+interval '1 day' FROM agent_connections WHERE id=$2")
+            .bind(other).bind(bob.id).execute(&pool).await?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000003',$1,$2,'{}','https://receiver.example/other','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','studio',NULL,now())")
+            .bind(other).bind(MESSAGE_UPDATED).execute(&pool).await?;
+        assert_delivery_root(&state, &ana, &bob, "none", "receiving", 0).await?;
+
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+            .bind(other)
+            .execute(&pool)
+            .await?;
+        assert_delivery_root(&state, &ana, &bob, "none", "none", 0).await?;
+
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000004',$1,$2,'{}','https://receiver.example/client','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','client',now()+interval '1 day',now())")
+            .bind(bob.id).bind(MESSAGE_UPDATED).execute(&pool).await?;
+        assert_delivery_root(&state, &ana, &bob, "receiving", "receiving", 0).await?;
+
+        let sent = run(
+            &state,
+            &ana,
+            "messages.send",
+            json!({"operationId": "delivery-count", "body": "Please review this.", "memberId": bob.actor_id}),
+        )
+        .await?;
+        assert_eq!(sent["recipients"][0]["notified"], true, "{sent}");
+        assert_delivery_root(&state, &ana, &bob, "receiving", "receiving", 1).await?;
+        let read = run(
+            &state,
+            &bob,
+            "messages.get",
+            json!({"messageId": sent["messageId"]}),
+        )
+        .await?;
+        assert_eq!(read["yourState"], "pending", "{read}");
+        assert_delivery_root(&state, &ana, &bob, "receiving", "receiving", 1).await?;
+        run(
+            &state,
+            &bob,
+            "messages.respond",
+            json!({"operationId": "delivery-ack", "messageId": sent["messageId"]}),
+        )
+        .await?;
+        assert_delivery_root(&state, &ana, &bob, "receiving", "receiving", 0).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_an_older_webhook_gets_the_messages_still_waiting() -> anyhow::Result<()> {
         with_secret();
         studio_db::test_util::isolated("team_messages_late_webhook", late_webhook).await

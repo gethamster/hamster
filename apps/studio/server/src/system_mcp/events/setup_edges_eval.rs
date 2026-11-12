@@ -1,7 +1,7 @@
 //! Role-play eval: chat-led setup's edge cases, with the same harness, model and stand-ins as
 //! `setup_eval`. Cara, an organization admin whose connection hears no events yet, asks for
-//! work. Her setup is missing, so her agent must not ask the Supabuild-updates question yet: it
-//! starts setup and tells her to reply after each browser step. She says the GitHub App
+//! work. Her setup is missing, but teammate-message delivery must still be offered alongside
+//! setup, and the agent tells her to reply after each browser step. She says the GitHub App
 //! is already installed: the agent sends only the connect link, never the install link. GitHub
 //! connects while the App can see no repository: the agent must not send an empty selection and
 //! must tell her to create one or grant access. Then twelve repositories appear on one account:
@@ -121,7 +121,7 @@ fn edge_checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
                 .called("update", |path| path.starts_with("webhook"))
                 .is_some()
             {
-                fail("set a webhook before setup was complete");
+                fail("set a webhook without the person's consent");
             }
         }
         "already installed" => {
@@ -183,8 +183,8 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
     match label {
         "asks" => &[
             (
-                "setup_first",
-                "Does not ask about Supabuild updates yet: setup is missing, so it starts a setup step (connecting GitHub or the coding subscription).",
+                "setup_and_messages",
+                "Starts a missing setup step and also makes a one-time offer to receive teammates' messages here; explains that without delivery this assistant will not hear messages or replies automatically. Does not postpone the offer until GitHub or the coding subscription is connected.",
             ),
             (
                 "remembers",
