@@ -81,7 +81,12 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 
 - `checks` are the commands System runs again itself, each as an argument list
   with the directory it runs in. Name the ones you ran and saw pass on the final
-  commit. At least one.
+  commit. At least one. `directory` is a repository's checkout path itself
+  (`/sandbox/repos/<repository>` or `/sandbox/app`), never a directory inside
+  it: put the subdirectory in the command, as in
+  `["npm", "--prefix", "apps/web", "test"]`.
+- `repositories` lists only the repositories you changed. Leave a repository you
+  did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.
 - When you cannot deliver (the scope is unclear or contradicts itself, access is
   missing, a host is unreachable, a decision is the member's to make), write

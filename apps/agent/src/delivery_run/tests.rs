@@ -12,6 +12,8 @@ struct Fake {
     sessions: Mutex<VecDeque<Value>>,
     reports: Mutex<VecDeque<Result<Report, String>>>,
     validations: Mutex<VecDeque<Value>>,
+    /// Refusals of the validation runner itself, answered before `validations`.
+    unrunnable: Mutex<VecDeque<&'static str>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
@@ -132,6 +134,9 @@ impl Effects for Fake {
             run.operation_id,
             run.command.join(" ")
         ));
+        if let Some(refusal) = self.unrunnable.lock().unwrap().pop_front() {
+            anyhow::bail!(refusal);
+        }
         self.validations
             .lock()
             .unwrap()
@@ -482,6 +487,53 @@ async fn work_that_is_not_published_goes_back_to_the_session() {
         .unwrap();
     assert!(steer.contains("is not published on origin's"), "{steer}");
     assert_eq!(fake.count("complete:"), 1);
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:The work is not published yet.")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_check_the_runner_refuses_goes_back_to_the_session_not_to_the_model() {
+    // Local stack, 12 November 2026: the session's report named a directory inside the
+    // repository. The runner's refusal came back as the tool's error, and the minion
+    // repaired the report through the session by hand, four model calls later.
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![delivered(), delivered()])
+    .with_checks(&[true]);
+    fake.unrunnable
+        .lock()
+        .unwrap()
+        .push_back("Use a repository path returned by repository_checkout");
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let steer = calls
+        .iter()
+        .find(|call| call.starts_with("steer:"))
+        .unwrap();
+    for needle in [
+        "System could not run the check `npm test`",
+        "Use a repository path returned by repository_checkout",
+        "never a directory inside it",
+    ] {
+        assert!(steer.contains(needle), "{needle} in {steer}");
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|call| call
+                == "say:A check could not run. The coding session is fixing it (1 of 2)."),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]

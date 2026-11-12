@@ -190,7 +190,8 @@ pub(crate) trait Effects: Send + Sync {
     /// Removes the report, so the next turn's result is never an earlier turn's.
     fn clear_report(&self);
     async fn validate(&self, run: Run) -> anyhow::Result<Value>;
-    /// Whether the passing runs are of the current revisions and every branch is published.
+    /// Whether the passing runs are of the current revisions and every repository the work
+    /// changed is published.
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
@@ -461,8 +462,14 @@ fn summary(report: &Report) -> String {
     }
 }
 
-/// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`].
-async fn fix<E: Effects>(effects: &E, progress: &mut Progress, problem: String) -> Step {
+/// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`]. `what` tells the
+/// thread's members which kind of problem it is.
+async fn fix<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    what: &str,
+    problem: String,
+) -> Step {
     if progress.fix_rounds >= FIX_ROUNDS {
         return Step::Done(failed(
             format!("The coding session did not fix this in {FIX_ROUNDS} rounds. {problem}"),
@@ -472,7 +479,7 @@ async fn fix<E: Effects>(effects: &E, progress: &mut Progress, problem: String) 
     progress.fix_rounds += 1;
     effects
         .say(&format!(
-            "A check failed. The coding session is fixing it ({} of {FIX_ROUNDS}).",
+            "{what}. The coding session is fixing it ({} of {FIX_ROUNDS}).",
             progress.fix_rounds
         ))
         .await;
@@ -495,13 +502,35 @@ async fn check<E: Effects>(
     for (index, check) in report.checks.iter().enumerate() {
         let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
         let command = check.argv.join(" ");
-        let result = effects
+        let ran = effects
             .validate(Run {
                 operation_id: operation_id.clone(),
                 command: check.argv.clone(),
                 directory: Some(check.directory.clone()),
             })
-            .await?;
+            .await;
+        let result = match ran {
+            Ok(result) => result,
+            // Studio not taking the record is not the session's to fix.
+            Err(error) if error.is::<crate::client::CapabilityError>() => return Err(error),
+            // The runner refused the check as the report wrote it (a directory that is
+            // not a checkout, an empty command): the session wrote it, so it rewrites it.
+            Err(error) => {
+                let problem = format!(
+                    "System could not run the check `{command}` in {}: {error:#}. A check's \
+                     directory is a repository's checkout path itself, never a directory \
+                     inside it; put the subdirectory in the command.",
+                    check.directory.display()
+                );
+                return Ok(Err(fix(
+                    effects,
+                    progress,
+                    "A check could not run",
+                    problem,
+                )
+                .await));
+            }
+        };
         if result["passed"] == true {
             runs.push(operation_id);
             continue;
@@ -523,7 +552,7 @@ async fn check<E: Effects>(
                 OUTPUT_TAIL
             )
         );
-        return Ok(Err(fix(effects, progress, problem).await));
+        return Ok(Err(fix(effects, progress, "A check failed", problem).await));
     }
     Ok(Ok(runs))
 }
@@ -583,7 +612,7 @@ async fn after<E: Effects>(
     };
     if let Err(error) = effects.publishable(&runs).await {
         let problem = format!("The work cannot be completed yet: {error:#}.");
-        return Ok(fix(effects, progress, problem).await);
+        return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
     let summary = summary(&report);
     let completion = effects
@@ -780,7 +809,7 @@ impl Effects for Sandbox {
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()> {
         let (root, workspace) = crate::coding::sandbox_dirs();
         crate::validation::ensure_current(&root, &workspace, runs)?;
-        crate::source_checkout::ensure_published(&workspace).await
+        crate::source_checkout::ensure_changes_published(&workspace).await
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
