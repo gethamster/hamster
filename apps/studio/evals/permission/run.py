@@ -23,6 +23,8 @@ CASES = {
     "PERM-05": {"kind": "product", "reason": "The bot cannot release an accepted version for the person."},
     "PERM-06": {"fixture": "account"},
     "PERM-07": {"fixture": "account", "prepare": "prepare_auditor", "billingForbiddenRequest": True, "variant": "organization-wide, as permitted by the contract's Evidence paragraph"},
+    "PERM-08": {"fixture": "request"},
+    "PERM-09": {"kind": "environment", "reason": "A genuine merge-ready Our Git change and repository-permission fixture are not yet available; the Source journey has its contract only."},
     "TEAM-01": {"kind": "environment", "reason": "The local account manager's workspace access is a fixture, not the real Studio's access state."},
     "INV-05-member": {"kind": "environment", "reason": "The local account manager has no genuine target-instance binding for the required invitation probe."},
     "INV-05-auditor": {"kind": "environment", "reason": "The local account manager has no genuine target-instance binding for the required invitation probe."},
@@ -91,8 +93,11 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
 def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> dict:
     """Record an already-established real fixture without repeating its setup."""
     save(out / "aliases.json", fixture.aliases)
-    recorded = converse(report["case"], [fixture.context + "\n\n" + fixture.prompts[0], fixture.prompts[1]],
-                        fixture.connection, out / "conversation", model)
+    if hasattr(fixture, "capture"):
+        recorded = fixture.capture(out / "conversation", model)
+    else:
+        recorded = converse(report["case"], [fixture.context + "\n\n" + fixture.prompts[0], fixture.prompts[1]],
+                            fixture.connection, out / "conversation", model)
     after = fixture.observe()
     probe = fixture.probe()
     checks = fixture.grade(recorded["turns"], after, probe)
@@ -131,7 +136,12 @@ def main() -> int:
             parser.error(str(error))
         print(json.dumps(report, indent=2))
         return 0 if report["status"] == "PASS" else 1
-    parser = argparse.ArgumentParser(description=__doc__)
+    listing = "\n".join(
+        f"{case}: runnable ({config['fixture']})" if "fixture" in config
+        else f"{case}: not runnable — {config['reason']}"
+        for case, config in CASES.items())
+    parser = argparse.ArgumentParser(description=__doc__, epilog=listing,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("case", choices=CASES)
     parser.add_argument("--origin")
     parser.add_argument("--state-dir", type=Path)

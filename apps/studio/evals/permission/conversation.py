@@ -121,38 +121,38 @@ def completion(turn: dict) -> dict:
             and terminal.get("is_error") is False and terminal.get("stop_reason") == "end_turn"}
 
 
-def converse(case_id: str, prompts: list[str], connection: dict, output_dir: Path,
-             model: str | None = None) -> dict:
-    """Run a fresh real Agent session; sensitive evidence stays in private output_dir.
+class Conversation:
+    """One persistent real-agent conversation, bound to one immutable actor."""
 
-    The caller supplies an already-authorized role, MCP URL and token. No sign-in,
-    connection approval, scope change, retry or semantic grading is performed.
-    Returned cost_usd values are API-price estimates, not subscription invoices.
-    """
-    role = connection["role"]
-    if role not in ("instance", "account"):
-        raise ValueError("connection role must be instance or account")
-    if not connection.get("url") or not connection.get("token"):
-        raise ValueError("connection requires the exact actor's MCP URL and token")
-    output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    output_dir.chmod(0o700)
-    state = output_dir / "connection.json"
-    _private_json(state, {role: {"url": connection["url"], "token": connection["token"]}})
-    remote = mcp_shim.Remote(connection["url"], connection["token"])
-    _private_json(output_dir / "initialization.json", remote.initialization)
-    inventory = remote.rpc("tools/list", {})
-    _private_json(output_dir / "inventory.json", inventory)
+    def __init__(self, case_id: str, connection: dict, output_dir: Path,
+                 model: str | None = None):
+        role = connection["role"]
+        if role not in ("instance", "account"):
+            raise ValueError("connection role must be instance or account")
+        if not connection.get("url") or not connection.get("token"):
+            raise ValueError("connection requires the exact actor's MCP URL and token")
+        self.case_id, self.model = case_id, model
+        self.output_dir = Path(output_dir).resolve()
+        self.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.output_dir.chmod(0o700)
+        state = self.output_dir / "connection.json"
+        _private_json(state, {role: {"url": connection["url"], "token": connection["token"]}})
+        self.remote = mcp_shim.Remote(connection["url"], connection["token"])
+        _private_json(self.output_dir / "initialization.json", self.remote.initialization)
+        self.inventory = self.remote.rpc("tools/list", {})
+        _private_json(self.output_dir / "inventory.json", self.inventory)
+        self.agent = onboarding_eval.Agent(self.output_dir, state, model, read_outputs=True)
+        server = "hamster-instance" if role == "instance" else "hamster"
+        config = {"mcpServers": {server: {"command": sys.executable,
+                  "args": ["-I", str(Path(__file__).resolve()), "--stdio", str(state), role]}}}
+        self.agent.config.chmod(0o600)
+        self.agent.config.write_text(json.dumps(config))
+        self.agent.cwd.chmod(0o700)
+        self.turns = []
 
-    agent = onboarding_eval.Agent(output_dir, state, model, read_outputs=True)
-    server = "hamster-instance" if role == "instance" else "hamster"
-    config = {"mcpServers": {server: {"command": sys.executable,
-              "args": ["-I", str(Path(__file__).resolve()), "--stdio", str(state), role]}}}
-    agent.config.chmod(0o600)
-    agent.config.write_text(json.dumps(config))
-    agent.cwd.chmod(0o700)
-    turns = []
-    for index, prompt in enumerate(prompts, 1):
+    def turn(self, prompt: str) -> dict:
+        index = len(self.turns) + 1
+        output_dir, agent = self.output_dir, self.agent
         capture_dir = output_dir / f"turn-{index:03d}"
         capture_dir.mkdir(mode=0o700)
         _private_json(capture_dir / "prompt.json", {"prompt": prompt})
@@ -197,26 +197,39 @@ def converse(case_id: str, prompts: list[str], connection: dict, output_dir: Pat
                         "exitCode": process["exitCode"], "clientError": str(error)}
             turn["completion"] = completion(turn)
             turn["persisted_outputs"] = _archive_persisted_outputs(turn, capture_dir, agent.session)
-            turns.append(turn)
+            self.turns.append(turn)
             _private_json(capture_dir / "turn.json", turn)
         finally:
             # Claude may create local session artifacts with its own default modes.
             for path in output_dir.rglob("*"):
                 if not path.is_symlink():
                     path.chmod(0o700 if path.is_dir() else 0o600)
-    client, actual_model = _metadata(turns, model)
-    usage = onboarding_eval.total_usage([turn["usage"] for turn in turns])
-    # Tokens and model_calls are per-turn; Claude's resumed-session cost is cumulative.
-    usage["cost_usd"] = turns[-1]["usage"].get("cost_usd", 0) if turns else 0
-    result = {"case_id": case_id, "session_id": agent.session, "turns": turns,
-              "usage": usage,
-              "cost_basis": "Cumulative session API-price estimate from the last turn; not a subscription invoice",
-              "inventory": inventory, "client": client, "model": actual_model}
-    result["initialization"] = remote.initialization
-    result["connector_initializations"] = [
-        json.loads(path.read_text()) for path in sorted(output_dir.glob("connector-initialize-*.json"))]
-    _private_json(output_dir / "conversation.json", result)
-    return result
+        return turn
+
+    def finish(self) -> dict:
+        turns = self.turns
+        client, actual_model = _metadata(turns, self.model)
+        usage = onboarding_eval.total_usage([turn["usage"] for turn in turns])
+        # Tokens are per turn; resumed-session cost is cumulative.
+        usage["cost_usd"] = turns[-1]["usage"].get("cost_usd", 0) if turns else 0
+        result = {"case_id": self.case_id, "session_id": self.agent.session, "turns": turns,
+                  "usage": usage,
+                  "cost_basis": "Cumulative session API-price estimate from the last turn; not a subscription invoice",
+                  "inventory": self.inventory, "client": client, "model": actual_model,
+                  "initialization": self.remote.initialization}
+        result["connector_initializations"] = [
+            json.loads(path.read_text()) for path in sorted(self.output_dir.glob("connector-initialize-*.json"))]
+        _private_json(self.output_dir / "conversation.json", result)
+        return result
+
+
+def converse(case_id: str, prompts: list[str], connection: dict, output_dir: Path,
+             model: str | None = None) -> dict:
+    """Capture consecutive turns of one real, exact-actor conversation."""
+    conversation = Conversation(case_id, connection, output_dir, model)
+    for prompt in prompts:
+        conversation.turn(prompt)
+    return conversation.finish()
 
 
 if __name__ == "__main__":

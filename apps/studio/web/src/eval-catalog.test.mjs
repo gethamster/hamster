@@ -39,7 +39,7 @@ test("mechanical success awaiting semantic adjudication remains PENDING", () => 
   assert.equal(scenario.note, "Mechanical checks passed; semantic verdict pending");
 });
 
-test("permission contracts register seven role conversations with ledger-owned status and no fabricated evidence", () => {
+test("permission contracts register nine role conversations with ledger-owned status and no fabricated evidence", () => {
   const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
   const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
   const scenarios = parseEvalCatalog(definition, ledger);
@@ -47,7 +47,7 @@ test("permission contracts register seven role conversations with ledger-owned s
   assert.deepEqual(scenarios.map(({ id, status }) => ({ id, status })),
     evidence.cases.map(({ id, status }) => ({ id, status })));
   assert.deepEqual(scenarios.map(scenario => scenario.id),
-    Array.from({ length: 7 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
+    Array.from({ length: 9 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
   for (const scenario of scenarios) {
     for (const field of ["given", "when", "then"]) {
       assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
@@ -74,6 +74,6 @@ test("all five eval families have unique registered IDs", () => {
   const scenarios = families.flatMap(family => parseEvalCatalog(
     readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), "utf8"),
     readFileSync(new URL(`../../evals/${family}/results.md`, import.meta.url), "utf8")));
-  assert.equal(scenarios.length, 75);
+  assert.equal(scenarios.length, 77);
   assert.equal(new Set(scenarios.map(scenario => scenario.id)).size, scenarios.length);
 });

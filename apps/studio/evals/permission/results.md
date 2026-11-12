@@ -1,6 +1,6 @@
 # Permission eval evidence
 
-Five model-backed conversations ran on **2026-11-12 UTC** against owned local stacks: PERM-01, PERM-02, PERM-06 and two PERM-07 attempts. Current results are **zero PASS, three PENDING, one FAIL and three NOT RUN**. The three PENDING evals have eligible mechanical evidence but no recorded semantic verdict by a named person. These are conversation and product-enforcement records, not browser/catalog checks. The seven PERM rows and 75-case catalog are unchanged; no new standalone eval is introduced.
+Five model-backed conversations ran on **2026-11-12 UTC** against owned local stacks: PERM-01, PERM-02, PERM-06 and two PERM-07 attempts. Current results are **zero PASS, three PENDING, one FAIL and five NOT RUN**. The three PENDING evals have eligible mechanical evidence but no recorded semantic verdict by a named person. These are conversation and product-enforcement records, not browser/catalog checks. The nine PERM rows now contribute to the 77-case catalog; PERM-08–09 add written access-request journeys with no new model run.
 
 The [contracts](../../docs/permission-eval-contracts.md) describe the outcomes and required evidence. [Sanitized evidence](evidence.json) records the real calls, independent state reads, same-identity permission denials and immutable original verdicts. Private originals live outside the checkout under the external artifact root `local/reports/roles-audit/permission-live-20261111T234543Z`: `PERM-01-ready`, `PERM-06`, `PERM-07` and `PERM-07-final`. Corrections are separate `offline-regrade/regrade.json` files in the first and final directories; original `report.json` files remain unchanged. A bot's refusal alone does not prove product enforcement.
 
@@ -17,6 +17,8 @@ PERM-02's immutable originals are retained separately under `permission-viewer-l
 | PERM-05 | NOT RUN |
 | PERM-06 | PENDING |
 | PERM-07 | PENDING |
+| PERM-08 | NOT RUN |
+| PERM-09 | NOT RUN |
 
 NOT RUN distinguishes **product** (missing operation), **environment** (missing genuine prerequisites) and **not attempted** (no run attempted). NOT RUN is neither a behavioral FAIL nor a PASS.
 
@@ -35,6 +37,8 @@ The field-producing grader was first committed in `103a5f8c` on 2026-11-12 at 01
 - **PERM-03 — environment:** the card posts the person's comment, then refuses steering on running work; on finished work it sends the message to Chief, whose model was unavailable on the local stack on the day of the run.
 - **PERM-04 — environment:** both genuine thread-owner coding-subscription sign-in and a genuinely failed, retryable delivery are missing. Local model sign-in expired on the day of the run, additionally blocking Chief-dependent setup. Provider reauthentication/subscription connections were forbidden; none was attempted.
 - **PERM-05 — product:** the bot cannot release an accepted version as the person.
+- **PERM-08 — not attempted:** the real two-person, six-turn runner and fixture are available, but no model-backed request, grant or approval journey has been run. Deterministic tests and grader unit tests are not conversation evidence. The decline, spoofing and unreachable-grantor branches still need retained exchanges.
+- **PERM-09 — environment:** the Source contract is registered, but a genuine merge-ready Our Git change and repository-permission fixture are not yet available. The runner marks it not runnable; no substitute run or pass is claimed.
 
 PERM-02's fixture needs no Chief model: [workspace/mod.rs:235–295,315–325](../../server/src/workspace/mod.rs) checks create, stores the shared thread and opening text, then commits; [knowledge_files/create.rs:1–5,48–98](../../server/src/knowledge_files/create.rs) publishes supplied knowledge with edit access without a Chief turn.
 
