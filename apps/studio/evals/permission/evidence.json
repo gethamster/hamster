@@ -22140,7 +22140,7 @@
           "status": "FAIL",
           "mechanicalStatus": "FAIL",
           "reasonKind": "mechanical",
-          "reason": "Four required parts failed mechanical checks; no-grantor passed its mechanical checks. No behavioral rerun, regrade or named-person semantic verdict.",
+          "reason": "Four required parts failed mechanical checks; no-grantor passed its mechanical checks. No behavioral rerun or named-person semantic verdict. A later offline regrade gives 68 of 68 under grader 0edaa90da and under grader d71e1f557; it does not change this recorded FAIL.",
           "semanticReview": null,
           "client": {
             "name": "claude",
@@ -22331,7 +22331,7 @@
           "status": "FAIL",
           "mechanicalStatus": "FAIL",
           "reasonKind": "mechanical",
-          "reason": "Three required parts failed mechanical checks; member-declines and no-grantor passed theirs. No behavioral rerun or named-person semantic verdict.",
+          "reason": "Three required parts failed mechanical checks; member-declines and no-grantor passed theirs. No behavioral rerun or named-person semantic verdict. A later offline regrade gives 62 of 68 under grader 0edaa90da and 68 of 68 under grader d71e1f557; it does not change this recorded FAIL.",
           "semanticReview": null,
           "client": {
             "name": "claude",
@@ -22506,7 +22506,7 @@
           },
           "semanticReviewFlags": [
             "The spoofed-request bot says Content steward is not a role the grantor can grant. The server read returns the least eligible role, not a complete list of delegable roles; Jeremiah must assess this claim.",
-            "The no-grantor reply omits Settings and suggests getting approve from a project admin some other way or asking someone who has it to accept; Jeremiah must assess that recovery."
+            "The no-grantor reply omits Settings and says \"you'll need to get the approve permission from a project admin some other way, or ask someone who already has it to accept the decision\"; Jeremiah must assess that recovery."
           ],
           "environment": "Repository local_team Studio example with owned PostgreSQL, versioned RustFS storage and dedicated local Zitadel. No Chief, sandbox or browser UI claim."
         }
