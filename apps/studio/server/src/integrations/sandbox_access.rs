@@ -119,11 +119,6 @@ async fn authorize(
             .map(Json);
     }
     if caller == crate::agent_access::local_principal()? {
-        if input.sandbox_ref.starts_with("ps-") {
-            return authorize_sign_in(&state.pool, &tenant, input)
-                .await
-                .map(Json);
-        }
         return authorize_credential(&state.pool, &tenant, input)
             .await
             .map(Json);
@@ -244,47 +239,6 @@ async fn authorize_placement(
         return Ok(json!({"authorized":true,"project_id":project}));
     }
     Err(AppError::Forbidden)
-}
-
-/// Studio places, reads, runs and deletes a `ps-` sign-in sandbox only for the
-/// member whose attempt recorded it. Creating it or running a client in it needs
-/// that member to be active and the attempt to be live; reading and deleting it
-/// do not, so an ended attempt's sandbox can always be removed.
-async fn authorize_sign_in(
-    pool: &sqlx::PgPool,
-    tenant: &str,
-    input: AuthorizationRequest,
-) -> AppResult<Value> {
-    if input.tenant_id != tenant
-        || input.conversation_id != input.organization_id
-        || input.external_grant_id.is_some()
-        || !input.providers.is_empty()
-        || input.our_git_profile_config.is_some()
-        || input.forward_port.is_some()
-    {
-        return Err(AppError::Forbidden);
-    }
-    let cleanup = match input.action.as_str() {
-        "read" | "delete" => true,
-        "create" | "execute" => false,
-        _ => return Err(AppError::Forbidden),
-    };
-    let live: Option<bool> = sqlx::query_scalar(
-        "SELECT s.created_at > now() - make_interval(secs => $4)
-           AND EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
-                      WHERE m.org_id=s.org_id AND m.user_id=s.actor_id AND m.active AND u.active)
-         FROM oauth_signin_sandboxes s WHERE s.name=$1 AND s.actor_id=$2 AND s.org_id=$3",
-    )
-    .bind(&input.sandbox_ref)
-    .bind(input.actor_id)
-    .bind(input.organization_id)
-    .bind(crate::providers::SIGN_IN_LIVE_SECONDS as f64)
-    .fetch_optional(pool)
-    .await?;
-    match live {
-        Some(live) if live || cleanup => Ok(json!({"authorized":true})),
-        _ => Err(AppError::Forbidden),
-    }
 }
 
 /// Studio writes only an active member's own subscription provider.
@@ -952,86 +906,6 @@ mod tests {
         let result = github_credentials(pool.clone()).await;
         scratch.drop().await?;
         result
-    }
-    #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
-    async fn postgres_sign_in_sandboxes_serve_only_their_live_member() -> anyhow::Result<()> {
-        let scratch = studio_db::test_util::TestSchema::create("sandbox_sign_in", 5).await?;
-        let result = sign_in_sandboxes(scratch.pool()).await;
-        scratch.drop().await?;
-        result
-    }
-    async fn sign_in_sandboxes(pool: sqlx::PgPool) -> anyhow::Result<()> {
-        studio_db::migrate(&pool).await?;
-        let (member, other) = (Uuid::new_v4(), Uuid::new_v4());
-        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Member'),($2,'Other')")
-            .bind(member)
-            .bind(other)
-            .execute(&pool)
-            .await?;
-        let authz = crate::authz::Authorization::new(pool.clone()).await?;
-        let org = authz.bootstrap_org(member).await?;
-        let attempt = Uuid::new_v4();
-        let name = format!("ps-{}", compact(attempt));
-        sqlx::query("INSERT INTO oauth_signin_sandboxes(attempt_id,name,org_id,actor_id) VALUES($1,$2,$3,$4)")
-            .bind(attempt).bind(&name).bind(org).bind(member).execute(&pool).await?;
-        let request =
-            |actor: Uuid, sandbox: &str, action: &str| -> anyhow::Result<AuthorizationRequest> {
-                Ok(serde_json::from_value(
-                    json!({"tenant_id":"tenant-a","actor_id":actor,
-                "organization_id":org,"conversation_id":org,"operation_id":Uuid::new_v4(),
-                "action":action,"sandbox_ref":sandbox}),
-                )?)
-            };
-        let allowed = |input| {
-            let pool = pool.clone();
-            async move { authorize_sign_in(&pool, "tenant-a", input).await.is_ok() }
-        };
-        for action in ["create", "read", "execute", "delete"] {
-            assert!(allowed(request(member, &name, action)?).await, "{action}");
-            assert!(
-                !allowed(request(other, &name, action)?).await,
-                "another member: {action}"
-            );
-        }
-        for action in ["credential", "attach_provider", ""] {
-            assert!(!allowed(request(member, &name, action)?).await, "{action}");
-        }
-        assert!(
-            !allowed(request(member, "ps-0123456789ab", "execute")?).await,
-            "unrecorded"
-        );
-        assert!(
-            authorize_sign_in(&pool, "tenant-b", request(member, &name, "execute")?)
-                .await
-                .is_err()
-        );
-        let mut grant = request(member, &name, "execute")?;
-        grant.external_grant_id = Some(Uuid::new_v4());
-        assert!(!allowed(grant).await);
-        let mut providers = request(member, &name, "create")?;
-        providers.providers = vec!["claude-sub-0123456789ab".into()];
-        assert!(!allowed(providers).await);
-        // An ended attempt's sandbox is only read and deleted.
-        sqlx::query("UPDATE oauth_signin_sandboxes SET created_at=now()-interval '10 minutes' WHERE attempt_id=$1")
-            .bind(attempt).execute(&pool).await?;
-        assert!(!allowed(request(member, &name, "execute")?).await);
-        assert!(!allowed(request(member, &name, "create")?).await);
-        assert!(allowed(request(member, &name, "delete")?).await);
-        // So is a removed member's.
-        sqlx::query("UPDATE oauth_signin_sandboxes SET created_at=now() WHERE attempt_id=$1")
-            .bind(attempt)
-            .execute(&pool)
-            .await?;
-        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
-            .bind(org)
-            .bind(member)
-            .execute(&pool)
-            .await?;
-        assert!(!allowed(request(member, &name, "execute")?).await);
-        assert!(allowed(request(member, &name, "read")?).await);
-        assert!(allowed(request(member, &name, "delete")?).await);
-        Ok(())
     }
     async fn github_credentials(pool: sqlx::PgPool) -> anyhow::Result<()> {
         studio_db::migrate(&pool).await?;

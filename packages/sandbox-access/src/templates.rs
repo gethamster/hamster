@@ -770,7 +770,6 @@ mod tests {
             (SandboxResourceProfile::Local1Cpu2Gib, "1", "2Gi"),
             (SandboxResourceProfile::Standalone32Cpu128Gib, "32", "128Gi"),
             (SandboxResourceProfile::Owner4Cpu8Gib, "4", "8Gi"),
-            (SandboxResourceProfile::SignIn500m512Mi, "500m", "512Mi"),
         ] {
             let template = expected(&binding, "registry.example/guest", profile);
             let resources = template
@@ -798,8 +797,7 @@ mod tests {
                 SandboxResourceProfile::Hosted2Cpu4Gib => SandboxResourceProfile::Local1Cpu2Gib,
                 SandboxResourceProfile::Local1Cpu2Gib
                 | SandboxResourceProfile::Standalone32Cpu128Gib
-                | SandboxResourceProfile::Owner4Cpu8Gib
-                | SandboxResourceProfile::SignIn500m512Mi => SandboxResourceProfile::Hosted2Cpu4Gib,
+                | SandboxResourceProfile::Owner4Cpu8Gib => SandboxResourceProfile::Hosted2Cpu4Gib,
             };
             assert!(verify(&observed, &binding, "registry.example/guest", other).is_err());
             assert!(verify(&observed, &binding, "registry.example/other", profile).is_err());

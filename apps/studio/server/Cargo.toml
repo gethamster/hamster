@@ -55,7 +55,6 @@ system-provider-library = { path = "../../../packages/provider-library" }
 system-github-authority = { path = "../../../packages/github-authority" }
 system-sandbox-credential-relay = { path = "../../../packages/sandbox-credential-relay" }
 system-product-inventory = { path = "../../../packages/product-inventory" }
-system-sandbox-placement-policy = { path = "../../agent/extensions/sandbox-placement-policy" }
 flate2 = "1"
 tar = "0.4"
 walkdir = "2"

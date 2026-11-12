@@ -209,8 +209,6 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
-    // As `studio serve`: delete provider sign-in sandboxes left by ended attempts.
-    tokio::spawn(studio::providers::sweep_sign_in_sandboxes(state.clone()));
     // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
     // branches current with their base branch.
     tokio::spawn(studio::source::run(state.clone()));

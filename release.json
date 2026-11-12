@@ -14,7 +14,6 @@
     "LICENSE",
     "apps/cli",
     "apps/studio/deploy/identity/launch-studio.py",
-    "apps/studio/server/examples/provider-sign-in/policy.yaml",
     "apps/studio/server/examples/team-workspace/policy.yaml",
     "apps/studio/server/examples/thread-minion/policy.yaml",
     "apps/studio/server/src/system_updates/wire.rs",

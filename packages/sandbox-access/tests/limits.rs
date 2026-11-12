@@ -53,13 +53,6 @@ fn budgets_key_every_call_by_role() {
         budget("tenant-a", "UpdateProvider", Caller::Studio),
         ("tenant-a:lifecycle:studio".to_owned(), 120)
     );
-    // Sign-in sandbox calls never spend the window of Studio's provider writes.
-    for method in ["CreateSandbox", "GetSandbox", "DeleteSandbox", "ExecSandboxInteractive"] {
-        assert_eq!(
-            budget("tenant-a", method, Caller::Studio),
-            ("tenant-a:sign-in:studio".to_owned(), 120)
-        );
-    }
     assert_eq!(
         budget("tenant-a", "GetSandbox", Caller::Owner),
         ("tenant-a:lifecycle:owner".to_owned(), 600)
