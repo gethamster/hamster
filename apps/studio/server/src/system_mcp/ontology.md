@@ -626,8 +626,8 @@ and absolute expiry but cannot redisplay them. If the person has the original co
 verification URI, use them; otherwise wait until the attempt finishes or expires.
 Missing display metadata must never instruct restarting a valid waiting attempt or
 switching it to a browser flow.
-The expiry starts before the request to GitHub; reads treat a waiting attempt as
-expired at that time, even before polling settles it. The secret device code stays
+The start response uses a request-anchored expiry. After restart, reads use the expiry
+computed when the row was written, which can be later; they report expiry at that stored deadline. The secret device code stays
 in the GitHub App holder's memory, not in Studio's SQL metadata. Stored pending
 records survive a Studio restart and pods resume polling them. Redemption still
 depends on the configured holder being able to redeem the handle: SQL storage

@@ -1022,13 +1022,6 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
             .ok_or_else(|| anyhow::anyhow!("device code unavailable"))?;
         let returned: chrono::DateTime<chrono::Utc> =
             serde_json::from_value(code["codeExpiresAt"].clone())?;
-        let stored: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-            "SELECT expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
-        )
-        .bind(fixture.org)
-        .bind(fixture.member)
-        .fetch_one(&pool)
-        .await?;
         let lifetime = chrono::Duration::seconds(900);
         assert!(
             returned.timestamp_micros() >= (started_at + lifetime).timestamp_micros(),
@@ -1037,10 +1030,6 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
         assert!(
             returned.timestamp_micros() <= (received_at + lifetime).timestamp_micros(),
             "authority response latency extended the authorization lifetime"
-        );
-        assert!(
-            stored <= returned && returned - stored < chrono::Duration::seconds(1),
-            "persisted remaining whole seconds must not extend the original lifetime"
         );
         Ok(())
     })

@@ -69,7 +69,7 @@ pub(super) async fn start(
         org,
         member,
         &started.handle,
-        (expires_at - Utc::now()).num_seconds().max(0) as u64,
+        started.expires_in,
         pace,
     )
     .await

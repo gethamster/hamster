@@ -48,8 +48,8 @@ Studio restart can report waiting and absolute expiry but cannot redisplay them.
 If the person has the original code and verification URI, use them; otherwise wait
 until the attempt finishes or expires. Missing display metadata must never instruct
 restarting authorization while the attempt is still waiting.
-Expiry is anchored before requesting the code from GitHub; a waiting attempt is
-reported as expired once that time passes, even before polling catches up. The
+The stored expiry is computed when the row is written; the start response shows the earlier, request-anchored deadline, and after a restart reads show the stored deadline.
+Reads report a waiting attempt as expired once its stored deadline passes, even before polling catches up. The
 secret device code stays in the GitHub App holder's memory, not in Studio's SQL
 metadata. Stored pending records survive a Studio restart and pods resume polling
 them. Redemption still depends on the configured App holder being able to redeem
