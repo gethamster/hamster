@@ -61,6 +61,19 @@ in that project's workspace, so model access stays in the sandboxes. When ready 
 founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
 across runs.
 
+Sandbox images are keyed by their inputs: the build recipe, the System files it
+copies, its build arguments and, for the agent bundle, the Adam source. An image
+whose `dev.supabuild.inputs` label matches is reused (even from another slot's tag)
+instead of rebuilt. A change to any input rebuilds it.
+
+`cargo dev up --no-sandboxes` is the quick start for checks that need no sandbox:
+Studio, Postgres, sign-in, RustFS, Chief and the System MCP start, and sandbox
+images, the OpenShell gateway, sandbox access, the lifecycle owner and the
+`gcloud` provisioner sign-in are skipped. Setup and source paths over the MCP work.
+Anything that places a sandbox (threads, Discovery, Delivery, team workspaces) and
+provider sign-in or GitHub App access held by sandbox access fails until you restart
+without the option.
+
 The first start provisions Zitadel with
 [the installation identity helper](../studio/deploy/identity/README.md): a
 dedicated database in the stack's PostgreSQL and one container on
