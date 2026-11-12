@@ -63,6 +63,35 @@ enum Phase {
 fn attempts() -> &'static Mutex<HashMap<Uuid, Arc<Attempt>>> {
     ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
+/// Seconds a rollout should wait for a pending provider sign-in, for the health response.
+/// `None` when nothing is pending, or when the registry is busy: health never waits on it.
+pub(crate) fn rollout_hold_seconds() -> Option<u64> {
+    let registry = attempts().try_lock().ok()?;
+    hold_seconds(&registry, Instant::now())
+}
+
+/// Whole seconds until the latest pending attempt expires, clamped to 1..=600.
+/// Finished attempts stay in the registry until they expire, so the phase decides.
+fn hold_seconds(registry: &HashMap<Uuid, Arc<Attempt>>, now: Instant) -> Option<u64> {
+    let latest = registry
+        .values()
+        .filter(|item| {
+            item.expires > now
+                && match item.phase.try_lock() {
+                    Ok(phase) => matches!(*phase, Phase::Pending | Phase::Saving),
+                    Err(_) => true,
+                }
+        })
+        .map(|item| item.expires)
+        .max()?;
+    Some(
+        latest
+            .duration_since(now)
+            .as_secs()
+            .clamp(1, LIFETIME.as_secs()),
+    )
+}
+
 fn random() -> AppResult<String> {
     let mut value = [0_u8; 32];
     getrandom::fill(&mut value).map_err(|_| invalid("Could not start sign-in. Try again."))?;
@@ -708,6 +737,21 @@ pub(super) mod saving_tests {
             task: std::sync::Mutex::new(None),
             code_entry: OnceLock::new(),
         })
+    }
+
+    #[test]
+    fn rollout_hold_counts_only_pending_sign_ins() {
+        let user = Uuid::new_v4();
+        let mut registry = HashMap::new();
+        assert_eq!(hold_seconds(&registry, Instant::now()), None);
+        registry.insert(Uuid::new_v4(), attempt(user, Phase::Connected));
+        registry.insert(Uuid::new_v4(), attempt(user, Phase::Cancelled));
+        registry.insert(Uuid::new_v4(), attempt(user, Phase::Error("x".into())));
+        assert_eq!(hold_seconds(&registry, Instant::now()), None);
+        registry.insert(Uuid::new_v4(), attempt(user, Phase::Pending));
+        let hold = hold_seconds(&registry, Instant::now()).expect("pending attempt");
+        assert!((1..=600).contains(&hold));
+        assert_eq!(hold_seconds(&registry, Instant::now() + LIFETIME * 2), None);
     }
 
     #[tokio::test]
