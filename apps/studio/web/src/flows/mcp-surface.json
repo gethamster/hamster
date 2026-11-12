@@ -9265,7 +9265,10 @@
                 }
               ],
               "selection": {
-                "result": "teammateAnswer"
+                "result": "teammateAnswer",
+                "optionalInputs": [
+                  "body"
+                ]
               },
               "caller": "bot"
             }
@@ -13896,7 +13899,6 @@
             "name": "option",
             "location": "query",
             "required": false,
-            "journeySends": true,
             "handlerArg": "optionId"
           }
         ],
@@ -13911,7 +13913,6 @@
           {
             "name": "body",
             "required": false,
-            "journeySends": true,
             "witnessRefs": [
               "operations:instance:update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]"
             ]

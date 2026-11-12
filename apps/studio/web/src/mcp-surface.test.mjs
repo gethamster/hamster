@@ -534,7 +534,7 @@ test("recipient and requester reads retain their distinct visibility projections
   assert.equal(requester.selection.refusal, undefined);
 });
 
-test("every primary call resolves source-backed fields from one shared schema", () => {
+test("every primary call resolves fields validated against stored source excerpts", () => {
   validatePayloadSchemas(atlas.payloadSchemas, atlas.sources);
   for (const action of Object.values(map.actions)) {
     for (const move of action.moves.filter(move => move.kind === "call")) {
@@ -660,8 +660,8 @@ test("path calls name their path once while retaining body and named-tool inputs
   assert.ok(invite.inputFields.includes("teammates[].email"));
   assert.equal(invite.inputFields.includes("teammates[].role"), false);
   assert.equal(invite.inputFields.includes("sendAgain"), false);
-  assert.deepEqual(projection("E3", "send-answer").inputFields, []);
-  assert.equal(projection("E3", "send-answer").sends, undefined);
+  assert.deepEqual(projection("E3", "send-answer").inputFields, ["body"]);
+  assert.equal(projection("E3", "send-answer").sends, "body");
   const save = map.actions.B9.moves.find(move => move.call?.operation === "instance:update source/repositories").call;
   const saved = deriveCallPayload(atlas.payloadSchemas, save.operation, save.selection);
   assert.deepEqual(saved.inputFields, atlas.payloadSchemas.tools["instance:update"].inputs

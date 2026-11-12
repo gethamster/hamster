@@ -25,6 +25,8 @@ Matrix columns show account calls, instance calls, then places grouped by owners
 
 `mcp-surface.json` holds associated operation definitions, pinned source references, groups, move facts and payload schemas. Like `bots.json` and `overview.json`, it is not a numbered journey. Associations do not prove invocation or authorization.
 
+Field names are checked against stored source excerpts; which branch returns them and which optional inputs a call sends are audited by hand.
+
 The step-to-tools index takes `buildToolIndex(catalog, flowFiles, model.byStep)`. Nonempty authored `screens[].chat[].mcp`, including nested `conversation.screens`, takes first precedence. Canonical mapped steps take next precedence, including intentionally empty person/system call sets. Only uncharted steps fall back to `operations[].journeySteps`; charted actions never fall back to broad inventory. Recordings do not create call associations. Known authored calls resolve conservatively to canonical families in first-use order; unknown or ambiguous strings remain visible as unlinked calls, not invented operations or Not built. Whole-journey lists union these effective step calls in actual step order.
 
 Tools is permanently removed as a page and route. Legacy `view=tools` links fall back to the clean Flows overview, discarding tool, group and group-scope route state. Associated operations appear on their action and journey call rows.
