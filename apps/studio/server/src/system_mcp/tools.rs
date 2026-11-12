@@ -1028,6 +1028,7 @@ pub fn thread_next_step(status: &Value) -> String {
 }
 
 /// Offer teammate-message delivery independently of source and coding setup.
+/// Reuse a waiting notice's section; otherwise keep the original offer-only layout.
 pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
     if suggestion.is_null() {
         return;
@@ -1035,8 +1036,14 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
     if let Some(ask) = suggestion["ask"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
+        let heading =
+            if result["structuredContent"]["messageDeliveryNextStep"]["waiting"].is_object() {
+                ""
+            } else {
+                "\n## Messages from teammates\n"
+            };
         result["content"][0]["text"] = json!(format!(
-            "{text}\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}{heading}\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
@@ -1100,14 +1107,8 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
             .as_ref()
             .expect("a pending message has a sent time")
             .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
-        let messages = if count == 1 {
-            "1 message from a teammate".to_owned()
-        } else {
-            format!("{count} messages from teammates")
-        };
-        let notice = format!("{messages} waited without me being told, the oldest since {oldest}.");
         let instruction = format!(
-            "First tell the person, in one plain sentence: \"{notice}\" Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
+            "First tell the person, in one plain sentence, how many messages from teammates waited without this bot being told and since when. Give the time in the person's terms, such as how long ago or the day and time. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
         );
         let step = &mut result["structuredContent"]["messageDeliveryNextStep"];
         step["waiting"] = json!({"count": count, "oldestSentAt": oldest});

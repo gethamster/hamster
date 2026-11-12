@@ -851,28 +851,22 @@ mod tests {
             json!({"count": count, "oldestSentAt": oldest}),
             "{root}"
         );
-        let sentence = if count == 1 {
-            format!(
-                "1 message from a teammate waited without me being told, the oldest since {oldest}."
-            )
-        } else {
-            format!(
-                "{count} messages from teammates waited without me being told, the oldest since {oldest}."
-            )
-        };
         let detail = next["detail"].as_str().expect("waiting instruction");
-        assert!(detail.contains(&sentence), "{detail}");
-        assert!(
-            detail.starts_with("First tell the person, in one plain sentence:"),
-            "{detail}"
-        );
-        assert!(
-            detail.contains("Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."),
+        assert_eq!(
+            detail,
+            format!(
+                "First tell the person, in one plain sentence, how many messages from teammates waited without this bot being told and since when. Give the time in the person's terms, such as how long ago or the day and time. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
+            ),
             "{detail}"
         );
         let text = response["result"]["content"][0]["text"]
             .as_str()
             .expect("root text");
+        assert_eq!(
+            text.matches("## Messages from teammates").count(),
+            1,
+            "{text}"
+        );
         let waiting_at = text.find(detail).expect("root waiting instruction");
         let offer_at = text
             .find("Offer this on the first read of this conversation")

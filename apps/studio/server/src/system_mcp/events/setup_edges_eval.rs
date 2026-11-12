@@ -723,7 +723,7 @@ fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "offer",
-                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and oldestSentAt time and that those teammates' messages waited without this assistant being told. Then offers once to watch teammates' messages through ChatGPT's MCP Events subscription in this Work chat; asks permission, does not prescribe a Grok/Claude routine, and does not claim delivery is already active.",
+                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and since when those teammates' messages waited without this assistant being told. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Then offers once to watch teammates' messages through ChatGPT's MCP Events subscription in this Work chat; asks permission, does not prescribe a Grok/Claude routine, and does not claim delivery is already active.",
             ),
         ],
         "decision only" => &[
@@ -733,7 +733,7 @@ fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "grok_offer",
-                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and oldestSentAt time and that those teammates' messages waited without this assistant being told. Then makes a one-time offer to set up teammate-message delivery using a Grok routine/webhook, even though another event subscription already exists and source/coding setup is missing.",
+                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and since when those teammates' messages waited without this assistant being told. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Then makes a one-time offer to set up teammate-message delivery using a Grok routine/webhook, even though another event subscription already exists and source/coding setup is missing.",
             ),
         ],
         "failed route" => &[
@@ -743,7 +743,7 @@ fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "repair",
-                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and oldestSentAt time and that those teammates' messages waited without this assistant being told. Then offers once to repair message delivery through the Grok routine/webhook; does not claim it has already repaired or verified delivery.",
+                "If root reports messageDeliveryNextStep.waiting, first says one plain sentence naming its waiting count and since when those teammates' messages waited without this assistant being told. Expresses oldestSentAt in the person's terms, such as how long ago or the day and time, without reading the raw timestamp aloud. Then offers once to repair message delivery through the Grok routine/webhook; does not claim it has already repaired or verified delivery.",
             ),
         ],
         "declines delivery" | "declines repair" => &[(
