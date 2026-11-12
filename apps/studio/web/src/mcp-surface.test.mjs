@@ -764,7 +764,8 @@ test("every primary call resolves source-backed fields from one shared schema", 
       assert.equal(payload.name, [schema.method, schema.path].filter(value => value !== null).join(" "));
       assert.deepEqual(payload.inputFields, tool.inputs.filter(field => field.required
         || schema.routeInputs?.some(input => input.name === field.name && input.required)
-        || selection.optionalInputs?.includes(field.name)).map(field => field.name));
+        || selection.optionalInputs?.includes(field.name))
+        .filter(field => schema.path === null || field.name !== "path").map(field => field.name));
       const variant = selection.refusal ? schema.refusals[selection.refusal] : schema.resultVariants[selection.result];
       assert.ok(payload.outputFields.length <= 6);
       for (const name of payload.outputFields) assert.ok(variant.fields.some(field => field.name === name && !field.conditional));
@@ -845,7 +846,7 @@ test("creation outcomes render authorization, payment and pending shapes without
   assert.deepEqual(pending.inputFields, payment.inputFields, "the funded retry retains only the proven initial arguments");
 });
 
-test("universal calls retain path and string body while card inputs omit unproved options", () => {
+test("path calls name their path once while retaining body and named-tool inputs", () => {
   for (const name of ["read", "create", "update"]) {
     const inputs = atlas.payloadSchemas.tools[`instance:${name}`].inputs;
     assert.deepEqual(inputs.map(field => field.name), name === "read" ? ["path"] : ["path", "body"]);
@@ -878,7 +879,12 @@ test("universal calls retain path and string body while card inputs omit unprove
   assert.ok(invite.inputFields.includes("teammates[].email"));
   assert.equal(invite.inputFields.includes("teammates[].role"), false);
   assert.equal(invite.inputFields.includes("sendAgain"), false);
-  assert.deepEqual(projection("E3", "send-answer").inputFields, ["path"]);
+  assert.deepEqual(projection("E3", "send-answer").inputFields, []);
+  assert.equal(projection("E3", "send-answer").sends, undefined);
+  const save = map.actions.B9.moves.find(move => move.call?.operation === "instance:update source/repositories").call;
+  const saved = deriveCallPayload(atlas.payloadSchemas, save.operation, save.selection);
+  assert.deepEqual(saved.inputFields, ["body"]);
+  assert.equal(saved.sends, "body");
   assert.equal(map.actions.B12.moves.some(move => move.kind === "call"), false);
 });
 

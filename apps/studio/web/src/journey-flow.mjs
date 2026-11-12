@@ -195,7 +195,10 @@ export function deriveCallPayload(schemas, operation, selection) {
   const variant = refusal || schema.resultVariants[selection.result];
   if (!variant) fail(`unknown payload outcome ${operation}`);
   const required = new Set((schema.routeInputs ?? []).filter(field => field.required).map(field => field.name));
-  const inputFields = tool.inputs.filter(field => field.required || required.has(field.name) || optional.includes(field.name)).map(field => field.name);
+  const inputFields = tool.inputs
+    .filter(field => field.required || required.has(field.name) || optional.includes(field.name))
+    .filter(field => schema.path === null || field.name !== "path")
+    .map(field => field.name);
   // A union with unobserved return status cannot promise any conditional field or a fixed remainder.
   const fields = variant.fields.filter(field => !field.conditional).map(field => field.name);
   const outputFields = unique([...(variant.preferred ?? []).filter(name => fields.includes(name)), ...fields]).slice(0, 6);

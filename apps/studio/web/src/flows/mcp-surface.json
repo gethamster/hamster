@@ -5102,7 +5102,7 @@
     {
       "server": "instance",
       "name": "update github/installations",
-      "description": "Starts connecting GitHub through installation and a one-use browser redirect. The redirect expires after 10 minutes, and installing the GitHub app alone does not connect Studio. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Starts connecting GitHub with device authorization, with a one-use browser redirect as a fallback. The redirect expires after 10 minutes, and installing the GitHub app alone does not connect Studio. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
       "object": "Connecting GitHub",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
