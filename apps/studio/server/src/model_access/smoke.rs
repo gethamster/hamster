@@ -286,6 +286,430 @@ async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow:
     scratch.drop().await?;
     outcome
 }
+
+async fn enrollment_rows(pool: &PgPool) -> anyhow::Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id),'[]'::jsonb)::text FROM model_connections c",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn enroll_http(app: &Router, args: Value, auth: Option<&str>) -> axum::response::Response {
+    http(
+        app,
+        "/internal/models/connections/enroll",
+        args,
+        auth,
+        "",
+        "",
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_exact_replay_preserves_selected_receipt() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("enrollment_exact_replay", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, cookie, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let path = format!("/api/v1/organizations/{org}/model-connections");
+        for owner in ["platform", "customer"] {
+            let connection = Uuid::new_v4();
+            if owner == "customer" {
+                let response = http(
+                    &app,
+                    &path,
+                    json!({"operationId":connection,"provider":"openai.responses","label":"Replay customer"}),
+                    None,
+                    &cookie,
+                    csrf,
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+            let mut args = enrollment(org, connection, owner);
+            if owner == "customer" {
+                args["google_subject"] = json!("103490330938874148671");
+            }
+            let response = enroll_http(&app, args.clone(), Some(AUTH)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let original = body(response).await;
+            let before = enrollment_rows(&pool).await?;
+            let response = enroll_http(&app, args.clone(), Some(AUTH)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{owner} exact replay");
+            assert_eq!(body(response).await, original);
+            assert_eq!(enrollment_rows(&pool).await?, before);
+
+            let response = http(
+                &app,
+                &format!("{path}/{connection}"),
+                json!({"action":"select","revision":1}),
+                None,
+                &cookie,
+                csrf,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let selected = body(response).await;
+            assert_eq!(selected["selected"], true);
+            let before = enrollment_rows(&pool).await?;
+            let stored: Value = serde_json::from_str(&before)?;
+            let row = stored.as_array().unwrap().iter()
+                .find(|row| row["id"] == connection.to_string()).unwrap();
+            assert_eq!(row["authorized_by"], session["user"]["id"]);
+            let response = enroll_http(&app, args, Some(AUTH)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{owner} selected replay");
+            assert_eq!(body(response).await, selected);
+            assert_eq!(enrollment_rows(&pool).await?, before);
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_replay_uses_stored_timestamp_precision() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("enrollment_replay_precision", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, _, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        for nanos in [123_456_499, 123_456_501] {
+            let time = chrono::DateTime::<chrono::Utc>::from_timestamp(
+                chrono::Utc::now().timestamp() - 1,
+                nanos,
+            )
+            .unwrap();
+            let mut args = enrollment(org, Uuid::new_v4(), "platform");
+            args["exchange_verified_at"] = json!(time);
+            args["inference_verified_at"] = json!(time);
+            let response = enroll_http(&app, args.clone(), Some(AUTH)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let original = body(response).await;
+            let before = enrollment_rows(&pool).await?;
+            let response = enroll_http(&app, args.clone(), Some(AUTH)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{nanos} nanoseconds");
+            assert_eq!(body(response).await, original);
+            assert_eq!(enrollment_rows(&pool).await?, before);
+            for field in ["exchange_verified_at", "inference_verified_at"] {
+                let mut changed = args.clone();
+                changed[field] = json!(time + chrono::Duration::microseconds(1));
+                assert_eq!(
+                    enroll_http(&app, changed, Some(AUTH)).await.status(),
+                    StatusCode::CONFLICT,
+                    "{field} differs by one microsecond at {nanos} nanoseconds"
+                );
+                assert_eq!(enrollment_rows(&pool).await?, before);
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_exact_replay_accepts_stored_stale_proof() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("enrollment_stale_replay", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, _, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let connection = Uuid::new_v4();
+        let mut args = enrollment(org, connection, "platform");
+        let response = enroll_http(&app, args.clone(), Some(AUTH)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let original = body(response).await;
+        // Age the persisted receipt and replay that exact proof, without waiting a day.
+        let stale = chrono::Utc::now() - chrono::Duration::hours(25);
+        sqlx::query("UPDATE model_connections SET exchange_verified_at=$2,inference_verified_at=$2 WHERE id=$1")
+            .bind(connection).bind(stale).execute(&pool).await?;
+        args["exchange_verified_at"] = json!(stale);
+        args["inference_verified_at"] = json!(stale);
+        let before = enrollment_rows(&pool).await?;
+        let response = enroll_http(&app, args, Some(AUTH)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await, original);
+        assert_eq!(enrollment_rows(&pool).await?, before);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+async fn assert_enrollment_conflicts(
+    schema: &str,
+    changes: &[(&str, Value)],
+) -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create(schema, 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, _, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let args = enrollment(org, Uuid::new_v4(), "platform");
+        assert_eq!(
+            enroll_http(&app, args.clone(), Some(AUTH)).await.status(),
+            StatusCode::OK
+        );
+        let before = enrollment_rows(&pool).await?;
+        for (field, value) in changes {
+            let mut changed = args.clone();
+            changed[*field] = value.clone();
+            let response = enroll_http(&app, changed, Some(AUTH)).await;
+            assert_eq!(response.status(), StatusCode::CONFLICT, "changed {field}");
+            assert_eq!(enrollment_rows(&pool).await?, before, "changed {field}");
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_changed_identity_conflicts_without_mutation()
+-> anyhow::Result<()> {
+    assert_enrollment_conflicts(
+        "enrollment_identity_replay",
+        &[
+            ("provider", json!("anthropic.messages")),
+            ("ownership", json!("customer")),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_changed_revision_conflicts_without_mutation()
+-> anyhow::Result<()> {
+    assert_enrollment_conflicts(
+        "enrollment_revision_replay",
+        &[("connection_revision", json!(2))],
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_changed_proof_conflicts_without_mutation() -> anyhow::Result<()>
+{
+    assert_enrollment_conflicts(
+        "enrollment_proof_replay",
+        &[
+            ("enrollment_id", json!("different-verified-enrollment")),
+            ("google_subject", json!("103490330938874148671")),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_changed_timestamp_conflicts_without_mutation()
+-> anyhow::Result<()> {
+    let changed_time = chrono::Utc::now() - chrono::Duration::seconds(2);
+    assert_enrollment_conflicts(
+        "enrollment_timestamp_replay",
+        &[
+            ("exchange_verified_at", json!(changed_time)),
+            ("inference_verified_at", json!(changed_time)),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_replay_requires_authority_and_tenant() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("enrollment_replay_authority", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, _, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let args = enrollment(org, Uuid::new_v4(), "platform");
+        assert_eq!(
+            enroll_http(&app, args.clone(), Some(AUTH)).await.status(),
+            StatusCode::OK
+        );
+        let before = enrollment_rows(&pool).await?;
+        for auth in [None, Some("wrong-native-ingress-secret")] {
+            assert_eq!(
+                enroll_http(&app, args.clone(), auth).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(enrollment_rows(&pool).await?, before);
+        }
+        let foreign_org = Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Foreign org',$2)")
+            .bind(foreign_org)
+            .bind(foreign_org.to_string())
+            .execute(&pool)
+            .await?;
+        for (field, value) in [
+            ("tenant_id", json!("foreign-tenant")),
+            ("organization_id", json!(foreign_org)),
+        ] {
+            let mut foreign = args.clone();
+            foreign[field] = value;
+            assert_eq!(
+                enroll_http(&app, foreign, Some(AUTH)).await.status(),
+                StatusCode::FORBIDDEN,
+                "foreign {field}"
+            );
+            assert_eq!(enrollment_rows(&pool).await?, before, "foreign {field}");
+        }
+        // A row belonging to another tenant cannot be acknowledged under this ingress.
+        sqlx::query("UPDATE model_connections SET tenant_id='foreign-tenant' WHERE id=$1")
+            .bind(id(&args, "connection_id")?)
+            .execute(&pool)
+            .await?;
+        let before = enrollment_rows(&pool).await?;
+        assert_eq!(
+            enroll_http(&app, args, Some(AUTH)).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(enrollment_rows(&pool).await?, before);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_revoked_replay_remains_revoked() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("enrollment_revoked_replay", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, cookie, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let connection = Uuid::new_v4();
+        let args = enrollment(org, connection, "platform");
+        assert_eq!(
+            enroll_http(&app, args.clone(), Some(AUTH)).await.status(),
+            StatusCode::OK
+        );
+        let response = http(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{connection}"),
+            json!({"action":"revoke","revision":1}),
+            None,
+            &cookie,
+            text(&session, "csrfToken", 128)?,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let revoked = body(response).await;
+        assert_eq!(revoked["state"], "revoked");
+        let before = enrollment_rows(&pool).await?;
+        for revision in [json!(1), revoked["revision"].clone()] {
+            let mut replay = args.clone();
+            replay["connection_revision"] = revision;
+            assert_eq!(
+                enroll_http(&app, replay, Some(AUTH)).await.status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(enrollment_rows(&pool).await?, before);
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_fresh_activation_rejects_stale_proof() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("enrollment_stale_activation", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, cookie, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let stale = chrono::Utc::now() - chrono::Duration::hours(25);
+        for owner in ["platform", "customer"] {
+            for field in ["exchange_verified_at", "inference_verified_at"] {
+                let connection = Uuid::new_v4();
+                if owner == "customer" {
+                    let response = http(
+                        &app,
+                        &format!("/api/v1/organizations/{org}/model-connections"),
+                        json!({"operationId":connection,"provider":"openai.responses","label":"Stale customer"}),
+                        None,
+                        &cookie,
+                        text(&session, "csrfToken", 128)?,
+                    )
+                    .await;
+                    assert_eq!(response.status(), StatusCode::OK);
+                }
+                let before = enrollment_rows(&pool).await?;
+                let mut args = enrollment(org, connection, owner);
+                args[field] = json!(stale);
+                assert_eq!(
+                    enroll_http(&app, args, Some(AUTH)).await.status(),
+                    StatusCode::FORBIDDEN,
+                    "{owner} stale {field}"
+                );
+                assert_eq!(enrollment_rows(&pool).await?, before);
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_model_enrollment_concurrent_identical_requests_share_one_row()
+-> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("enrollment_concurrent_replay", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_, app, _, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let args = enrollment(org, Uuid::new_v4(), "platform");
+        let (a, b) = tokio::join!(
+            enroll_http(&app, args.clone(), Some(AUTH)),
+            enroll_http(&app, args.clone(), Some(AUTH)),
+        );
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(b.status(), StatusCode::OK);
+        let first = body(a).await;
+        assert_eq!(body(b).await, first);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 1);
+        let before = enrollment_rows(&pool).await?;
+        let response = enroll_http(&app, args, Some(AUTH)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await, first);
+        assert_eq!(enrollment_rows(&pool).await?, before);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
 pub(super) fn claim(permit: &Value) -> Value {
     json!({"tenant_id":"tenant-fixture","permit":permit["callPermit"],"route":"openai.responses","model_id":"fixture-no-provider-call","wire_sha256":"b".repeat(64),"input_bytes":800,"max_output_tokens":1024})
 }
@@ -415,7 +839,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         )
         .await
         .status(),
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
     assert_eq!(
         http(
