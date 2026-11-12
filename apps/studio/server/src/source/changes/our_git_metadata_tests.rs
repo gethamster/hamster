@@ -163,7 +163,7 @@ fn installations_served_under_a_path_reach_their_api() {
 }
 
 #[test]
-fn root_form_bindings_of_a_path_installation_use_the_private_transport() {
+fn root_form_bindings_of_a_path_installation_use_its_current_transport() {
     let binding = RepositoryBinding {
         provider: crate::source::Provider::OurGit,
         repository_id: Uuid::new_v4().to_string(),
@@ -171,6 +171,12 @@ fn root_form_bindings_of_a_path_installation_use_the_private_transport() {
         base_branch: "main".into(),
         remote: Some("https://source.example/owner/repo.git".into()),
     };
+    for canonical in ["https://source.example/git/", "https://source.example/git"] {
+        assert_eq!(
+            api_base(&binding, Some(canonical), None).unwrap().as_str(),
+            "https://source.example/git/owner/repo/api/"
+        );
+    }
     assert_eq!(
         api_base(
             &binding,
@@ -186,6 +192,12 @@ fn root_form_bindings_of_a_path_installation_use_the_private_transport() {
         remote: Some("https://other.example/owner/repo.git".into()),
         ..binding
     };
+    assert_eq!(
+        api_base(&elsewhere, Some("https://source.example/git/"), None)
+            .unwrap()
+            .as_str(),
+        "https://other.example/owner/repo/api/"
+    );
     assert_eq!(
         api_base(
             &elsewhere,

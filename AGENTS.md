@@ -93,6 +93,10 @@ route on a noun path under the five verbs, not a new tool.
 [network-egress](.agents/skills/network-egress/SKILL.md) is repository-local: apply it
 whenever a change reaches a new host at runtime or while building images, so the
 matching oss-sre egress change ships for Standalone and hosted tenants.
+[interface-compatibility](.agents/skills/interface-compatibility/SKILL.md) is repository-local: apply it
+whenever a change alters what one released component sends to or accepts from another. Add first and
+remove one release later: `contracts/interfaces.json` never raises a `min` and a `max` in one change,
+and a `speaks` rises only after its provider's `max` is published.
 
 For contributor changes, fetch canonical `origin/main` and use the affected local
 checks and existing Dagger verification recipe. Submit changes through Foundry’s

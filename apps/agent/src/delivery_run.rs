@@ -45,6 +45,9 @@ const FIX_ROUNDS: u32 = 2;
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
 const REPORT_RETRIES: u32 = 1;
+/// Times a steer the session took but System did not record is reported again.
+const RECORD_RETRIES: u32 = 2;
+const RECORD_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
@@ -107,6 +110,14 @@ struct Check {
     argv: Vec<String>,
 }
 
+/// A dependency the session could not fetch: pinned to `commit` of the repository at `url`.
+#[derive(Debug, Clone, Deserialize)]
+struct Dependency {
+    #[serde(default)]
+    url: String,
+    commit: String,
+}
+
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +127,9 @@ pub(crate) struct Report {
     summary: String,
     #[serde(default)]
     blocked: Option<String>,
+    /// Set by a blocked session when what it misses is a pinned Git dependency.
+    #[serde(default)]
+    dependency: Option<Dependency>,
     #[serde(default)]
     repositories: Vec<Delivered>,
     #[serde(default)]
@@ -165,6 +179,8 @@ pub(crate) struct Progress {
     report_retries: u32,
     /// Harnesses whose session could not run in this round.
     unusable: Vec<Harness>,
+    /// Commits of pinned dependencies whose checkout the session was given in this round.
+    dependencies: Vec<String>,
 }
 
 impl Progress {
@@ -189,6 +205,8 @@ pub(crate) trait Effects: Send + Sync {
     /// Repository checkouts already in the sandbox.
     fn checkouts(&self) -> Vec<PathBuf>;
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf>;
+    /// Whether the checkout has `commit` anywhere in its history.
+    async fn has_commit(&self, checkout: &Path, commit: &str) -> bool;
     /// The local application, when the thread works on one and has no repository.
     fn application(&self) -> Option<PathBuf>;
     /// The coding harnesses the member has a subscription connected for, in the order a
@@ -364,6 +382,9 @@ async fn places<E: Effects>(
 
 /// Gives the session a turn: a steer of the thread's session, or a new session when there
 /// is none or it cannot be steered (its process never established a native session).
+///
+/// A steer the session took is never replaced: System not recording it is reported again
+/// under the same operation ID, because a new session would do the turn's work again.
 async fn turn<E: Effects>(
     effects: &E,
     input: &Input,
@@ -376,16 +397,35 @@ async fn turn<E: Effects>(
     let number = progress.turns + 1;
     let round = &input.operation_id;
     let steered = match (progress.attempt_id.clone(), message) {
-        (Some(attempt_id), Some(message)) => effects
-            .session(Session::Steer {
-                operation_id: format!("{round}:turn:{number}"),
-                attempt_id,
-                message: message.to_owned(),
-                wait_seconds: Some(SESSION_WAIT_SECS),
-            })
-            .await
-            .map_err(|error| tracing::warn!(failure = %format!("{error:#}"), "The coding session could not be steered; starting a new one"))
-            .ok(),
+        (Some(attempt_id), Some(message)) => {
+            let mut retries = 0;
+            loop {
+                let steer = Session::Steer {
+                    operation_id: format!("{round}:turn:{number}"),
+                    attempt_id: attempt_id.clone(),
+                    message: message.to_owned(),
+                    wait_seconds: Some(SESSION_WAIT_SECS),
+                };
+                match effects.session(steer).await {
+                    Ok(result) => break Some(result),
+                    Err(error) if error.is::<crate::coding::Applied>() => {
+                        if retries == RECORD_RETRIES {
+                            // The session has the turn: the same call again waits on it.
+                            progress.turns = number;
+                            effects.save(progress)?;
+                            return Err(error);
+                        }
+                        retries += 1;
+                        tracing::warn!(failure = %format!("{error:#}"), "The steered turn was not recorded; reporting it again");
+                        tokio::time::sleep(RECORD_RETRY_DELAY).await;
+                    }
+                    Err(error) => {
+                        tracing::warn!(failure = %format!("{error:#}"), "The coding session could not be steered; starting a new one");
+                        break None;
+                    }
+                }
+            }
+        }
         _ => None,
     };
     let result = match steered {
@@ -637,6 +677,119 @@ async fn retire<E: Effects>(effects: &E, input: &Input, progress: &mut Progress)
     progress.report_retries = 0;
 }
 
+/// Whether a repository's name suggests it is the one at `url`: `oss-adam` for
+/// `https://github.com/gethamster/adam.git`. It only orders the search.
+fn alike(full_name: &str, url: &str) -> bool {
+    let name = |text: &str| {
+        let text = text.trim_end_matches('/').trim_end_matches(".git");
+        text.rsplit('/').next().unwrap_or(text).to_ascii_lowercase()
+    };
+    let (ours, theirs) = (name(full_name), name(url));
+    ours.contains(&theirs) || theirs.contains(&ours)
+}
+
+/// The checkout that has `commit`: one the thread has, or the first repository of the
+/// project that has it once checked out. A repository is checked out to look, because
+/// Source cannot say which repository has a commit and the checkout is what the session
+/// needs. One that does not have the commit stays; nothing publishes an untouched checkout.
+/// `Err` says which repository could not be looked in, when none that could has the commit.
+async fn holder<E: Effects>(
+    effects: &E,
+    wanted: &Dependency,
+    commit: &str,
+) -> Result<Option<PathBuf>, String> {
+    let existing = effects.checkouts();
+    for path in &existing {
+        if effects.has_commit(path, commit).await {
+            return Ok(Some(path.clone()));
+        }
+    }
+    let mut offered = effects
+        .repositories()
+        .await
+        .map_err(|error| format!("The project's repositories could not be listed: {error:#}"))?;
+    if offered.is_empty() {
+        return Ok(None);
+    }
+    let mut unread = None;
+    effects
+        .say("The coding session needs a repository the code depends on. Looking for it in the project.")
+        .await;
+    // Stable, so repositories whose name gives no hint keep the project's order.
+    offered.sort_by_key(|repository| !alike(&repository.full_name, &wanted.url));
+    for repository in offered {
+        let path = match effects.checkout(&repository.repository_id).await {
+            Ok(path) => path,
+            Err(error) => {
+                unread.get_or_insert(format!(
+                    "{} could not be checked out: {error:#}",
+                    repository.full_name
+                ));
+                continue;
+            }
+        };
+        if !existing.contains(&path) && effects.has_commit(&path, commit).await {
+            effects
+                .say(&format!(
+                    "Checked out {}, which the code depends on. The coding session continues.",
+                    repository.full_name
+                ))
+                .await;
+            return Ok(Some(path));
+        }
+    }
+    unread.map_or(Ok(None), Err)
+}
+
+/// Gives a session that is blocked on a pinned Git dependency the checkout that has the
+/// pinned commit. `None` leaves the question to a member: the report names no dependency,
+/// no repository of the project has the commit, or the session was given it in this round.
+///
+/// Foundry, 12 November 2026: thread b5f36880 could not build `apps/agent`, which pins
+/// `https://github.com/gethamster/adam.git`. The project has that repository as `oss-adam`,
+/// one of ten, and the thread had checked out only the one its scope changes. The session
+/// reported blocked and a member was asked for access nobody could give.
+async fn dependency<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    report: &Report,
+) -> Option<Step> {
+    let wanted = report.dependency.as_ref()?;
+    let commit = wanted.commit.trim();
+    // Git reads the commit as an argument: only an object name is passed on.
+    let named = (7..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !named || progress.dependencies.iter().any(|given| given == commit) {
+        return None;
+    }
+    let path = match holder(effects, wanted, commit).await {
+        Ok(path) => path?,
+        // The report stays, so the same call looks again.
+        Err(unread) => {
+            return Some(Step::Done(failed(
+                format!(
+                    "The coding session needs the repository with commit {commit}, which the \
+                     code depends on, and not every repository of the project could be looked \
+                     in. {unread}"
+                ),
+                "Call delivery_run again with the same operationId and no message. If it fails \
+                 the same way again, record it with team_progress and ask with team_question.",
+            )));
+        }
+    };
+    progress.dependencies.push(commit.to_owned());
+    let url = match wanted.url.trim() {
+        "" => "the dependency's URL, as the lockfile has it",
+        url => url,
+    };
+    Some(Step::Turn(format!(
+        "The project has the repository with commit {commit}: it is checked out at {path}. \
+         Point Git at it as /sandbox/.coding/{GUIDE_FILE} says \
+         (`git config --global url.\"{path}\".insteadOf \"{url}\"`), install again and \
+         continue the task. Do not change that checkout. Then write the report.",
+        path = path.display()
+    )))
+}
+
 /// What follows a turn of the session that stopped in `state`.
 async fn after<E: Effects>(
     effects: &E,
@@ -679,6 +832,9 @@ async fn after<E: Effects>(
         }
     };
     if report.status == Standing::Blocked {
+        if let Some(step) = dependency(effects, progress, &report).await {
+            return Ok(step);
+        }
         return Ok(Step::Done(json!({"state":"blocked",
             "question": report.blocked.unwrap_or(report.summary),
             "next":"Put this to a permitted respondent with team_question and waitForAnswer true, then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."})));
@@ -874,6 +1030,10 @@ impl Effects for Sandbox {
             .as_str()
             .context("The checkout returned no path")?
             .into())
+    }
+
+    async fn has_commit(&self, checkout: &Path, commit: &str) -> bool {
+        crate::source_checkout::has_commit(checkout, commit).await
     }
 
     fn application(&self) -> Option<PathBuf> {

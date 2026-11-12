@@ -190,6 +190,12 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let started = delegate_as(&state, &approver, request.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
     assert_eq!(started["replayed"], json!(false), "{started}");
+    // Chief gets the thread's real Studio link, so it never has to compose one.
+    assert_eq!(
+        started["studioUrl"],
+        json!(format!("{}/#thread={thread}", state.config.origin())),
+        "{started}"
+    );
     // The delivery is shared with the project, while its originating Chief ask is private.
     state.authz.check(editor, org, thread, "read").await?;
     state.authz.check(editor, org, thread, "comment").await?;

@@ -99,7 +99,8 @@ def main():
     finally:
         subprocess.run(["docker", "exec", git, "rm", "-rf", inside], capture_output=True)
     summary = [line for line in imported.splitlines() if line.startswith(("imported", "pack:", "  rejected"))]
-    if any("rejected" in line for line in summary):
+    # The summary line counts rejections ("0 rejected"); a rejected ref has a line of its own.
+    if any(line.lstrip().startswith("rejected") for line in summary):
         raise SystemExit("The import was rejected:\n" + "\n".join(summary))
 
     enrolled = browser.json(
