@@ -51,8 +51,8 @@ until the attempt finishes or expires. Missing display metadata must never instr
 restarting authorization while the attempt is still waiting.
 The stored expiry and the start response use the same absolute deadline, anchored
 before the request to GitHub, including any later connection-pool wait.
-Readers can briefly show expired after that approval deadline while an accepted
-redemption is finalizing; a late successful settlement then reports connected.
+Readers can show expired after the approval deadline while an accepted redemption
+is finalizing; a successful settlement of the same waiting handle reports connected.
 The secret device code stays in the GitHub App holder's memory, not in Studio's SQL
 metadata. Key-mode processes claim only handles they hold; Access-mode processes
 can redeem through the remote holder. A missing local secret never ends an attempt.
@@ -62,9 +62,13 @@ stalls beyond the lease, the original work continues unfenced and another worker
 can claim the same handle. Nothing fences or cancels that work.
 Pending approval returns to the current polling interval. Any process may expire
 a waiting row after its approval deadline only once its claim lease has lapsed.
-An accepted redemption records its actual finalization outcome, connected or failed,
-even after that deadline. In key mode, restarting the holder loses the secret;
-the attempt cannot complete and expires after its deadline and last lease lapse.
+While the same handle remains waiting, an accepted redemption records its actual
+finalization outcome, connected or failed, even after the approval deadline.
+If its lease lapses and another worker expires the attempt first, the unfenced
+finalization can still write the credential, but its settlement and connected notice
+are suppressed. The person sees an expired attempt and can start a new one.
+In key mode, restarting the holder loses the secret; the attempt cannot complete
+and expires after its deadline and last lease lapse.
 A new attempt replaces the previous one for that organization and member.
 Successful settlement removes the attempt, and normal cleanup removes old attempts.
 
