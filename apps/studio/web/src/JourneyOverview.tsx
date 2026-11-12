@@ -2,7 +2,7 @@ import { useState, type CSSProperties, type MouseEvent, type ReactNode } from "r
 import { AppWindow, ExternalLink } from "lucide-react";
 import type { ExitGroupId, ExitPlace as ExitPlaceModel, JourneyFlow, NormalizedAction } from "./journey-flow.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
-import { getJourneyPart, JourneyTag, MapLegend, ProofScale } from "./MapLanguage.mjs";
+import { getJourneyPart, JourneyTag, MAP_STATE_NAMES, MapLegend, ProofScale } from "./MapLanguage.mjs";
 import type { JourneyPartId, ProofState } from "./MapLanguage.mjs";
 import { ArtboardCanvas } from "./ArtboardCanvas";
 import { JourneyArtboard } from "./JourneyArtboard";
@@ -157,6 +157,7 @@ export function JourneyOverview({ links, model, selected, onOpen }: JourneyOverv
           {overview.strips.map(strip => <section key={strip.id} className="overview-strip" aria-labelledby={`overview-strip-${strip.id}`} style={partStyle(strip.part)}>
             <header className="overview-strip-heading">
               <h3 id={`overview-strip-${strip.id}`}><JourneyTag part={strip.part} /></h3>
+              {strip.optional && <span className="overview-strip-boundary" data-overview-strip-optional="true">{MAP_STATE_NAMES.optional}</span>}
               {strip.entersAt && <span className="overview-strip-boundary">{strip.entersAt}</span>}
               {strip.endsAt && <span className="overview-strip-boundary">{strip.endsAt}</span>}
             </header>

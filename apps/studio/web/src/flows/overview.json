@@ -356,7 +356,8 @@
   ],
   "catchesTitle": "Where it catches",
   "catches": [
-    "Joining gives access, not permission to approve code."
+    "Joining gives access, not permission to approve code.",
+    "A merge is not a deployment."
   ],
   "surfaces": [
     {
