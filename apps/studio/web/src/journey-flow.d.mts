@@ -21,8 +21,15 @@ export type PayloadSchemas = {
   witnesses: Record<string, { server: string; commit: string; path: string; lines: string; excerpt: string }>;
 };
 export type CallPayload = { name: string; inputFields: string[]; outputFields: string[]; sends?: string; getsBack?: string; refused?: string };
-export type Call = { operation: string; references: Reference[]; runs?: string; selection: PayloadSelection };
-export type Verification = { status: "holds" | "wrong" | "unproven"; reason: string; references: Reference[]; available?: boolean | null };
+export type CallAfter = { screen: number } & (
+  | { kind: "personmessage"; turn: number }
+  | { kind: "card" | "cardaction"; turn?: never }
+) & (
+  | { source: "authored"; platform?: never; index?: never }
+  | { source: "recorded"; platform: string; index: number }
+);
+export type Call = { operation: string; caller: "bot" | "card"; after?: CallAfter; references: Reference[]; runs?: string; selection: PayloadSelection };
+export type Verification = { status: "holds" | "wrong" | "unproven"; reason: string; references: Reference[]; available?: boolean | null; departure?: boolean };
 export type McpPath = { operations: string[]; available?: boolean | null; references: Reference[] };
 export type PersonSubact = { id: string; text: string; references: Reference[] };
 export type Place = { id: string; label: string; placeIds?: string[] };
@@ -42,7 +49,7 @@ export type ActionDefinition = { id: string; label: string; actor: string; built
 export type MappedAction = { moves: Move[]; findings: Finding[]; otherPaths: OtherPath[] };
 export type FlowGroup = { id: string; name: string; actions: string[]; side?: boolean; after?: string };
 export type FlowMap = { actions: Record<string, MappedAction>; places?: Place[] };
-export type ResolvedCall = Omit<Call, "runs" | "selection"> & { tool: ToolRecord; run?: ToolRecord; payload: CallPayload };
+export type ResolvedCall = Omit<Call, "runs" | "selection" | "after"> & { anchor?: CallAfter; tool: ToolRecord; run?: ToolRecord; payload: CallPayload };
 export type ResolvedMove = (
   | Exclude<Move, { kind: "call" | "person" }>
   | (Omit<Extract<Move, { kind: "call" }>, "call"> & { call: ResolvedCall })

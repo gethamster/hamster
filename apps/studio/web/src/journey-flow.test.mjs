@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildJourneyFlow, deriveMoveKind, MATRIX_CALL_MARKS } from "./journey-flow.mjs";
+import { buildJourneyFlow, deriveCallPayload, deriveMoveKind, MATRIX_CALL_MARKS } from "./journey-flow.mjs";
 import { buildToolIndex, toolKey } from "./mcp-surface-index.mjs";
 
 function fixture() {
   const source = { kind: "source", server: "instance", commit: "pinned", path: "src/tools.rs" };
   const journey = { kind: "journey", file: "sample.json", step: "first" };
   const references = [journey, source];
-  const verification = { status: "holds", reason: "The fixture establishes this fact on the same actor and connection.", references };
+  const verification = { status: "holds", departure: true, reason: "The fixture establishes this fact on the same actor and connection.", references };
   function tool(name, server = "instance") {
     return { server, name, journeySteps: [], availability: [], kind: "read", surface: "tool" };
   }
   function call(operation = "instance:show_thread", id = "read") {
-    return { id, kind: "call", actor: "bot", surface: "bot", references, call: { operation, references, selection: { result: "success" } } };
+    return { id, kind: "call", actor: "bot", surface: "bot", references, call: { operation, caller: "bot", references, selection: { result: "success" } } };
   }
   function person(id, place, owner, extra = {}) {
     return { id, kind: "person", actor: "you", surface: "bot", text: id, references, verification: { ...verification }, place, owner, mustBeBrowser: false, mcpPath: null, ...extra };
@@ -20,7 +20,7 @@ function fixture() {
   function action() {
     return { moves: [call()], findings: [], otherPaths: [] };
   }
-  const operations = [tool("show_thread"), tool("read_thread"), tool("inventory"), tool("status", "account")];
+  const operations = [tool("show_thread"), tool("read_thread"), tool("inventory"), tool("status", "account"), tool("show_decision")];
   const payloadSchemas = { tools: {}, operations: {}, witnesses: {
     fixture: { server: "instance", commit: "pinned", path: "src/tools.rs", lines: "1", excerpt: '"thread_id" "title"' },
   } };
@@ -52,7 +52,7 @@ function fixture() {
 
 test("matrix call key labels distinguish invocations from available person-move equivalents", () => {
   assert.deepEqual(MATRIX_CALL_MARKS, [
-    { id: "actual", label: "The bot makes this call here" },
+    { id: "actual", label: "This call is made here" },
     { id: "potential", label: "The bot has this call; a person opens our page instead" },
   ]);
 });
@@ -469,7 +469,7 @@ test("person and system moves never carry calls or create invocations", () => {
   }
   const input = fixture();
   input.map.actions.A.moves[0].actor = "you";
-  assert.throws(() => buildJourneyFlow(input), /call must be bot-facing/);
+  assert.throws(() => buildJourneyFlow(input), /call caller does not match actor\/surface/);
 });
 
 test("regular calls need journey references; an absent chart link permits source-only calls", () => {
@@ -659,4 +659,178 @@ test("holds alone never turns an absent or empty MCP path into a missing state",
   assert.equal(model.matrix.rows[0].cells["place:studio"].state, "person");
   assert.equal(model.matrix.rows[0].cells["place:studio"].count, 3);
   assert.equal(model.matrix.columns.some(column => column.kind === "call" && model.matrix.rows[0].cells[column.id]), false);
+});
+
+test("callers preserve card handler ownership without changing actual call counts", () => {
+  const input = fixture(), move = input.map.actions.A.moves[0];
+  input.map.actions.B.moves = [];
+  input.map.actions.C.moves = [];
+  input.catalog.operations[0].cardOnly = true;
+  assert.throws(() => buildJourneyFlow(input), /card-only operation has bot caller/);
+  move.call.caller = "card";
+  move.actor = "card";
+  assert.throws(() => buildJourneyFlow(input), /card caller needs handler source/);
+  move.call.references = [input.journey, { ...input.source, path: "apps/studio/web/src/mcp-apps/cards/Decision.tsx" }];
+  const model = buildJourneyFlow(input);
+  assert.equal(model.byId.A.moves[0].call.caller, "card");
+  assert.equal(model.byId.A.moves[0].actor, "card");
+  assert.equal(model.matrix.rows[0].cells["instance:show_thread"].count, 1);
+  assert.equal(model.matrix.rows[0].cells["instance:show_thread"].state, "call");
+  assert.deepEqual(model.byStep["sample#first"].tools, [input.catalog.operations[0]]);
+});
+
+test("call caller metadata rejects absent callers and mismatched actors or surfaces", () => {
+  for (const [change, expected] of [
+    [move => { delete move.call.caller; }, /invalid call caller/],
+    [move => { move.call.caller = "person"; }, /invalid call caller/],
+    [move => { move.call.caller = "card"; }, /caller does not match actor\/surface/],
+    [move => { move.actor = "card"; }, /caller does not match actor\/surface/],
+    [move => { move.surface = "studio"; }, /caller does not match actor\/surface/],
+  ]) {
+    const input = fixture();
+    change(input.map.actions.A.moves[0]);
+    assert.throws(() => buildJourneyFlow(input), expected);
+  }
+});
+
+test("authored event anchors use flattened source coordinates and preserve nested screens", () => {
+  const input = fixture(), step = input.flowFiles["/flows/sample.json"].steps[0];
+  step.screens = [{ conversation: { who: "Lena", screens: [
+    { chat: [{ from: "person", text: "Read this." }, { from: "bot", text: "Here it is." }] },
+  ] } }, { card: "decision/accepted-here" }];
+  const after = { kind: "personmessage", source: "authored", screen: 0, turn: 0 };
+  input.map.actions.A.moves[0].call.after = after;
+  let model = buildJourneyFlow(input);
+  assert.deepEqual(model.byId.A.moves[0].call.anchor, after);
+  assert.equal(model.byId.A.moves[0].call.after, undefined);
+  assert.equal(model.byId.A.conversation[0].screens, step.screens);
+  input.map.actions.A.moves[0].call.after = { kind: "cardaction", source: "authored", screen: 1 };
+  assert.throws(() => buildJourneyFlow(input), /card action does not make call/);
+  const move = input.map.actions.A.moves[0];
+  move.actor = "card";
+  move.call.caller = "card";
+  move.call.operation = "instance:show_decision";
+  move.call.references = [input.journey, { ...input.source, path: "apps/studio/web/src/mcp-apps/cards/Decision.tsx" }];
+  model = buildJourneyFlow(input);
+  assert.equal(model.byId.A.moves[0].call.anchor.kind, "cardaction");
+  input.map.actions.A.moves[0].call.after = { kind: "card", source: "authored", screen: 1 };
+  assert.equal(buildJourneyFlow(input).byId.A.moves[0].call.anchor.kind, "card");
+});
+
+test("recorded anchors qualify the exact selected source without stitching or fallback placement", () => {
+  const input = fixture(), flow = input.flowFiles["/flows/sample.json"], step = flow.steps[0];
+  step.who = "Lena";
+  step.screens = [];
+  const screens = [{ chat: [{ from: "person", text: "Recorded request." }, { from: "bot", text: "Recorded reply." }] }];
+  flow.observed = { claude: [
+    { step: "first", who: "Lena", departs: null, screens },
+    { step: "first", who: "Lena", departs: null, screens },
+  ] };
+  const call = input.map.actions.A.moves[0].call;
+  call.after = { kind: "personmessage", source: "recorded", platform: "claude", index: 0, screen: 0, turn: 0 };
+  let model = buildJourneyFlow(input);
+  assert.deepEqual(model.byId.A.moves[0].call.anchor, call.after);
+  assert.equal(model.byId.A.conversation[0].screens, screens);
+  call.after.index = 1;
+  model = buildJourneyFlow(input);
+  assert.equal(model.byId.A.moves[0].call.anchor, undefined);
+  assert.deepEqual(model.byId.A.conversation[0].source, { kind: "recorded", platform: "claude", index: 0 });
+  delete call.after;
+  assert.equal(buildJourneyFlow(input).byId.A.moves[0].call.anchor, undefined);
+});
+
+test("event metadata must name an actual supported source event with matching journey evidence", () => {
+  for (const [after, expected] of [
+    [null, /invalid call event/],
+    [{ kind: "personmessage", source: "authored", screen: -1, turn: 0 }, /invalid call event/],
+    [{ kind: "personmessage", source: "authored", screen: 0, turn: 9 }, /not a person message/],
+    [{ kind: "personmessage", source: "authored", screen: 0, turn: 0, text: "Copied prompt" }, /invalid call event/],
+    [{ kind: "card", source: "authored", screen: 0 }, /not a card/],
+    [{ kind: "cardaction", source: "authored", screen: 1 }, /no card action/],
+    [{ kind: "card", source: "authored", screen: 1, turn: 0 }, /not a card/],
+    [{ kind: "card", source: "authored", screen: 1, platform: "claude" }, /recording coordinates/],
+    [{ kind: "personmessage", source: "recorded", platform: "claude", index: 0, screen: 0, turn: 0 }, /unknown recorded call event/],
+    [{ kind: "personmessage", source: "recorded", platform: "claude", screen: 0, turn: 0 }, /invalid recorded call event/],
+  ]) {
+    const input = fixture();
+    input.map.actions.A.moves[0].call.after = after;
+    assert.throws(() => buildJourneyFlow(input), expected);
+  }
+  const input = fixture();
+  delete input.actions[0].link;
+  input.map.actions.A.moves[0].call.after = { kind: "personmessage", source: "authored", screen: 0, turn: 0 };
+  assert.throws(() => buildJourneyFlow(input), /matching journey reference/);
+});
+
+test("hinted recordings cannot bypass setup, departure, identity or standing-in evidence", () => {
+  for (const rejected of [
+    { setup: "Already connected." },
+    { departs: "A different result." },
+    { departs: undefined },
+    { blocked: "Connection failed." },
+    { who: "Marcus" },
+    { ranBy: "The instance owner standing in for Lena" },
+    { given: "The owner stands in for Lena." },
+    { note: "The owner stood in for Lena." },
+    { when: "The owner stood in for Lena during the action." },
+    { screens: [{ chat: [{ from: "person", text: "Incomplete request." }] }] },
+  ]) {
+    const input = fixture(), flow = input.flowFiles["/flows/sample.json"], step = flow.steps[0];
+    step.who = "Lena";
+    step.screens = [{ card: "decision/accepted-here" }];
+    const screens = [{ chat: [{ from: "person", text: "Fair request." }, { from: "bot", text: "Fair reply." }] }];
+    const good = { step: "first", who: "Lena", departs: null, screens };
+    flow.observed = { hinted: [{ ...good, ...rejected }], fair: [good] };
+    input.journey.platform = "hinted";
+    let model = buildJourneyFlow(input);
+    assert.deepEqual(model.byId.A.conversation[0].source, { kind: "recorded", platform: "fair", index: 0 });
+    assert.equal(model.byId.A.conversation[0].screens, screens);
+    delete flow.observed.fair;
+    model = buildJourneyFlow(input);
+    assert.equal(model.byId.A.conversation[0].source.kind, "authored");
+    assert.equal(model.byId.A.conversation[0].screens, step.screens);
+  }
+});
+
+test("supported departures are explicit while verified absences remain missing-path evidence", () => {
+  for (const departure of [undefined, false, true]) {
+    const input = fixture();
+    const move = input.person("unavailable", "studio", "ours", {
+      verification: { ...input.verification, departure, available: false },
+    });
+    input.map.actions.A.moves = [move];
+    const model = buildJourneyFlow(input), action = model.byId.A;
+    assert.equal(action.missingMcpPaths.length, 1);
+    assert.equal(action.exitPlaces.length, Number(departure === true));
+    assert.equal(Boolean(model.matrix.rows[0].cells["place:studio"]), departure === true);
+    assert.equal(model.exitChips.find(chip => chip.id === "on-platform-off-bot").count, Number(departure === true));
+    assert.equal(deriveMoveKind(input.person("external", "github", "outside", {
+      verification: { ...input.verification, departure },
+    })), departure === true ? "direct-link" : null);
+  }
+});
+
+test("owned surfaces reject outside ownership on every person route, not just selected actions", () => {
+  for (const surface of ["account", "studio"]) for (const owner of [null, "outside", "client"]) {
+    const input = fixture();
+    input.map.actions.A.otherPaths = [{
+      id: "invalid", name: "Invalid alternative", references: input.references,
+      moves: [input.person("owned", "studio", owner, { surface, verification: undefined })],
+    }];
+    assert.throws(() => buildJourneyFlow(input), /owned surface has outside owner/);
+  }
+  const input = fixture();
+  input.map.actions.A.moves = [input.person("settings", "client", "client", { surface: "bot" })];
+  assert.equal(buildJourneyFlow(input).byId.A.exitPlaces[0].group, "off-platform");
+  input.map.actions.A.moves[0].verification.departure = "yes";
+  assert.throws(() => buildJourneyFlow(input), /invalid verification departure/);
+});
+
+test("payload summaries name the omitted field count without presenting it as a field", () => {
+  const input = fixture(), key = "instance:show_thread", schema = input.catalog.payloadSchemas.operations[key];
+  schema.resultVariants.success.fields = Array.from({ length: 9 }, (_, index) => ({ name: `field_${index}` }));
+  const payload = deriveCallPayload(input.catalog.payloadSchemas, key, { result: "success" });
+  assert.equal(payload.outputFields.length, 6);
+  assert.ok(payload.getsBack.endsWith(` and ${schema.resultVariants.success.fields.length - payload.outputFields.length} more`));
+  assert.doesNotMatch(payload.getsBack, /\+\d/);
 });

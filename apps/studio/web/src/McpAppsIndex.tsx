@@ -116,15 +116,27 @@ function ChatText({ turn }: { turn: ChatTurn }) {
   </>;
 }
 
+type JourneyCallMove = Extract<NormalizedAction["moves"][number], { kind: "call" }>;
+
+function ToolCallRows({ moves }: { moves: JourneyCallMove[] }): ReactNode {
+  if (!moves.length) return null;
+  return <div className="mcp-talk-calls" data-action-calls>
+    {moves.map(move => <div key={move.id} data-call-move={move.id} data-caller={move.call.caller}>
+      <TalkToolCall call={move.call} />
+    </div>)}
+  </div>;
+}
+
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
-function ScreenBody({ who, screen, bot, gap = false, beforeTurn, beforeTurnIndex, fitCard = false }: { who: string; screen: StepScreen; bot?: Bot; gap?: boolean; beforeTurn?: ReactNode; beforeTurnIndex?: number; fitCard?: boolean }) {
+function ScreenBody({ who, screen, bot, gap = false, calls = [], fitCard = false }: { who: string; screen: StepScreen; bot?: Bot; gap?: boolean; calls?: JourneyCallMove[]; fitCard?: boolean }) {
   if ("notification" in screen) return <JourneyNotification notification={screen.notification} />;
   if ("conversation" in screen) return <JourneyScreens screens={screen.conversation.screens} who={screen.conversation.who} bot={screen.conversation.bot} fitCards={fitCard} />;
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-    <Fragment key={index}>{index === beforeTurnIndex && beforeTurn}<MessageBubble author={turn.from === "person" ? who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
-      showAuthor={false}><ChatText turn={turn} /></MessageBubble></Fragment>)}</div>;
+    <Fragment key={index}><MessageBubble author={turn.from === "person" ? who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"}
+      showAuthor={false}><ChatText turn={turn} /></MessageBubble>
+      <ToolCallRows moves={calls.filter(move => move.call.anchor?.turn === index)} /></Fragment>)}</div>;
   if ("missing" in screen) return <p className="mcp-index-missing" title={gap ? undefined : "What must be true here"}>{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
@@ -136,7 +148,17 @@ function ScreenBody({ who, screen, bot, gap = false, beforeTurn, beforeTurnIndex
   }
   const [id, stateId] = screen.card.split("/");
   const surface = SURFACES.find(item => item.id === id)!;
-  return <Card surface={surface} state={surface.states.find(item => item.id === stateId)!} set={screen.data} fit={fitCard} />;
+  const state = surface.states.find(item => item.id === stateId)!;
+  if (calls.some(move => move.call.anchor?.kind === "cardaction")) {
+    const initial = { ...state, act: undefined };
+    const result = { ...initial, result: state.calls![surface.tool] };
+    return <>
+      <div data-card-stage="before"><Card surface={surface} state={initial} set={screen.data} fit={fitCard} /></div>
+      <ToolCallRows moves={calls} />
+      <div data-card-stage="after"><Card surface={surface} state={result} set={screen.data} fit={fitCard} /></div>
+    </>;
+  }
+  return <><Card surface={surface} state={state} set={screen.data} fit={fitCard} /><ToolCallRows moves={calls} /></>;
 }
 
 /** Whether a screen is in the person's bot (chat, cards, what's missing) rather than a page in the browser. */
@@ -252,40 +274,14 @@ function LayerSwitch({ flow, platform, splices, set }: { flow: Flow; platform?: 
     options={[{ value: "", label: "Ground truth" }, { value: "1", label: "With our journey" }]} />;
 }
 
+function flattenScreens(screens: StepScreen[]): StepScreen[] {
+  return screens.flatMap(screen => "conversation" in screen ? flattenScreens(screen.conversation.screens) : [screen]);
+}
+
 /** One place in the journey, with its conversation inside its agent frame. */
-function JourneyScreens({ screens, who, bot, clientOverride, gap = false, insertion, fitCards = false, singleFrame = false, emptyContent }: { screens: StepScreen[]; who: string; bot?: Bot; clientOverride?: Bot; gap?: boolean; insertion?: ReactNode; fitCards?: boolean; singleFrame?: boolean; emptyContent?: ReactNode }): ReactNode {
-  const groups = singleFrame ? [screens.flatMap<StepScreen>(screen => "conversation" in screen ? screen.conversation.screens : [screen])] : frames(screens);
-  let target: StepScreen | undefined;
-  let targetTurn: number | undefined;
-  if (insertion) {
-    const allScreens = groups.flatMap(group => group[0] && "conversation" in group[0] ? group[0].conversation.screens : group);
-    const personScreen = allScreens.findIndex(screen => "chat" in screen && screen.chat.some(turn => turn.from === "person"));
-    if (personScreen >= 0) {
-      for (let at = personScreen; at < allScreens.length; at++) {
-        const screen = allScreens[at];
-        if ("chat" in screen) {
-          const personTurn = at === personScreen ? screen.chat.findIndex(turn => turn.from === "person") : -1;
-          const botTurn = screen.chat.findIndex((turn, index) => turn.from === "bot" && index > personTurn);
-          if (botTurn < 0) continue;
-          target = screen;
-          targetTurn = botTurn;
-          break;
-        }
-        if ("card" in screen || "notification" in screen) { target = screen; break; }
-      }
-    } else {
-      for (let at = allScreens.length - 1; at >= 0; at--) {
-        const screen = allScreens[at];
-        if (!("chat" in screen)) continue;
-        let botTurn = screen.chat.length - 1;
-        while (botTurn >= 0 && screen.chat[botTurn].from !== "bot") botTurn--;
-        if (botTurn < 0) continue;
-        target = screen;
-        targetTurn = botTurn;
-        break;
-      }
-    }
-  }
+function JourneyScreens({ screens, who, bot, clientOverride, gap = false, calls = [], fitCards = false, singleFrame = false, emptyContent }: { screens: StepScreen[]; who: string; bot?: Bot; clientOverride?: Bot; gap?: boolean; calls?: JourneyCallMove[]; fitCards?: boolean; singleFrame?: boolean; emptyContent?: ReactNode }): ReactNode {
+  const allScreens = flattenScreens(screens);
+  const groups = singleFrame ? [allScreens] : frames(screens);
   return <div className="mcp-index-screens" data-perspectives={screens.filter(screen => "conversation" in screen).length > 1 || undefined}>{groups.map((group, index) => {
     const conversation = group[0] && "conversation" in group[0] ? group[0].conversation : undefined;
     const contents = conversation?.screens ?? group;
@@ -298,13 +294,9 @@ function JourneyScreens({ screens, who, bot, clientOverride, gap = false, insert
       trailing={person && <strong className="journey-frame-person">{person}</strong>}
       footer={agent && <div className="journey-frame-composer" aria-hidden><Plus size={18} /><span>Message {client}</span><Mic size={16} /><span className="journey-send"><ArrowUp size={16} /></span></div>}>
       {emptyContent}
-      {contents.map((screen, at) => <Fragment key={at}>
-        {screen === target && !("chat" in screen) && insertion}
-        <ScreenBody who={person} screen={screen} bot={client} gap={gap} fitCard={fitCards}
-          beforeTurn={screen === target ? insertion : undefined}
-          beforeTurnIndex={screen === target ? targetTurn : undefined} />
-      </Fragment>)}
-      {insertion && !target && index === groups.length - 1 && insertion}
+      {contents.map((screen, at) => <ScreenBody key={at} who={person} screen={screen} bot={client} gap={gap} fitCard={fitCards}
+        calls={calls.filter(move => move.call.anchor?.screen === allScreens.indexOf(screen))} />)}
+      {index === groups.length - 1 && <ToolCallRows moves={calls.filter(move => !move.call.anchor)} />}
     </JourneyFrame>;
   })}</div>;
 }
@@ -378,9 +370,7 @@ function OverviewStepPanel({ panel, onClose, returnFocus }: OverviewStepPanelPro
   const step = source?.flow.steps.find(step => step.id === source.step) ?? panel.journey?.step;
   const cast = source?.cast ?? step?.cast ?? (flow ? flowCast(flow) : undefined);
   const screens = source ? JSON.parse(fillBot(JSON.stringify(source.screens), PLATFORMS, { cast })) as StepScreen[] : [];
-  const calls = hasCalls && <div className="mcp-talk-calls" data-action-calls>
-    {panel.moves.map(move => move.kind === "call" && <TalkToolCall key={move.id} call={move.call} />)}
-  </div>;
+  const calls = panel.moves.filter((move): move is JourneyCallMove => move.kind === "call");
   return <div className="overview-step-panel-host" ref={setHost}><Dialog.Root open modal={false} onOpenChange={(open, details) => {
     if (open) return;
     if (details.reason !== "escape-key") { details.cancel(); return; }
@@ -390,10 +380,10 @@ function OverviewStepPanel({ panel, onClose, returnFocus }: OverviewStepPanelPro
     <Dialog.Popup id={`overview-step-panel-${panel.id}`} className="overview-step-panel" data-overview-step-panel={panel.id} aria-label={panel.label} aria-describedby={undefined} initialFocus={title} finalFocus={returnFocus}>
       <div className="pane-content">
         <PanelContentHeader title={<Dialog.Title ref={title} tabIndex={-1} className="panel-title-typography">{panel.label}</Dialog.Title>} actions={<Button variant="ghost" size="icon-sm" aria-label="Close step panel" onClick={onClose}><X aria-hidden="true" /></Button>} />
-        {empty ? <p className="text-sm text-muted-foreground" data-action-empty>The journey has nothing for this step yet.</p> : <div data-action-conversation>
-          <JourneyScreens screens={screens} who={source?.who ?? step?.who ?? ""} bot={botOf(cast)} fitCards singleFrame insertion={calls} />
+        {empty ? !panel.journey && <p className="text-sm text-muted-foreground" data-action-empty>The journey has nothing for this step yet.</p> : <div data-action-conversation>
+          <JourneyScreens screens={screens} who={source?.who ?? step?.who ?? ""} bot={botOf(cast)} fitCards singleFrame calls={calls} />
         </div>}
-        {!empty && panel.journey && <a className="overview-step-journey" href={panel.journey.href}>Open the journey<ChevronRight size={16} aria-hidden="true" /></a>}
+        {panel.journey && <a className="overview-step-journey" href={panel.journey.href}>Open the journey<ChevronRight size={16} aria-hidden="true" /></a>}
       </div>
     </Dialog.Popup>
     </Dialog.Portal>}

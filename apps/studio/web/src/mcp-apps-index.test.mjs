@@ -15,25 +15,13 @@ const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => n
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
 
-test("overview label definitions retain stable identities, canonical actors and surfaces, proof and links", () => {
+test("overview label definitions retain stable identities, canonical actors, proof and links", () => {
   const overview = flowFile("overview.json");
   const catalog = flowFile("mcp-surface.json");
   const map = catalog.flowMap;
   assert.ok(overview.entryName?.trim(), "overview entry name");
   const proofIds = new Set(PROOF_STATES.map(proof => proof.id));
   const actorIds = new Set(overview.actors.map(actor => actor.id));
-  const surfaceIds = new Set(overview.surfaces.map(surface => surface.id));
-  assert.equal(surfaceIds.size, overview.surfaces.length, "unique canonical surface IDs");
-  for (const surface of overview.surfaces) {
-    assert.ok(surface.id?.trim(), "surface ID");
-    assert.ok(surface.label?.trim(), `${surface.id}: nonempty surface label`);
-  }
-  for (const [id, action] of Object.entries(map.actions)) {
-    for (const move of [action, ...action.otherPaths].flatMap(route => route.moves)) {
-      if (move.surface) assert.ok(surfaceIds.has(move.surface), `${id}/${move.id}: registered move surface`);
-    }
-  }
-  assert.ok(actorIds.has("each-person"));
   const boxes = overview.strips.flatMap(group => group.boxes);
   assert.equal(boxes.length, Object.keys(map.actions).length);
   assert.equal(new Set(boxes.map(box => box.id)).size, boxes.length, "unique action identities");
@@ -42,7 +30,7 @@ test("overview label definitions retain stable identities, canonical actors and 
     assert.ok(box.id?.trim(), "box id");
     assert.ok(box.label?.trim(), `${box.id}: label`);
     assert.ok(actorIds.has(box.actor), `${box.id}: canonical actor`);
-    assert.equal(Object.hasOwn(box, "surface"), false, `${box.id}: surface is derived from moves`);
+    assert.equal(Object.hasOwn(box, "surface"), false, `${box.id}: actions do not duplicate move surfaces`);
     assert.equal(typeof box.built, "boolean", `${box.id}: implementation state`);
     if (box.built) assert.ok(proofIds.has(box.proof), `${box.id}: proof state`);
     else assert.equal(box.proof, null, `${box.id}: unbuilt actions have no proof scale`);
@@ -51,7 +39,7 @@ test("overview label definitions retain stable identities, canonical actors and 
       assert.ok(flowFile(box.link.file).steps.some(step => step.id === box.link.step), `${box.id}: exact authored destination`);
     }
   }
-  assert.equal(boxes.find(box => box.id === "B10").actor, "each-person");
+  assert.equal(boxes.find(box => box.id === "B10").actor, "you");
   const deployment = boxes.find(box => box.id === "D7");
   assert.equal(deployment.built, false);
   assert.equal(deployment.outsidePath, true);

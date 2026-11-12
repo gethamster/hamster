@@ -3549,7 +3549,8 @@
               ],
               "selection": {
                 "refusal": "invalid_token"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -3654,7 +3655,8 @@
                   "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
                   "path": "cmd/dashboard/src/agent/oauth.rs"
                 }
-              ]
+              ],
+              "departure": true
             },
             "subacts": [
               {
@@ -3757,7 +3759,8 @@
                       "path": "cmd/dashboard/src/agent/metadata.rs",
                       "quote": "D `cmd/dashboard/src/agent/metadata.rs:340-369`: `verification_uri={iss}/claim-agent` plus attempt-specific `user_code`; person signs in/signs up and enters code. This is a code-bound direct ceremony, not an organization dashboard. Claim token polling returns `authorization_pending`, then access token (`:360-382`), no typed done required."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -3810,7 +3813,8 @@
                   "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
                   "path": "cmd/dashboard/src/agent/oauth.rs"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -3860,7 +3864,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -3916,7 +3921,8 @@
                       "path": "cmd/dashboard/src/agent/metadata.rs",
                       "quote": "D `cmd/dashboard/src/agent/metadata.rs:340-369`: `verification_uri={iss}/claim-agent` plus attempt-specific `user_code`; person signs in/signs up and enters code. This is a code-bound direct ceremony, not an organization dashboard. Claim token polling returns `authorization_pending`, then access token (`:360-382`), no typed done required."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -3993,7 +3999,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -4078,7 +4085,8 @@
                   "size",
                   "organizationName"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -4145,7 +4153,8 @@
                   "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
                   "path": "cmd/dashboard/src/agent/next_step.rs"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -4195,7 +4204,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -4313,7 +4323,8 @@
                       "path": "cmd/dashboard/src/agent/api.rs",
                       "quote": "D `cmd/dashboard/src/agent/api.rs:513-531,1387-1397`: `create_checkout` or `create_instance` returns scoped Checkout with session id; D `billing/agent.rs:253-262` creates account/operation-specific payment. `status` polling reads organization funds (`api.rs:531,630`); no typed done needed technically."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -4368,7 +4379,8 @@
                       "path": "cmd/dashboard/src/agent/api.rs",
                       "quote": "D `cmd/dashboard/src/agent/api.rs:465-480,499-500,1364-1365`: deliberately returns informational `/accounts/{account}`, `/pricing`, `/get-access`, no transactional link. Organization overview has no payment controls. Bot must leave person to find billing action."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -4428,7 +4440,8 @@
                   "size",
                   "organizationName"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -4486,7 +4499,8 @@
               ],
               "selection": {
                 "result": "ready"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -4575,7 +4589,8 @@
                   "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
                   "path": "cmd/dashboard/src/agent/next_step.rs"
                 }
-              ]
+              ],
+              "departure": true
             },
             "subacts": [
               {
@@ -4651,7 +4666,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -4807,7 +4823,8 @@
                       "path": "apps/studio/server/crates/studio-identity/src/agent_access/consent.rs",
                       "quote": "Redirect::to(&format!(\"/agent-consent#{fragment}\"))"
                     }
-                  ]
+                  ],
+                  "departure": true
                 },
                 "subacts": [
                   {
@@ -4944,7 +4961,8 @@
                       "path": "cmd/dashboard/src/agent/mcp.rs",
                       "quote": "        tool_def(\n            \"get_instance\",\n            \"Get a Hamster instance\",\n            \"An instance's state and, once ready, its MCP URL and connect commands for Claude Code, Cursor, and Codex. Needs account:read.\",\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"instanceId from create_instance.\"}},\"required\":[\"instanceId\"],\"additionalProperties\":false}),\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\"},\"organizationId\":{\"type\":\"string\",\"format\":\"uuid\"},\"slug\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"ready\":{\"type\":\"boolean\"},\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]},\"error\":{\"type\":[\"string\",\"null\"]},\"retryAfter\":{\"type\":\"integer\"},\"connect\":{\"type\":\"object\"}},\"required\":[\"instanceId\",\"state\",\"ready\"]}),\n            READ_ONLY,\n            oauth2(ACCOUNT_READ),\n        ),"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               },
               {
@@ -4977,7 +4995,8 @@
                       "path": "cmd/dashboard/src/agent/next_step.rs",
                       "quote": "const CONNECT: &str = \"Connect it now, in the message that says it is ready. Add the MCP server yourself if you can: run get_instance's connect command, or use your client's add-server tool. If you cannot run it, give the person the one exact line to run (in Claude Code, `! ` before the command), or, in a client with no shell, only the MCP URL to add as a connector the same way they added this account server. If your client loads servers only at startup (Claude Code does), tell the person to restart it as one step (`claude --continue` in Claude Code); a server added during a session does not show before that. After the restart, start the instance's own sign-in yourself: call its authenticate tool when your client offers one, and give the person that link. Only if you cannot, tell them how to sign in from the client's server list. If your client blocks adding the server, ask the person for a yes in one line and add it when they agree. Ask the person for nothing else.\";"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -5032,7 +5051,8 @@
                       "path": "apps/studio/server/src/system_mcp/setup.rs",
                       "quote": "S `server/src/system_mcp/setup.rs:71-74,143-148`: `addProjectUrl={origin}/#settings/agents`, “Only the person can add it to this connection”; no connection/project parameters, person must find/edit connection."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -5076,7 +5096,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -5149,7 +5170,8 @@
                   "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                   "path": "apps/studio/server/src/source/readiness.rs"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -5208,7 +5230,8 @@
                   "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                   "path": "apps/studio/server/src/github/flows.rs"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -5246,7 +5269,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -5299,13 +5323,13 @@
                     "quote": "Connecting the GitHub App is an organization admin's step. When nothing is installed yet,\nsend `installUrl` first. It does not call Studio back. Then open `redirectUrl` in the same\nbrowser already signed in to this Studio. Studio posts `setup.updated` (`step` `github`)\nto this connection's webhook when that finishes. The page itself opens Studio Settings,\nnot the chat: without a webhook, the person returns to the chat and says what it showed.\n`yes`, `ok`, `done`, or a pasted link is not proof: `read source`. If that page is a\nsign-in wall instead of Studio Settings, the browser was not signed in to this tenant: they\nsign in to this Studio in that browser, and you call `update github/installations` again for\na new link. Installing the App on GitHub alone does not connect it: when the person says it\nis already installed, or `githubConnected` is still false after they installed it, send only\n`redirectUrl`. When connecting fails, `setup.updated`'s `detail` says the next step: follow it.\nWithout a webhook, the person tells you what the page showed: for an expired or failed\nattempt, call `update github/installations` again and send the new `redirectUrl`; when the\nApp is not installed where they can push, send `installUrl` first."
                   }
                 ],
-                "place": "github",
-                "owner": "outside",
+                "place": "studio",
+                "owner": "ours",
                 "mustBeBrowser": false,
                 "mcpPath": null,
                 "verification": {
                   "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "reason": "The pinned ontology says this connect link opens Studio Settings in a browser already signed in to this Studio. This historical redirect alternative is our Studio destination, not a GitHub-owned page.",
                   "references": [
                     {
                       "kind": "source",
@@ -5314,7 +5338,8 @@
                       "path": "apps/studio/server/src/system_mcp/ontology.md",
                       "quote": "Connecting the GitHub App is an organization admin's step. When nothing is installed yet,\nsend `installUrl` first. It does not call Studio back. Then open `redirectUrl` in the same\nbrowser already signed in to this Studio. Studio posts `setup.updated` (`step` `github`)\nto this connection's webhook when that finishes. The page itself opens Studio Settings,\nnot the chat: without a webhook, the person returns to the chat and says what it showed.\n`yes`, `ok`, `done`, or a pasted link is not proof: `read source`. If that page is a\nsign-in wall instead of Studio Settings, the browser was not signed in to this tenant: they\nsign in to this Studio in that browser, and you call `update github/installations` again for\na new link. Installing the App on GitHub alone does not connect it: when the person says it\nis already installed, or `githubConnected` is still false after they installed it, send only\n`redirectUrl`. When connecting fails, `setup.updated`'s `detail` says the next step: follow it.\nWithout a webhook, the person tells you what the page showed: for an expired or failed\nattempt, call `update github/installations` again and send the new `redirectUrl`; when the\nApp is not installed where they can push, send `installUrl` first."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -5380,7 +5405,7 @@
                 "mcpPath": null,
                 "verification": {
                   "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "reason": "The source verifies that an operator must configure the installation GitHub App and Settings cannot create it. This is a verified prerequisite absence, not a supported person departure to Studio.",
                   "references": [
                     {
                       "kind": "source",
@@ -5389,7 +5414,8 @@
                       "path": "apps/studio/server/src/source/readiness.rs",
                       "quote": "/// Studio can't reach GitHub at all until an operator configures its GitHub App.\npub(crate) const APP_MISSING: &str = \"Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.\";"
                     }
-                  ]
+                  ],
+                  "departure": false
                 }
               }
             ]
@@ -5433,7 +5459,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -5486,7 +5513,8 @@
                 "optionalInputs": [
                   "body"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -5535,7 +5563,8 @@
                       "path": "apps/studio/server/src/source/readiness.rs",
                       "quote": "            how.push(\n                \"choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If none is available, stop: they create a repository or give the GitHub App access to one, then reply. Never send an empty update\".to_owned(),"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -5598,7 +5627,8 @@
                       "quote": "The current member lacks manage_org; setup.rs:64-68 and system_mcp/source.rs:43-49 reject this actor. An administrator’s call is not this member’s available operation."
                     }
                   ],
-                  "available": false
+                  "available": false,
+                  "departure": true
                 }
               }
             ]
@@ -5654,7 +5684,8 @@
                       "quote": "The catalog exposes no Our Git reconnect/provider-switch operation; system_mcp/source.rs:59-64 refuses update source/repositories for our_git."
                     }
                   ],
-                  "available": false
+                  "available": false,
+                  "departure": true
                 }
               }
             ]
@@ -5741,7 +5772,8 @@
                 "optionalInputs": [
                   "body"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -5767,7 +5799,7 @@
           {
             "id": "authorize-claude",
             "kind": "person",
-            "actor": "each-person",
+            "actor": "you",
             "surface": "claude",
             "text": "Open the supplied Claude sign-in link and paste the code the page shows back into chat.",
             "references": [
@@ -5802,7 +5834,8 @@
                   "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -5855,7 +5888,8 @@
                 "optionalInputs": [
                   "body"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -5905,7 +5939,8 @@
               ],
               "selection": {
                 "result": "connected"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -5943,7 +5978,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -5998,7 +6034,7 @@
               {
                 "id": "settings-fallback--choose-provider",
                 "kind": "person",
-                "actor": "each-person",
+                "actor": "you",
                 "surface": "studio",
                 "text": "Choose your own coding subscription in Settings → Providers, sign in there, then reply.",
                 "references": [
@@ -6094,7 +6130,8 @@
                       "path": "apps/studio/server/src/providers/oauth.rs",
                       "quote": "Same `update providers/subscription` with `cursor` (`providers/oauth.rs:174-177`), returns exact authorization attempt. `source/readiness.rs:183`: “Cursor has no code: read the attempt after they sign in.” Attempt status and setup.updated (`oauth.rs:199-213,649-657`) avoid typed done when polled/event-capable."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -6142,7 +6179,8 @@
                       "path": "apps/studio/server/src/providers/oauth.rs",
                       "quote": "S `server/src/providers/oauth.rs:245-251,329-360` uses native provider login locally, hosted mode otherwise/when forced; same member-bound attempt URL/result. Local native callback/completion saves and notifies (`:615-657`); `status_for_member` observes it. Some local provider flows finish through loopback rather than pasted code; `codeEntry` reports actual requirement."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -6219,7 +6257,8 @@
                 "optionalInputs": [
                   "body"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -6260,7 +6299,8 @@
                 "optionalInputs": [
                   "body"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -6298,7 +6338,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -6464,7 +6505,8 @@
                       "path": "apps/studio/server/src/knowledge_files/retrieval.rs",
                       "quote": "Capture sends rule reviewer to generic Knowledge; show_decision reads the same document under ordinary read authority. Acceptance remains a separate explicit authorized action."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -6540,7 +6582,8 @@
                 "optionalInputs": [
                   "body"
                 ]
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -6597,7 +6640,8 @@
               ],
               "selection": {
                 "result": "listThreads"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -6699,7 +6743,7 @@
                 "id": "recorded-blocked-claude--move-6",
                 "verification": {
                   "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "reason": "The recorded Source-settings suggestion cannot repair the operator-only missing GitHub App. Preserve the blocked-run evidence without presenting a supported browser remedy.",
                   "references": [
                     {
                       "kind": "journey",
@@ -6718,7 +6762,8 @@
                       "path": "apps/studio/server/src/system_mcp/ontology.md",
                       "quote": "  Coding subscriptions are per member: a teammate in a project that is already set up only\n  connects their own. If `appConfigured` is\n  false, say once that an operator configures Studio's GitHub App and Settings cannot create\n  it, and finish the coding subscription. If `githubUnavailable` is true, GitHub can't be"
                     }
-                  ]
+                  ],
+                  "departure": false
                 }
               }
             ]
@@ -6836,7 +6881,8 @@
                   "thread_id"
                 ],
                 "result": "singleThread"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -6869,7 +6915,8 @@
                   "path": "apps/studio/server/src/team_work.rs",
                   "quote": "| D8 | Person opens exact PR, including non-admin requester who cannot read Studio's GitHub change details | Direct link | `server/src/team_work.rs:241–261`; `server/src/system_mcp/events/mod.rs:205`; `server/src/system_mcp/tools/tests.rs:2170–2199`; `server/src/source/changes/github_tests.rs:276–299` | Thread next-step test asserts actual PR URL in text; GitHub permissions test asserts no change detail without manage_org | Proven returned link, not proof every model repeats it |"
                 }
-              ]
+              ],
+              "departure": true
             }
           }
         ],
@@ -6991,7 +7038,8 @@
                   "path": "apps/studio/server/src/team_work/preview.rs",
                   "quote": "preview.rs:1-17,30-37,321-339 manages interactive runtime; links.rs:123-132 emits active permitted preview URL. read threads supplies screenshots/metadata, not live interaction."
                 }
-              ]
+              ],
+              "departure": true
             }
           }
         ],
@@ -7049,7 +7097,8 @@
                   "path": "apps/studio/server/src/source/changes.rs",
                   "quote": "Browser and path MCP use approve_as as the same authorized Lena; server.rs:1107-1118 -> source/changes.rs:838-863,521-564. Reviewed head/base and live manage_org remain required."
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -7182,7 +7231,8 @@
                       "path": "apps/studio/server/src/source/changes.rs",
                       "quote": "Optional exact-change browser review/approval has the same permitted-actor read and revision-bound approve_as MCP operation; no personal-auth ceremony replaces it."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -7230,7 +7280,8 @@
                       "path": "apps/studio/server/src/source/changes.rs",
                       "quote": "| D5 | Requester/reviewer without manage_org: opens thread, walkthrough, exact GitHub PR; cannot approve Studio GitHub change. Authorized admin's bot can approve via path above | Direct link | `source/changes.rs:152–166`; `source/changes/github_tests.rs:276–299`; `system_mcp/links.rs:24–35`; `system_mcp/tools/tests.rs:2230–2241` | Permission test covers denial; no retained cross-person handoff/approval eval established | Proven access restriction and links; proactive routing to a particular admin not established |"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -7332,6 +7383,13 @@
                 "optionalInputs": [
                   "instanceId"
                 ]
+              },
+              "caller": "bot",
+              "after": {
+                "kind": "personmessage",
+                "source": "authored",
+                "screen": 0,
+                "turn": 0
               }
             }
           }
@@ -7493,7 +7551,8 @@
                       "quote": "This branch stipulates no account connection; server.rs:80-94 gives manual steps because invite_teammate is not available on the current Studio connection."
                     }
                   ],
-                  "available": false
+                  "available": false,
+                  "departure": true
                 }
               }
             ]
@@ -7650,7 +7709,8 @@
                       "path": "apps/studio/server/src/system_mcp/ontology.md",
                       "quote": "The steps below require the identity provider to allow local password\nauthentication. If it does not, the handoff instead explains how to enable it\nor invite an existing SSO identity. Studio creates no new account or invitation\nuntil this policy permits the password-based link.\n\n1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.\n2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.\n3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.\n4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.\n5. Do not use Create an account on the login page to join this team. Use the private invitation link."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               },
               {
@@ -7803,7 +7863,8 @@
                       "path": "cmd/dashboard/src/agent/organizations.rs",
                       "quote": "Authorized account-write inviter can request explicit organization/instance role change; set_member_role -> organizations.rs:91-103 shared set_member_as, grant_instance_access -> instances.rs:244-290 shared grant_as."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -7880,7 +7941,8 @@
                       "path": "cmd/dashboard/src/agent/api.rs",
                       "quote": "api.rs:681-704 implements authorized instance-filterable list_invitations; agent/mcp.rs:37 directs waiting-status reads to that tool, :1177-1178 registers read/members authority."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -7892,7 +7954,7 @@
           {
             "kind": "person",
             "actor": "teammate",
-            "surface": "email",
+            "surface": "account",
             "text": "Open the invitation email’s recipient-bound link.",
             "id": "open-invitation-and-sign-up",
             "references": [
@@ -7921,7 +7983,7 @@
             },
             "verification": {
               "status": "holds",
-              "reason": "team-m12 is one recipient-bound invitation/signup ceremony; opening its email link is the entry, not another exit.",
+              "reason": "The invitation email is arrival context. This compound recipient-bound ceremony targets Dashboard account signup; opening the email link does not create a separate destination or departure.",
               "references": [
                 {
                   "kind": "journey",
@@ -7934,7 +7996,8 @@
                   "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
-              ]
+              ],
+              "departure": true
             },
             "subacts": [
               {
@@ -8017,7 +8080,8 @@
                   "file": "3-teammate.json",
                   "step": "marcus-creates-an-account-and-joins"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -8076,7 +8140,8 @@
                   "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
                   "path": "cmd/dashboard/src/api.rs"
                 }
-              ]
+              ],
+              "departure": true
             }
           }
         ],
@@ -8132,7 +8197,8 @@
                       "path": "cmd/dashboard/src/api.rs",
                       "quote": "| C4 · Teammate opens the invitation, signs up and accepts | 11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email | Direct link | D `api.rs:1488–1499`; `mail.rs:175–187`; `web/src/App.tsx:96`; `pages/settings.tsx:264–270,321–327`; recipient checks `api.rs:1548–1580` | INV-37 contract; recipient preview/acceptance source; no new browser run | Proven scoped token; person still signs in |"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -8187,7 +8253,8 @@
                       "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
                       "quote": "| C4 | 15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity | Direct link | S `server/crates/studio-identity/src/auth/identity_admin.rs:231–248`; `auth/identity_local_tests.rs:366–379,385–444` | `postgres_standalone_private_invitation_accepts_and_returns_without_authority`; invalid/revoked/expiry/policy tests `:462` | Proven generated scope and test contract, not live browser |"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -8378,7 +8445,8 @@
                       "path": "apps/studio/server/src/system_mcp/people.rs",
                       "quote": "This is the connected authorized Studio administrator’s action, not Viewer self-elevation. people.rs:175-220 grants exact role/member/resource under live delegation policy."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -8413,7 +8481,8 @@
                   "file": "3-teammate.json",
                   "step": "marcus-connects-bot"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -8480,7 +8549,8 @@
                   "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                   "path": "apps/studio/web/src/AgentConsent.tsx"
                 }
-              ]
+              ],
+              "departure": true
             }
           },
           {
@@ -8533,7 +8603,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -8582,7 +8653,8 @@
                       "path": "apps/studio/web/src/AgentConnections.tsx",
                       "quote": "| C6 | 21. Claude without add-server capability: manually add custom connector in Customize → Connectors → Add | By hand | S `AgentConnections.tsx:209–210`; `flows/bots.json:178`; `flows/3-teammate.json:778,798`; D `agent/next_step.rs:72` | Existing recording pre-connected Claude; no direct-import assertion found | Proven product instructions/recorded observation, external UI may change |"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -8630,7 +8702,8 @@
                       "path": "apps/studio/web/src/AgentConnections.tsx",
                       "quote": "| C6 | 22. Grok without add-server capability: same generic “Add this MCP server” handoff; no host-import URL provided | By hand | S `AgentConnections.tsx:209–210`; D `agent/next_step.rs:72`; S `flows/3-teammate.json:692` says sign-in was already added in setup | No teammate connect run; generic handoff source only | Proven fallback; actual Grok auto-add capability not established by this audit |"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -8722,7 +8795,8 @@
               ],
               "selection": {
                 "result": "publishedKnowledge"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -8942,7 +9016,8 @@
               ],
               "selection": {
                 "result": "teammate"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -9191,7 +9266,8 @@
               ],
               "selection": {
                 "result": "teammateAnswer"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -9245,7 +9321,7 @@
                 "mcpPath": null,
                 "verification": {
                   "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
+                  "reason": "The routed question grants authority to read and answer only that question through the recipient connection, not read/comment access to the private Chief conversation in Studio. This browser alternative is a verified absence, not a supported departure.",
                   "references": [
                     {
                       "kind": "source",
@@ -9261,7 +9337,8 @@
                       "path": "apps/studio/server/src/intelligence/presentation/inputs.rs",
                       "quote": "async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppResult<Value> {\n    operations::validate_operation(&input.operation_id)?;\n    let conversation = conversations::load(state, actor, id, \"comment\").await?;\n    let mut context = browser_context(\n        state,\n        actor,\n        conversation.org,\n        conversation.thread.or(Some(id)),\n    )\n    .await?;\n    context.conversation_id = Some(id);\n    let readable = conversations::load(state, actor, id, \"read\").await?;\n    capture_native_inputs(state, &context, &readable).await?;\n    reply_in(state, &context, &conversation, input).await"
                     }
-                  ]
+                  ],
+                  "departure": false
                 }
               }
             ]
@@ -9337,7 +9414,8 @@
               ],
               "selection": {
                 "result": "completed"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -9424,7 +9502,8 @@
               ],
               "selection": {
                 "result": "invocation"
-              }
+              },
+              "caller": "bot"
             }
           },
           {
@@ -9474,7 +9553,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -9660,7 +9740,8 @@
                       "path": "apps/studio/server/src/knowledge_files/retrieval.rs",
                       "quote": "Capture sends reviewer to generic Knowledge; show_decision maps to read knowledge and retrieval.rs:180-193 returns the same readable proposal under ordinary authority-filtered read access."
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]
@@ -9710,7 +9791,7 @@
           {
             "id": "record-accept",
             "kind": "call",
-            "actor": "teammate-bot",
+            "actor": "card",
             "surface": "bot",
             "references": [
               {
@@ -9754,13 +9835,19 @@
               ],
               "selection": {
                 "result": "success"
+              },
+              "caller": "card",
+              "after": {
+                "kind": "cardaction",
+                "source": "authored",
+                "screen": 0
               }
             }
           },
           {
             "id": "refresh-card",
             "kind": "call",
-            "actor": "teammate-bot",
+            "actor": "card",
             "surface": "bot",
             "references": [
               {
@@ -9805,6 +9892,12 @@
               ],
               "selection": {
                 "result": "success"
+              },
+              "caller": "card",
+              "after": {
+                "kind": "cardaction",
+                "source": "authored",
+                "screen": 0
               }
             }
           }
@@ -10105,7 +10198,8 @@
               ],
               "selection": {
                 "result": "success"
-              }
+              },
+              "caller": "bot"
             }
           }
         ],
@@ -10274,7 +10368,8 @@
                       "file": "2-sign-up.json",
                       "step": "turn-on-updates-in-this-chat"
                     }
-                  ]
+                  ],
+                  "departure": true
                 }
               }
             ]

@@ -1,8 +1,8 @@
-import { flowCast, indexHash } from "./mcp-apps-index.mjs";
+import { flowCast, indexHash, SURFACES } from "./mcp-apps-index.mjs";
 import { toolKey, toolLabel } from "./mcp-surface-index.mjs";
 
 export const MATRIX_CALL_MARKS = [
-  { id: "actual", label: "The bot makes this call here" },
+  { id: "actual", label: "This call is made here" },
   { id: "potential", label: "The bot has this call; a person opens our page instead" },
 ];
 
@@ -26,7 +26,7 @@ function canonicalPlaceIds(id, placesById, ancestors = []) {
 }
 
 function exitGroup(move) {
-  if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds" || !move.owner) return null;
+  if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds" || move.verification.departure !== true || !move.owner) return null;
   return move.owner === "ours" ? "on-platform-off-bot" : "off-platform";
 }
 
@@ -55,6 +55,17 @@ function hasExchange(screens) {
     || screens.some(screen => screen.conversation && hasExchange(screen.conversation.screens));
 }
 
+function flattenScreens(screens) {
+  return screens.flatMap(screen => screen.conversation ? flattenScreens(screen.conversation.screens) : [screen]);
+}
+
+function isFairRecording(entry, step) {
+  if (entry.step !== step.id || entry.blocked || entry.setup || entry.departs !== null) return false;
+  if (entry.who && step.who && entry.who !== step.who) return false;
+  if (Object.values(entry).some(value => typeof value === "string" && /\b(?:stands?|standing|stood)[ -]in\b/i.test(value))) return false;
+  return hasExchange(entry.screens ?? []);
+}
+
 function moveReferences(move) {
   return [
     ...move.references,
@@ -70,7 +81,7 @@ function hasMissingMcpPath(move) {
 }
 
 export function deriveMoveKind(move) {
-  if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds") return null;
+  if (move.kind !== "person" || move.entry || !move.place || move.verification?.status !== "holds" || move.verification.departure !== true) return null;
   if (move.owner === "client") return "client";
   if (move.owner === "outside" || move.mustBeBrowser) return "direct-link";
   if (move.owner === "ours" && move.verification.available !== false && move.verification.available !== null && move.mcpPath?.available === true && move.mcpPath.operations.length > 0) return "by-hand";
@@ -154,7 +165,7 @@ export function deriveCallPayload(schemas, operation, selection) {
   const fields = variant.fields.filter(field => !field.conditional).map(field => field.name);
   const outputFields = unique([...(variant.preferred ?? []).filter(name => fields.includes(name)), ...fields]).slice(0, 6);
   const remaining = variant.fields.some(field => field.conditional) ? 0 : fields.length - outputFields.length;
-  const summary = outputFields.join(", ") + (remaining ? ` +${remaining}` : "");
+  const summary = outputFields.join(", ") + (remaining ? ` and ${remaining} more` : "");
   const payload = {
     name: schema.path === null ? schema.method : `${schema.method} ${schema.path}`,
     inputFields, outputFields,
@@ -202,10 +213,40 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, ca
     if (!tool) fail(`unknown operation ${key}`);
     return tool;
   }
+  function validateAfter(after, call, link, context) {
+    if (after === undefined) return;
+    if (!after || Object.keys(after).some(key => !["kind", "source", "platform", "index", "screen", "turn"].includes(key))
+      || !["personmessage", "card", "cardaction"].includes(after.kind)
+      || !["authored", "recorded"].includes(after.source)
+      || !Number.isInteger(after.screen) || after.screen < 0) fail(`invalid call event ${context}`);
+    if (!link || !call.references.some(ref => ref.kind === "journey" && ref.file === link.file && ref.step === link.step)) fail(`call event needs matching journey reference ${context}`);
+    const { flow, step } = resolveStep(link);
+    let screens = step.screens ?? [];
+    if (after.source === "recorded") {
+      if (typeof after.platform !== "string" || !after.platform || !Number.isInteger(after.index) || after.index < 0) fail(`invalid recorded call event ${context}`);
+      const entry = flow.observed?.[after.platform]?.[after.index];
+      if (!entry || entry.step !== step.id) fail(`unknown recorded call event ${context}`);
+      screens = entry.screens ?? [];
+    } else if (after.platform !== undefined || after.index !== undefined) fail(`authored call event has recording coordinates ${context}`);
+    const screen = flattenScreens(screens)[after.screen];
+    if (after.kind === "personmessage") {
+      if (!Number.isInteger(after.turn) || after.turn < 0 || screen?.chat?.[after.turn]?.from !== "person") fail(`call event is not a person message ${context}`);
+    } else {
+      if (after.turn !== undefined || typeof screen?.card !== "string" || !screen.card) fail(`call event is not a card ${context}`);
+      if (after.kind === "cardaction") {
+        const [surfaceId, stateId] = screen.card.split("/");
+        const state = SURFACES.find(surface => surface.id === surfaceId)?.states.find(state => state.id === stateId);
+        if (!state?.act?.click) fail(`call event has no card action ${context}`);
+        const method = catalog.payloadSchemas.operations[call.operation]?.method;
+        if (!method || !Object.hasOwn(state.calls ?? {}, method)) fail(`card action does not make call ${context}`);
+      }
+    }
+  }
   function verification(value, context) {
     if (value === undefined) return;
     if (!value || !["holds", "wrong", "unproven"].includes(value.status) || !value.reason) fail(`invalid verification on ${context}`);
     if (![true, false, null, undefined].includes(value.available)) fail(`invalid verification availability on ${context}`);
+    if (value.departure !== undefined && typeof value.departure !== "boolean") fail(`invalid verification departure ${context}`);
     references(value.references, `verification ${context}`);
   }
   for (const definition of definitions) {
@@ -241,11 +282,12 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, ca
           references(subact.references, `subact ${id}/${subact.id}`);
         }
         references(move.references, `move ${id}/${move.id}`);
-        if (!actorIds.has(move.actor) || move.surface && !SURFACE_IDS.has(move.surface)) fail(`unknown move actor/surface ${id}/${move.id}`);
+        if ((!actorIds.has(move.actor) && !(move.kind === "call" && move.actor === "card")) || move.surface && !SURFACE_IDS.has(move.surface)) fail(`unknown move actor/surface ${id}/${move.id}`);
         if (move.kind !== "call" && move.call) fail(`non-call move contains call ${id}/${move.id}`);
         if (move.kind === "person") {
           if (![null, "ours", "outside", "client"].includes(move.owner)) fail(`unknown person owner ${id}/${move.id}`);
           if (move.place !== null && !placesById.has(move.place)) fail(`unknown place ${id}/${move.place}`);
+          if (!move.entry && move.place && ["account", "studio"].includes(move.surface) && move.owner !== "ours") fail(`owned surface has outside owner ${id}/${move.id}`);
           if (move.mustBeBrowser) references(Array.isArray(move.rule) ? move.rule : [move.rule].filter(Boolean), `browser rule ${id}/${move.id}`);
           let mcpPath = null;
           if (move.mcpPath) {
@@ -257,12 +299,17 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, ca
           return { ...move, placeLabel: move.place === null ? null : placesById.get(move.place).label, mcpPath, flowKind: deriveMoveKind(move) };
         }
         if (move.kind === "call") {
-          if (!["bot", "teammate-bot"].includes(move.actor) || move.surface !== "bot") fail(`call must be bot-facing ${id}/${move.id}`);
+          const { caller } = move.call;
+          if (!["bot", "card"].includes(caller)) fail(`invalid call caller ${id}/${move.id}`);
+          if (move.surface !== "bot" || (caller === "card" ? move.actor !== "card" : !["bot", "teammate-bot"].includes(move.actor))) fail(`call caller does not match actor/surface ${id}/${move.id}`);
           references(move.call.references, `call ${id}/${move.id}`);
+          if (caller === "card" && !move.call.references.some(ref => ref.kind === "source" && ref.path.includes("/mcp-apps/cards/"))) fail(`card caller needs handler source ${id}/${move.id}`);
           const noJourney = !definition.link || findings.some(finding => finding.kind === "no-journey" && finding.path === path && (!finding.move || finding.move === move.id) && (!finding.call || finding.call === move.call.operation));
           if (!move.call.references.some(ref => ref.kind === "source") || !noJourney && !move.call.references.some(ref => ref.kind === "journey")) fail(`call needs source and journey references ${id}/${move.id}`);
           const { runs, selection, ...call } = move.call;
           const tool = operation(call.operation);
+          if (tool.cardOnly && caller !== "card") fail(`card-only operation has bot caller ${id}/${move.id}`);
+          validateAfter(call.after, call, definition.link, `${id}/${move.id}`);
           const payload = deriveCallPayload(catalog.payloadSchemas, call.operation, selection);
           return { ...move, flowKind: null, call: { ...call, payload, tool, ...(runs ? { run: operation(runs) } : {}) } };
         }
@@ -296,7 +343,7 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, ca
         let selected;
         for (const platform of platforms) {
           const entries = flow.observed?.[platform] ?? [];
-          const index = entries.findIndex(entry => entry.step === step.id && !entry.blocked && (hints.includes(platform) || !entry.setup && entry.departs === null) && hasExchange(entry.screens ?? []));
+          const index = entries.findIndex(entry => isFairRecording(entry, step));
           if (index < 0) continue;
           selected = entries[index];
           screens = selected.screens;
@@ -309,6 +356,16 @@ export function buildJourneyFlow({ map, actions: definitions, groups, actors, ca
       }
       if (screens.length) conversation.push({ ...definition.link, flow, screens, cast, who, source });
       journey = { ...resolved, href: indexHash({ tab: "flows", sub: "web", flow: flow.id, step: resolved.index + 1, platform: "", splices: false }) };
+    }
+    for (const move of [...moves, ...otherPaths.flatMap(path => path.moves)]) {
+      if (move.kind !== "call") continue;
+      const { after, ...call } = move.call;
+      const selected = conversation[0];
+      const source = selected?.source;
+      const sameJourney = selected && call.references.some(ref => ref.kind === "journey" && ref.file === selected.file && ref.step === selected.step);
+      const matches = after && sameJourney && source.kind === after.source
+        && source.platform === after.platform && source.index === after.index;
+      move.call = matches ? { ...call, anchor: after } : call;
     }
     const missingMcpPaths = summarizeMissingMcpPaths({ id, moves, otherPaths });
     const calls = { tools: unique(callMoves.map(move => move.call.tool)), missing: moves.filter(move => move.kind === "missing").map(move => ({ name: move.text, group: id })) };

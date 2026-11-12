@@ -303,7 +303,7 @@ try {
   await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), initiallyDark);
   await page.setViewportSize({ width: 1440, height: 900 });
   console.log('PASS: light and dark overview fits at 1440x900 and 1568x1000 with full unclipped 14px titles and ownership labels of at most two lines');
-  const linkedBoxes = overviewBoxes.filter(box => box.link && !emptyPane(STEP_PANELS[box.id]));
+  const linkedBoxes = overviewBoxes.filter(box => box.link);
   assert.ok(linkedBoxes.length, 'overview has authored journey links');
   assert.deepEqual([...chartHrefs], overviewBoxes.filter(box => STEP_PANELS[box.id].opens).map(box => [box.id, OVERVIEW_LINKS[box.id]]),
     'each opening card has the exact step-selection deep link');
@@ -386,8 +386,8 @@ try {
     const context = id;
     const empty = emptyPane(model);
     const emptyLine = panel.locator('[data-action-empty]');
-    assert.equal(await emptyLine.count(), Number(empty), `${context}: the empty line appears only with neither source nor calls`);
-    if (empty) assert.equal(await emptyLine.textContent(), 'The journey has nothing for this step yet.');
+    assert.equal(await emptyLine.count(), Number(empty && !model.journey), `${context}: only empty panes without a journey show the muted line`);
+    if (empty && !model.journey) assert.equal(await emptyLine.textContent(), 'The journey has nothing for this step yet.');
     if (['D3', 'D7'].includes(id)) assert.equal(empty, true, `${id}: the genuinely empty pane is covered`);
     assert.equal(await panel.locator('.overview-step-actor, .mcp-talk-cost, [data-action-paths], [data-other-paths], [data-action-narrator], .mcp-talk-evals, .mcp-talk-kinds, .mcp-talk-again, [data-hole]').count(), 0,
       `${context}: pane has no actor, cost, path, narrator, eval, classification, repeated-call or gap widgets`);
@@ -398,12 +398,17 @@ try {
     model.moves.filter(move => move.kind === 'call').map(move => move.call.operation),
     `${context}: compact calls retain authored chronological order`);
     const journeyLink = panel.getByRole('link', { name: 'Open the journey', exact: true });
-    assert.equal(await journeyLink.count(), Number(Boolean(model.journey && !empty)),
-      `${context}: empty panes never offer a dead-end journey link`);
-    if (model.journey && !empty) assert.equal(await journeyLink.getAttribute('href'), model.journey.href);
+    assert.equal(await journeyLink.count(), Number(Boolean(model.journey)),
+      `${context}: every linked action retains its journey destination, including empty panes`);
+    if (model.journey) assert.equal(await journeyLink.getAttribute('href'), model.journey.href);
     const screens = model.conversation.flatMap(exchange => JSON.parse(fillBot(JSON.stringify(exchange.screens), BOTS.platforms,
       { cast: exchange.cast ?? flowCast(exchange.flow) })));
     for (const exchange of model.conversation) {
+      if (exchange.source.kind === 'recorded') {
+        const recording = exchange.flow.observed[exchange.source.platform][exchange.source.index];
+        assert.ok(!recording.blocked && !recording.setup && !recording.departs,
+          `${context}: only an eligible recording is borrowed, even with a platform hint`);
+      }
       if (!exchange.screens.some(screen => screen.conversation)) {
         const captions = await panel.locator('.journey-frame-person').allTextContents();
         assert.ok(captions.includes(exchange.who), `${context}: the selected conversation retains its actual speaker`);
@@ -437,39 +442,76 @@ try {
           .map(node => node.textContent).join('')), expectedText, `${context}: complete authored message ${at} verbatim`);
       assert.deepEqual(await bubble.locator('.mcp-index-wireframe-button').allTextContents(), turn.options ?? []);
     }
+    const callMoves = model.moves.filter(move => move.kind === 'call');
+    const cardActions = new Set(callMoves.filter(move => move.call.anchor?.kind === 'cardaction').map(move => move.call.anchor.screen));
     const productCards = authoredScreens.filter(screen => screen.card);
-    assert.equal(await panel.locator('iframe').count(), productCards.length, `${context}: authored product cards survive`);
-    for (let at = 0; at < productCards.length; at++) {
+    assert.equal(await panel.locator('iframe').count(), productCards.length + cardActions.size,
+      `${context}: product cards survive, with initial and result states around card-action calls`);
+    for (let at = 0; at < productCards.length + cardActions.size; at++) {
       const card = panel.frameLocator('iframe').nth(at);
       await card.locator('body[data-status="ready"] #root > *').first().waitFor();
-      assert.ok((await card.locator('#root').innerText()).trim(), `${context}: real product card ${productCards[at].card}`);
+      assert.ok((await card.locator('#root').innerText()).trim(), `${context}: real product card ${at}`);
     }
     const sourcePiece = panel.locator('[data-action-conversation]');
-    assert.equal(await sourcePiece.count(), Number(!empty), `${context}: empty panes contain only the muted paragraph, not a frame wrapper`);
+    assert.equal(await sourcePiece.count(), Number(!empty), `${context}: empty panes have no frame wrapper`);
     assert.equal(await panel.locator('.mcp-index-surface[data-agent]').count(), Number(!empty),
       `${context}: each nonempty pane uses one Invite-style agent frame`);
-    const callMoves = model.moves.filter(move => move.kind === 'call');
     const callsPiece = panel.locator('[data-action-calls]');
-    assert.equal(await callsPiece.count(), Number(callMoves.length > 0), `${context}: calls appear once only when present`);
-    if (callMoves.length && turns.length) {
-      assert.equal(await sourcePiece.locator('[data-action-calls]').count(), 1, `${context}: actual chat owns its inline calls`);
-      assert.ok(await callsPiece.evaluate(calls => {
-        const frame = calls.closest('.mcp-index-surface');
-        if (!frame) return false;
-        const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-        const person = frame.querySelector('.chat-message-outgoing');
-        const bots = [...frame.querySelectorAll('.chat-message-assistant')];
-        const reply = person ? bots.find(bot => follows(person, bot)) : bots.at(-1);
-        const card = frame.querySelector('iframe');
-        return (!person || follows(person, calls)) && (reply ? follows(calls, reply) : Boolean(card && follows(calls, card)));
-      }), `${context}: request, calls, then actual reply/card; bot-only calls precede final verification`);
-    } else if (callMoves.length) {
-      assert.equal(await sourcePiece.locator('[data-action-calls]').count(), 1, `${context}: non-chat calls remain inside the same frame`);
-      assert.ok(await callsPiece.evaluate(calls => {
-        const frame = calls.closest('.mcp-index-surface[data-agent]');
-        const body = frame?.querySelector('.mcp-index-surface-body');
-        return Boolean(body && body.lastElementChild === calls);
-      }), `${context}: non-chat calls append below the native source inside the shared frame`);
+    const placements = new Set(callMoves.map(move => move.call.anchor
+      ? `${move.call.anchor.screen}:${move.call.anchor.turn ?? move.call.anchor.kind}` : 'unordered'));
+    assert.equal(await callsPiece.count(), placements.size, `${context}: calls group only at their supported event or after the conversation`);
+    assert.deepEqual(await panel.locator('[data-call-move]').evaluateAll(rows => rows.map(row => ({
+      id: row.dataset.callMove, caller: row.dataset.caller,
+    }))), callMoves.map(move => ({ id: move.id, caller: move.call.caller })), `${context}: each call preserves its actual caller`);
+    for (const move of callMoves) {
+      const row = panel.locator(`[data-call-move="${move.id}"]`);
+      const anchor = move.call.anchor;
+      assert.equal(await row.locator('.mcp-talk-call').count(), 1, `${context}/${move.id}: call appears exactly once`);
+      if (!anchor) {
+        assert.ok(await row.evaluate(row => {
+          const group = row.closest('[data-action-calls]');
+          const body = group?.closest('.mcp-index-surface[data-agent]')?.querySelector('.mcp-index-surface-body');
+          return Boolean(body && body.lastElementChild === group);
+        }), `${context}/${move.id}: unknown ordering stays after the conversation inside the same frame`);
+      } else if (anchor.kind === 'personmessage') {
+        const turnIndex = authoredScreens.slice(0, anchor.screen).reduce((count, screen) => count + (screen.chat?.length ?? 0), 0) + anchor.turn;
+        assert.equal(turns[turnIndex].from, 'person', `${context}/${move.id}: the anchor names a person’s message`);
+        assert.ok(await row.evaluate((row, turnIndex) => {
+          const group = row.closest('[data-action-calls]');
+          const bubble = row.closest('.mcp-index-surface').querySelectorAll('.chat-message')[turnIndex];
+          return group.previousElementSibling === bubble;
+        }, turnIndex), `${context}/${move.id}: calls follow their exact person message, not the first request by inference`);
+      } else if (anchor.kind === 'cardaction') {
+        assert.ok(await row.evaluate(row => {
+          const group = row.closest('[data-action-calls]');
+          return group.previousElementSibling?.dataset.cardStage === 'before'
+            && group.nextElementSibling?.dataset.cardStage === 'after';
+        }), `${context}/${move.id}: the reviewed card precedes its calls and the resulting card follows them`);
+      } else {
+        const cardIndex = authoredScreens.slice(0, anchor.screen).filter(screen => screen.card).length
+          + [...cardActions].filter(screen => screen < anchor.screen).length;
+        assert.ok(await row.evaluate((row, cardIndex) => {
+          const group = row.closest('[data-action-calls]');
+          const card = row.closest('.mcp-index-surface').querySelectorAll('iframe')[cardIndex];
+          return group.previousElementSibling === card;
+        }, cardIndex), `${context}/${move.id}: the call follows its evidenced card`);
+      }
+    }
+    if (id === 'C1') {
+      assert.ok(callMoves.every(move => move.call.caller === 'bot' && move.call.anchor?.kind === 'personmessage'),
+        'C1: bot calls are anchored to the evidenced person request');
+    }
+    if (id === 'C7') {
+      assert.equal(model.conversation[0].source.kind, 'authored', 'C7 does not borrow a substituted-person recording');
+      assert.ok(callMoves.every(move => move.call.caller === 'bot' && !move.call.anchor),
+        'C7: the mismatched recording anchor stays unresolved and the bot call appends');
+    }
+    if (id === 'E8') {
+      assert.equal(model.conversation[0].source.kind, 'authored', 'E8 uses the authored card rather than the substituted-person recording');
+      assert.deepEqual(callMoves.map(move => move.call.caller), ['card', 'card'], 'accept and refresh belong to the card, not the bot');
+      assert.ok(callMoves.every(move => move.call.anchor?.kind === 'cardaction' && move.call.anchor.screen === 0));
+      await panel.frameLocator('[data-card-stage="before"] iframe').getByRole('button', { name: 'Accept', exact: true }).waitFor();
+      await panel.frameLocator('[data-card-stage="after"] iframe').getByText('Accepted guidance', { exact: true }).waitFor();
     }
     for (const payload of await panel.locator('.mcp-talk-payload dd').allTextContents()) {
       assert.ok(payload.trim(), `${context}: no empty payload label`);
@@ -600,6 +642,9 @@ try {
         style: { width: style.width, height: style.height, border: style.border, borderRadius: style.borderRadius, backgroundColor: style.backgroundColor } };
     }));
     assert.deepEqual(keyMarks.map(({ id, label }) => ({ id, label })), MATRIX_CALL_MARKS, 'key has one actual and one potential mark');
+    const matrixInk = await matrix.evaluate(table => getComputedStyle(table).color);
+    assert.equal(await matrixKey.locator('[data-call-mark="potential"] > span').evaluate(mark => getComputedStyle(mark).borderColor),
+      matrixInk, `${theme}: hollow call marks use the full-contrast neutral ink outline`);
     assert.equal(await matrix.locator('caption').count(), 0, 'no explanatory how-to-read copy');
     assert.equal(await matrix.locator('tfoot th').textContent(), 'Actions');
     assert.deepEqual(await matrix.locator('[data-matrix-column]').evaluateAll(columns => columns.map(column => ({
@@ -768,10 +813,9 @@ try {
     const calls = callsForStep(flow, flow.steps.find(step => step.id === link.step));
     counts.tools += Number(calls.tools.length > 0);
     counts.missing += Number(calls.missing.length > 0);
-    counts.personOnly += Number(MCP_SURFACE.stepCoverage[`${link.file}#${link.step}`]?.kind === 'person-only');
     return counts;
-  }, { tools: 0, missing: 0, personOnly: 0 });
-  console.log(`PASS: ${linkedBoxes.length} chart panels preserve ${distinctLinkedSteps.length} distinct journey destinations; ${linkedCounts.tools} show tool calls, ${linkedCounts.missing} show missing tool calls, ${linkedCounts.personOnly} are person-only`);
+  }, { tools: 0, missing: 0 });
+  console.log(`PASS: ${linkedBoxes.length} chart panels preserve ${distinctLinkedSteps.length} distinct journey destinations; ${linkedCounts.tools} show tool calls, ${linkedCounts.missing} show missing tool calls`);
   await index.locator(`button[title="${FLOWS[0].id}"]`).click();
   console.log(`PASS: ${OVERVIEW.entryName} shows ${overviewBoxes.length} openable actions and preserves all ${linkedBoxes.length} authored links`);
   const journeyRowStyle = await index.locator(`button[title="${FLOWS[0].id}"]`).evaluate(row => {
