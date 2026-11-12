@@ -19,6 +19,7 @@
     ".dagger",
     ".dockerignore",
     "LICENSE",
+    "apps/agent/extensions/service-lifecycle",
     "apps/studio",
     "dagger.json",
     "packages/dependency-preparation",
