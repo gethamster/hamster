@@ -132,6 +132,7 @@ fn admissible_error(error: &AppError) -> bool {
             | AppError::LoginExpired
             | AppError::ReauthenticationRequired
             | AppError::Forbidden
+            | AppError::ThreadMessagePermission { .. }
             | AppError::NotFound
             | AppError::Invalid(_)
     )

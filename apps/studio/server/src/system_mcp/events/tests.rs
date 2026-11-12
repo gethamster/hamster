@@ -1012,6 +1012,73 @@ async fn mcp(
     settings::execute_with(state, grant, operation, &args, &Sender::loopback()).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_webhook_deletion_requires_the_connections_owner() -> anyhow::Result<()> {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    studio_db::test_util::isolated("mcp_webhook_owner", |pool| async move {
+        let mut state = state_for(pool.clone()).await?;
+        let mut configuration = config();
+        configuration.smoke_token = Some("webhook-owner-fixture".into());
+        state.config = Arc::new(configuration);
+        let owner = member(&state, "Webhook owner").await?;
+        let other = member(&state, "Other connection owner").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+            .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        state.authz.check(owner.actor_id, owner.org_id, owner.project_id, "read").await?;
+        assert!(matches!(
+            state.authz.check(owner.actor_id, owner.org_id, owner.org_id, "manage_org").await,
+            Err(crate::error::AppError::Forbidden)
+        ));
+        let mut cookies = Vec::new();
+        for actor in [owner.actor_id, other.actor_id] {
+            let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                [Uuid::new_v4().into_bytes(), Uuid::new_v4().into_bytes()].concat(),
+            );
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'webhook-csrf','smoke',now()+interval '1 hour')")
+                .bind(Uuid::new_v4()).bind(actor).bind(hex::encode(Sha256::digest(token.as_bytes())))
+                .execute(&pool).await?;
+            cookies.push(format!("studio-session-{}={token}", &hex::encode(Sha256::digest(state.config.public_origin.as_bytes()))[..12]));
+        }
+        let (url, _) = listen(false).await;
+        for grant in [&owner, &other] {
+            mcp(&state, grant, "webhook.save", json!({"url":url})).await?;
+        }
+        let snapshot = "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM mcp_event_subscriptions t";
+        let other_before = store::held(&pool, other.id).await?;
+        let app = settings::router().with_state(state.clone());
+        for (case, cookie, active, expected) in [
+            ("another owner", &cookies[1], true, StatusCode::NOT_FOUND),
+            ("inactive owner", &cookies[0], false, StatusCode::NOT_FOUND),
+            ("active viewer owner", &cookies[0], true, StatusCode::NO_CONTENT),
+        ] {
+            sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+                .bind(owner.org_id).bind(owner.actor_id).bind(active).execute(&pool).await?;
+            let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+            let response = app.clone().oneshot(Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/agent-connections/{}/webhook", owner.id))
+                .header("cookie", cookie)
+                .header("origin", "http://localhost")
+                .header("x-studio-csrf", "webhook-csrf")
+                .body(Body::empty())?).await?;
+            assert_eq!(response.status(), expected, "{case}");
+            if expected != StatusCode::NO_CONTENT {
+                let after: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
+                assert_eq!(after, before, "{case}: refused delete changed subscriptions");
+            } else {
+                assert!(store::held(&pool, owner.id).await?.is_empty());
+            }
+            assert_eq!(store::held(&pool, other.id).await?, other_before, "{case}: another connection changed");
+        }
+        Ok(())
+    }).await
+}
+
 async fn step(state: &AppState, thread: Uuid, sql: &str) -> anyhow::Result<()> {
     sqlx::query(sql).bind(thread).execute(&state.pool).await?;
     sweep_and_settle(state).await

@@ -140,9 +140,12 @@ pub(crate) fn result<T>(
     use crate::error::AppError;
     let (outcome, code) = match result {
         Ok(_) => ("success", ""),
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::ReauthenticationRequired) => {
-            ("rejected", "authorization")
-        }
+        Err(
+            AppError::Unauthorized
+            | AppError::Forbidden
+            | AppError::ThreadMessagePermission { .. }
+            | AppError::ReauthenticationRequired,
+        ) => ("rejected", "authorization"),
         Err(AppError::Invalid(_)) => ("rejected", "invalid_arguments"),
         Err(
             AppError::Conflict(_)

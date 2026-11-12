@@ -89,15 +89,20 @@ fn challenge_points_clients_at_the_origin_metadata() {
 #[tokio::test]
 async fn requests_without_a_valid_token_are_challenged() -> anyhow::Result<()> {
     let app = app().await?;
-    let missing = app.clone().oneshot(post(INITIALIZE, &[])).await?;
-    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(www_authenticate(&missing), challenge(ORIGIN, false));
-    // A malformed token is refused before any lookup.
-    let invalid = app
-        .oneshot(post(INITIALIZE, &[("authorization", "Bearer not-a-token")]))
-        .await?;
-    assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(www_authenticate(&invalid), challenge(ORIGIN, true));
+    let root = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"/"}}}"#;
+    let subscription = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}}"#;
+    for body in [INITIALIZE, root, subscription] {
+        let missing = app.clone().oneshot(post(body, &[])).await?;
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(www_authenticate(&missing), challenge(ORIGIN, false));
+        // A malformed token is refused before any lookup, including read /.
+        let invalid = app
+            .clone()
+            .oneshot(post(body, &[("authorization", "Bearer not-a-token")]))
+            .await?;
+        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(www_authenticate(&invalid), challenge(ORIGIN, true));
+    }
     Ok(())
 }
 
@@ -852,6 +857,168 @@ async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<G
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Viewer',$5,now()+interval '1 hour')")
         .bind(grant.id).bind(actor).bind(grant.org_id).bind(grant.project_id).bind(uuid::Uuid::new_v4().to_string()).execute(pool).await?;
     Ok(grant)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and S3; creates and drops an isolated schema"]
+async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_knowledge_roles", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        for (label, roles, allowed, can_decide) in [
+            ("Editor", &["Editor"][..], true, false),
+            ("Content steward", &["Content steward"][..], true, true),
+            ("Reviewer", &["Reviewer"][..], false, true),
+            ("Viewer", &["Viewer"][..], false, false),
+            ("Admin+Viewer", &["Organization administrator", "Viewer"][..], false, false),
+        ] {
+            let actor = viewer(&state, &owner, label).await?;
+            sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+                .bind(actor.org_id).bind(actor.actor_id).execute(&pool).await?;
+            for role in roles {
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$4")
+                    .bind(uuid::Uuid::new_v4()).bind(actor.org_id).bind(actor.actor_id).bind(role)
+                    .execute(&pool).await?;
+            }
+            let call = |grant: &Grant, name: &'static str, arguments: Value| {
+                let (state, grant) = (state.clone(), grant.clone());
+                async move {
+                    let guard = agent_access::operation_guard(&state, grant.id).await?;
+                    let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                    anyhow::Ok(response["result"].clone())
+                }
+            };
+            let root = call(&actor, "read", json!({"path":"/"})).await?;
+            assert_eq!(root["isError"], false, "{label}: {root}");
+            assert!(root["structuredContent"]["knowledgeTypes"]["types"].is_array(), "{label}: {root}");
+            let snapshot = || async {
+                sqlx::query_scalar::<_, Value>(
+                    "SELECT jsonb_build_object(
+                        'head', (SELECT to_jsonb(h) FROM knowledge_file_heads h WHERE project_id=$1),
+                        'publications', (SELECT jsonb_agg(to_jsonb(p) ORDER BY revision) FROM knowledge_file_publications p WHERE project_id=$1),
+                        'resources', (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM resources r WHERE project_id=$1)
+                    )",
+                ).bind(owner.project_id).fetch_one(&pool).await
+            };
+            let before = snapshot().await?;
+            let document = uuid::Uuid::new_v4();
+            let path = format!("scope/{document}.md");
+            let content = format!("---\nid: {document}\ntype: scope\ntitle: Permission proposal\nstatus: proposed\n---\n# Permission proposal\n\nA valid proposed scope.\n");
+            let arguments = json!({
+                "path":format!("knowledge/{path}?key=create-{document}"),
+                "body":content
+            });
+            let created = call(&actor, "create", arguments.clone()).await?;
+            if allowed {
+                assert_eq!(created["isError"], false, "{label}: {created}");
+                assert_eq!(created["structuredContent"]["documentId"], json!(document), "{label}: {created}");
+                let revision: uuid::Uuid = serde_json::from_value(created["structuredContent"]["revision"].clone())?;
+                let stored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_file_publications p JOIN knowledge_file_heads h ON h.project_id=p.project_id AND h.revision=p.revision WHERE p.project_id=$1 AND p.revision=$2 AND p.actor_id=$3)")
+                    .bind(owner.project_id).bind(revision).bind(actor.actor_id).fetch_one(&pool).await?;
+                assert!(stored, "{label} publishes the actual project head");
+                let read = call(&actor, "read", json!({"path":format!("knowledge/{document}")})).await?;
+                assert_eq!(read["isError"], false, "{label}: {read}");
+                assert_eq!(read["structuredContent"]["document"]["standing"], "proposed", "{label}: {read}");
+                assert_eq!(read["structuredContent"]["revision"], json!(revision), "{label}: {read}");
+            } else {
+                assert_eq!(created["isError"], true, "{label}: {created}");
+                assert_eq!(created["structuredContent"]["error"]["code"], "forbidden", "{label}: {created}");
+                assert_eq!(snapshot().await?, before, "{label} leaves persisted knowledge unchanged");
+            }
+            let proposed = if allowed {
+                created
+            } else {
+                let seeded = call(&owner, "create", arguments).await?;
+                assert_eq!(seeded["isError"], false, "{label}: {seeded}");
+                seeded
+            };
+            let revision = proposed["structuredContent"]["revision"].as_str().unwrap();
+            let before_decision = snapshot().await?;
+            let decided = call(&actor, "update", json!({
+                "path":format!("knowledge/{document}/decision?key=accept-{document}&revision={revision}"),
+                "body":"accept"
+            })).await?;
+            if can_decide {
+                assert_eq!(decided["isError"], false, "{label}: {decided}");
+                assert_eq!(decided["structuredContent"]["action"], "accept", "{label}: {decided}");
+                assert_ne!(snapshot().await?, before_decision, "{label} persists acceptance");
+            } else {
+                assert_eq!(decided["isError"], true, "{label}: {decided}");
+                assert_eq!(decided["structuredContent"]["error"]["code"], "forbidden", "{label}: {decided}");
+                assert_eq!(snapshot().await?, before_decision, "{label} cannot change the exact proposed revision");
+            }
+            let read = call(&owner, "read", json!({"path":format!("knowledge/{document}")})).await?;
+            assert_eq!(read["isError"], false, "{label}: {read}");
+            assert_eq!(read["structuredContent"]["document"]["standing"],
+                if can_decide { "accepted" } else { "proposed" }, "{label}: {read}");
+            if !can_decide {
+                assert_eq!(read["structuredContent"]["revision"], revision, "{label}: {read}");
+            }
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_thread_question_and_delivery_paths_require_thread_read() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_thread_read_roles", |pool| async move {
+        use events::tests::{member, state_for, work};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let reader = viewer(&state, &owner, "Viewer").await?;
+        let blocked = viewer(&state, &owner, "Blocked viewer").await?;
+        let (thread, _) = work(&pool, &owner).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(thread).bind(blocked.actor_id)
+            .execute(&pool).await?;
+        let question = uuid::Uuid::new_v4();
+        let delivery = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-read-permission','Which region?',$3)")
+            .bind(question).bind(thread).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Read-only delivery')")
+            .bind(delivery).bind(thread).execute(&pool).await?;
+        let snapshot = || async {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT jsonb_build_object(
+                    'work', (SELECT to_jsonb(w) FROM team_work w WHERE thread_id=$1),
+                    'questions', (SELECT jsonb_agg(to_jsonb(q) ORDER BY id) FROM team_questions q WHERE thread_id=$1),
+                    'deliveries', (SELECT jsonb_agg(to_jsonb(d) ORDER BY sequence) FROM team_deliveries d WHERE thread_id=$1)
+                )",
+            ).bind(thread).fetch_one(&pool).await
+        };
+        let before = snapshot().await?;
+        for (collection, expected) in [("questions", question), ("deliveries", delivery)] {
+            for (grant, allowed) in [(&reader, true), (&blocked, false)] {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(
+                    state.clone(), grant.clone(), Some(guard), "read",
+                    json!({"path":format!("threads/{thread}/{collection}")}),
+                ).await?;
+                let result = &response["result"];
+                if allowed {
+                    assert_eq!(result["isError"], false, "{collection}: {result}");
+                    let content = &result["structuredContent"];
+                    let rows = content.as_array().or_else(|| content["result"].as_array())
+                        .expect("projected thread collection");
+                    assert_eq!(rows.len(), 1, "{collection}: {result}");
+                    assert_eq!(rows[0]["id"], json!(expected), "{collection}: {result}");
+                    if collection == "questions" {
+                        assert_eq!(rows[0]["question"], "Which region?", "{result}");
+                    } else {
+                        assert_eq!(rows[0]["state"], "queued", "{result}");
+                    }
+                } else {
+                    assert_eq!(result["isError"], true, "{collection}: {result}");
+                    assert_eq!(result["structuredContent"]["error"]["code"], "forbidden", "{collection}: {result}");
+                }
+                assert_eq!(snapshot().await?, before, "{collection} read leaves work unchanged");
+            }
+        }
+        Ok(())
+    }).await
 }
 
 #[tokio::test]
