@@ -197,12 +197,16 @@ pub(crate) async fn authorize_selected(
             || c.model_id != expected.model_id
             || c.provider != expected.provider
     }) {
-        return Err(AppError::Forbidden);
+        return Err(crate::model_access::denied(
+            "selection: current model selection differs from the reserved one",
+        ));
     }
     let live: bool = sqlx::query_scalar("SELECT tenant_id=$3 AND state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
         .bind(expected.connection_id).bind(expected.connection_revision).bind(tenant()?).fetch_one(conn).await?;
     if !live {
-        return Err(AppError::Forbidden);
+        return Err(crate::model_access::denied(
+            "selection: provider connection is not active and selected",
+        ));
     }
     Ok(())
 }

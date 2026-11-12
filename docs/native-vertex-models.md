@@ -66,7 +66,13 @@ SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gservicea
 
 ## Authorize the configured model
 
-The operator-configured model is authorized through the retained authenticated
+When an operator configures the hosted model, each organization starts with its
+platform connection selected. Studio adds it on the organization's first hosted
+model call and records the first active organization administrator as its
+authorizer. Studio adds it once: an organization that has had a connection for the
+provider keeps it, so a connection an administrator revoked stays revoked.
+
+An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM
 model binding, not the user-facing Provider Library:
 

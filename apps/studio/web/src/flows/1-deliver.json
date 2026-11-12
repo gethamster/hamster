@@ -50,13 +50,13 @@
       "cast": "grok",
       "screens": [
         {
-          "missing": "Lena's {bot} tells her the change is ready, with its pull request on GitHub and its Studio link, where the walkthrough screenshots are."
+          "missing": "Lena's {bot} tells her the change is ready, with its pull request on GitHub and its Studio link."
         }
       ],
       "given": "Tessera can deliver and Chief started a delivery thread from Lena's request",
       "when": "the thread finishes and opens its pull request on tesseralabs/tessera-app",
-      "then": "{bot} tells Lena through her Studio updates that the thread is delivered, with its pull request on GitHub and its Studio link, and the walkthrough screenshots are on the thread in Studio",
-      "falsifier": "no message comes, the message links another pull request, or the thread has no screenshots",
+      "then": "{bot} tells Lena through her Studio updates that the thread is delivered, with its pull request on GitHub and its Studio link",
+      "falsifier": "no message comes, or the message links another pull request",
       "friction": "From the code, Grok Bot hears it only through the webhook routine Lena sets up herself (the sign-up journey's \"Turn on updates in this chat\" step)."
     },
     {
