@@ -39,14 +39,15 @@ the existing `userCode` and `verificationUri` instead of starting another attemp
 Expired and failed attempts need a new authorization; `githubDeviceDetail` retains
 the failure context.
 
-Notification delivery never blocks a replacement code. Before each send or retry,
-Studio checks that the notification still describes the current attempt and drops
-superseded outcomes. Personal identity callbacks retain their personal purpose:
-they never become installation recovery because the member is an administrator.
-Personal failure notifications keep the member's existing cross-organization
-subscriptions and include no organization's pending device code or verification
-link. Events are relayed to the person without triggering further tool calls;
-the bot checks Source when it next acts at the person's request.
+Notification delivery never blocks a replacement code: the attempt's currency is
+checked before each send and each retry, but a request already in flight when the
+attempt is replaced is not recalled. Device progress lives in the Studio process;
+a restart loses pending device attempts and their polling tasks, so Source cannot
+resume them and instead reports any remaining browser flow or new-start guidance.
+Personal identity callbacks retain their personal purpose: they never become
+installation recovery because the member is an administrator. Personal failure
+notifications keep the member's existing cross-organization subscriptions and
+include no organization's pending device code or verification link.
 
 A rejected repository selection includes an authorization `refreshStep` only when
 the member's repository reach is missing or stale. Input errors, including more

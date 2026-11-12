@@ -147,12 +147,14 @@ pub(crate) async fn with_connect_link(
 
 pub(crate) fn with_device_progress(org: Uuid, actor: Uuid, readiness: &mut Value) {
     use crate::github::device::Progress;
-    let Some((progress, code, uri)) = crate::github::device::authorization(org, actor) else {
+    let Some((progress, code, uri, expires_at)) = crate::github::device::authorization(org, actor)
+    else {
         readiness["githubDeviceCode"] = json!("none");
         return;
     };
     readiness["userCode"] = json!(code);
     readiness["verificationUri"] = json!(uri);
+    readiness["codeExpiresAt"] = json!(expires_at);
     readiness["githubDeviceCode"] = json!(match progress {
         Progress::Waiting => "waiting",
         Progress::Expired => "expired",
@@ -166,12 +168,13 @@ pub(crate) fn with_device_progress(org: Uuid, actor: Uuid, readiness: &mut Value
 pub(crate) fn github_waiting_authorizations(member: Uuid) -> Vec<Value> {
     crate::github::device::waiting_authorizations(member)
         .into_iter()
-        .map(|(org, code, uri)| {
+        .map(|(org, code, uri, expires_at)| {
             let recovery = github_pending_step(
                 &json!({
                     "githubDeviceCode": "waiting",
                     "userCode": code,
                     "verificationUri": uri,
+                    "codeExpiresAt": expires_at,
                 }),
                 false,
                 "member_not_authorized",
@@ -259,6 +262,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "actor": "bot", "tool": "read", "path": "source",
                 "action": "wait_for_device_approval",
                 "userCode": readiness["userCode"], "verificationUri": readiness["verificationUri"],
+                "codeExpiresAt": readiness["codeExpiresAt"],
             }),
             format!(
                 "Wait for the existing GitHub device approval; its code is still valid: send userCode {} with verificationUri {}. Install the App with installUrl first only if needed. Do not start another authorization. Studio connects GitHub by itself after approval; read source again to confirm.",
@@ -313,6 +317,41 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
     GitHubRecovery {
         step,
         advice: format!("{context} {instruction}"),
+    }
+}
+
+/// Binding identity selects whose authorization progress can repair a repository.
+pub(crate) fn github_repository_recovery(
+    why: crate::github::repositories::Waiting,
+    binder_id: Option<uuid::Uuid>,
+    caller_id: uuid::Uuid,
+    readiness: &Value,
+    admin: bool,
+) -> GitHubRecovery {
+    use crate::github::repositories::Waiting;
+    match why {
+        Waiting::BinderGone => GitHubRecovery {
+            advice: "The member who chose it is no longer in Studio; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
+            step: json!({
+                "actor": "organization_admin_with_push_access",
+                "tool": "update", "path": "source/repositories",
+                "action": "name_repository_again",
+            }),
+        },
+        Waiting::BinderNotLinked | Waiting::BinderMustReconnect
+            if binder_id != Some(caller_id) =>
+        {
+            let admin = github_pending_step(&json!({}), true, why.code());
+            let member = github_pending_step(&json!({}), false, why.code());
+            GitHubRecovery {
+                advice: format!("The repository binder must act, not the member reading this response. If the binder is an organization admin: {} Otherwise: {}", admin.advice, member.advice),
+                step: json!({
+                    "actor": "repository_binder", "action": "authorize_github",
+                    "ifOrganizationAdmin": admin.step, "otherwise": member.step,
+                }),
+            }
+        },
+        _ => github_pending_step(readiness, admin, why.code()),
     }
 }
 

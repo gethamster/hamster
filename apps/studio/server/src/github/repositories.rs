@@ -303,20 +303,33 @@ pub(super) async fn overview(
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
     let configured = GitHubApp::current().await;
     let unusable = super::app::unusable(&configured);
-    let app = configured.ok();
-    let connected = installations(&state, org).await?;
+    overview_with(&state, &user, org, configured.as_deref().ok(), unusable).await
+}
+
+pub(crate) async fn overview_with(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    app: Option<&GitHubApp>,
+    unusable: Option<String>,
+) -> AppResult<Json<Value>> {
+    let admin = state
+        .authz
+        .permissions(user.user_id, org, org, &["manage_org"])
+        .await?
+        .allows("manage_org");
+    if !admin {
+        return Err(AppError::Forbidden);
+    }
+    let connected = installations(state, org).await?;
     let SelectedRepositories {
         repositories: selected,
         mut unavailable,
-    } = selected(&state.pool, app.as_deref(), org, None).await?;
+    } = selected(&state.pool, app, org, None).await?;
     // The manager lists only what their own linked account reaches.
-    let reached = match app.as_deref() {
+    let reached = match app {
         Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
         None => Reachable::default(),
     };
@@ -334,21 +347,15 @@ pub(super) async fn overview(
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
-            let pending = row
-                .waiting
-                .filter(|why| *why != Waiting::BinderGone)
-                .map(|why| {
-                    let foreign = json!({});
-                    let own_progress = match why {
-                        Waiting::BinderNotLinked | Waiting::BinderMustReconnect
-                            if row.binder_id != Some(user.user_id) =>
-                        {
-                            &foreign
-                        }
-                        _ => &progress,
-                    };
-                    crate::source::readiness::github_pending_step(own_progress, true, why.code())
-                });
+            let pending = row.waiting.map(|why| {
+                crate::source::readiness::github_repository_recovery(
+                    why,
+                    row.binder_id,
+                    user.user_id,
+                    &progress,
+                    admin,
+                )
+            });
             json!({
                 "projectId": row.project_id,
                 "installationId": row.installation_id,

@@ -35,6 +35,7 @@ struct Pending {
     user_code: String,
     verification_uri: String,
     progress: Progress,
+    expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 // ponytail: in memory, for one Studio process. A restart drops the codes in
@@ -98,6 +99,8 @@ pub(super) async fn start(
     member: Uuid,
     org: Uuid,
 ) -> Option<Value> {
+    let requested_at = chrono::Utc::now();
+    let requested_instant = Instant::now();
     let started = match app.authority.device_start(member).await {
         Ok(started) => started,
         Err(error) => {
@@ -108,6 +111,8 @@ pub(super) async fn start(
     let gate = notification_gate(org, member);
     let notification = gate.decision.lock().await;
     gate.generation.fetch_add(1, Ordering::SeqCst);
+    let expires_at = requested_at + chrono::Duration::seconds(started.expires_in as i64);
+    let deadline = requested_instant + Duration::from_secs(started.expires_in);
     devices().insert(
         (org, member),
         Pending {
@@ -115,6 +120,7 @@ pub(super) async fn start(
             user_code: started.user_code.clone(),
             verification_uri: started.verification_uri.clone(),
             progress: Progress::Waiting,
+            expires_at,
         },
     );
     drop(notification);
@@ -123,41 +129,57 @@ pub(super) async fn start(
         member,
         org,
         started.handle,
-        started.expires_in,
+        deadline,
         started.interval,
     ));
     Some(json!({
         "userCode": started.user_code,
         "verificationUri": started.verification_uri,
         "codeExpiresInMinutes": started.expires_in / 60,
+        "codeExpiresAt": expires_at,
     }))
 }
 
 /// The newest authorization's progress, original code, and verification URI,
 /// read together so they always describe the same attempt.
-pub(crate) fn authorization(org: Uuid, member: Uuid) -> Option<(Progress, String, String)> {
+pub(crate) fn authorization(
+    org: Uuid,
+    member: Uuid,
+) -> Option<(Progress, String, String, chrono::DateTime<chrono::Utc>)> {
     devices().get(&(org, member)).map(|pending| {
         (
-            pending.progress.clone(),
+            if pending.progress == Progress::Waiting && pending.expires_at <= chrono::Utc::now() {
+                Progress::Expired
+            } else {
+                pending.progress.clone()
+            },
             pending.user_code.clone(),
             pending.verification_uri.clone(),
+            pending.expires_at,
         )
     })
 }
 
-pub(crate) fn waiting_authorizations(member: Uuid) -> Vec<(Uuid, String, String)> {
+pub(crate) fn waiting_authorizations(
+    member: Uuid,
+) -> Vec<(Uuid, String, String, chrono::DateTime<chrono::Utc>)> {
     let mut waiting: Vec<_> = devices()
         .iter()
-        .filter(|((_, owner), pending)| *owner == member && pending.progress == Progress::Waiting)
+        .filter(|((_, owner), pending)| {
+            *owner == member
+                && pending.progress == Progress::Waiting
+                && pending.expires_at > chrono::Utc::now()
+        })
         .map(|((org, _), pending)| {
             (
                 *org,
                 pending.user_code.clone(),
                 pending.verification_uri.clone(),
+                pending.expires_at,
             )
         })
         .collect();
-    waiting.sort_unstable_by_key(|(org, _, _)| *org);
+    waiting.sort_unstable_by_key(|(org, _, _, _)| *org);
     waiting
 }
 
@@ -190,6 +212,7 @@ pub(crate) fn set_progress_with_authorization_for_test(
                     user_code: user_code.into(),
                     verification_uri: verification_uri.into(),
                     progress,
+                    expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
                 },
             );
         }
@@ -210,10 +233,9 @@ async fn wait(
     member: Uuid,
     org: Uuid,
     handle: String,
-    expires_in: u64,
+    deadline: Instant,
     interval: u64,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(expires_in);
     // ponytail: GitHub's interval plus its 5-second slow_down step, so one pace suits both answers.
     let every = Duration::from_secs(interval.max(5) + 5);
     loop {

@@ -322,14 +322,6 @@ async fn readiness_as(
             Some(grant.project_id),
         )
         .await?;
-        // Ownership comes from the binding identity, never a mutable display name.
-        let binders: Vec<(i64, Option<uuid::Uuid>)> = sqlx::query_as(
-            "SELECT repository_id,added_by FROM project_repositories WHERE project_id=$1 AND org_id=$2",
-        )
-        .bind(grant.project_id)
-        .bind(grant.org_id)
-        .fetch_all(&state.pool)
-        .await?;
         let mut waiting = Vec::new();
         let mut missing = Vec::new();
         for row in &answer.repositories {
@@ -345,10 +337,13 @@ async fn readiness_as(
                 continue;
             }
             let Some(why) = row.waiting else { continue };
-            let own = binders
-                .iter()
-                .any(|(id, binder)| *id == row.repository_id && *binder == Some(grant.actor_id));
-            let recovery = waiting_recovery(why, own, &result, admin);
+            let recovery = crate::source::readiness::github_repository_recovery(
+                why,
+                row.binder_id,
+                grant.actor_id,
+                &result,
+                admin,
+            );
             missing.push(json!(format!(
                 "{} waits: {}",
                 row.full_name, recovery.advice
@@ -413,39 +408,6 @@ async fn granted(
 
 /// A project's selected repository: id, base branch, full name, installation.
 type Selection = (i64, String, String, i64);
-
-/// Repository ownership selects whose progress the authorization decision may consume.
-fn waiting_recovery(
-    why: crate::github::repositories::Waiting,
-    own_binder: bool,
-    readiness: &Value,
-    admin: bool,
-) -> crate::source::readiness::GitHubRecovery {
-    use crate::github::repositories::Waiting;
-    use crate::source::readiness::{GitHubRecovery, github_pending_step};
-    match why {
-        Waiting::BinderGone => GitHubRecovery {
-            advice: "The member who chose it is no longer in Studio; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
-            step: json!({
-                "actor": "organization_admin_with_push_access",
-                "tool": "update", "path": "source/repositories",
-                "action": "name_repository_again",
-            }),
-        },
-        Waiting::BinderNotLinked | Waiting::BinderMustReconnect if !own_binder => {
-            let admin = github_pending_step(&json!({}), true, why.code());
-            let member = github_pending_step(&json!({}), false, why.code());
-            GitHubRecovery {
-                advice: format!("The repository binder must act, not the member reading this response. If the binder is an organization admin: {} Otherwise: {}", admin.advice, member.advice),
-                step: json!({
-                    "actor": "repository_binder", "action": "authorize_github",
-                    "ifOrganizationAdmin": admin.step, "otherwise": member.step,
-                }),
-            }
-        },
-        _ => github_pending_step(readiness, admin, why.code()),
-    }
-}
 
 /// One repository per line, `owner/name` or `owner/name@branch` (or a space before the
 /// branch); Markdown list markers are ignored.
@@ -624,13 +586,21 @@ mod tests {
     #[test]
     fn reconnect_recovery_names_the_call_and_the_required_member() {
         use crate::github::repositories::Waiting;
+        let caller = uuid::Uuid::new_v4();
+        let binder = Some(uuid::Uuid::new_v4());
         for why in [
             Waiting::InstallationNotConnected,
             Waiting::InstallationGone,
             Waiting::BinderNotLinked,
             Waiting::BinderMustReconnect,
         ] {
-            let recovery = waiting_recovery(why, false, &json!({}), true);
+            let recovery = crate::source::readiness::github_repository_recovery(
+                why,
+                binder,
+                caller,
+                &json!({}),
+                true,
+            );
             assert!(recovery.advice.contains("update github/installations"));
             assert!(recovery.advice.contains("userCode with verificationUri"));
             assert!(recovery.advice.contains("otherwise redirectUrl"));
@@ -645,14 +615,27 @@ mod tests {
                 "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
             );
         }
-        let binder = waiting_recovery(Waiting::BinderMustReconnect, false, &json!({}), true).step;
+        let binder = crate::source::readiness::github_repository_recovery(
+            Waiting::BinderMustReconnect,
+            binder,
+            caller,
+            &json!({}),
+            true,
+        )
+        .step;
         assert_eq!(binder["actor"], "repository_binder");
         assert_eq!(
             binder["ifOrganizationAdmin"]["path"],
             "github/installations"
         );
         assert_eq!(binder["otherwise"]["toolAvailable"], false);
-        let gone = waiting_recovery(Waiting::BinderGone, false, &json!({}), true);
+        let gone = crate::source::readiness::github_repository_recovery(
+            Waiting::BinderGone,
+            None,
+            caller,
+            &json!({}),
+            true,
+        );
         assert!(gone.advice.contains("names the repository again"));
         assert_eq!(gone.step["tool"], "update");
         assert_eq!(gone.step["path"], "source/repositories");
@@ -781,6 +764,77 @@ mod tests {
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_repositories WHERE project_id=$1")
                 .bind(project).fetch_one(&pool).await?;
             assert_eq!(count, 0);
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_admin_overview_names_foreign_nonadmin_binder_despite_own_device_code()
+    -> anyhow::Result<()> {
+        use crate::github::device::{Progress, set_progress_with_authorization_for_test};
+        use system_github_authority::fake::GitHub;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("github_foreign_binder_recovery", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let caller: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let (binder, project) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Repository binder')")
+                .bind(binder).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(binder).execute(&pool).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Foreign binder','foreign-binder')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,7,2,'acme/two','main',$3)")
+                .bind(project).bind(org).bind(binder).execute(&pool).await?;
+            state.authz.check(caller, org, org, "manage_org").await?;
+            assert!(matches!(state.authz.check(binder, org, org, "manage_org").await, Err(AppError::Forbidden)));
+            let (_, api) = GitHub::serve().await?;
+            let holder = crate::github::access::tests::SandboxAccessStandIn::serve(&api).await?;
+            holder.link(Uuid::new_v4());
+            let app = holder.app(&api);
+            let grant = Grant {
+                id: Uuid::new_v4(), actor_id: caller, org_id: org,
+                project_id: project, client_id: "fixture".into(),
+            };
+            let user = crate::auth::CurrentUser { user_id: caller, session_id: Uuid::new_v4() };
+            let user_code = "ADMIN-1111";
+            let verification_uri = "https://github.com/login/device?foreign-binder=1111";
+            set_progress_with_authorization_for_test(
+                org, caller, Some(Progress::Waiting), user_code, verification_uri,
+            );
+            let overview = crate::github::repositories::overview_with(
+                &state, &user, org, Some(&app), None,
+            ).await;
+            let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
+            let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
+            set_progress_with_authorization_for_test(org, caller, None, user_code, verification_uri);
+            let overview = overview?.0;
+            let read = read?;
+            let listed = listed?;
+            let selected = &overview["projectRepositories"][0];
+            assert_eq!(selected["waiting"], "binder_not_linked");
+            let step = &selected["nextStep"];
+            assert_eq!(step["actor"], "repository_binder", "{selected}");
+            assert_eq!(step["ifOrganizationAdmin"]["actor"], "organization_admin");
+            assert_eq!(step["ifOrganizationAdmin"]["path"], "github/installations");
+            assert_eq!(step["otherwise"]["action"], "link_own_github_identity");
+            assert_eq!(step["otherwise"]["page"], "#settings/github");
+            assert_eq!(step["otherwise"]["toolAvailable"], false);
+            assert_eq!(read["waiting"][0]["nextStep"], *step);
+            assert_eq!(listed["waiting"][0]["nextStep"], *step);
+            assert_eq!(read["githubNextStep"]["userCode"], user_code);
+            for recovery in [selected.clone(), read["waiting"][0].clone(), listed["waiting"][0].clone()] {
+                let serialized = serde_json::to_string(&recovery)?;
+                assert!(!serialized.contains(user_code), "Caller authorization cannot repair another binder: {serialized}");
+                assert!(!serialized.contains("wait_for_device_approval"), "{serialized}");
+            }
+            let advice = selected["nextStepAdvice"].as_str().unwrap();
+            assert!(advice.contains("repository binder must act"), "{advice}");
+            assert!(advice.contains("personal GitHub settings"), "{advice}");
             Ok(())
         }).await
     }

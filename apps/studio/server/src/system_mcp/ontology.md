@@ -273,9 +273,9 @@ retains that code and verification URI, and its notifications stay in the attemp
 organization. Personal identity recovery stays personal regardless of the member's
 administrator role or memberships; its failure notifications retain the member's existing
 subscriptions without including an organization's pending code or verification link.
-Unknown-context events state that authorization changed and Source holds the current step;
-they do not instruct a call because the event arrived. Delivery never delays replacement
-codes, and each send or retry drops outcomes whose attempt was superseded.
+Unknown-context events state that authorization changed and Source holds the current step.
+Delivery never delays replacement codes, and each send or retry drops outcomes whose
+attempt was superseded.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -574,7 +574,7 @@ A new connection starts with `read /`. While it cannot hear events yet, `read /`
 `read help` both return a `suggestion`: ask the person its `ask` one time, then follow it.
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the person asks it
-to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription` or `repositories`), `ok`, `detail` (failure context) and `summary`: tell the person the summary. Do not make a call because the event arrived. When the person next asks you to act for them, read Source and follow its current guidance. Any other client, such as a Grok routine or a Cursor automation, gets events
+to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription` or `repositories`), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source`, and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 
 If the host supports neither, explain that background updates are unavailable.

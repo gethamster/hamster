@@ -590,13 +590,14 @@ impl SystemMcp {
     /// person's own recent browser sign-in, and a provisioned hosted instance's account site
     /// owns its invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
-        let handoff =
-            if call.operation() == people::INVITE && call.arguments.get("subject").is_none() {
-                self.invitations().await
-            } else {
-                crate::auth::identity::IdentityConfig::from_env()
-                    .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
-            };
+        let handoff = if call.operation() == people::INVITE
+            && call.arguments.get("subject").is_none()
+        {
+            self.invitations().await
+        } else {
+            crate::auth::identity::IdentityConfig::from_env()
+                .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
+        };
         let handoff = match handoff {
             Ok(handoff) => handoff,
             Err(error) => return Ok(tools::outcome(call, Err(error))),
@@ -674,8 +675,7 @@ impl SystemMcp {
     ) -> Result<Value, AppError> {
         let hosted = identity.is_some_and(|identity| {
             !identity.permits_private_invitations(&self.state.config.federation)
-        }) || self.state.config.federation.mode
-            == crate::auth::federation::config::Mode::Tenant;
+        }) || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
         let environment_origin = if hosted && configured_origin.is_none() {
             studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
