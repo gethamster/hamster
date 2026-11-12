@@ -427,7 +427,7 @@ fn suggestion(receiver: &str, agents: &str, claude: bool) -> Value {
     let routine = ROUTINE;
     if claude {
         return json!({
-            "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you, and you can answer. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a Claude routine named \"{routine}\" for this; you copy one token for it. You can give it a different name."),
+            "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you, and you can answer. I also tell you about progress while the work runs, and when the work is complete or fails. I make a Claude routine named \"{routine}\" for this; you copy one token for it."),
             "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
             "onYes": [
                 format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"{routine}\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this {PRODUCT} instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools."),
@@ -440,7 +440,7 @@ fn suggestion(receiver: &str, agents: &str, claude: bool) -> Value {
         });
     }
     json!({
-        "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
+        "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. I make a webhook routine named \"{routine}\" for this."),
         "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
