@@ -418,6 +418,11 @@ gives them. Show `guidance`: a saved message does not show that the teammate rea
 for each teammate whose agent did not get it, it says when they see it. To point at Supabuild work, put its path in the
 message, for example `threads/<threadId>`: the teammate reads it with their own permissions.
 
+An exact retry with the same key returns the original receipt with `replayed: true`, even
+for a message sent before a Supabuild upgrade. Whitespace in the body counts, so a retry
+must repeat it; the `to` members are compared sorted and deduplicated. A reply's retry
+(`update messages/<messageId>`) must answer the same message; its recipients follow from it.
+
 ## messages
 
 Messages you sent or received, in every project of your organization that you can read:
