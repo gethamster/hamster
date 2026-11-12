@@ -506,23 +506,6 @@ button.journey-step-title:hover, button.journey-step-title:focus-visible {
   padding-inline: var(--space-1);
 }
 
-.mcp-index-chat-calls {
-  margin-top: var(--space-2);
-  font-size: 0.85em;
-  white-space: normal;
-}
-
-.mcp-index-chat-calls summary {
-  cursor: pointer;
-}
-
-.mcp-index-chat-calls ul {
-  display: grid;
-  gap: var(--space-1);
-  margin-top: var(--space-1);
-  overflow-wrap: anywhere;
-}
-
 .mcp-index-chat strong {
   font-weight: 600;
 }
