@@ -26,7 +26,27 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
     let (usable, other): (Vec<_>, Vec<_>) = rows
         .iter()
         .partition(|row| compatible(&row.get::<String, _>("library_id")).is_some());
-    let connections:Vec<_>=usable.iter().map(|row|json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected")})).collect();
+    let connections: Vec<_> = usable
+        .iter()
+        .map(|row| {
+            let library: String = row.get("library_id");
+            let reason = selection::hosted_provider_unusable_reason(&library)?;
+            let mut connection = json!({
+                "id": row.get::<Uuid, _>("id"),
+                "libraryId": library,
+                "name": row.get::<String, _>("label"),
+                "scope": row.get::<String, _>("scope"),
+                "state": row.get::<String, _>("state"),
+                "selected": row.get::<bool, _>("selected"),
+                "usable": reason.is_none(),
+            });
+            if let Some(reason) = reason {
+                connection["unusableReason"] = json!(reason.code());
+                connection["unusableMessage"] = json!(reason.message());
+            }
+            Ok(connection)
+        })
+        .collect::<AppResult<_>>()?;
     // Connected providers that cannot serve Studio's agent, so Models can say why they are missing.
     let unusable:Vec<_>=other.iter().filter_map(|row|{let entry=system_provider_library::entry(&row.get::<String,_>("library_id"))?;Some(json!({"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"category":entry.category}))}).collect();
     let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
@@ -72,6 +92,11 @@ async fn save(
             }
             if input.scope == "instance" && row.get::<String, _>("scope") != "instance" {
                 return Err(invalid("Instance defaults require an instance provider."));
+            }
+            if let Some(reason) =
+                selection::hosted_provider_unusable_reason(&row.get::<String, _>("library_id"))?
+            {
+                return Err(reason.error());
             }
             sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,scope,owner_user_id,role) DO UPDATE SET connection_id=EXCLUDED.connection_id,model_id=EXCLUDED.model_id,updated_by=EXCLUDED.updated_by,updated_at=now()")
                 .bind(tenant()?).bind(input.scope).bind(owner).bind(input.role).bind(id).bind(model).bind(user.user_id).execute(&state.pool).await?;

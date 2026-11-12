@@ -200,6 +200,29 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
 }
 
 #[tokio::test]
+async fn hosted_provider_transport_refusals_are_non_retryable_conflicts() {
+    for (error, code, message) in [
+        (
+            AppError::ProviderNotSupportedOnHostedTransport,
+            "provider_not_supported_on_hosted_transport",
+            "This installation's hosted model transport does not support the selected provider yet.",
+        ),
+        (
+            AppError::HostedProviderTransportNotConfigured,
+            "hosted_provider_transport_not_configured",
+            "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.",
+        ),
+    ] {
+        let response = axum::response::IntoResponse::into_response(error);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            body(response).await,
+            json!({"error":message,"code":code,"retryable":false})
+        );
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
 async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("google_broker_enrollment", 2).await?;

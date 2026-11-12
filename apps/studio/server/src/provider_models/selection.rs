@@ -40,6 +40,66 @@ fn hosted_transport() -> AppResult<bool> {
         || (vertex.is_none() && crate::model_access::config::from_env()?.is_some()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostedProviderUnusableReason {
+    ProviderNotSupportedOnHostedTransport,
+    HostedProviderTransportNotConfigured,
+}
+
+impl HostedProviderUnusableReason {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::ProviderNotSupportedOnHostedTransport => {
+                "provider_not_supported_on_hosted_transport"
+            }
+            Self::HostedProviderTransportNotConfigured => {
+                "hosted_provider_transport_not_configured"
+            }
+        }
+    }
+
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::ProviderNotSupportedOnHostedTransport => {
+                "This installation's hosted model transport does not support the selected provider yet."
+            }
+            Self::HostedProviderTransportNotConfigured => {
+                "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport."
+            }
+        }
+    }
+
+    pub(super) fn error(self) -> AppError {
+        match self {
+            Self::ProviderNotSupportedOnHostedTransport => {
+                AppError::ProviderNotSupportedOnHostedTransport
+            }
+            Self::HostedProviderTransportNotConfigured => {
+                AppError::HostedProviderTransportNotConfigured
+            }
+        }
+    }
+}
+
+pub(super) fn hosted_provider_unusable_reason(
+    library: &str,
+) -> AppResult<Option<HostedProviderUnusableReason>> {
+    if !hosted_transport()? {
+        return Ok(None);
+    }
+    if !matches!(library, "openrouter" | "tuara" | "openai" | "anthropic") {
+        return Ok(Some(
+            HostedProviderUnusableReason::ProviderNotSupportedOnHostedTransport,
+        ));
+    }
+    if studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
+        return Ok(Some(
+            HostedProviderUnusableReason::HostedProviderTransportNotConfigured,
+        ));
+    }
+    Ok(None)
+}
+
 /// The public installation fallback, from the same validated native configuration.
 pub(super) fn installation_default() -> AppResult<Option<Value>> {
     Ok(crate::model_access::vertex::from_env()?.map(|config| {
@@ -114,13 +174,8 @@ pub(super) async fn for_scope(
             "The selected model provider is unavailable. Update Models in Settings.".into(),
         ));
     }
-    if hosted_transport()?
-        && (!matches!(
-            library.as_str(),
-            "openrouter" | "tuara" | "openai" | "anthropic"
-        ) || studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none())
-    {
-        return Err(AppError::Unavailable("This installation's hosted model transport does not support the selected provider yet.".into()));
+    if let Some(reason) = hosted_provider_unusable_reason(&library)? {
+        return Err(reason.error());
     }
     let provider = compatible(&library).ok_or(AppError::Forbidden)?;
     Ok(Some(Selection {

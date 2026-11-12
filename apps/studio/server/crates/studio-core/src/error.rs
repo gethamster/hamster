@@ -68,6 +68,14 @@ pub enum AppError {
         "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
     )]
     HostedModelNotEnrolled,
+    #[error(
+        "This installation's hosted model transport does not support the selected provider yet."
+    )]
+    ProviderNotSupportedOnHostedTransport,
+    #[error(
+        "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport."
+    )]
+    HostedProviderTransportNotConfigured,
     /// A GitHub repository waits for its binder: work that can skip it does.
     #[error("{0}")]
     BinderWaiting(BinderWait),
@@ -111,7 +119,11 @@ impl IntoResponse for AppError {
                 (StatusCode::BAD_REQUEST, message.clone())
             }
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
-            Self::HostedModelNotEnrolled => (StatusCode::CONFLICT, self.to_string()),
+            Self::HostedModelNotEnrolled
+            | Self::ProviderNotSupportedOnHostedTransport
+            | Self::HostedProviderTransportNotConfigured => {
+                (StatusCode::CONFLICT, self.to_string())
+            }
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
@@ -132,6 +144,14 @@ impl IntoResponse for AppError {
         let mut body = json!({"error":message});
         if matches!(self, Self::HostedModelNotEnrolled) {
             body["code"] = json!("hosted_model_not_enrolled");
+            body["retryable"] = json!(false);
+        }
+        if matches!(self, Self::ProviderNotSupportedOnHostedTransport) {
+            body["code"] = json!("provider_not_supported_on_hosted_transport");
+            body["retryable"] = json!(false);
+        }
+        if matches!(self, Self::HostedProviderTransportNotConfigured) {
+            body["code"] = json!("hosted_provider_transport_not_configured");
             body["retryable"] = json!(false);
         }
         if matches!(self, Self::ReauthenticationRequired) {

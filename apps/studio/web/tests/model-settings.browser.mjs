@@ -13,9 +13,11 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
 const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault };
+const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
 let settings = complete;
 const writes = [];
 await page.route('**/api/**', route => reply(route, []));
+const catalogRequests = [];
 await page.route('**/api/v1/models/settings', route => {
   if (route.request().method() === 'POST') {
     const input = route.request().postDataJSON();
@@ -28,9 +30,10 @@ await page.route('**/api/v1/models/settings', route => {
   }
   return reply(route, settings);
 });
-await page.route('**/api/v1/models/catalog?*', route => reply(route, {
-  models: [{ id: 'particle-ai/particle-1', name: 'Particle' }],
-}));
+await page.route('**/api/v1/models/catalog?*', route => {
+  catalogRequests.push(new URL(route.request().url()).searchParams.get('connectionId'));
+  return reply(route, { models: [{ id: 'particle-ai/particle-1', name: 'Particle' }] });
+});
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
@@ -52,6 +55,19 @@ try {
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
     await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
   }
+  for (const eligibility of [
+    { usable: undefined },
+    ...[null, 'false', 0].map(usable => ({ usable })),
+    { usable: false, unusableMessage: 'Provider unavailable' },
+    { usable: false, unusableReason: 'hosted_provider_transport_not_configured' },
+    { usable: false, unusableReason: 0, unusableMessage: 'Provider unavailable' },
+    { usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: 0 },
+  ]) {
+    settings = { ...complete, connections: [{ ...connection, ...eligibility }] };
+    await open();
+    await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('alert')
+      .getByText('Model settings are unavailable. Update the Studio server and reload.').waitFor();
+  }
   settings = complete;
   await open();
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -67,7 +83,6 @@ try {
   await defaultModel.getByText('Installation default unavailable', { exact: true }).waitFor();
 
   const personalDefault = { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' };
-  const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true };
   settings = { ...complete, connections: [connection], defaults: [personalDefault] };
   await open();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();
@@ -94,6 +109,42 @@ try {
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await defaultModel.getByText('Instance', { exact: true }).waitFor();
+
+  const transportMessage = 'Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.';
+  const unavailableConnection = { ...connection, usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage };
+  settings = { ...complete, connections: [unavailableConnection] };
+  await open();
+  await dialog.getByText(transportMessage, { exact: true }).waitFor();
+  await provider.click();
+  assert.equal(await page.getByRole('option', { name: 'OpenRouter — Unavailable', exact: true }).getAttribute('aria-disabled'), 'true');
+  await page.keyboard.press('Escape');
+  const catalogCount = catalogRequests.length;
+  const writeCount = writes.length;
+  settings = { ...settings, defaults: [personalDefault] };
+  await open();
+  await defaultModel.getByRole('status').getByText(transportMessage, { exact: true }).waitFor();
+  assert.ok(await defaultModel.getByRole('textbox', { name: 'Default model ID', exact: true }).isDisabled());
+  await discovery.getByRole('status').getByText(transportMessage, { exact: true }).waitFor();
+  assert.equal(catalogRequests.length, catalogCount, 'unusable saved defaults must not load the catalog');
+  assert.equal(writes.length, writeCount, 'unusable saved defaults must not be silently rewritten');
+  await provider.click();
+  await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
+  assert.equal(writes.at(-1).connectionId, null, 'an unusable saved default can still be cleared');
+
+  const unsupportedMessage = "This installation's hosted model transport does not support the selected provider yet.";
+  settings = { ...complete, connections: [{ ...unavailableConnection, unusableReason: 'provider_not_supported_on_hosted_transport', unusableMessage: unsupportedMessage }], defaults: [personalDefault] };
+  await open();
+  await defaultModel.getByRole('status').getByText(unsupportedMessage, { exact: true }).waitFor();
+  assert.ok(await defaultModel.getByRole('textbox', { name: 'Default model ID', exact: true }).isDisabled());
+  settings = { ...complete, connections: [connection] };
+  await open();
+  await provider.click();
+  await page.getByRole('option', { name: 'OpenRouter', exact: true }).click();
+  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).click();
+  await page.getByRole('option', { name: 'Particle · particle-ai/particle-1', exact: true }).click();
+  await defaultModel.getByText('Personal', { exact: true }).waitFor();
+  assert.deepEqual(writes.at(-1), { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' }, 'usable connections still save model choices');
   // An admin whose only provider is a personal Codex: the instance tab explains
   // that personal providers don't cover shared work, and names the fallback.
   const codex = { ...connection, id: 'codex', libraryId: 'codex', name: 'Codex' };
