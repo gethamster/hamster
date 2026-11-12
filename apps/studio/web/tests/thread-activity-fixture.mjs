@@ -49,6 +49,9 @@ export async function createActivityFixture({ chief = false } = {}) {
   let failure = null;
   let held = false;
   let commandSnapshot = null;
+  let commandHeld = false;
+  let commandStatus = 200;
+  const pendingCommands = new Set();
   let listed = null;
   let listFailure = null;
   let listHeld = false;
@@ -130,9 +133,19 @@ export async function createActivityFixture({ chief = false } = {}) {
             for await (const chunk of request) body += chunk;
             commands.push(JSON.parse(body));
             assert.ok(commandSnapshot, 'A command response must be explicitly configured');
-            snapshot = commandSnapshot;
+            const next = commandSnapshot;
+            const status = commandStatus;
             commandSnapshot = null;
-            return json(response, snapshot);
+            const answerCommand = () => {
+              if (response.destroyed) return;
+              if (status >= 400) return json(response, { error: 'The work could not be stopped. Refresh the page.' }, status);
+              snapshot = next;
+              json(response, snapshot);
+            };
+            if (!commandHeld) return answerCommand();
+            pendingCommands.add(answerCommand);
+            response.on('close', () => pendingCommands.delete(answerCommand));
+            return;
           }
           if (path === `/api/v1/threads/${threadId}`) {
             reads.detail++;
@@ -181,7 +194,16 @@ export async function createActivityFixture({ chief = false } = {}) {
         pendingList.delete(response);
       }
     },
-    command(next) { commandSnapshot = next; },
+    command(next, { hold = false, status = 200 } = {}) {
+      commandSnapshot = next;
+      commandHeld = hold;
+      commandStatus = status;
+    },
+    releaseCommands() {
+      commandHeld = false;
+      for (const answerCommand of pendingCommands) answerCommand();
+      pendingCommands.clear();
+    },
     hold() { held = true; },
     release() {
       held = false;

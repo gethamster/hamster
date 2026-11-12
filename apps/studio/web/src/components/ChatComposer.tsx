@@ -26,6 +26,7 @@ type ChatComposerProps = {
   submitLabel?: string;
   disabled?: boolean;
   submitDisabled?: boolean;
+  stopAction?: { onSelect: () => void; disabled?: boolean };
   textareaRef?: Ref<HTMLTextAreaElement>;
   textareaProps?: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -53,6 +54,7 @@ export function ChatComposer({
   submitLabel = "Send message",
   disabled = false,
   submitDisabled = false,
+  stopAction,
   textareaRef,
   textareaProps,
   actions = [],
@@ -179,7 +181,7 @@ export function ChatComposer({
       className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && !submitDisabled && !recoveryAction && ready) {
+        if (!stopAction && !disabled && !submitDisabled && !recoveryAction && ready) {
           focusAfterSubmit.current = true;
           if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
           focusFrame.current = requestAnimationFrame(restoreInputFocus);
@@ -263,14 +265,21 @@ export function ChatComposer({
                 },
                 // Files alone are a message too: Enter sends them with empty text.
                 canSubmitEmpty ? "files" : value,
+                !!stopAction,
               )
             ) {
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
+            } else if (stopAction && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+              event.preventDefault();
             }
           }}
         />
-        <FieldSubmit label={submitLabel} disabled={disabled || submitDisabled || !!recoveryAction || !ready} />
+        <FieldSubmit
+          label={stopAction ? "Stop work" : submitLabel}
+          disabled={stopAction ? stopAction.disabled : disabled || submitDisabled || !!recoveryAction || !ready}
+          onStop={stopAction?.onSelect}
+        />
       </FieldShell>
       {hint && (
         <span id={hintId} className="sr-only">

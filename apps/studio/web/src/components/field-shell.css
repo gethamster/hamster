@@ -65,6 +65,29 @@
   color: var(--text-muted);
   background: var(--hover-solid);
 }
+.chat-composer .field-submit-stop {
+  transition: transform 100ms ease-out, background-color 100ms, color 100ms;
+}
+@media (hover: hover) {
+  .chat-composer .field-submit-stop:enabled:hover { transform: scale(1.05); }
+}
+.chat-composer .field-submit-stop:enabled:active { transform: scale(0.95); }
+.chat-composer .chat-composer-bar .field-submit .field-stop-icon {
+  width: 14px;
+  height: 14px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-composer .field-submit-stop,
+  .chat-composer .field-submit-stop * {
+    transition: none;
+    animation: none;
+    /* Override the shared reduced-motion reset's nonzero durations. */
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    transform: none;
+  }
+  .chat-composer .field-submit-stop:enabled:is(:hover, :active) { transform: none; }
+}
 .field-shell > svg { flex-shrink: 0; margin-left: var(--space-2); color: var(--text-muted); }
 .field-form { margin: 0 0 var(--space-6); }
 /* A field's inline error, placed directly under the field it describes (linked with aria-describedby). */

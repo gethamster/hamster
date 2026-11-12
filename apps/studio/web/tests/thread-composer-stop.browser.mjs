@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+
+const baseline = process.argv.includes('--baseline');
+const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
+const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
+  || fileURLToPath(new URL('../../../../scratch/composer-stop', import.meta.url)));
+const warning = 'Stopping ends this work for good: its environment is deleted, so changes not pushed are lost, and its delivery agent takes no more messages.';
+const fixture = await createActivityFixture();
+let browser;
+let version = 0;
+const errors = [];
+const snapshot = options => threadSnapshot({ version: ++version, ...options });
+const until = async (predicate, message) => {
+  const deadline = Date.now() + 15000;
+  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate(), message);
+};
+
+try {
+  browser = await chromium.launch({
+    ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
+      : process.platform === 'darwin' ? { executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' } : {}),
+    headless: true,
+  });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  page.setDefaultTimeout(12000);
+  page.on('pageerror', error => errors.push(error.message));
+  const form = page.locator('.detail-pane form.chat-composer');
+  const input = page.getByRole('combobox', { name: 'Message the thread' });
+  const stop = form.getByRole('button', { name: 'Stop work', exact: true });
+  const send = form.getByRole('button', { name: 'Send message', exact: true });
+  const confirmation = page.getByRole('button', { name: 'Keep working', exact: true }).locator('..');
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  async function mount(options = {}) {
+    fixture.set(snapshot(options));
+    await page.goto('about:blank');
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+    await input.waitFor();
+  }
+  async function refresh(options) {
+    const next = snapshot(options);
+    fixture.set(next);
+    await page.locator('.detail-pane').getByText(next.messages.at(-1).text, { exact: true }).waitFor();
+    return next;
+  }
+  async function capture(state) {
+    await mkdir(evidenceDirectory, { recursive: true });
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
+      await page.waitForTimeout(350);
+      await settle();
+      await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`), fullPage: true });
+    }
+    await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
+    await page.waitForTimeout(350);
+  }
+  async function noCommandsDuring(action) {
+    const before = fixture.commands.length;
+    await action();
+    await settle();
+    // Give a mistakenly dispatched HTTP request time to reach the fixture.
+    await page.waitForTimeout(150);
+    assert.equal(fixture.commands.length, before, 'Editing/cancelling dispatches neither message nor stop');
+  }
+  async function expectStop() {
+    await stop.waitFor();
+    assert.equal(await stop.getAttribute('type'), 'button');
+    assert.equal(await stop.getAttribute('title'), 'Stop work');
+    assert.equal(await stop.isEnabled(), true);
+    assert.equal(await send.count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0);
+  }
+
+  await mount();
+  // Keep these two assertions independent: both baseline defects must be reported,
+  // rather than the missing composer action hiding the leftover summary pill.
+  const firstFailures = [];
+  for (const [name, check] of [
+    ['Composer exposes Stop work on running work', async () => assert.equal(await stop.count(), 1)],
+    ['Summary has no separate Stop work… pill', async () => assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0)],
+  ]) {
+    try { await check(); console.log(`PASS ${name}`); }
+    catch (cause) { firstFailures.push(new Error(name, { cause })); console.error(`FAIL ${name}: ${cause.message}`); }
+  }
+  if (firstFailures.length) throw new AggregateError(firstFailures, baseline ? 'Baseline independently exposes both composer defects' : 'Composer stop contract failed');
+  assert.equal(baseline, false, '--baseline must fail on the pre-composer baseline; do not use it against the implementation');
+  await expectStop();
+  assert.deepEqual(await stop.evaluate(button => {
+    const style = getComputedStyle(button);
+    return {
+      property: style.transitionProperty.split(',')[0].trim(),
+      duration: style.transitionDuration.split(',')[0].trim(),
+      easing: style.transitionTimingFunction.split(',')[0].trim(),
+    };
+  }), { property: 'transform', duration: '0.1s', easing: 'ease-out' }, 'Pointer feedback matches Studio Motion defaults');
+  await capture('running');
+  const originalButton = await stop.elementHandle();
+  const originalGeometry = await stop.boundingBox();
+  assert.equal(originalGeometry.width, 32, 'Existing submit geometry remains 32px');
+  assert.equal(originalGeometry.height, 32);
+  assert.equal(await stop.locator('svg').count(), 1, 'Immediate single-icon swap, not a layered crossfade');
+  assert.deepEqual(await stop.locator('svg').evaluate(icon => {
+    const style = getComputedStyle(icon);
+    return [style.width, style.height];
+  }), ['14px', '14px'], 'Stop glyph is computed 14px, not overridden by generic submit SVG CSS');
+  assert.equal(await stop.getAttribute('aria-pressed'), null);
+  assert.equal(await stop.getAttribute('aria-busy'), null);
+
+  await noCommandsDuring(async () => {
+    await input.fill('Keep this draft');
+    await input.press('Enter');
+    assert.equal(await input.inputValue(), 'Keep this draft');
+    assert.equal(await page.getByRole('button', { name: 'Keep working', exact: true }).count(), 0, 'Enter does not open destructive confirmation');
+    await input.press('Shift+Enter');
+    assert.equal(await input.inputValue(), 'Keep this draft\n', 'Shift+Enter remains a newline');
+    await form.evaluate(element => element.requestSubmit());
+  });
+  await expectStop();
+  await stop.hover();
+  await capture('interaction-transition');
+  console.log('PASS interaction-transition: one immediate icon; no morph/crossfade intermediate state exists. Capture shows hover interaction.');
+  await page.mouse.move(0, 0);
+  await stop.click();
+  assert.ok((await confirmation.textContent()).includes(warning), 'Confirmation warning is verbatim');
+  await capture('confirmation');
+  await noCommandsDuring(() => page.getByRole('button', { name: 'Keep working', exact: true }).click());
+  assert.equal(await input.inputValue(), 'Keep this draft\n', 'Cancel preserves draft');
+
+  // Stale activity cannot make durable stoppable work lose its stop action.
+  fixture.fail(503);
+  await page.getByText(new RegExp(staleSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).first().waitFor();
+  await expectStop();
+  fixture.set(snapshot());
+
+  // Upload readiness only gates send, never the stop capability.
+  let uploadRoute;
+  await page.route('**/api/v1/attachments?**', route => { uploadRoute = route; });
+  await input.fill('');
+  await form.locator('input[type="file"]').setInputFiles({ name: 'pending.md', mimeType: 'text/markdown', buffer: Buffer.from('pending upload') });
+  await until(() => Boolean(uploadRoute), 'The real attachment upload is held');
+  await page.locator('.composer-attachment[data-status="uploading"]').waitFor();
+  await expectStop();
+  await noCommandsDuring(async () => {
+    await stop.click();
+    await page.getByRole('button', { name: 'Keep working', exact: true }).click();
+  });
+  await uploadRoute.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture upload rejected' }) });
+  await page.locator('.composer-attachment[data-status="error"]').waitFor();
+  await expectStop();
+  await page.unroute('**/api/v1/attachments?**');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await stop.hover();
+  await settle();
+  const motion = await stop.evaluate(button => [button, ...button.querySelectorAll('*')].map(element => {
+    const style = getComputedStyle(element);
+    return { animation: style.animationName, animationDuration: style.animationDuration, transitionDuration: style.transitionDuration, transform: style.transform, scale: style.scale };
+  }));
+  for (const style of motion) {
+    assert.ok(style.animation === 'none' || style.animationDuration.split(',').every(value => parseFloat(value) === 0), 'Reduced motion removes animation');
+    assert.ok(style.transitionDuration.split(',').every(value => parseFloat(value) === 0), 'Reduced motion removes transitions');
+  }
+  assert.ok(['none', 'matrix(1, 0, 0, 1, 0, 0)'].includes(motion[0].transform), 'Reduced motion removes hover transform');
+  assert.ok(['none', '1'].includes(motion[0].scale), 'Reduced motion removes hover scale');
+  await page.mouse.move(0, 0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // Exercise failure and retry through the real durable command wrapper.
+  await input.fill('Draft survives stop');
+  await stop.click();
+  fixture.command(snapshot(), { status: 503 });
+  const beforeFailure = fixture.commands.length;
+  await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+  await until(() => fixture.commands.length === beforeFailure + 1, 'One failed stop request recorded');
+  await page.getByText('The work could not be stopped. Refresh the page.', { exact: true }).first().waitFor();
+  assert.ok((await confirmation.textContent()).includes(warning), 'Failure retains warning');
+  assert.equal(await input.inputValue(), 'Draft survives stop');
+  const failedCommand = fixture.commands.at(-1);
+  assert.equal(failedCommand.action, 'stop');
+  assert.deepEqual(failedCommand.payload, {});
+  assert.match(failedCommand.operationId, /^[0-9a-f-]{36}$/i);
+  assert.equal(typeof failedCommand.expectedVersion, 'number');
+
+  const stopped = snapshot({ kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' });
+  fixture.command(stopped, { hold: true });
+  const confirmButton = confirmation.getByRole('button', { name: 'Stop work', exact: true });
+  const beforeStop = fixture.commands.length;
+  // Same-task clicks specifically exercise the synchronous guard, before rerender.
+  await confirmButton.evaluate(button => { button.click(); button.click(); button.click(); });
+  await until(() => fixture.commands.length > beforeStop, 'The confirmed stop reaches the actual API');
+  await page.waitForTimeout(150);
+  assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
+  assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
+  fixture.releaseCommands();
+  await send.waitFor();
+  assert.equal(await originalButton.evaluate(button => button === document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')), true, 'Same DOM button switches back to send');
+  await page.mouse.move(0, 0);
+  await settle();
+  const sendGeometry = await send.boundingBox();
+  assert.equal(sendGeometry.width, originalGeometry.width, 'Send retains the same 32px width');
+  assert.equal(sendGeometry.height, originalGeometry.height, 'Send retains the same 32px height');
+  assert.deepEqual(await send.locator('svg').evaluate(icon => {
+    const style = getComputedStyle(icon);
+    return [style.width, style.height];
+  }), ['16px', '16px'], 'Send retains the computed 16px ArrowUp');
+  assert.equal(await input.inputValue(), 'Draft survives stop');
+  await form.getByRole('button', { name: /Remove pending.md/ }).click();
+  const dismissNotice = page.getByRole('button', { name: 'Dismiss', exact: true });
+  if (await dismissNotice.count()) await dismissNotice.click();
+  await capture('stopped');
+  fixture.command(snapshot({ kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped' }));
+  const beforeSend = fixture.commands.length;
+  await input.press('Enter');
+  await until(() => fixture.commands.length === beforeSend + 1, 'Plain Enter sends again after stop');
+  assert.equal(fixture.commands.at(-1).action, 'message');
+  assert.deepEqual(fixture.commands.at(-1).payload, { text: 'Draft survives stop' });
+  await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
+
+  for (const state of ['running', 'queued', 'waiting', 'failed', 'completed', 'stopped', '']) {
+    await refresh({ state, kind: ['completed', 'stopped', 'failed'].includes(state) ? 'terminal' : state === 'waiting' ? 'waiting' : 'active', reason: state || 'running' });
+    if (state && !['completed', 'stopped'].includes(state)) await expectStop();
+    else {
+      await send.waitFor();
+      assert.equal(await stop.count(), 0, `${state || 'empty'} work state has no stop capability`);
+      assert.equal(await send.isEnabled(), false, 'Empty send draft remains disabled');
+      if (state === 'completed') await capture('idle');
+    }
+  }
+  assert.deepEqual(errors, [], 'No App page errors');
+  console.log(`PASS composer stop App flow; captures: ${evidenceDirectory}`);
+} finally {
+  try { await browser?.close(); } finally { await fixture.close(); }
+}

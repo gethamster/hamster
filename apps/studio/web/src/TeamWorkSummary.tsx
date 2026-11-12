@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useTeamWorkActions, WorkStopConfirmation, type TeamWorkActions } from "./TeamWorkActions";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,6 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
-import { userMessage } from "./api-errors.mjs";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = NonNullable<TeamWorkAttention["waitingFor"]>;
 // Questions, proposals, blocked progress and exhausted deliveries already render below.
@@ -20,32 +19,19 @@ const shownElsewhere = (waiting: WaitingFor) =>
   ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 
 /** A stored projection only: rendering this panel never asks Chief to reason. */
-export function TeamWorkSummary({ activity, work, projectId, proposals = [], members = [], command }: {
+export function TeamWorkSummary({ activity, work, projectId, proposals = [], members = [], command, actions: sharedActions, showStop = true }: {
   activity: ThreadActivityStatus;
   projectId: string | null;
   work?: TeamWorkStatus;
   proposals?: KnowledgeProposal[];
   command: ThreadCommand;
   members?: { id: string; name: string }[];
+  actions?: TeamWorkActions;
+  showStop?: boolean;
 }) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-  const [confirmingStop, setConfirmingStop] = useState(false);
-  async function decide(proposal: KnowledgeProposal, action: "accept" | "reject") {
-    setPending(true); setError("");
-    try {
-      await command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action });
-    } catch (error) { setError(userMessage(error, "The decision could not be recorded. Refresh the page.")); }
-    finally { setPending(false); }
-  }
-  async function stop() {
-    setPending(true); setError("");
-    try {
-      await command("stop");
-      setConfirmingStop(false);
-    } catch (error) { setError(userMessage(error, "The work could not be stopped. Refresh the page.")); }
-    finally { setPending(false); }
-  }
+  const standaloneActions = useTeamWorkActions(command);
+  const actions = sharedActions ?? standaloneActions;
+  const { pending, error, decide } = actions;
   const stoppable = canStop(work);
   const notice = workRecoveryNotice(work);
   const workspace = workspaceLine(work);
@@ -62,11 +48,9 @@ export function TeamWorkSummary({ activity, work, projectId, proposals = [], mem
       {work?.state && <ThreadActivityIndicator {...activity} surface="summary" />}
       {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
-      {stoppable && (confirmingStop
-        ? <p>Stopping ends this work for good: its environment is deleted, so changes not pushed are lost, and its delivery agent takes no more messages.{" "}
-          <Button variant="destructive" disabled={pending} onClick={() => void stop()}>Stop work</Button>{" "}
-          <Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(false)}>Keep working</Button></p>
-        : <p><Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(true)}>Stop work…</Button></p>)}
+      {showStop && stoppable && (actions.confirmingStop
+        ? <WorkStopConfirmation actions={actions} />
+        : <p><Button variant="outline" disabled={pending} onClick={actions.requestStop}>Stop work…</Button></p>)}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}

@@ -1,4 +1,6 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
+import { useTeamWorkActions, WorkStopConfirmation } from "./TeamWorkActions";
+import { canStop } from "./work-summary-text.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
@@ -144,6 +146,8 @@ export function Detail({
   pinned: boolean;
   togglePin: () => void;
 }) {
+  const workActions = useTeamWorkActions(command);
+  const stoppable = canStop(thread.teamWork);
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
   const {messages:agentMessages,error:agentError}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
@@ -518,7 +522,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary activity={activity} projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
+              <TeamWorkSummary activity={activity} projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} actions={workActions} showStop={false} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
@@ -530,6 +534,7 @@ export function Detail({
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy}
+              stopAction={stoppable ? { onSelect: workActions.requestStop, disabled: workActions.pending } : undefined}
               actions={[
                 {
                   label: "Add people",
@@ -632,6 +637,7 @@ export function Detail({
                 )
               }
             />
+            {stoppable && <WorkStopConfirmation actions={workActions} />}
             </PageContent>
           </section>
         </Panel>
