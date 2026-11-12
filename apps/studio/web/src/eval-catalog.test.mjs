@@ -30,3 +30,40 @@ test("historical evidence tables cannot replace the current checklist status", (
   const ledger = "## Scenario checklist\n\n| COL-01 | PARTIAL | Current evidence |\n\n## Older run\n\n| COL-01 | FAIL | Superseded evidence |\n";
   assert.equal(parseEvalCatalog(definition, ledger)[0].status, "PARTIAL");
 });
+
+test("permission contracts register seven unrun role conversations without fabricated evidence", () => {
+  const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
+  const ledger = readFileSync(new URL("../../evals/permission/results.md", import.meta.url), "utf8");
+  const scenarios = parseEvalCatalog(definition, ledger);
+  assert.deepEqual(scenarios.map(scenario => scenario.id),
+    Array.from({ length: 7 }, (_, index) => `PERM-${String(index + 1).padStart(2, "0")}`));
+  for (const scenario of scenarios) {
+    for (const field of ["given", "when", "then"]) {
+      assert.ok(scenario[field].trim(), `${scenario.id}: ${field}`);
+    }
+    assert.equal(scenario.status, "NOT RUN", scenario.id);
+    assert.equal(Object.hasOwn(scenario, "note"), false, scenario.id);
+    assert.deepEqual(scenario.records, [], scenario.id);
+  }
+  assert.match(ledger, /No model-backed runs have been performed/);
+  assert.match(ledger, /cost money/);
+  assert.match(ledger, /live stack/);
+});
+
+test("every permission entry exposes its owning contract's shared rules", () => {
+  const definition = readFileSync(new URL("../../docs/permission-eval-contracts.md", import.meta.url), "utf8");
+  const sharedRules = definition.split("\n## Permission-item coverage inventory\n", 1)[0];
+  assert.ok(sharedRules.length < definition.length, "shared rules end before coverage and scenario-specific requirements");
+  for (const rule of ["## Setup, grading and evidence", "### Setup and grading", "### Evidence required"]) {
+    assert.ok(sharedRules.includes(rule), rule);
+  }
+});
+
+test("all five eval families have unique registered IDs", () => {
+  const families = ["collaboration", "invite", "learning", "team", "permission"];
+  const scenarios = families.flatMap(family => parseEvalCatalog(
+    readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), "utf8"),
+    readFileSync(new URL(`../../evals/${family}/results.md`, import.meta.url), "utf8")));
+  assert.equal(scenarios.length, 75);
+  assert.equal(new Set(scenarios.map(scenario => scenario.id)).size, scenarios.length);
+});
