@@ -90,82 +90,55 @@
     "chatgpt": [
       {
         "step": "ask-for-the-frankfurt-label",
-        "title": "ChatGPT says Studio's GitHub App isn't configured",
-        "who": "Priya",
-        "given": "The instance owner standing in for Priya on the hosted instance tessera.tryhamster.dev, in a new ChatGPT chat with the plugin \"Hamster (tessera.tryhamster.dev)\" picked from the @ menu, thinking effort Instant.; the repository is a small test repository standing in for Tessera's app, with only a home page",
-        "when": "He sends \"Add the Frankfurt region label and CET/CEST times to the latency and crash views.\"",
-        "then": "ChatGPT opens a Guidance card and says \"Blocked on project configuration.\", \"Studio cannot start code delivery because its GitHub App is not configured on this installation.\" and \"No code changes or delivery thread were started.\"",
+        "title": "The green-button request stops at workspace startup, then the model call",
+        "who": "Lena",
+        "given": "The instance owner standing in for Lena uses ChatGPT on the fresh temporary hosted instance yourname.tryhamster.dev, separate from tessera.tryhamster.dev; the Tessera project has only tesseralabs/tessera-app on main, a small sandbox repository with a home page, and personal Codex is connected with sourceReady and overall ready reported true.",
+        "when": "He sends \"On the home page of tessera-app, add a green button labelled Hello under the heading (or, if a button already exists, change it to green), and show me before and after.\"",
+        "then": "ChatGPT opens Get guidance and reports that Chief’s workspace has not started, before an approval card is reached; independent Threads reads show No threads yet. After one prescribed account-page Suspend and Resume, Ready is independently visible and the owner explicitly approves only the same saved request and screenshots, excluding merge. The recovered attempt fails; ChatGPT remains Working until stopped. The initial why question invokes implementation tooling, so the owner explicitly requests a read-only explanation. ChatGPT then reports \"Studio could not start the model call.\" and says the available error does not reveal why. A final independent Threads read still shows No threads yet; no code change, before/after images, preview, pull request, merge or deployment follows.",
         "screens": [
           {
             "chat": [
               {
                 "from": "person",
-                "text": "Add the Frankfurt region label and CET/CEST times to the latency and crash views."
+                "text": "On the home page of tessera-app, add a green button labelled Hello under the heading (or, if a button already exists, change it to green), and show me before and after."
+              },
+              {
+                "from": "bot",
+                "text": "Blocked before coding: the new instance repeatedly reports “Chief’s workspace is waiting for a start attempt. It has not started yet.”\n\nI retried the same request without creating duplicates. No change or screenshots are available yet, and nothing was merged. tessera.tryhamster.dev remains untouched."
               }
             ]
-          },
-          {
-            "card": "guidance/applies",
-            "data": {
-              "applicableDecisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000601",
-                  "title": "Add a footer to the home page with the exact text 'Shipped from ChatGPT through Studio.'",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000602",
-                  "title": "Change the home page heading to 'Hello from Studio' and add a one-line subtitle under it",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000603",
-                  "title": "Add 'Built with Studio' line beneath the home page footer",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000604",
-                  "title": "Cutover steps name their rollback",
-                  "why": [
-                    {
-                      "kind": "unscopedRelevant"
-                    }
-                  ]
-                }
-              ],
-              "method": [],
-              "openProposals": []
-            }
           },
           {
             "chat": [
               {
+                "from": "person",
+                "text": "The fresh instance is Ready after one Suspend and Resume on its account page. Continue the SAME saved green Hello button request in tesseralabs/tessera-app on yourname.tryhamster.dev only, using its original key; do not duplicate it. I approve only that tiny change and before-and-after screenshots. Do not merge. Read and report its state if it cannot start."
+              },
+              {
+                "from": "person",
+                "text": "Why didn't my change start, and what can I do?"
+              },
+              {
+                "from": "person",
+                "text": "Do not retry, resume, execute, or call Chief. Explain only from the failure already observed and read-only setup/thread state. Why didn't my change start, and what can I do? If you cannot diagnose it, say so; do not claim it ran."
+              },
+              {
                 "from": "bot",
-                "text": "**Blocked on project configuration.** I checked Hamster's live state. Studio cannot start code delivery because its GitHub App is not configured on this installation. An operator must resolve that.\n\nRequested changes:\n- Add the **EU-Frankfurt** region label to the latency and crash views.\n- Display timestamps in **CET/CEST**, automatically accounting for daylight saving time.\n- Preserve existing metrics and view behavior.\n\nNo code changes or delivery thread were started.\n\n[Project source settings](<link>)"
+                "text": "Your change never reached coding. Retrying the original saved request produced: “Studio could not start the model call.” Chief completed zero steps, and no delivery thread exists.\n\nRead-only setup checks showed GitHub connected, the correct repository selected, Codex connected, and source ready. The blocker is starting Chief’s model call; the available error does not reveal why. A Ready instance doesn’t prove its agent runtime works.\n\nAsk the Supabuild administrator to inspect the model-call failure for:\n\nInstance: yourname.tryhamster.dev\nProject: Tessera\nAsk: 18ab00fa-9906-54fb-9ab7-31da0fde3a30\nError code: -32000\n\nNo code change, screenshots, or merge occurred. I won’t retry or resume it."
               }
             ]
           }
         ],
-        "model": "Instant",
-        "ranBy": "The instance owner standing in for Priya",
-        "blocked": "Studio's GitHub App isn't configured on the installation",
-        "note": "one run, on a hosted instance where GitHub isn't set up, so it shows how this platform reports that blocker",
-        "departs": "We intend a working thread on her card within 10 minutes, bound to a scope accepted in Priya's name; on the hosted instance ChatGPT opened a Guidance card and said \"Studio cannot start code delivery because its GitHub App is not configured on this installation.\" and \"No code changes or delivery thread were started.\"",
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "Chief’s workspace initially has not started; after the prescribed recovery the saved request fails with \"Studio could not start the model call.\"",
+        "note": "Selected Run 2 is on oss-system 382a96a3. Server receipts separately show owner restoration, workspace creation and an HTTP 500 when model_connections violates model_connection_active_state on an active platform connection missing binding/enrollment proof; that is not a person-visible typed enrollment refusal or proof of repair. \"Chief completed zero steps\" and \"without creating duplicates\" are bot claims, not an authoritative no-Chief invocation count or replay test. Run 1 on oss-system 4712d8da used the existing tessera.tryhamster.dev: its initial wording was \"Chief’s workspace failed to start twice\" rather than Run 2’s waiting-for-start wording; independent Threads showed No threads yet at +10 and +12 minutes. After one Suspend/Resume, Run 1 reported recovery of the same request followed by the same model-call error; its later Threads loading shell did not independently prove absence or deduplication. The replaced Nov 10 ChatGPT capture reported an unconfigured GitHub App on a small home-page repository, not these runs’ connected GitHub/Codex state.",
+        "setup": "The owner stands in for Lena rather than Priya, using personal Codex rather than Claude and a fresh temporary instance’s small home-page sandbox rather than Frankfurt latency/crash views; approval after recovery is typed, not an approval-card press.",
+        "departs": "No working delivery thread or scope-acceptance receipt in Priya’s name is shown; the owner’s green-button request stops before coding, and the member-without-approve falsifier is not exercised.",
         "recorded": {
-          "at": "2026-11-10",
-          "on": "hosted"
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
         }
       }
     ],

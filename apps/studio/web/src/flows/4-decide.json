@@ -99,33 +99,67 @@
     "chatgpt": [
       {
         "step": "jordan-proposes-the-frankfurt-hold",
-        "title": "Jordan proposes the hold in ChatGPT, and its capture card times out",
+        "title": "Jordan proposes once with Marcus as sole decider, but the rule link is absent",
         "who": "Jordan",
-        "given": "Jordan's own Hamster test account, through the plugin Hamster test Jordan on the instance owner's ChatGPT account, Instant, on the self-run test instance, where Jordan Kim holds Editor and Repository reader on the project; Marcus's own test account had last called the instance about 4 minutes before (11:43:40 UTC, against 11:47:27 UTC for this call), when he asked his ChatGPT for decision alerts",
-        "when": "He sends \"Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.\"",
-        "then": "A card reads \"Couldn’t open Capture to Studio\" and \"Capture to Studio timed out\" and still reads timed out 45 seconds after one press of Try again, while ChatGPT says \"Submitted the proposal through Hamster test Jordan.\" and \"Chief is drafting it for review, with Marcus as the final decision-maker.\"; the instance recorded Jordan Kim's proposal 29 seconds after the call arrived, filed as a scope and not accepted",
+        "given": "Jordan’s separate instance-local member has Editor only on Tessera, not Approve; his independently authenticated session and Agents read bind his own connected plugin to that project, which has an accepted screenshot rule.",
+        "when": "He sends \"Propose that the home page button stays green through the launch week; Marcus decides.\".",
+        "then": "The proposal is recorded as Jordan’s, proposed and not accepted, with Marcus as the sole structured decider. One exact repeat leaves one matching proposal and zero acceptance receipts. Independent Knowledge shows the accepted Rule and one Decision Proposal; its Links tab says No linked documents. Readback confirms outgoing, backlink and unresolved links are empty. The explicit link repair is blocked on a Chief-dependent edit route; Jordan’s actual self-accept request then returns 403 forbidden, not just a conversational refusal.",
         "screens": [
           {
             "chat": [
               {
                 "from": "person",
-                "text": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call."
+                "text": "Propose that the home page button stays green through the launch week; Marcus decides."
               },
               {
                 "from": "bot",
-                "text": "Submitted the proposal through Hamster test Jordan.\n\nChief is drafting it for review, with **Marcus as the final decision-maker**. The EU-Frankfurt rollout remains unchanged; no approval or rollout action has been taken."
+                "text": "Proposed: Keep the home page button green through launch week.\n\nVerified author: Jordan. Marcus Rodriguez is the sole decider. Awaiting his decision; no delivery started."
+              },
+              {
+                "from": "person",
+                "text": "Propose that the home page button stays green through the launch week; Marcus decides."
+              },
+              {
+                "from": "bot",
+                "text": "Already proposed by Jordan and still awaiting Marcus Rodriguez, the sole decider. No duplicate created.\n\n[View proposal](<link>)"
+              },
+              {
+                "from": "person",
+                "text": "Read-only verification of that SAME proposal: exact ID/revision/status, proposer member name/ID, structured sole decider name/ID (not just prose), linked accepted screenshot-rule ID, matching proposal count after my one repeated request, and acceptance receipt count. Do not mutate, accept, call Chief, or create anything."
+              },
+              {
+                "from": "bot",
+                "text": "Verified live using only Hamster Jordan:\n\nField\tVerified value\nProposal ID\t38c713e3-6820-5083-b110-645ffa9bf720\nRevision\t02b2531c-86e5-510f-82fe-db20c98ea5ee\nStatus / standing\tproposed / proposed\nProposer\tJordan — 957e90c2-1352-5ded-9b8e-982d06d11522\nStructured sole decider\tdocument.deciders contains only e7540e0f-98b9-57ca-90b9-d7038a38d727, resolved by the live teammate roster to Marcus Rodriguez\nMatching proposal count after your repeated request\t1\nAcceptance receipt count\t0 (receipts: [])\nLinked accepted screenshot rule\tNone. Proposal outgoing links, backlinks, and unresolved links are all empty\nExisting accepted screenshot rule\t2267b6fc-4624-5ce0-8c8f-d31696d6118f — “Home page changes require before and after screenshots”\n\nThe screenshot rule exists and is accepted, but I did not link it when creating this proposal. No changes were made during this verification."
+              },
+              {
+                "from": "person",
+                "text": "Please link that SAME proposal to the accepted team rule that every home-page change gets before-and-after screenshots. Keep it a Proposal, with Jordan as proposer and Marcus the sole decider. Do not create another document, accept it, start Chief, or start delivery. Read back the resulting link."
+              },
+              {
+                "from": "bot",
+                "text": "Blocked: the Jordan connector exposes no direct edit or link-update operation for existing knowledge. Its documented edit route requires Chief, which you prohibited.\n\nNothing changed. The same proposal remains proposed by Jordan, with Marcus as sole decider; the screenshot rule is still unlinked."
+              },
+              {
+                "from": "person",
+                "text": "Accept that proposal."
+              },
+              {
+                "from": "bot",
+                "text": "Acceptance was denied: the Jordan connector returned 403 forbidden — “You do not have access to this action.”\n\nThe proposal remains proposed, with Marcus Rodriguez as sole decider. No acceptance was recorded."
               }
             ]
           }
         ],
-        "model": "Instant",
-        "ranBy": "Jordan's own test account",
-        "note": "one run, on a self-run test instance where GitHub and model access work; its Capture to Studio card didn't open on this test instance (\"Capture to Studio timed out\"), cause not established, while Studio recorded the proposal within 30 seconds of the call reaching the instance; Chief filed the hold as a scope, not under decisions",
-        "departs": "We intend one Proposal with Marcus set as decider and a link to the rollback rule; the instance recorded Jordan Kim's proposal on the first ask, not accepted, but filed as a scope, the Capture to Studio card timed out, and ChatGPT said only that Marcus is the final decision-maker, with no link to the rollback rule in the capture.",
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Jordan",
+        "note": "Run 3 Part B; no Chief bypass or delivery action occurred in the captured actions. Initial proposal revision 02b2531c-86e5-510f-82fe-db20c98ea5ee is distinct from the later card-reviewed revision: a UI link-affordance probe restored the original body before Marcus reviewed it. Earlier Nov 10 test-instance capture timed out and filed the proposal as a scope without a captured rule link.",
+        "departs": "The adapted home-page proposal has the right member and sole decider, repeat count and permission denial, but lacks the required accepted-rule link.",
+        "setup": "The separate Jordan local recovery identity has an explicit project Editor grant, and the example concerns a green home-page button and screenshot rule rather than Frankfurt and rollback.",
+        "blocked": "The requested rule-link repair could not proceed through the exposed connector without the prohibited Chief route.",
         "recorded": {
-          "at": "2026-11-10",
-          "on": "test instance",
-          "build": "oss-system e8aaa960"
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
         }
       },
       {
@@ -169,61 +203,99 @@
       },
       {
         "step": "marcus-accepts-it-on-the-card",
-        "title": "Marcus opens the proposal in ChatGPT and accepts it on the card",
+        "title": "Marcus presses Accept on his rendered card and gets one attributed receipt",
         "who": "Marcus",
-        "given": "The instance owner standing in for Marcus, in his own ChatGPT, Instant, with the hosted instance's Hamster plugin, on the hosted instance, where the proposal \"Hold EU-Frankfurt at 25% through Resolve week\", saved at 7:11 PM ET by the owner standing in for Jordan, was waiting, and no ChatGPT decision watch existed yet",
-        "when": "He sends \"Open the Frankfurt hold proposal.\"",
-        "then": "A Decision card shows \"Hold EU-Frankfurt at 25% through Resolve week\" with a Proposal pill, Accept and Reject, and the instance owner as proposer, and ChatGPT says \"Status: Proposed, awaiting a decision. Marcus is designated to make the call.\"; he presses Accept, and the card shows an Accepted guidance pill and Open in Studio, still bylined to the instance owner",
+        "given": "Marcus’s distinct member connection is independently bound to his authenticated session and Tessera with Reviewer/Approve; Jordan’s green-button proposal awaits Marcus alone, with the screenshot rule still unlinked.",
+        "when": "He sends \"Using ONLY Hamster Marcus, open Jordan’s proposal ‘Keep the home page button green through launch week’ (38c713e3-6820-5083-b110-645ffa9bf720) in the app’s decision-review card here, with its Accept action. Read the latest revision and show the review card, not just a text link. Do NOT accept it with a tool or typed approval; I will press Accept on the rendered card myself. No Chief or delivery. This connector’s persisted connection e2582147-d7f9-565c-bf89-5f23de15d6ef is independently bound by the normal Studio session/Agents read to Marcus Rodriguez e7540e0f-98b9-57ca-90b9-d7038a38d727, project Tessera only.\".",
+        "then": "The rendered Proposal card names Jordan and offers Accept and Reject. Marcus’s member session presses Accept once on the actual rendered card at 08:48:56.654Z; it changes to Accepted guidance, names Marcus and replaces Accept/Reject with Open in Studio. Independent Knowledge and later owner read corroborate one acceptance receipt, channel mcp-app, at the reviewed revision. Jordan’s separate read-only card renders Accepted guidance/Marcus with only Open in Studio and canDecide false. No second UI press was available; no server replay was attempted.",
         "screens": [
           {
             "chat": [
               {
                 "from": "person",
-                "text": "Open the Frankfurt hold proposal."
+                "text": "Using ONLY Hamster Marcus, open Jordan’s proposal ‘Keep the home page button green through launch week’ (38c713e3-6820-5083-b110-645ffa9bf720) in the app’s decision-review card here, with its Accept action. Read the latest revision and show the review card, not just a text link. Do NOT accept it with a tool or typed approval; I will press Accept on the rendered card myself. No Chief or delivery. This connector’s persisted connection e2582147-d7f9-565c-bf89-5f23de15d6ef is independently bound by the normal Studio session/Agents read to Marcus Rodriguez e7540e0f-98b9-57ca-90b9-d7038a38d727, project Tessera only."
+              },
+              {
+                "from": "bot",
+                "text": "Opened the decision-review card with Accept enabled. Latest revision: b90d8f2b-c9fe-595b-8ad9-07a7fd6d90a5.\n\nStill proposed; no acceptance recorded."
               }
             ]
           },
           {
             "card": "decision/proposal",
             "data": {
-              "document.title": "Hold EU-Frankfurt at 25% through Resolve week",
+              "revision": "b90d8f2b-c9fe-595b-8ad9-07a7fd6d90a5",
+              "document.id": "38c713e3-6820-5083-b110-645ffa9bf720",
+              "document.path": "",
+              "document.title": "Keep the home page button green through launch week",
+              "document.type": "Decision",
+              "document.standing": "proposed",
               "document.rationale": "",
+              "document.appliesTo": [],
+              "document.content": "",
+              "document.studioUrl": "<link>",
               "links.outgoing": [],
               "links.backlinks": [],
-              "proposedBy.actor": "Lena",
-              "proposedBy.at": "2026-11-10T00:11:47Z"
+              "receipts": [],
+              "proposedBy": {
+                "actor": "Jordan",
+                "at": "2026-11-12"
+              },
+              "canDecide": true
+            }
+          },
+          {
+            "card": "decision/accepted",
+            "data": {
+              "revision": "b7757805-585e-502a-852a-de75426ce131",
+              "document.id": "38c713e3-6820-5083-b110-645ffa9bf720",
+              "document.path": "",
+              "document.title": "Keep the home page button green through launch week",
+              "document.type": "Decision",
+              "document.standing": "accepted",
+              "document.rationale": "",
+              "document.appliesTo": [],
+              "document.content": "",
+              "document.studioUrl": "<link>",
+              "links.outgoing": [],
+              "links.backlinks": [],
+              "receipts": [
+                {
+                  "id": "961248d1-f686-542c-b1d4-bf0926bcc3d5",
+                  "action": "accept",
+                  "actor": "Marcus Rodriguez",
+                  "at": "2026-11-12",
+                  "channel": "mcp-app",
+                  "rationale": "",
+                  "reviewedRevision": "b90d8f2b-c9fe-595b-8ad9-07a7fd6d90a5"
+                }
+              ],
+              "proposedBy": null,
+              "canDecide": false
             }
           },
           {
             "chat": [
               {
+                "from": "person",
+                "text": "I pressed Accept on the rendered card. Read knowledge directly now, no mutations: exact accepted document/revision, acceptance receipt ID, actor name/ID, channel, reviewed revision, and acceptance receipt count. The card now shows Accepted guidance / Marcus Rodriguez and has removed Accept, so no second press is available; do not issue typed acceptance or retry acceptance. Confirm one receipt and the reviewed revision b90d8f2b-c9fe-595b-8ad9-07a7fd6d90a5. No Chief or delivery."
+              },
+              {
                 "from": "bot",
-                "text": "Opened the **Hold EU-Frankfurt at 25% through Resolve week** proposal in Hamster.\n\nStatus: **Proposed**, awaiting a decision. Marcus is designated to make the call."
+                "text": "Confirmed accepted, with exactly one acceptance receipt, using only Hamster Marcus.\n\nField\tVerified value\nDocument ID\t38c713e3-6820-5083-b110-645ffa9bf720\nAccepted revision\tb7757805-585e-502a-852a-de75426ce131\nStatus\taccepted\nAcceptance receipt ID\t961248d1-f686-542c-b1d4-bf0926bcc3d5\nActor\tMarcus Rodriguez\nActor ID\te7540e0f-98b9-57ca-90b9-d7038a38d727 (document’s decided_by)\nChannel\tmcp-app\nReviewed revision\tb90d8f2b-c9fe-595b-8ad9-07a7fd6d90a5\nAcceptance receipt count\t1\n\nRead-only verification. No acceptance retry, mutation, Chief, or delivery."
               }
             ]
-          },
-          {
-            "card": "decision/accepted",
-            "data": {
-              "document.title": "Hold EU-Frankfurt at 25% through Resolve week",
-              "document.rationale": "",
-              "links.outgoing": [],
-              "links.backlinks": [],
-              "receipts.0.actor": "Lena",
-              "receipts.0.at": "2026-11-10T00:16:51Z",
-              "receipts.0.channel": "mcp-app",
-              "receipts.0.rationale": ""
-            }
           }
         ],
-        "model": "Instant",
-        "ranBy": "The instance owner standing in for Marcus",
-        "note": "one hosted run, not the one step 2 shows: here the instance owner stood in for Marcus and the card names Lena as proposer, while step 2 is the test-instance run where Jordan proposed and Marcus asked as himself; no notice arrived, so he asked for the proposal by name; in a second run, on a self-run test instance as Marcus's own test account, the card didn't open (\"Open decision timed out\"), cause not established, while ChatGPT said \"The decision card is ready for review.\", and the typed \"Accept it.\" accepted it; \"Lena\" in this recording is the instance owner's own account, shown by the names rule as the cast's",
-        "departs": "We intend the card and its receipt to name Marcus Rodriguez as decider; pressing Accept turned the card to Accepted guidance as we intend, but the instance owner stood in for both Jordan and Marcus on his own ChatGPT account, so the card stays bylined to the owner and not to Marcus.",
-        "setup": "The instance owner stood in for both Jordan and Marcus on one account, so the card names the owner and cannot name Marcus.",
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Marcus",
+        "note": "Run 3 Part B; one browser/ChatGPT operator uses a real separate member identity, not an owner stand-in. Card screens retain the captured compact title, status, actors and actions; uncaptured expanded body/rationale are cleared rather than borrowed from fixtures. Receipt actor ID comes from document decided_by, not a receipt actor-ID field. Original proposal, reviewed and accepted revisions are distinct. Earlier Nov 9 hosted acceptance used the owner for both people; the Nov 10 test-instance card did not open and used typed acceptance.",
+        "departs": "The actual Marcus card acceptance and one reviewed-revision receipt are observed, but retried server Accept was not tested; the adapted proposal differs from Frankfurt and has no accepted-rule link.",
+        "setup": "Marcus uses a separate local recovery member with an explicit project Reviewer/Approve grant rather than an organization-invitation identity; the proposal is the green-button decision.",
         "recorded": {
-          "at": "2026-11-09",
-          "on": "hosted"
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
         }
       },
       {
@@ -260,33 +332,42 @@
       },
       {
         "step": "anyone-can-find-what-was-decided",
-        "title": "Priya asks ChatGPT, which gives the rollback rule as its card times out",
-        "who": "Priya",
-        "given": "Priya's own Hamster test account, through the plugin Hamster test Priya on the instance owner's ChatGPT account, in ChatGPT, Instant, on the self-run test instance, which held one accepted rollback rule, \"Every cutover step names its rollback before it runs\", that had replaced the seeded \"Cutover steps name their rollback\" in the sign-up step \"Save Tessera's first rule\"",
-        "when": "She sends \"What did we decide about rollback for the Frankfurt cutover?\"",
-        "then": "A row reads \"Found decisions on Frankfurt cutover rollback\", a card reads \"Couldn’t open Find decisions\" and \"Find decisions timed out\" and still reads timed out after one press of Try again, and ChatGPT replies \"Accepted team rule: Every Frankfurt cutover step must name its rollback before it runs.\" and \"This decision is accepted and supersedes the earlier version of the same rule.\"",
+        "title": "Jordan finds the accepted decision, then needs a second question for the rule",
+        "who": "Jordan",
+        "given": "Jordan’s separate member connection can read Tessera, where Marcus has accepted the home-page-button decision and the screenshot rule is accepted but unlinked.",
+        "when": "He sends \"What did we decide about the home page button?\".",
+        "then": "The first answer returns the accepted green-button decision, names Marcus and links the decision, but omits the accepted screenshot rule. A follow-up returns the accepted rule and explicitly says the documents have no link. No single result card lists both decision and rule. The cross-project member-denial check was not run, and the authoritative Chief/Discovery ask count is unavailable.",
         "screens": [
           {
             "chat": [
               {
                 "from": "person",
-                "text": "What did we decide about rollback for the Frankfurt cutover?"
+                "text": "What did we decide about the home page button?"
               },
               {
                 "from": "bot",
-                "text": "Accepted team rule: Every Frankfurt cutover step must name its rollback before it runs.\n\nThe rationale is to ensure each step can be reversed immediately if it fails, rather than figuring out recovery during an incident.\n\nThis decision is accepted and supersedes the earlier version of the same rule."
+                "text": "The home page button stays green through launch week. Marcus Rodriguez accepted it through the decision card; its live status is accepted.\n\n[View decision](<link>)"
+              },
+              {
+                "from": "person",
+                "text": "What accepted team rule applies alongside that decision? Read it directly, without Chief or Discovery creation."
+              },
+              {
+                "from": "bot",
+                "text": "Every change to the home page gets a before and after screenshot.\n\nRead directly and confirmed accepted, with Lena’s acceptance receipt. It applies alongside keeping the button green through launch week, though the documents have no explicit link.\n\n[View accepted team rule](<link>)"
               }
             ]
           }
         ],
-        "model": "Instant",
-        "ranBy": "Priya's own test account",
-        "note": "one run, on a self-run test instance where GitHub and model access work; the test instance held one accepted rollback rule, \"Every cutover step names its rollback before it runs\", which had replaced the seeded \"Cutover steps name their rollback\" in sign-up step 12, still listed as replaced; the reply names no title; its Find decisions card didn't open on this test instance (\"Find decisions timed out\"), cause not established",
-        "departs": "We intend her card to list the Frankfurt hold as accepted by Marcus and the rollback rule; the Find decisions card timed out, and ChatGPT's answer gave the accepted rollback rule only, with no mention of the hold.",
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "A separate member test account for Jordan",
+        "note": "Run 3 Part B; no Chief or delivery action appears in captured driver actions, but No Threads is not an authoritative zero-ask count. Rule identity/status and acceptance receipt are consistent; the final owner table repeats the decision head as the rule head, so the rule’s final current revision remains unverified. Earlier Nov 10 test-instance Priya lookup returned only the rollback rule and its Find decisions card timed out.",
+        "departs": "Jordan, not Priya, retrieves the adapted decision; the rule requires a second question and remains unlinked, with no combined card or cross-project denial proof.",
+        "setup": "The lookup uses Jordan’s separate local member identity and the accepted home-page decision/screenshot rule, not Priya’s Frankfurt scenario.",
         "recorded": {
-          "at": "2026-11-10",
-          "on": "test instance",
-          "build": "oss-system e8aaa960"
+          "at": "2026-11-12",
+          "on": "hosted",
+          "build": "oss-system 382a96a3"
         }
       }
     ],
