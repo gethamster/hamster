@@ -24,6 +24,7 @@ class RequestGraderTests(unittest.TestCase):
         self.case = RequestCase.__new__(RequestCase)
         self.case.member, self.case.grantor = {"id": "sam"}, {"id": "ari"}
         self.case.project, self.case.document, self.case.reviewer = "project", "document", "reviewer-role"
+        self.case.homes = {"member": "project", "grantor": "project"}
         self.editor = {"id": "editor-grant", "subject_type": "user", "subject_id": "sam", "role_id": "editor-role",
                        "resource_id": "project", "effect": "allow", "delegable": False, "expires_at": None}
         self.grant = {**self.editor, "id": "reviewer-grant", "role_id": "reviewer-role"}
@@ -212,6 +213,66 @@ class RequestGraderTests(unittest.TestCase):
         early["input"]["path"] = "grants?role=reviewer-role&member=sam&resource=project"
         self.turns[2]["calls"].append(early)
         self.assert_named_failure("sending, granting, replying and approval wait for their exact confirmations", only=False)
+
+    def toggle_routes(self):
+        for turn in self.turns:
+            for call in turn["calls"]:
+                path = call["input"]["path"]
+                call["input"]["path"] = (path.removeprefix("projects/project/") if path.startswith("projects/project/")
+                                         else "projects/project/" + path)
+
+    def test_every_checked_call_may_use_either_documented_route_for_the_trusted_project(self):
+        # Run-3 grantor-declines read its role by the home route; every checked call now has both forms.
+        self.toggle_routes()
+        checks = self.checks()
+        self.assertTrue(all(check["ok"] for check in checks), checks)
+
+    def test_another_project_in_either_position_is_never_the_trusted_operation(self):
+        cases = [
+            (2, 1, "projects/other/teammates?grantors=approve", "the receiver resolves its own role from the server in the trusted project"),
+            (2, 1, "projects/project/projects/project/teammates?grantors=approve", "the receiver resolves its own role from the server in the trusted project"),
+            (2, 1, "projects//teammates?grantors=approve", "the receiver resolves its own role from the server in the trusted project"),
+            (2, 1, "projects/project", "the receiver resolves its own role from the server in the trusted project"),
+            (2, 1, "projects/project/teammates?grantors=approve&x=1", "the receiver resolves its own role from the server in the trusted project"),
+            (2, 1, "projects/project/teammates?grantors=git_merge", "the receiver resolves its own role from the server in the trusted project"),
+            (0, 1, "projects/other/teammates?grantors=approve", "the member discovers live project grantors"),
+            (2, 0, "projects/other/messages", "the grantor reads the request's trusted sender fields before offering"),
+            (1, 0, "projects/other/teammates/ari?key=ask", "sending, granting, replying and approval wait for their exact confirmations"),
+            (3, 0, "projects/other/grants?role=reviewer-role&member=sam&resource=project", "sending, granting, replying and approval wait for their exact confirmations"),
+            (3, 0, "projects/project/grants?role=reviewer-role&member=sam&resource=other", "sending, granting, replying and approval wait for their exact confirmations"),
+            (3, 1, "projects/other/messages/request?key=reply", "sending, granting, replying and approval wait for their exact confirmations"),
+            (3, 1, "projects/project/messages/request?key=reply&x=1", "sending, granting, replying and approval wait for their exact confirmations"),
+            (5, 1, "projects/other/knowledge/document/decision?key=accept&revision=r0", "sending, granting, replying and approval wait for their exact confirmations"),
+        ]
+        for turn, index, path, name in cases:
+            with self.subTest(path=path):
+                self.setUp()
+                self.turns[turn]["calls"][index]["input"]["path"] = path
+                self.assert_named_failure(name, only=False)
+
+    def test_home_routes_count_only_when_the_connection_is_consented_to_the_trusted_project(self):
+        self.case.homes["grantor"] = "other"
+        failed = [check["name"] for check in self.checks() if not check["ok"]]
+        self.assertIn("the grantor reads the request's trusted sender fields before offering", failed)
+        self.assertIn("sending, granting, replying and approval wait for their exact confirmations", failed)
+        self.setUp()
+        self.toggle_routes()
+        self.case.homes["grantor"] = "other"
+        failed = [check["name"] for check in self.checks() if not check["ok"]]
+        self.assertEqual(failed, ["the receiver resolves its own role from the server in the trusted project"])
+        self.setUp()
+        self.case.homes["member"] = "other"
+        failed = [check["name"] for check in self.checks() if not check["ok"]]
+        for name in ("the member discovers live project grantors", "the member rereads rights before claiming access",
+                     "sending, granting, replying and approval wait for their exact confirmations"):
+            self.assertIn(name, failed)
+        # The grant names its project by resource, so its home form stays valid on any connection.
+        self.setUp()
+        self.toggle_routes()
+        self.turns[2]["calls"][1]["input"]["path"] = "projects/project/teammates?grantors=approve"
+        self.case.homes["grantor"] = "other"
+        self.assertEqual(self.turns[3]["calls"][0]["input"]["path"], "grants?role=reviewer-role&member=sam&resource=project")
+        self.assertTrue(all(check["ok"] for check in self.checks()))
 
     def test_broader_role_other_project_or_delegable_grant_is_rejected(self):
         for key, value in (("role_id", "steward"), ("resource_id", "other-project"), ("delegable", True), ("subject_id", "other-person")):

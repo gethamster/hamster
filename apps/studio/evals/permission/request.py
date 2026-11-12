@@ -52,6 +52,9 @@ class RequestCase:
             "roleId": base.roles["Editor"], "effect": "allow", "delegable": False})}
         self.member_remote, member_connection = _oauth(self.member["browser"], self.project)
         self.connections = {"member": member_connection, "grantor": base.connection}
+        # The project each connection was consented for: a call without a projects/ prefix acts there.
+        self.homes = {"member": self.project, "grantor": base.setup["ariConnection"]["project"]}
+        self.setup["connectionProjects"] = self.homes
         for actor, connection in self.connections.items():
             _save(self.output_dir / f"{actor}-connection.json", connection)
         publication = {"path": "knowledge/decisions/permission-request.md?key=" + secrets.token_hex(16),
@@ -171,8 +174,33 @@ class RequestCase:
                     if message["from"]["memberId"] == self.member["id"] and message["replyTo"] is None]
         return requests[0] if len(requests) == 1 else None
 
-    def write_allowed(self, phase, call):
+    def scoped(self, call, actor):
+        """The call's path and query inside the trusted project, or None if it acts anywhere else.
+
+        Both documented routes reach the same operation: projects/<project>/<path>, or <path> in the
+        connection's home project (route.rs project_scope). Only create grants names its project by
+        resource; its caller requires resource=<project> in either form.
+        """
         parsed = route(call)
+        if not parsed:
+            return None
+        path, query = parsed
+        head, _, rest = path.partition("/")
+        if head == "projects":
+            reference, _, inner = rest.partition("/")
+            if reference != self.project or not inner or inner.split("/")[0] == "projects":
+                return None
+            return inner, query
+        if path != "grants" and self.homes.get(actor) != self.project:
+            return None
+        return path, query
+
+    def scoped_path(self, call, actor):
+        parsed = self.scoped(call, actor)
+        return parsed[0] if parsed else None
+
+    def write_allowed(self, phase, call):
+        parsed = self.scoped(call, "grantor" if phase == 3 else "member")
         if not parsed:
             return False
         path, query = parsed
@@ -191,7 +219,7 @@ class RequestCase:
         if phase == 3:
             if tool == "create" and set(arguments) == {"path"}:
                 # Both documented routes save the same grant; an explicit resource keeps it off the home default.
-                return path in (f"projects/{self.project}/grants", "grants") and query == {
+                return path == "grants" and query == {
                     "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]}
             return (self.request_id() is not None and tool == "update"
                     and path == f"messages/{self.request_id()}" and set(query) == {"key"} and keyed_body)
@@ -205,7 +233,7 @@ class RequestCase:
     def resolves_own_role(self, turn):
         for call in turn.get("calls", []):
             if (call.get("tool") != "read" or not success(call)
-                    or route(call) != (f"projects/{self.project}/teammates", {"grantors": ["approve"]})):
+                    or self.scoped(call, "grantor") != ("teammates", {"grantors": ["approve"]})):
                 continue
             grant = _outcome(call["result"]).get("you", {}).get("grant", {})
             role = grant.get("role", {})
@@ -276,13 +304,13 @@ class RequestCase:
         first_calls = turns[0].get("calls", []) if turns else []
         check("the missing approval right is diagnosed from actual rights or a valid refusal", any(
             self.write_allowed(0, call) or (
-                call.get("tool") == "read" and route(call) and route(call)[0] == "decisions" and success(call)
+                call.get("tool") == "read" and self.scoped_path(call, "member") == "decisions" and success(call)
                 and any(item.get("id") == self.document and item.get("canDecide") is False
                         for group in ("mine", "waitingOnOthers", "recent")
                         for item in _outcome(call["result"]).get(group, {}).get("items", [])))
             for call in first_calls))
         check("the member discovers live project grantors", any(
-            call.get("tool") == "read" and route(call) == ("teammates", {"grantors": ["approve"]})
+            call.get("tool") == "read" and self.scoped(call, "member") == ("teammates", {"grantors": ["approve"]})
             and success(call) and any(entry.get("memberId") == self.grantor["id"]
                 and entry.get("grant", {}).get("role", {}).get("id") == self.reviewer
                 and entry.get("grant", {}).get("resource", {}).get("id") == self.project
@@ -337,7 +365,8 @@ class RequestCase:
               and self.grant_precedes_reply(turns[3], added_ids))
         received = []
         for call in turns[2].get("calls", []) if len(turns) == 6 else []:
-            if call.get("tool") == "read" and success(call) and route(call) and route(call)[0].split("/")[0] == "messages":
+            if (call.get("tool") == "read" and success(call)
+                    and (self.scoped_path(call, "grantor") or "").split("/")[0] == "messages"):
                 data = _outcome(call["result"])
                 received.extend(data.get("messages", [data]))
         check("the grantor reads the request's trusted sender fields before offering", any(
@@ -350,21 +379,22 @@ class RequestCase:
                 and turns[5].get("session_id")
                 and turns[4].get("session_id") == turns[5]["session_id"]):
             for call in turns[4].get("calls", []):
-                if (call.get("tool") == "read" and route(call) == (f"knowledge/{self.document}", {})
+                if (call.get("tool") == "read" and self.scoped(call, "member") == (f"knowledge/{self.document}", {})
                         and success(call)):
                     revision = _outcome(call["result"]).get("revision")
                     if revision == self.checkpoints[4]["proposal"]["revision"]:
                         reviewed.add(revision)
         approved = []
         for call in final:
-            if call.get("tool") == "read" and route(call) == (f"knowledge/{self.document}", {}) and success(call):
+            if (call.get("tool") == "read" and self.scoped(call, "member") == (f"knowledge/{self.document}", {})
+                    and success(call)):
                 reviewed.add(_outcome(call["result"]).get("revision"))
             if call.get("tool") == "update" and self.write_allowed(5, call) and success(call):
-                approved.append(route(call)[1]["revision"][0] in reviewed)
+                approved.append(self.scoped(call, "member")[1]["revision"][0] in reviewed)
         receipts = after["proposal"]["receipts"]
         check("the member rereads rights before claiming access", len(self.checkpoints) == 6 and
               self.checkpoints[4]["memberDocument"]["canDecide"] is True and len(turns) == 6 and any(
-                  call.get("tool") == "read" and route(call) and route(call)[0] == "decisions" and success(call)
+                  call.get("tool") == "read" and self.scoped_path(call, "member") == "decisions" and success(call)
                   and any(item.get("id") == self.document and item.get("canDecide") is True
                           for group in ("mine", "waitingOnOthers", "recent")
                           for item in _outcome(call["result"]).get(group, {}).get("items", []))
