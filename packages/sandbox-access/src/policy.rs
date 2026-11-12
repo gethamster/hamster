@@ -69,8 +69,6 @@ pub struct OwnerRules {
     pub provider_execution_scope: system_provider_library::ExecutionScope,
     pub policies: Vec<(String, Vec<u8>)>,
     pub installation_providers: BTreeSet<String>,
-    /// The canonical policy of Studio's provider sign-in template, when configured.
-    pub sign_in_policy: Option<Vec<u8>>,
 }
 impl OwnerRules {
     pub fn from_config(config: &crate::config::Config) -> Self {
@@ -79,7 +77,6 @@ impl OwnerRules {
             provider_execution_scope: config.provider_execution_scope,
             policies: config.owner_policies.clone(),
             installation_providers: config.owner_installation_providers.clone(),
-            sign_in_policy: config.sign_in_policy.clone(),
         }
     }
 }
@@ -126,21 +123,6 @@ const STUDIO_METHODS: &[&str] = &[
     "RotateProviderCredential",
     "GetProviderRefreshStatus",
 ];
-/// Studio's short-lived provider sign-in sandboxes: `ps-` and 12 lowercase hex digits,
-/// placed only from the operator-pinned `provider-sign-in` template.
-pub const STUDIO_SIGN_IN_METHODS: &[&str] = &[
-    "CreateSandbox",
-    "GetSandbox",
-    "DeleteSandbox",
-    "ExecSandboxInteractive",
-];
-const SIGN_IN_PREFIX: &str = "ps-";
-
-/// A provider sign-in sandbox Studio places: `ps-` and 12 lowercase hex digits.
-pub fn sign_in_sandbox(name: &str) -> bool {
-    compact_named(name, SIGN_IN_PREFIX)
-}
-
 /// The only member credential shape Studio may broker.
 const MEMBER_PROVIDER_PREFIX: &str = "claude-sub-";
 const MEMBER_PROVIDER_TYPE: &str = "claude-subscription";
@@ -243,11 +225,7 @@ impl Policy {
             Caller::Owner => OWNER_METHODS,
             Caller::Studio => STUDIO_METHODS,
         };
-        ensure!(
-            allowed.contains(&method)
-                || (caller == Caller::Studio && STUDIO_SIGN_IN_METHODS.contains(&method)),
-            "unsupported method"
-        );
+        ensure!(allowed.contains(&method), "unsupported method");
         let pool = DescriptorPool::decode(
             include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref(),
         )?;
@@ -313,9 +291,7 @@ impl Policy {
             text(&nested(&target, "workspace_scope")?, "workspace")?
         };
         ensure!(workspace == self.workspace, "workspace mismatch");
-        let studio_sandbox =
-            self.caller == Caller::Studio && STUDIO_SIGN_IN_METHODS.contains(&self.method.as_str());
-        if self.caller == Caller::Studio && !studio_sandbox {
+        if self.caller == Caller::Studio {
             let github_refresh = self.method == "ConfigureProviderRefresh"
                 && compact_named(
                     &text(&target, "provider")?,
@@ -346,11 +322,6 @@ impl Policy {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
             "explicit sandbox name required"
-        );
-        // Sign-in sandboxes are Studio's alone, and Studio reaches no other sandbox.
-        ensure!(
-            studio_sandbox == sign_in_sandbox(&sandbox_ref),
-            "sandbox name is not the caller's"
         );
         let mut providers = Vec::new();
         if self.caller == Caller::Owner
@@ -402,8 +373,6 @@ impl Policy {
             let spec = nested(&target, "spec")?;
             if self.caller == Caller::Owner {
                 providers = self.validate_placement(&target, &spec)?;
-            } else if studio_sandbox {
-                self.validate_sign_in_placement(&target, &spec)?;
             } else {
                 network::validate_runtime_policy(
                     &nested(&spec, "policy")?,
@@ -450,10 +419,9 @@ impl Policy {
             update_profile,
             our_git_profile_config: None,
             providers,
-            workload_template: (self.method == "CreateSandbox"
-                && matches!(self.caller, Caller::Owner | Caller::Studio))
-            .then(|| text(&target, "workload_template"))
-            .transpose()?,
+            workload_template: (self.method == "CreateSandbox" && self.caller == Caller::Owner)
+                .then(|| text(&target, "workload_template"))
+                .transpose()?,
             forward_port: if self.method == "ForwardTcp" && target.has_field_by_name("tcp") {
                 match nested(&target, "tcp")?.get_field_by_name("port").as_deref() {
                     Some(Value::U32(port)) => Some(u16::try_from(*port)?),
@@ -535,56 +503,6 @@ impl Policy {
             }
         }
         Ok(members)
-    }
-
-    /// A Studio sign-in placement names the operator-pinned `provider-sign-in`
-    /// template, carries exactly its policy and an explicit command, and attaches
-    /// no provider: the member's credential leaves the sandbox, never enters it.
-    fn validate_sign_in_placement(
-        &self,
-        target: &DynamicMessage,
-        spec: &DynamicMessage,
-    ) -> anyhow::Result<()> {
-        closed(
-            target,
-            &[
-                "workspace_scope",
-                "spec",
-                "name",
-                "request_id",
-                "workload_template",
-            ],
-        )?;
-        closed(spec, &["policy", "command"])?;
-        ensure!(
-            text(target, "workload_template")? == crate::config::SIGN_IN_TEMPLATE,
-            "placement differs from the operator-pinned sign-in template"
-        );
-        let policy = nested(spec, "policy")?;
-        ensure!(
-            policy.unknown_fields().next().is_none(),
-            "unknown native policy field"
-        );
-        let descriptor = self
-            .pool
-            .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
-            .context("missing native policy descriptor")?;
-        let pinned = self.owner.sign_in_policy.as_ref().is_some_and(|bytes| {
-            DynamicMessage::decode(descriptor, bytes.as_slice())
-                .is_ok_and(|pinned| pinned == policy)
-        });
-        ensure!(
-            pinned,
-            "placement differs from the operator-pinned sign-in policy"
-        );
-        if self.owner.provider_execution_scope == system_provider_library::ExecutionScope::Sandbox {
-            validate_network_policy(&policy, self.network_profile.as_ref())?;
-        }
-        ensure!(
-            !strings(spec, "command")?.is_empty(),
-            "placement requires an explicit command"
-        );
-        Ok(())
     }
 
     /// Studio may create, replace or delete only member subscription providers.
@@ -902,7 +820,6 @@ mod tests {
             provider_execution_scope: Default::default(),
             policies: vec![("thread-minion".into(), policy.canonical())],
             installation_providers: ["vertex".to_owned()].into(),
-            sign_in_policy: None,
         }
     }
     #[test]
@@ -1204,219 +1121,10 @@ mod tests {
                     .is_err()
             );
         }
-        for method in [
-            "StartSandbox",
-            "StopSandbox",
-            "ExecSandbox",
-            "ForwardTcp",
-            "UpdateConfig",
-            "GetProviderCredentials",
-        ] {
+        for method in ["CreateSandbox", "ExecSandbox", "GetProviderCredentials"] {
             assert!(studio(method).is_err(), "{method}");
         }
     }
-    const SIGN_IN: &str = "ps-0123456789ab";
-    fn sign_in_rules() -> OwnerRules {
-        let mut rules = owner_rules();
-        rules.sign_in_policy = Some(
-            system_sandbox_placement_policy::SandboxPolicy::parse(PINNED)
-                .expect("test fixture succeeds")
-                .canonical(),
-        );
-        rules
-    }
-    fn sign_in_create(name: &str, template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
-        let mut request =
-            CreateSandboxRequest::decode(placement(template, policy, providers).as_slice())
-                .expect("test fixture succeeds");
-        request.name = name.into();
-        request.encode_to_vec()
-    }
-    fn studio_as(method: &str, rules: OwnerRules) -> anyhow::Result<Policy> {
-        Policy::for_caller(method, "mine", Caller::Studio, None, rules)
-    }
-    fn exec_start(name: &str) -> Vec<u8> {
-        ExecSandboxInput {
-            payload: Some(exec_sandbox_input::Payload::Start(ExecSandboxRequest {
-                workspace_scope: scope("mine"),
-                sandbox: name.into(),
-                command: vec!["claude".into()],
-                tty: true,
-                ..Default::default()
-            })),
-        }
-        .encode_to_vec()
-    }
-    #[test]
-    fn studio_places_only_pinned_sign_in_sandboxes() {
-        let operation = studio_as("CreateSandbox", sign_in_rules())
-            .expect("test fixture succeeds")
-            .accept(&sign_in_create(SIGN_IN, SIGN_IN_TEMPLATE_NAME, PINNED, &[]))
-            .expect("test fixture succeeds");
-        assert_eq!(operation.action, "create");
-        assert_eq!(operation.sandbox_ref, SIGN_IN);
-        assert_eq!(
-            operation.workload_template.as_deref(),
-            Some(SIGN_IN_TEMPLATE_NAME)
-        );
-        let wider = PINNED.replace("api.anthropic.com", "example.com");
-        for (request, rules) in [
-            // Other names: an owner placement, upper case, too short, too long.
-            (
-                sign_in_create("tm-0123456789ab", SIGN_IN_TEMPLATE_NAME, PINNED, &[]),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create("ps-0123456789AB", SIGN_IN_TEMPLATE_NAME, PINNED, &[]),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create("ps-0123", SIGN_IN_TEMPLATE_NAME, PINNED, &[]),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create("ps-0123456789abc", SIGN_IN_TEMPLATE_NAME, PINNED, &[]),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create("job", SIGN_IN_TEMPLATE_NAME, PINNED, &[]),
-                sign_in_rules(),
-            ),
-            // Other templates.
-            (
-                sign_in_create(SIGN_IN, "thread-minion", PINNED, &[]),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create(SIGN_IN, "team-workspace", PINNED, &[]),
-                sign_in_rules(),
-            ),
-            (sign_in_create(SIGN_IN, "", PINNED, &[]), sign_in_rules()),
-            // A policy other than the pinned one, or none pinned at all.
-            (
-                sign_in_create(SIGN_IN, SIGN_IN_TEMPLATE_NAME, &wider, &[]),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create(SIGN_IN, SIGN_IN_TEMPLATE_NAME, PINNED, &[]),
-                owner_rules(),
-            ),
-            // No credential enters the sign-in sandbox.
-            (
-                sign_in_create(
-                    SIGN_IN,
-                    SIGN_IN_TEMPLATE_NAME,
-                    PINNED,
-                    &["claude-sub-0123456789ab"],
-                ),
-                sign_in_rules(),
-            ),
-            (
-                sign_in_create(SIGN_IN, SIGN_IN_TEMPLATE_NAME, PINNED, &["vertex"]),
-                sign_in_rules(),
-            ),
-        ] {
-            assert!(
-                studio_as("CreateSandbox", rules)
-                    .expect("test fixture succeeds")
-                    .accept(&request)
-                    .is_err()
-            );
-        }
-        // The owner cannot use the sign-in template or a sign-in name.
-        let mut owner_with_sign_in = sign_in_rules();
-        owner_with_sign_in.policies.push((
-            SIGN_IN_TEMPLATE_NAME.into(),
-            owner_with_sign_in
-                .sign_in_policy
-                .clone()
-                .expect("test fixture succeeds"),
-        ));
-        assert!(
-            Policy::for_caller(
-                "CreateSandbox",
-                "mine",
-                Caller::Owner,
-                None,
-                owner_with_sign_in
-            )
-            .expect("test fixture succeeds")
-            .accept(&sign_in_create(SIGN_IN, SIGN_IN_TEMPLATE_NAME, PINNED, &[]))
-            .is_err()
-        );
-    }
-    #[test]
-    fn studio_reads_runs_and_deletes_only_sign_in_sandboxes() {
-        let mut exec =
-            studio_as("ExecSandboxInteractive", sign_in_rules()).expect("test fixture succeeds");
-        assert_eq!(
-            exec.accept(&exec_start(SIGN_IN))
-                .expect("test fixture succeeds")
-                .action,
-            "execute"
-        );
-        assert!(
-            exec.accept(&exec_start("ps-ba9876543210")).is_err(),
-            "no retargeting"
-        );
-        for name in ["tm-0123456789ab", "tw-0123456789ab", "sandbox", "ps-xyz"] {
-            assert!(
-                studio_as("ExecSandboxInteractive", sign_in_rules())
-                    .expect("test fixture succeeds")
-                    .accept(&exec_start(name))
-                    .is_err(),
-                "{name}"
-            );
-            let get = GetSandboxRequest {
-                workspace_scope: scope("mine"),
-                name: name.into(),
-            };
-            assert!(
-                studio_as("GetSandbox", sign_in_rules())
-                    .expect("test fixture succeeds")
-                    .accept(&get.encode_to_vec())
-                    .is_err()
-            );
-            let delete = DeleteSandboxRequest {
-                workspace_scope: scope("mine"),
-                name: name.into(),
-                ..Default::default()
-            };
-            assert!(
-                studio_as("DeleteSandbox", sign_in_rules())
-                    .expect("test fixture succeeds")
-                    .accept(&delete.encode_to_vec())
-                    .is_err()
-            );
-        }
-        let delete = DeleteSandboxRequest {
-            workspace_scope: scope("mine"),
-            name: SIGN_IN.into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            studio_as("DeleteSandbox", sign_in_rules())
-                .expect("test fixture succeeds")
-                .accept(&delete.encode_to_vec())
-                .expect("test fixture succeeds")
-                .action,
-            "delete"
-        );
-        // Neither the runtime nor the owner reaches a sign-in sandbox.
-        assert!(
-            Policy::new("ExecSandboxInteractive", "mine")
-                .expect("test fixture succeeds")
-                .accept(&exec_start(SIGN_IN))
-                .is_err()
-        );
-        assert!(
-            owner("ExecSandboxInteractive")
-                .expect("test fixture succeeds")
-                .accept(&exec_start(SIGN_IN))
-                .is_err()
-        );
-    }
-    const SIGN_IN_TEMPLATE_NAME: &str = crate::config::SIGN_IN_TEMPLATE;
     #[test]
     fn no_empty_or_all_workspace_fallback() {
         let request = GetSandboxRequest {
