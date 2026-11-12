@@ -36,7 +36,9 @@ not execute repository code or invoke target toolchains on the service host.
   receipts, actual image pin, and remaining startup transfer allowance. `index.json` contains
   the repository, build ID, preparation request, and both artifact digests/sizes;
   files live beneath `<boot>/<build_id>/`. The owner uploads `remaining-seconds`
-  (at most 30, minus time already spent transferring) and commits `index.json` last.
+  (30, minus the time already spent transferring and the time reserved for this
+  commit: at most 5 seconds, and at most half of what the transfer left) and commits
+  `index.json` last.
   The extraction deadline begins after clone/checkpoint restoration, excluding
   unrelated checkout time from the bounded transfer/extraction budget. It verifies the actual checkout and
   Linux architecture, stages safe regular archive entries, and installs complete

@@ -155,6 +155,27 @@ impl SandboxAccess {
         .await
     }
 
+    /// Bring a stored model profile to its current library recipe while leaving its
+    /// credential in place. It never imports a profile and never changes a current one.
+    pub async fn ensure_current_model_profile(
+        &self,
+        resolved: &Resolved,
+        actor: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let library = resolved.profile["annotations"]["system.library"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?;
+        if !system_provider_library::FIXED_MODEL_HOSTS.contains(&library) {
+            return Err(Error::NotConfigured);
+        }
+        let id = resolved.profile["id"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?;
+        self.ensure_stored_profile(resolved, &format!("{id}:current-recipe"), actor, organization)
+            .await
+    }
+
     /// Update the repository's environment alias while leaving its credential in place.
     pub async fn ensure_our_git_profile(
         &self,
@@ -169,17 +190,29 @@ impl SandboxAccess {
             .as_str()
             .ok_or(Error::NotConfigured)?;
         let nonce = format!("{id}:our-git-environment-alias");
+        self.ensure_stored_profile(resolved, &nonce, actor, organization)
+            .await
+    }
+
+    /// Check an existing profile on every runtime this installation serves.
+    async fn ensure_stored_profile(
+        &self,
+        resolved: &Resolved,
+        nonce: &str,
+        actor: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
         if self.dual && self.runtime.is_none() {
             self.for_runtime("docker")
-                .ensure_library_profile(resolved, &nonce, actor, organization, false)
+                .ensure_library_profile(resolved, nonce, actor, organization, false)
                 .await?;
             let standard = standard_profile(resolved)?;
             return self
                 .for_runtime("standard")
-                .ensure_library_profile(&standard, &nonce, actor, organization, false)
+                .ensure_library_profile(&standard, nonce, actor, organization, false)
                 .await;
         }
-        self.ensure_library_profile(resolved, &nonce, actor, organization, false)
+        self.ensure_library_profile(resolved, nonce, actor, organization, false)
             .await
     }
 

@@ -878,6 +878,24 @@ mod tests {
             allowed,
             BTreeSet::from(["registry.npmjs.org", "registry.yarnpkg.com"])
         );
+        // Same check for the model conversation opt-out: the tag must be OpenShell's.
+        let unscanned: BTreeSet<_> = policy
+            .network_policies
+            .values()
+            .flat_map(|rule| &rule.endpoints)
+            .filter(|endpoint| endpoint.allow_uninspected_credentials)
+            .map(|endpoint| endpoint.host.as_str())
+            .collect();
+        assert_eq!(
+            unscanned,
+            BTreeSet::from([
+                "api.anthropic.com",
+                "api2.cursor.sh",
+                "chatgpt.com",
+                "openrouter.ai",
+                "tuara.com"
+            ])
+        );
     }
     fn placement(template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(policy)

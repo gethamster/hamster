@@ -559,6 +559,7 @@ try {
         card.contains(hit), bounds: bounds.toJSON(), viewport: viewport.toJSON(), panel: panel.toJSON(), hit: hit?.tagName };
     });
     assert.ok(selection.visible, `${id}: selected card stays visible and pointer-interactive beside panel: ${JSON.stringify(selection)}`);
+    assert.equal(await cardFor(id).evaluate(card => getComputedStyle(card).textDecorationLine), 'none', `${id}: selected card text is not underlined`);
     return panel;
   };
   for (const theme of ['light', 'dark']) {
@@ -568,8 +569,18 @@ try {
       document.documentElement.classList.toggle('dark', theme === 'dark');
       document.documentElement.style.colorScheme = theme;
     }, theme);
+    assert.equal(await overviewStrips.evaluate(root => {
+      const backgrounds = [...root.querySelectorAll('.overview-strip')].slice(0, 2).map(strip =>
+        getComputedStyle(strip.querySelector('.overview-box')).backgroundColor);
+      const panel = getComputedStyle(root.closest('.journey-artboard')).backgroundColor;
+      const offPlatform = getComputedStyle(root.querySelector('.overview-box .journey-exit-place[data-group="off-platform"]')).color;
+      const legend = getComputedStyle(root.closest('.journeys-overview').querySelector('.overview-exit-chip[data-group="off-platform"]')).color;
+      return backgrounds[0] !== backgrounds[1] && backgrounds.every(background => background !== panel) && offPlatform !== legend;
+    }), true, `${theme}: stages have distinct tinted card fills and off-platform card labels differ from the muted legend`);
     for (const { id } of overviewBoxes.filter(box => STEP_PANELS[box.id].opens)) {
       assert.equal(await cardFor(id).getAttribute('href'), OVERVIEW_LINKS[id], `${theme} ${id}: exact pane deep link`);
+      await cardFor(id).hover();
+      assert.equal(await cardFor(id).evaluate(card => getComputedStyle(card).textDecorationLine), 'none', `${theme} ${id}: hovered card text is not underlined`);
       await cardFor(id).click();
       await assertStepPanel(id);
       assert.equal(new URL(page.url()).hash, OVERVIEW_LINKS[id], `${theme} ${id}: clicking selects the exact pane URL`);
@@ -587,6 +598,10 @@ try {
       assert.ok(await cardFor(id).evaluate(card => card === document.activeElement), `${theme} ${id}: Escape returns focus`);
       assert.equal(parseIndexHash(new URL(page.url()).hash).overviewStep, undefined);
       await cardFor(id).focus();
+      assert.ok(await cardFor(id).evaluate(card => {
+        const style = getComputedStyle(card);
+        return card.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2 && style.textDecorationLine === 'none';
+      }), `${theme} ${id}: keyboard focus has a visible outline without underlining text`);
       await page.keyboard.press('Enter');
       await page.getByRole('dialog', { name: STEP_PANELS[id].label, exact: true }).waitFor();
       assert.equal(await page.locator('[data-overview-step-panel]').count(), 1, `${theme} ${id}: Enter opens one pane`);
@@ -1176,8 +1191,6 @@ try {
   const scenarioCount = ['collaboration', 'invite', 'learning', 'team', 'permission'].reduce((count, family) =>
     count + [...readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), 'utf8').matchAll(/^### [A-Z]+-\d+ — /gm)].length, 0);
   assert.equal(await evals.locator('.nav-row').count(), scenarioCount);
-  assert.equal(PERMISSION.length, 7);
-  assert.equal(scenarioCount, 75);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];

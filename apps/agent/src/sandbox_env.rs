@@ -54,6 +54,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // Local compiler communication stays inside the writable filesystem policy.
     ("SCCACHE_SERVER_UDS", "/sandbox/.sccache.sock"),
     ("CARGO_INCREMENTAL", "0"),
+    // Cargo's built-in Git client reads no `url.<base>.insteadOf`, so a session could not
+    // point a dependency pinned to a private repository at the project's own checkout.
+    // The `git` command does, and it is the binary the thread policy admits to GitHub.
+    ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
     ("PIP_CACHE_DIR", "/sandbox/.cache/pip"),
     ("PIP_FIND_LINKS", "/sandbox/.cache/pip/wheels"),
     ("PNPM_STORE_DIR", "/sandbox/.pnpm-store"),
