@@ -670,7 +670,8 @@ failure context. Expired and failed attempts can be restarted when that guidance
 
 A member connects their own coding subscription in this chat first: ask which one they use
 (Claude, Codex or Cursor), start the sign-in with these paths, open `authorizationUrl`, then
-paste the short code back. Send the Settings → Providers link in `read source`'s `nextStep`
+paste the short code back: if your client can show input boxes, ask for it in a masked box
+for a secret, in the same message as the link. Send the Settings → Providers link in `read source`'s `nextStep`
 only when the sign-in cannot start in this chat. Cursor has no code to paste
 (`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Supabuild Settings → Providers, Supabuild posts
