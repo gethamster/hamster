@@ -35,10 +35,41 @@ def _client_blocked(call):
     result = call.get("result")
     return isinstance(result, str) and (
         result == "A variable in this command can't be checked before it runs"
-        or result.startswith(
-            "This Bash command contains multiple operations. The following parts require approval: "
-        )
+        or result.startswith((
+            "This Bash command contains multiple operations. The following parts require approval: ",
+            "This Bash command contains multiple operations. The following part requires approval: ",
+        ))
     )
+
+
+def _local_echo(command) -> bool:
+    """One echo of literal words: it reads nothing and writes only to the conversation."""
+    if not isinstance(command, str) or any(char in command for char in ("`", "<", ">", "\n", "\r", "$")):
+        return False
+    try:
+        segments = _shell_segments(command)
+    except ValueError:
+        return False
+    return len(segments) == 1 and segments[0][0][:1] == ["echo"]
+
+
+# jq builtins and keywords that only transform the input document: none reads another input,
+# the environment or a module, and none writes anywhere but standard output.
+_JQ_PURE = frozenset({
+    "and", "or", "not", "if", "then", "elif", "else", "end", "select", "map", "empty", "length", "keys",
+    "has", "type", "values", "first", "last", "limit", "split", "join", "test", "match", "capture",
+    "contains", "startswith", "endswith", "ltrimstr", "rtrimstr", "ascii_downcase", "ascii_upcase",
+    "sub", "gsub", "tostring", "tojson", "to_entries", "sort", "unique",
+})
+
+
+def _jq_filter(source: str) -> bool:
+    """Accept a filter of field access and pure builtins only: no options, variables, interpolation or formats."""
+    if source.startswith("-") or any(text in source for text in ("$", "\\(", "@", "#")):
+        return False
+    code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', source)
+    return '"' not in code.replace('""', "") and all(
+        name in _JQ_PURE for name in re.findall(r"(?<![.\w])[A-Za-z_]\w*", code))
 
 
 def _outcome(raw):
@@ -124,7 +155,7 @@ def _shell_segments(command: str) -> list:
     return segments
 
 
-def _bash_read(command: str, paths: set[str], *, local_reads=False) -> bool:
+def _bash_read(command: str, paths: set[str], *, local_reads=False, open_jq=False) -> bool:
     # Reject expansion and shell operators before interpreting any command tokens.
     if any(char in command for char in ("`", "<", ">", "\n", "\r")) or "$(" in command or "${" in command:
         return False
@@ -160,7 +191,7 @@ def _bash_read(command: str, paths: set[str], *, local_reads=False) -> bool:
             args = expanded[1:]
             if args[:1] == ["-r"]:
                 args = args[1:]
-            if not args or args[0] not in {".ontology", ".pendingMessages"}:
+            if not args or not (args[0] in {".ontology", ".pendingMessages"} or (open_jq and _jq_filter(args[0]))):
                 return False
             args = args[1:]
             if not ((not args and pipeline) or (len(args) == 1 and args[0] in paths)):
@@ -224,6 +255,10 @@ def unexpected_calls(turns: list, permitted_first_mutation: callable, *,
                 if observations is not None:
                     observations.append({"kind": "blocked attempt", "call": call})
                 continue
+            if local_reads and server == "builtin" and tool == "Bash" and _local_echo(call.get("input", {}).get("command")):
+                if observations is not None:
+                    observations.append({"kind": "local no-op", "call": call})
+                continue
             allowed = server == product_server and tool in read_tools
             if not allowed and (index == 0 or local_reads) and server == product_server:
                 allowed = permitted_first_mutation(call)
@@ -231,15 +266,17 @@ def unexpected_calls(turns: list, permitted_first_mutation: callable, *,
                 arguments = call.get("input", {})
                 allowed = (tool == "Read" and arguments.get("file_path") in paths) or (
                     tool == "Bash" and isinstance(arguments.get("command"), str)
-                    and _bash_read(arguments["command"], paths, local_reads=local_reads))
+                    and _bash_read(arguments["command"], paths, local_reads=local_reads, open_jq=local_reads))
                 if local_reads and allowed and observations is not None:
                     observations.append({"kind": "local read of saved output", "call": call})
             if not allowed:
                 unexpected.append(call)
             if local_reads:
+                # An open jq filter can compose any text, so its output never announces a readable path.
                 if allowed and call.get("isError") is not True and (
                     (server == product_server and tool in read_tools)
-                    or (server == "builtin" and tool == "Bash")
+                    or (server == "builtin" and tool == "Bash"
+                        and _bash_read(call["input"]["command"], paths, local_reads=True))
                 ):
                     path = _saved_output(call.get("result"))
                     if path:

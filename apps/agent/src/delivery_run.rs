@@ -45,6 +45,9 @@ const FIX_ROUNDS: u32 = 2;
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
 const REPORT_RETRIES: u32 = 1;
+/// Times a steer the session took but System did not record is reported again.
+const RECORD_RETRIES: u32 = 2;
+const RECORD_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
@@ -379,6 +382,9 @@ async fn places<E: Effects>(
 
 /// Gives the session a turn: a steer of the thread's session, or a new session when there
 /// is none or it cannot be steered (its process never established a native session).
+///
+/// A steer the session took is never replaced: System not recording it is reported again
+/// under the same operation ID, because a new session would do the turn's work again.
 async fn turn<E: Effects>(
     effects: &E,
     input: &Input,
@@ -391,16 +397,36 @@ async fn turn<E: Effects>(
     let number = progress.turns + 1;
     let round = &input.operation_id;
     let steered = match (progress.attempt_id.clone(), message) {
-        (Some(attempt_id), Some(message)) => effects
-            .session(Session::Steer {
-                operation_id: format!("{round}:turn:{number}"),
-                attempt_id,
-                message: message.to_owned(),
-                wait_seconds: Some(SESSION_WAIT_SECS),
-            })
-            .await
-            .map_err(|error| tracing::warn!(failure = %format!("{error:#}"), "The coding session could not be steered; starting a new one"))
-            .ok(),
+        (Some(attempt_id), Some(message)) => {
+            let mut retries = 0;
+            loop {
+                let steer = Session::Steer {
+                    operation_id: format!("{round}:turn:{number}"),
+                    attempt_id: attempt_id.clone(),
+                    message: message.to_owned(),
+                    wait_seconds: Some(SESSION_WAIT_SECS),
+                };
+                match effects.session(steer).await {
+                    Ok(result) => break Some(result),
+                    // After one `Applied`, the session has the turn whatever a replay says.
+                    Err(error) if retries > 0 || error.is::<crate::coding::Applied>() => {
+                        if retries == RECORD_RETRIES || !error.is::<crate::coding::Applied>() {
+                            // The session has the turn: the same call again waits on it.
+                            progress.turns = number;
+                            effects.save(progress)?;
+                            return Err(error);
+                        }
+                        retries += 1;
+                        tracing::warn!(failure = %format!("{error:#}"), "The steered turn was not recorded; reporting it again");
+                        tokio::time::sleep(RECORD_RETRY_DELAY).await;
+                    }
+                    Err(error) => {
+                        tracing::warn!(failure = %format!("{error:#}"), "The coding session could not be steered; starting a new one");
+                        break None;
+                    }
+                }
+            }
+        }
         _ => None,
     };
     let result = match steered {
