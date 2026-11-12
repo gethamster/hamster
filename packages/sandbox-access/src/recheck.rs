@@ -62,10 +62,12 @@ pub(crate) enum Answer {
     Refused {
         reason: String,
         expired: bool,
+        upstream_status: Option<u16>,
     },
     /// Studio gave no decision.
     Undecided {
         reason: String,
+        upstream_status: Option<u16>,
     },
 }
 
@@ -82,16 +84,34 @@ pub(crate) async fn ask(
         Ok(Ok(())) => Answer::Authorized,
         Ok(Err(error)) if error.is::<Unavailable>() => Answer::Undecided {
             reason: format!("{error:#}"),
+            upstream_status: error
+                .downcast_ref::<Denied>()
+                .map(|denied| denied.0.as_u16()),
         },
         Ok(Err(error)) => Answer::Refused {
             expired: error
                 .downcast_ref::<Denied>()
                 .is_some_and(|denied| denied.0 == reqwest::StatusCode::UNAUTHORIZED),
             reason: format!("{error:#}"),
+            upstream_status: error
+                .downcast_ref::<Denied>()
+                .map(|denied| denied.0.as_u16()),
         },
         Err(_) => Answer::Undecided {
             reason: format!("Studio did not answer in {} seconds", ANSWER.as_secs()),
+            upstream_status: None,
         },
+    }
+}
+
+fn watchdog_refusal(answer: &Answer) -> Option<(&'static str, tracing::Level)> {
+    match answer {
+        Answer::Authorized => None,
+        Answer::Refused { expired: true, .. } => {
+            Some(("studio_unauthorized", tracing::Level::DEBUG))
+        }
+        Answer::Refused { .. } => Some(("studio_refused", tracing::Level::WARN)),
+        Answer::Undecided { .. } => Some(("studio_undecided", tracing::Level::WARN)),
     }
 }
 
@@ -146,6 +166,36 @@ impl Watch {
             let (method, sandbox) = (&self.operation.method, &self.operation.sandbox_ref);
             let open_seconds = opened.elapsed().as_secs();
             let renewals = self.token.renewals();
+            if let Some((reason, level)) = watchdog_refusal(&answer) {
+                let upstream_status = match &answer {
+                    Answer::Refused {
+                        upstream_status, ..
+                    }
+                    | Answer::Undecided {
+                        upstream_status, ..
+                    } => *upstream_status,
+                    Answer::Authorized => None,
+                };
+                if level == tracing::Level::DEBUG {
+                    tracing::debug!(
+                        site = "authorization_watchdog",
+                        reason,
+                        %tenant, %method, %sandbox,
+                        operation_id = %self.context.operation_id,
+                        upstream_status, open_seconds, renewals,
+                        "sandbox_identity_refused"
+                    );
+                } else {
+                    tracing::warn!(
+                        site = "authorization_watchdog",
+                        reason,
+                        %tenant, %method, %sandbox,
+                        operation_id = %self.context.operation_id,
+                        upstream_status, open_seconds, renewals,
+                        "sandbox_identity_refused"
+                    );
+                }
+            }
             match answer {
                 Answer::Authorized => {
                     if let Some(stretch) = undecided.take() {
@@ -156,23 +206,11 @@ impl Watch {
                 // A caller's token lives 300 seconds at most, so a stream whose caller
                 // sent no newer one ends here with Studio's 401: expected, and logged
                 // at debug level. Any other refusal is a revocation.
-                Answer::Refused {
-                    reason,
-                    expired: true,
-                } => {
-                    tracing::debug!(%tenant, %method, %sandbox, open_seconds, renewals, %reason, "open stream ended: its token is no longer accepted");
+                Answer::Refused { .. } => {
                     cancel.cancel();
                     return;
                 }
-                Answer::Refused {
-                    reason,
-                    expired: false,
-                } => {
-                    tracing::warn!(%tenant, %method, %sandbox, open_seconds, renewals, %reason, "open stream ended: its authorization recheck failed");
-                    cancel.cancel();
-                    return;
-                }
-                Answer::Undecided { reason } => {
+                Answer::Undecided { .. } => {
                     // The call may have taken a newer token while Studio was asked, so
                     // the token it holds now decides, not the one this ask presented.
                     let left = self
@@ -181,7 +219,6 @@ impl Watch {
                         .expires
                         .saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        tracing::warn!(%tenant, %method, %sandbox, open_seconds, renewals, %reason, "open stream ended: Studio gave no decision before its token expired");
                         self.ended
                             .0
                             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -190,11 +227,7 @@ impl Watch {
                     }
                     let (since, asked) = match undecided {
                         Some(stretch) => (stretch.since, stretch.asked),
-                        None => {
-                            let token_seconds_left = left.as_secs();
-                            tracing::warn!(%tenant, %method, %sandbox, open_seconds, renewals, token_seconds_left, %reason, "open stream kept: Studio gave no decision, so it stays open until its token expires");
-                            (Instant::now(), 0)
-                        }
+                        None => (Instant::now(), 0),
                     };
                     undecided = Some(Stretch {
                         since,
@@ -263,6 +296,38 @@ mod tests {
         *f.state.studio_status.lock().expect("status") = status;
     }
 
+    #[test]
+    fn only_expected_watchdog_expiry_is_debug() {
+        for (answer, expected) in [
+            (Answer::Authorized, None),
+            (
+                Answer::Refused {
+                    reason: "private detail".into(),
+                    expired: true,
+                    upstream_status: Some(401),
+                },
+                Some(("studio_unauthorized", tracing::Level::DEBUG)),
+            ),
+            (
+                Answer::Refused {
+                    reason: "private detail".into(),
+                    expired: false,
+                    upstream_status: Some(403),
+                },
+                Some(("studio_refused", tracing::Level::WARN)),
+            ),
+            (
+                Answer::Undecided {
+                    reason: "private detail".into(),
+                    upstream_status: Some(503),
+                },
+                Some(("studio_undecided", tracing::Level::WARN)),
+            ),
+        ] {
+            assert_eq!(watchdog_refusal(&answer), expected);
+        }
+    }
+
     #[tokio::test]
     async fn only_studios_refusal_is_a_refusal() {
         let f = fixture().await;
@@ -276,7 +341,8 @@ mod tests {
             answer(&f, &f.app).await,
             Answer::Refused {
                 reason: "authorization denied".into(),
-                expired: false
+                expired: false,
+                upstream_status: None,
             }
         );
         for (status, expired) in [
@@ -292,7 +358,8 @@ mod tests {
                 answer(&f, &f.app).await,
                 Answer::Refused {
                     reason: format!("authorization denied ({status})"),
-                    expired
+                    expired,
+                    upstream_status: Some(status.as_u16()),
                 }
             );
         }
@@ -315,7 +382,8 @@ mod tests {
             assert_eq!(
                 answer(&f, &f.app).await,
                 Answer::Undecided {
-                    reason: format!("authorization unavailable: Studio answered {status}")
+                    reason: format!("authorization unavailable: authorization denied ({status})"),
+                    upstream_status: Some(status.as_u16()),
                 }
             );
         }
@@ -330,9 +398,14 @@ mod tests {
         config.studio_endpoint_template =
             format!("https://127.0.0.1:{port}/tenant/{{tenant}}/internal/sandbox/authorize");
         restarting.config = std::sync::Arc::new(config);
-        let Answer::Undecided { reason } = answer(&f, &restarting).await else {
+        let Answer::Undecided {
+            reason,
+            upstream_status,
+        } = answer(&f, &restarting).await
+        else {
             panic!("an unreachable Studio gave no decision");
         };
+        assert_eq!(upstream_status, None);
         assert!(
             reason.starts_with("authorization unavailable: error sending request"),
             "{reason}"
@@ -441,7 +514,8 @@ mod tests {
             ask(&f.app, &binding, &context, &operation, &token).await,
             Answer::Refused {
                 reason: "tenant identity changed".into(),
-                expired: false
+                expired: false,
+                upstream_status: None,
             }
         );
     }
