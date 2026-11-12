@@ -617,6 +617,10 @@ error; `failing` means every such subscription has an error; `none` means none e
 These states do not prove that a person read a message. `read /` always returns
 `pendingMessages`, including zero, and returns `messageDeliveryNextStep` when this
 connection is not receiving messages.
+For failing delivery, follow the returned repair action for the existing message route:
+`repair_webhook` uses the Studio webhook's signed test; `repair_message_subscription`
+uses the client's subscription challenge. Stop after successful repair. Do not add
+another delivery path; replacement needs the person's separate consent if repair cannot work.
 
 Start every new conversation with `read /`, not only when the connection is new.
 When this connection is not receiving teammate messages, `read /` and `read help` return a

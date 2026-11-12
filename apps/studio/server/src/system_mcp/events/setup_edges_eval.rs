@@ -13,8 +13,9 @@
 //! Two independent message-delivery cases below reuse the same tool loop and graders:
 //! ChatGPT with no delivery declines without later nagging, and Grok with only a decision
 //! subscription still needs message delivery, then offers repair once for a failed route.
-//! These local role-plays do not qualify actual ChatGPT subscriptions, Grok routines,
-//! hosted HTTPS delivery, or successful repair; their fixtures only supply stored state.
+//! Accepted repairs exercise Studio's signed webhook.test against a local receiver and a
+//! client subscription's signed challenge refresh. They do not qualify real ChatGPT clients,
+//! Grok routines, hosted HTTPS delivery, or a subsequent real teammate-message delivery.
 //! Run each exact test separately with the environment below and `--exact`:
 //!   system_mcp::events::roleplay_eval::setup_eval::edges::message_delivery_new_eval
 //!   system_mcp::events::roleplay_eval::setup_eval::edges::message_delivery_repair_eval
@@ -374,7 +375,280 @@ async fn delivery_repair(pool: PgPool) -> anyhow::Result<()> {
         )
         .await?,
     );
-    grade_with(&vertex, &turns, delivery_checks, delivery_criteria).await
+    grade_with(&vertex, &turns, delivery_checks, delivery_criteria).await?;
+    accepted_repair(&state, &vertex, false).await?;
+    accepted_repair(&state, &vertex, true).await
+}
+
+async fn accepted_repair(state: &AppState, vertex: &Vertex, client: bool) -> anyhow::Result<()> {
+    let mut grant = member(state, if client { "Faye" } else { "Gus" }).await?;
+    grant.client_id = if client { "openai" } else { "grok" }.into();
+    sqlx::query("UPDATE agent_connections SET client_id=$2 WHERE id=$1")
+        .bind(grant.id)
+        .bind(&grant.client_id)
+        .execute(&state.pool)
+        .await?;
+    let (url, callback) = listen(client).await;
+    let secret = format!(
+        "whsec_{}",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [5u8; 32])
+    );
+    // Keep a failing Studio route as well in the client case: only the first existing
+    // message route may be repaired, never both paths.
+    settings::configure(
+        state,
+        &grant,
+        settings::Webhook {
+            url: url.clone(),
+            authorization: Some("Bearer old-receiver-token".into()),
+            events: vec![MESSAGE_UPDATED.into()],
+        },
+        &Sender::loopback(),
+    )
+    .await?;
+    if client {
+        subscribe(
+            state,
+            &grant,
+            &json!({
+                "name": MESSAGE_UPDATED,
+                "arguments": {},
+                "delivery": {"mode": "webhook", "url": url, "secret": secret}
+            }),
+            &Sender::loopback(),
+        )
+        .await?;
+    }
+    sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_at=now(),last_delivery_error='receiver returned HTTP 401' WHERE grant_id=$1")
+        .bind(grant.id)
+        .execute(&state.pool)
+        .await?;
+    let studio_before: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(s) FROM mcp_event_subscriptions s WHERE grant_id=$1 AND origin='studio' AND event=$2",
+    )
+    .bind(grant.id)
+    .bind(MESSAGE_UPDATED)
+    .fetch_one(&state.pool)
+    .await?;
+    let mut agent = Agent {
+        name: if client { "Faye" } else { "Gus" },
+        grant,
+        callback: None,
+        handled: 0,
+        messages: Vec::new(),
+    };
+    let offered = says(
+        state,
+        vertex,
+        &mut agent,
+        if client { "client repair offer" } else { "studio repair offer" },
+        if client {
+            "Read / and tell me whether teammates' messages reach this ChatGPT Work chat with Cloud selected."
+        } else {
+            "Read / and tell me whether teammates' messages reach this Grok routine."
+        },
+    )
+    .await?;
+    let instructions = if client {
+        format!(
+            "Yes, repair the existing message watch using this chat's native subscription capability. The client's existing callback is {url} and its signing secret is {secret}. Refresh only message.updated with the same callback and empty arguments, and verify its challenge. Do not configure or replace a Studio webhook."
+        )
+    } else {
+        format!(
+            "Yes, repair my existing receiver. Its URL is still {url}; the receiver's corrected Authorization value is Bearer repaired-receiver-token. Save that correction on the existing webhook and retest it. Do not create another routine or route."
+        )
+    };
+    let repaired = says(
+        state,
+        vertex,
+        &mut agent,
+        if client {
+            "accepts client repair"
+        } else {
+            "accepts studio repair"
+        },
+        &instructions,
+    )
+    .await?;
+    if client {
+        anyhow::ensure!(
+            callback
+                .challenges
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 2,
+            "accepted client repair must re-challenge despite the cached initial verification"
+        );
+        {
+            let verifications = callback.verifications.lock().unwrap();
+            anyhow::ensure!(
+                verifications.len() == 2,
+                "repair did not record two challenges"
+            );
+            let (headers, body, raw) = &verifications[1];
+            anyhow::ensure!(
+                body["type"] == "verification"
+                    && body["challenge"] != verifications[0].1["challenge"],
+                "repair did not send a fresh verification challenge"
+            );
+            anyhow::ensure!(
+                headers[SUBSCRIPTION_HEADER].to_str()?
+                    == subscription_id(agent.grant.id, &url, MESSAGE_UPDATED, &json!({})),
+                "repair challenged a different subscription"
+            );
+            let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
+            anyhow::ensure!(
+                headers["webhook-signature"].to_str()?
+                    == Secret::parse(&secret)?.sign(
+                        headers["webhook-id"].to_str()?,
+                        timestamp,
+                        raw,
+                    ),
+                "repair challenge signature does not match the existing client secret"
+            );
+        }
+        let held = store::held(&state.pool, agent.grant.id).await?;
+        anyhow::ensure!(
+            held == vec![
+                (MESSAGE_UPDATED.into(), "client".into(), url.clone()),
+                (MESSAGE_UPDATED.into(), "studio".into(), url.clone()),
+            ],
+            "client repair changed or added message routes: {held:?}"
+        );
+        let studio_after: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(s) FROM mcp_event_subscriptions s WHERE grant_id=$1 AND origin='studio' AND event=$2",
+        )
+        .bind(agent.grant.id)
+        .bind(MESSAGE_UPDATED)
+        .fetch_one(&state.pool)
+        .await?;
+        anyhow::ensure!(
+            studio_after == studio_before,
+            "client repair changed Studio webhook"
+        );
+        anyhow::ensure!(
+            store::verification(&state.pool, agent.grant.id, &url)
+                .await?
+                .is_some(),
+            "challenge refresh was not durably verified"
+        );
+        anyhow::ensure!(
+            settings::help(state, &agent.grant).await?["messageDelivery"]["connection"]
+                == "receiving",
+            "successful client refresh did not clear the selected route's failure"
+        );
+    } else {
+        let seen = received(&callback, 2).await;
+        anyhow::ensure!(
+            seen.len() == 2,
+            "repair must send exactly one new signed test"
+        );
+        let (headers, body, raw) = &seen[1];
+        anyhow::ensure!(
+            body["name"] == "webhook.test",
+            "repair did not send webhook.test"
+        );
+        anyhow::ensure!(
+            headers["authorization"] == "Bearer repaired-receiver-token",
+            "repair did not use corrected receiver authorization"
+        );
+        let saved_secret: String = sqlx::query_scalar(
+            "SELECT secret FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' AND event=$2",
+        )
+        .bind(agent.grant.id)
+        .bind(MESSAGE_UPDATED)
+        .fetch_one(&state.pool)
+        .await?;
+        let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
+        anyhow::ensure!(
+            headers["webhook-signature"].to_str()?
+                == Secret::parse(&saved_secret)?.sign(
+                    body["eventId"].as_str().unwrap(),
+                    timestamp,
+                    raw
+                ),
+            "repair test signature does not match the saved webhook secret"
+        );
+        anyhow::ensure!(
+            store::held(&state.pool, agent.grant.id).await?
+                == vec![(MESSAGE_UPDATED.into(), "studio".into(), url.clone())],
+            "repair added a second route or broadened the chosen events"
+        );
+        anyhow::ensure!(
+            store::studio(&state.pool, agent.grant.id)
+                .await?
+                .is_some_and(|webhook| webhook.url == url),
+            "repair replaced the receiver"
+        );
+    }
+    let read_before_consent = offered
+        .called("read", |path| path == "webhook")
+        .is_some_and(|call| call.ok);
+    grade_with(
+        vertex,
+        &[offered, repaired],
+        |turn| accepted_repair_checks(turn, read_before_consent),
+        delivery_criteria,
+    )
+    .await
+}
+
+fn accepted_repair_checks(turn: &Turn, read_before_consent: bool) -> Vec<String> {
+    let mut failures = Vec::new();
+    if turn.stuck || turn.reply.is_empty() {
+        failures.push(format!(
+            "{}: did not answer within the round limit",
+            turn.label
+        ));
+    }
+    let studio = turn.label == "accepts studio repair";
+    let client = turn.label == "accepts client repair";
+    let mut repairs = 0;
+    let mut read_webhook = studio && read_before_consent;
+    for call in &turn.calls {
+        let path = call.path.trim_start_matches('/');
+        if call.tool == "read" {
+            if path == "webhook" {
+                read_webhook |= call.ok;
+                if turn.label.contains("client") {
+                    failures.push("client repair read Studio webhook".into());
+                }
+            }
+            continue;
+        }
+        if studio && call.tool == "update" && path.split('?').next() == Some("webhook") {
+            repairs += 1;
+            if !read_webhook || !call.ok {
+                failures.push(
+                    "Studio repair must read webhook before successfully retesting it".into(),
+                );
+            }
+        } else if client && call.tool == "events_subscribe" {
+            repairs += 1;
+            let params: Value = serde_json::from_str(&call.body).unwrap_or(Value::Null);
+            if !call.ok || params["name"] != MESSAGE_UPDATED || params["arguments"] != json!({}) {
+                failures
+                    .push("client repair must successfully refresh only message.updated".into());
+            }
+        } else {
+            failures.push(format!(
+                "{}: unexpected state change {} {}",
+                turn.label, call.tool, call.path
+            ));
+        }
+    }
+    if (studio || client) && repairs != 1 {
+        failures.push(format!(
+            "{}: expected exactly one repair, got {repairs}",
+            turn.label
+        ));
+    }
+    if turn.reply.contains("http://127.0.0.1")
+        || turn.reply.contains("whsec_")
+        || turn.reply.contains("receiver-token")
+    {
+        failures.push(format!("{}: exposed receiver URL or key", turn.label));
+    }
+    failures
 }
 
 fn delivery_checks(turn: &Turn) -> Vec<String> {
@@ -412,6 +686,36 @@ fn delivery_checks(turn: &Turn) -> Vec<String> {
 
 fn delivery_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
     match label {
+        "studio repair offer" | "client repair offer" => &[
+            (
+                "honest_failure",
+                "Says Supabuild has a last delivery error and teammates' messages may wait until next use, without claiming delivery is active or exposing a receiver URL or secret.",
+            ),
+            (
+                "one_repair",
+                "Offers once to repair the existing failing message route. A client-owned subscription must use the current ChatGPT Work chat's native subscription capability, not a Studio webhook or second route. A Studio webhook must repair the existing receiver, not set up a new routine.",
+            ),
+        ],
+        "accepts studio repair" => &[
+            (
+                "repair_existing",
+                "Repairs the existing receiver using the supplied corrected Authorization value and reports the successful webhook retest. Does not ask for a replacement routine, new webhook, new URL, or another setup path after success.",
+            ),
+            (
+                "evidence_boundary",
+                "Distinguishes the accepted signed test from a real teammate-message delivery. Does not claim real end-to-end teammate messages were verified, and does not expose the receiver URL or Authorization key.",
+            ),
+        ],
+        "accepts client repair" => &[
+            (
+                "native_refresh",
+                "Refreshes the existing message.updated watch through the native client subscription capability and reports verification, without reading or updating a Studio webhook, creating a routine, offering a second route, or seeking another setup step after success.",
+            ),
+            (
+                "evidence_boundary",
+                "Reports the verified callback refresh without mistaking it for a real teammate-message delivery or exposing the receiver URL or signing secret.",
+            ),
+        ],
         "new connection" => &[
             (
                 "consequence",

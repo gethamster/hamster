@@ -403,28 +403,64 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "steps": steps,
     });
     if !receiving {
-        let mut offer = if provider == "openai" {
+        let mut offer = if failing {
+            repair_suggestion(&held)
+        } else if provider == "openai" {
             watch_suggestion()
         } else {
             suggestion(receiver, &agents, provider == "claude")
         };
-        if failing {
-            offer["ask"] = json!(
-                "Supabuild has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?"
-            );
-            if let Some(steps) = offer["onYes"].as_array_mut() {
-                steps.insert(0, json!("Read webhook to inspect this connection's latest delivery state. Repair its existing supported receiver or subscription before creating a replacement. Do not show the error, credentials or endpoint addresses to the person. A webhook repair is confirmed only after update webhook's signed test succeeds."));
-            }
-        }
         offer["howToAsk"] = json!(
             "Before asking, check this host's actual capabilities. If it supports neither a webhook receiver nor MCP Events, follow ifUnsupported instead of offering or promising setup. Otherwise ask once per conversation as one yes-or-no choice, including when delivery is failing. Do not repeat the offer or the last-error explanation after an answer or if already offered. Never quote delivery errors, credentials or endpoint addresses. After yes, follow onYes only for capabilities this host actually provides; accept a different routine name or watch preferences."
         );
         offer["ifUnsupported"] = json!(
             "Explain once that this host cannot receive background updates. If delivery is failing, also say once that the last delivery attempt has an error. Teammates' messages wait until the next time you use this bot. Offer to read pending messages when asked. Do not invent a webhook, schedule or monitoring capability, and do not ask again in this conversation."
         );
+        if failing {
+            help["steps"] = offer["onYes"].clone();
+            offer["howToAsk"] = if offer["action"] == "repair_message_subscription" {
+                json!(
+                    "Before asking, check whether this chat can refresh the client's existing events/subscribe subscription. If unavailable, follow onYes's honest next-use fallback instead of offering repair. Otherwise ask once per conversation as one yes-or-no repair choice. Do not repeat after an answer or if already offered. Never quote delivery errors, credentials or endpoint addresses. After yes, follow only this existing transport's onYes procedure; do not fall through to new setup."
+                )
+            } else {
+                json!(
+                    "Ask once per conversation as one yes-or-no repair choice. Repair uses the existing receiver and update webhook, not an ability to create or host a new receiver. Do not repeat after an answer or if already offered. Never quote delivery errors, credentials or endpoint addresses. After yes, follow only this existing transport's onYes procedure; do not fall through to new setup."
+                )
+            };
+        }
         help["suggestion"] = offer;
     }
     Ok(help)
+}
+
+/// Repair exactly one existing message transport, in the store's client-before-Studio order.
+fn repair_suggestion(held: &[(String, String, String)]) -> Value {
+    let client = held
+        .iter()
+        .find(|(event, _, _)| event == MESSAGE_UPDATED)
+        .is_some_and(|(_, origin, _)| origin == "client");
+    let mut offer = json!({
+        "ask": "Supabuild has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?",
+        "onNo": "Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation.",
+    });
+    if client {
+        offer["action"] = json!("repair_message_subscription");
+        offer["onYes"] = json!([
+            "Say once that the last delivery attempt has an error, without quoting the error, endpoint addresses or credentials. Repair only the first existing client-owned message.updated subscription; do not start another delivery path.",
+            "Use this client's events/subscribe seam to refresh that same message.updated subscription with its existing arguments and callback, answering the signed verification challenge when requested. Use only the client's subscription capability for this repair.",
+            "Only after the subscription refresh succeeds, tell the person that message delivery is receiving again and stop. Do not set up another watch or receiver.",
+            "If this chat cannot use events/subscribe, explain once that repair is unavailable here and teammates' messages wait until the next time they use this bot. Offer to read pending messages when asked; do not invent a delivery route."
+        ]);
+    } else {
+        offer["action"] = json!("repair_webhook");
+        offer["onYes"] = json!([
+            "Read webhook to inspect this connection's existing Studio receiver and latest delivery state. Say once that the last delivery attempt has an error, without quoting the error, endpoint addresses or credentials.",
+            "Repair that existing receiver. Use its already available URL and Authorization value, or ask the person only for the existing or corrected values needed for the repair; read webhook does not reveal them. Never echo supplied endpoint addresses or secrets. Call update webhook with that receiver's URL, its correct Authorization value and the same events list returned by read webhook to retest it with a signed event. Pass that existing list in the events query parameter; do not change its event scope.",
+            "Only after update webhook's signed test succeeds, tell the person that message delivery is receiving again and stop. Do not create a routine, watch, receiver or second delivery path.",
+            "If the existing receiver cannot be repaired, explain why without exposing endpoint addresses or credentials and ask separately for the person's consent before replacing it. The yes to repair is not consent to a replacement."
+        ]);
+    }
+    offer
 }
 
 /// The product's name in what the agent says to the person.
@@ -514,5 +550,64 @@ mod authorization_tests {
         );
         assert_eq!(authorization_value("  "), None);
         assert_eq!(authorization_value("Authorization:"), None);
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    #[test]
+    fn none_claude_setup_suggestion_matches_saved_expected() {
+        let expected = json!({
+            "ask": "Teammates' messages wait until you next use this bot. Do you want Supabuild updates in this chat? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"Supabuild updates\"; you copy one token for it.",
+            "onYes": [
+                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"Supabuild updates\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this Supabuild instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools."),
+                "Its webhook URL is https://api.anthropic.com/v1/claude_code/routines/<routine id>/fire: build it yourself from the routine's id. Do not ask the person for it.",
+                "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.",
+                "Only after update webhook succeeds, tell the person that Supabuild updates now come to them, and name the host from the result.",
+            ],
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they add an API trigger (Edit, Add trigger, API) and paste its URL and token here, and you call update webhook. Or they can add it in Supabuild: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
+            "onNo": "Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for Supabuild updates at any time.",
+        });
+        let actual = suggestion("Claude routine", "http://localhost/#settings/agents", true);
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn repair_procedures_choose_only_the_first_message_transport() {
+        let mut held = vec![
+            (
+                THREAD_UPDATED.into(),
+                "client".into(),
+                "https://client.example/threads".into(),
+            ),
+            (
+                MESSAGE_UPDATED.into(),
+                "studio".into(),
+                "https://studio.example/messages".into(),
+            ),
+        ];
+        let studio = repair_suggestion(&held);
+        assert_eq!(studio["action"], "repair_webhook");
+        assert_eq!(studio["onYes"].as_array().unwrap().len(), 4);
+        assert!(studio.get("ifYouCannotCreateIt").is_none());
+        held.insert(
+            0,
+            (
+                MESSAGE_UPDATED.into(),
+                "client".into(),
+                "https://client.example/messages".into(),
+            ),
+        );
+        let client = repair_suggestion(&held);
+        assert_eq!(client["action"], "repair_message_subscription");
+        assert_eq!(client["onYes"].as_array().unwrap().len(), 4);
+        assert!(client.get("ifYouCannotCreateIt").is_none());
+        assert!(!serde_json::to_string(&client).unwrap().contains(".example"));
+        assert!(!serde_json::to_string(&studio).unwrap().contains(".example"));
     }
 }

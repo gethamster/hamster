@@ -785,7 +785,9 @@ mod tests {
             assert!(help.get("suggestion").is_none(), "{help}");
         } else {
             let action = if connection == "failing" {
-                "repair_message_delivery"
+                help["suggestion"]["action"]
+                    .as_str()
+                    .expect("repair action")
             } else {
                 "set_up_message_delivery"
             };

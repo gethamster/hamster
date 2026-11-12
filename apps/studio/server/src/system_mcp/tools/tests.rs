@@ -479,6 +479,38 @@ fn read_root_offers_message_delivery_without_waiting_for_setup() {
 }
 
 #[test]
+fn message_delivery_next_step_matches_the_existing_route_repair() {
+    for (action, routes) in [
+        (
+            "repair_webhook",
+            json!([
+                "read webhook",
+                "update webhook?url=<receiver URL>&events=<existing events>"
+            ]),
+        ),
+        (
+            "repair_message_subscription",
+            json!(["events/subscribe: message.updated"]),
+        ),
+    ] {
+        let mut result = ontology(None);
+        let help = json!({
+            "messageDelivery": {"connection": "failing", "member": "failing"},
+            "suggestion": {"action": action},
+        });
+        with_message_delivery(&mut result, &help);
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["action"],
+            action
+        );
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["routes"],
+            routes
+        );
+    }
+}
+
+#[test]
 fn read_root_is_the_ontology() {
     for path in ["/", ""] {
         assert!(matches!(

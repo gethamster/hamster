@@ -529,9 +529,9 @@ async fn named_project(
 }
 
 /// `events/subscribe`: validate, prove the callback with a signed challenge unless this grant
-/// proved it with this secret within `VERIFIED_FOR`, then activate. `state` is Studio
-/// unscoped and `grant` the connection's home grant: the subscription observes every project
-/// the connection covers unless its arguments name one.
+/// proved it with this secret within `VERIFIED_FOR` and the subscription has no delivery
+/// error, then activate. `state` is Studio unscoped and `grant` the connection's home grant:
+/// the subscription observes every project it covers unless its arguments name one.
 pub async fn subscribe(
     state: &AppState,
     grant: &Grant,
@@ -572,8 +572,24 @@ pub async fn subscribe(
     }
     let id = subscription_id(grant.id, url, offer.name, &arguments);
     let fingerprint = hex::encode(Sha256::digest(secret_text.as_bytes()));
-    if !recently_verified(state, grant, url, &fingerprint).await {
+    let cached_proof = recently_verified(state, grant, url, &fingerprint).await;
+    if !cached_proof {
+        // Reject an unproven callback before inspecting or changing subscription state.
         verify(sender, &id, url, &secret).await?;
+    }
+    let failing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions WHERE id=$1 AND grant_id=$2 AND last_delivery_error IS NOT NULL)",
+    )
+    .bind(&id)
+    .bind(grant.id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|error| internal(error.into()))?;
+    // A cached proof cannot repair a later delivery failure: prove this route again.
+    if cached_proof && failing {
+        verify(sender, &id, url, &secret).await?;
+    }
+    if !cached_proof || failing {
         store::record_verification(&state.pool, grant.id, url, &fingerprint)
             .await
             .map_err(internal)?;
@@ -614,6 +630,13 @@ pub async fn subscribe(
             "this connection already holds {} event subscriptions",
             store::PER_GRANT
         )));
+    }
+    if failing {
+        // The signed callback just accepted this subscription's test; cached refreshes
+        // never clear an error without contacting the receiver.
+        store::delivered(&state.pool, &id, None)
+            .await
+            .map_err(internal)?;
     }
     let refresh = expires_at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     Ok(json!({"id": id, "refreshBefore": refresh, "cursor": null, "truncated": false}))

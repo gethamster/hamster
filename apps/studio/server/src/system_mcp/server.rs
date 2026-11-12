@@ -472,7 +472,7 @@ impl SystemMcp {
                 }
                 match crate::system_mcp::events::settings::help(&self.state, &access.grant).await {
                     Ok(help) => {
-                        tools::with_message_delivery(&mut result, &help["messageDelivery"]);
+                        tools::with_message_delivery(&mut result, &help);
                         tools::with_suggestion(&mut result, &help["suggestion"]);
                     }
                     Err(error) => {

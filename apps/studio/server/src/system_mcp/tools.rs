@@ -1043,11 +1043,28 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
 }
 
 /// State this bot's delivery separately from the person's other bots.
-pub fn with_message_delivery(result: &mut Value, delivery: &Value) {
+pub fn with_message_delivery(result: &mut Value, help: &Value) {
+    let delivery = &help["messageDelivery"];
     result["structuredContent"]["messageDelivery"] = delivery.clone();
-    let action = match delivery["connection"].as_str() {
-        Some("none") => "set_up_message_delivery",
-        Some("failing") => "repair_message_delivery",
+    let (action, routes) = match delivery["connection"].as_str() {
+        Some("none") => (
+            "set_up_message_delivery",
+            json!([
+                "update webhook?url=<receiver URL>",
+                "events/subscribe: message.updated"
+            ]),
+        ),
+        Some("failing") if help["suggestion"]["action"] == "repair_message_subscription" => (
+            "repair_message_subscription",
+            json!(["events/subscribe: message.updated"]),
+        ),
+        Some("failing") => (
+            "repair_webhook",
+            json!([
+                "read webhook",
+                "update webhook?url=<receiver URL>&events=<existing events>"
+            ]),
+        ),
         _ => return,
     };
     result["structuredContent"]["messageDeliveryNextStep"] = json!({
@@ -1056,9 +1073,9 @@ pub fn with_message_delivery(result: &mut Value, delivery: &Value) {
         "toolAvailable": true,
         "readAfter": "/",
         "read": "help",
-        "routes": ["update webhook?url=<receiver URL>", "events/subscribe: message.updated"],
-        "detail": if action == "repair_message_delivery" {
-            "The last delivery attempt has an error. Read help and repair delivery with the person's consent."
+        "routes": routes,
+        "detail": if delivery["connection"] == "failing" {
+            "The last delivery attempt has an error. Follow help's existing-route repair procedure with the person's consent, and stop on success."
         } else {
             "Read help and offer delivery suited to this client's capabilities. Use its webhook or client-managed events subscription."
         },
