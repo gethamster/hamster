@@ -14,7 +14,7 @@ const panel = name => page.locator(`[data-case="${name}"]`);
 
 try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/team-work-summary.html`);
-  await panel('stopped').getByText('Execution stopped').waitFor();
+  await panel('stopped').getByText('Shared work', { exact: true }).waitFor();
   // Live work waits for the respondent's answer.
   await panel('waiting').getByText('Waiting for Ada Lovelace', { exact: true }).waitFor();
   // Stopped work refuses an answer (`team_work.rs` team.answer) and Studio no longer asks for one
@@ -26,9 +26,9 @@ try {
   await panel('failed').getByText(/An authorized teammate can retry it/).first().waitFor();
   assert.equal(await panel('failed').getByText(/^Waiting for/).count(), 0, 'Failed work waits for a retry, not an answer');
 
-  // Stopping ends the delivery agent's work; Studio still sends a later message to Chief (`integrations/delivery.rs` `dispatch_as`).
-  await panel('waiting').getByRole('button', { name: 'Stop work…' }).click();
-  await panel('waiting').getByText(/its delivery agent takes no more messages/).waitFor({ timeout: 2000 });
+  // The status line and the stop live on the thread composer (thread-activity and thread-composer-stop checks), not here.
+  assert.equal(await page.locator('[data-thread-activity]').count(), 0, 'Shared work does not repeat the status line');
+  assert.equal(await page.getByRole('button', { name: /Stop work/ }).count(), 0, 'Shared work has no stop of its own');
   assert.deepEqual(errors, []);
   console.log('team work summary checks passed');
 } finally {

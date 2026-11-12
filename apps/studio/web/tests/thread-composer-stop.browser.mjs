@@ -9,7 +9,7 @@ const baseline = process.argv.includes('--baseline');
 const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
 const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
   || fileURLToPath(new URL('../../../../scratch/composer-stop', import.meta.url)));
-const warning = 'Stopping ends this work for good: its environment is deleted, so changes not pushed are lost, and its delivery agent takes no more messages.';
+const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -34,7 +34,8 @@ try {
   const input = page.getByRole('combobox', { name: 'Message the thread' });
   const stop = form.getByRole('button', { name: 'Stop work', exact: true });
   const send = form.getByRole('button', { name: 'Send message', exact: true });
-  const confirmation = page.getByRole('button', { name: 'Keep working', exact: true }).locator('..');
+  const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
+  const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   async function mount(options = {}) {
     fixture.set(snapshot(options));
@@ -75,6 +76,28 @@ try {
     assert.equal(await stop.isEnabled(), true);
     assert.equal(await send.count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0);
+    assert.equal(await stop.getAttribute('aria-haspopup'), 'dialog');
+  }
+  async function expectConfirmationAboveComposer() {
+    await confirmation.waitFor();
+    assert.ok((await confirmation.textContent()).includes(warning), 'Confirmation warning is verbatim');
+    assert.equal(await stop.getAttribute('aria-expanded'), 'true');
+    assert.equal(await cancel.evaluate(button => button === document.activeElement), true, 'Cancel takes focus, so a stray Enter never stops');
+    assert.equal(await confirmation.evaluate(popup => popup.closest('.detail-pane, form')), null, 'The confirmation is a popover, not content under or inside the composer');
+    assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true, 'The confirmation uses the shared overlay surface');
+    const [popup, field, button] = await Promise.all([confirmation.boundingBox(), input.boundingBox(), stop.boundingBox()]);
+    assert.ok(popup.y + popup.height <= button.y, 'The confirmation opens upward from the stop button');
+    assert.ok(popup.y + popup.height <= field.y, 'The confirmation never covers the draft');
+    assert.ok(popup.width <= 320, 'The confirmation is no wider than the other popovers');
+  }
+  async function expectConfirmationClosed(message) {
+    await confirmation.waitFor({ state: 'detached' });
+    assert.equal(await stop.getAttribute('aria-expanded'), 'false', message);
+  }
+  async function expectFocusReturned(message) {
+    // The popover returns focus once its popup has unmounted.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Stop work', null, { timeout: 2000 })
+      .catch(async () => assert.fail(`${message}; focus is on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120))}`));
   }
 
   await mount();
@@ -91,6 +114,9 @@ try {
   if (firstFailures.length) throw new AggregateError(firstFailures, baseline ? 'Baseline independently exposes both composer defects' : 'Composer stop contract failed');
   assert.equal(baseline, false, '--baseline must fail on the pre-composer baseline; do not use it against the implementation');
   await expectStop();
+  assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
+  assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
+  assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'Shared work does not repeat the status line');
   assert.deepEqual(await stop.evaluate(button => {
     const style = getComputedStyle(button);
     return {
@@ -116,7 +142,7 @@ try {
     await input.fill('Keep this draft');
     await input.press('Enter');
     assert.equal(await input.inputValue(), 'Keep this draft');
-    assert.equal(await page.getByRole('button', { name: 'Keep working', exact: true }).count(), 0, 'Enter does not open destructive confirmation');
+    assert.equal(await confirmation.count(), 0, 'Enter does not open destructive confirmation');
     await input.press('Shift+Enter');
     assert.equal(await input.inputValue(), 'Keep this draft\n', 'Shift+Enter remains a newline');
     await form.evaluate(element => element.requestSubmit());
@@ -127,10 +153,28 @@ try {
   console.log('PASS interaction-transition: one immediate icon; no morph/crossfade intermediate state exists. Capture shows hover interaction.');
   await page.mouse.move(0, 0);
   await stop.click();
-  assert.ok((await confirmation.textContent()).includes(warning), 'Confirmation warning is verbatim');
+  await expectConfirmationAboveComposer();
   await capture('confirmation');
-  await noCommandsDuring(() => page.getByRole('button', { name: 'Keep working', exact: true }).click());
+  // Pressing the stop button again, the anchor, keeps the confirmation open.
+  await stop.click();
+  await settle();
+  assert.equal(await confirmation.count(), 1, 'Pressing stop again does not close and reopen the confirmation');
+  await noCommandsDuring(() => cancel.click());
+  await expectConfirmationClosed('Cancel closes the confirmation');
+  await expectFocusReturned('Cancel returns focus to the stop button');
   assert.equal(await input.inputValue(), 'Keep this draft\n', 'Cancel preserves draft');
+  await noCommandsDuring(async () => {
+    await stop.click();
+    await expectConfirmationAboveComposer();
+    await page.keyboard.press('Escape');
+    await expectConfirmationClosed('Escape closes the confirmation');
+    await expectFocusReturned('Escape returns focus to the stop button');
+    await stop.click();
+    await confirmation.waitFor();
+    await page.locator('.detail-pane .messages').click({ position: { x: 4, y: 4 } });
+    await expectConfirmationClosed('An outside click closes the confirmation');
+  });
+  assert.equal(await input.inputValue(), 'Keep this draft\n', 'Escape and outside click preserve draft');
 
   // Stale activity cannot make durable stoppable work lose its stop action.
   fixture.fail(503);
@@ -148,7 +192,7 @@ try {
   await expectStop();
   await noCommandsDuring(async () => {
     await stop.click();
-    await page.getByRole('button', { name: 'Keep working', exact: true }).click();
+    await cancel.click();
   });
   await uploadRoute.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture upload rejected' }) });
   await page.locator('.composer-attachment[data-status="error"]').waitFor();
@@ -179,7 +223,9 @@ try {
   await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
   await until(() => fixture.commands.length === beforeFailure + 1, 'One failed stop request recorded');
   await page.getByText('The work could not be stopped. Refresh the page.', { exact: true }).first().waitFor();
-  assert.ok((await confirmation.textContent()).includes(warning), 'Failure retains warning');
+  assert.ok((await confirmation.textContent()).includes(warning), 'Failure keeps the confirmation open');
+  assert.equal(await confirmation.getByRole('alert').textContent(), 'The work could not be stopped. Refresh the page.', 'The failure shows in the open confirmation');
+  assert.equal(await page.locator('.detail-pane').getByText('The work could not be stopped. Refresh the page.', { exact: true }).count(), 0, 'Shared work does not repeat it');
   assert.equal(await input.inputValue(), 'Draft survives stop');
   const failedCommand = fixture.commands.at(-1);
   assert.equal(failedCommand.action, 'stop');
@@ -199,6 +245,11 @@ try {
   assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
   fixture.releaseCommands();
   await send.waitFor();
+  await confirmation.waitFor({ state: 'detached' });
+  assert.deepEqual(await send.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.transitionProperty.split(',')[0].trim(), style.transitionDuration.split(',')[0].trim()];
+  }), ['transform', '0.1s'], 'Send shares the stop state pointer feedback, as in Studio');
   assert.equal(await originalButton.evaluate(button => button === document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')), true, 'Same DOM button switches back to send');
   await page.mouse.move(0, 0);
   await settle();

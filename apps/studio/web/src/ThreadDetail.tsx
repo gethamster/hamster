@@ -522,7 +522,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary activity={activity} projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} actions={workActions} showStop={false} />
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
@@ -534,7 +534,12 @@ export function Detail({
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy}
-              stopAction={stoppable ? { onSelect: workActions.requestStop, disabled: workActions.pending } : undefined}
+              stopAction={stoppable ? {
+                disabled: workActions.pending,
+                confirming: workActions.confirmingStop,
+                onConfirmingChange: confirming => confirming ? workActions.requestStop() : workActions.cancelStop(),
+                confirmation: <WorkStopConfirmation actions={workActions} />,
+              } : undefined}
               actions={[
                 {
                   label: "Add people",
@@ -637,7 +642,6 @@ export function Detail({
                 )
               }
             />
-            {stoppable && <WorkStopConfirmation actions={workActions} />}
             </PageContent>
           </section>
         </Panel>

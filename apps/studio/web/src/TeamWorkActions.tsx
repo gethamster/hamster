@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { ConfirmInline } from "@/components/ConfirmInline";
 import type { ThreadCommand } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import type { KnowledgeProposal } from "./thread-shapes";
@@ -44,9 +44,11 @@ export function useTeamWorkActions(command: ThreadCommand): TeamWorkActions {
   };
 }
 
+/** The stop warning, shown in the composer's stop popover. A failed stop keeps it open with its error. */
 export function WorkStopConfirmation({ actions }: { actions: TeamWorkActions }) {
-  if (!actions.confirmingStop) return null;
-  return <p>Stopping ends this work for good: its environment is deleted, so changes not pushed are lost, and its delivery agent takes no more messages.{" "}
-    <Button type="button" variant="destructive" disabled={actions.pending} onClick={() => void actions.stop()}>Stop work</Button>{" "}
-    <Button type="button" variant="outline" disabled={actions.pending} onClick={actions.cancelStop}>Keep working</Button></p>;
+  return <>
+    {actions.error && <p className="field-error mb-3" role="alert">{actions.error}</p>}
+    <ConfirmInline label="Stop this work" message="Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages."
+      confirmLabel="Stop work" busy={actions.pending} onConfirm={() => void actions.stop()} onCancel={actions.cancelStop} />
+  </>;
 }

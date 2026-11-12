@@ -12,7 +12,9 @@ import { TEXT_LIMIT_BYTES } from "../text-limit.mjs";
 import { ATTACHMENT_ACCEPT } from "../attachments.mjs";
 import { ActionMenuContent } from "./ActionMenuContent";
 import { Menu } from "@base-ui/react/menu";
+import { Popover } from "@base-ui/react/popover";
 import { Plus, Upload } from "lucide-react";
+import { overlayPositioning } from "./overlay";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
 import { FieldShell, FieldSubmit } from "./FieldShell";
@@ -26,7 +28,16 @@ type ChatComposerProps = {
   submitLabel?: string;
   disabled?: boolean;
   submitDisabled?: boolean;
-  stopAction?: { onSelect: () => void; disabled?: boolean };
+  /**
+   * Turns the send button into a stop button whose `confirmation` opens in a popover above it.
+   * The draft stays; Enter never sends or stops while it is present.
+   */
+  stopAction?: {
+    disabled?: boolean;
+    confirming: boolean;
+    onConfirmingChange: (confirming: boolean) => void;
+    confirmation: ReactNode;
+  };
   textareaRef?: Ref<HTMLTextAreaElement>;
   textareaProps?: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -73,6 +84,7 @@ export function ChatComposer({
   const input = useRef<HTMLTextAreaElement>(null);
   const focusAfterSubmit = useRef(false);
   const focusFrame = useRef<number | undefined>(undefined);
+  const submitButton = useRef<HTMLButtonElement>(null);
   const hintId = useId();
   const errorId = useId();
   useImperativeHandle(textareaRef, () => input.current!, []);
@@ -276,10 +288,28 @@ export function ChatComposer({
           }}
         />
         <FieldSubmit
+          ref={submitButton}
           label={stopAction ? "Stop work" : submitLabel}
           disabled={stopAction ? stopAction.disabled : disabled || submitDisabled || !!recoveryAction || !ready}
-          onStop={stopAction?.onSelect}
+          stop={stopAction && { expanded: stopAction.confirming, onSelect: () => stopAction.onConfirmingChange(true) }}
         />
+        {stopAction && (
+          <Popover.Root open={stopAction.confirming} onOpenChange={(open, details) => {
+            // The stop button anchors the popover without being its trigger, so pressing it must not close and reopen.
+            if (!open && details.reason === "outside-press" && details.event.target instanceof Node && submitButton.current?.contains(details.event.target)) return;
+            stopAction.onConfirmingChange(open);
+          }}>
+            <Popover.Portal>
+              {/* Placed against the whole bar, end-aligned at the stop button's corner, so a multi-line draft is never covered. */}
+              <Popover.Positioner anchor={() => submitButton.current?.closest(".field-shell") ?? null} side="top" align="end" {...overlayPositioning} className="action-menu-positioner">
+                {/* The confirmation focuses its own safe choice. */}
+                <Popover.Popup className="overlay-surface chat-composer-confirmation" aria-label="Stop work" initialFocus={false} finalFocus={submitButton}>
+                  {stopAction.confirmation}
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
+        )}
       </FieldShell>
       {hint && (
         <span id={hintId} className="sr-only">

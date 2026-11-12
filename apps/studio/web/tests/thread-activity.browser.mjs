@@ -36,7 +36,9 @@ try {
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
   async function expectActivity(animate, label) {
-    for (const name of ['conversation', 'summary']) {
+    // The status line is shown once, above the composer; Shared work does not repeat it.
+    assert.equal(await surface('summary').count(), 0, 'Shared work does not repeat the status line');
+    for (const name of ['conversation']) {
       const indicator = surface(name);
       await indicator.waitFor({ state: 'visible' });
       await page.waitForFunction(({ name, label, animate }) => {
@@ -77,7 +79,7 @@ try {
   }
   await expectActivity(true, activeLabel);
   async function expectRunningMarks() {
-    for (const name of ['conversation', 'summary']) {
+    for (const name of ['conversation']) {
       const motion = await surface(name).locator('[data-thread-activity-mark]').evaluate(element => ({
         name: getComputedStyle(element).animationName,
         running: element.getAnimations().some(animation => animation.playState === 'running'),
@@ -91,7 +93,7 @@ try {
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await settle();
-  for (const name of ['conversation', 'summary']) {
+  for (const name of ['conversation']) {
     const mark = surface(name).locator('[data-thread-activity-mark]');
     assert.equal(await mark.evaluate(element => getComputedStyle(element).animationName), 'none',
       `${name}: reduced motion disables the active mark animation`);
@@ -160,7 +162,7 @@ try {
         assert.equal(observed.teamWork.activity.reason, options.reason);
       }
       await expectActivity(false, label);
-      console.log(`PASS active -> ${name}: correct static label and no mark in conversation + summary.`);
+      console.log(`PASS active -> ${name}: correct static label and no mark above the composer.`);
     }
 
     await mount({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });

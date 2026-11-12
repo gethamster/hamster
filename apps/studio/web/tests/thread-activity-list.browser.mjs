@@ -79,7 +79,7 @@ try {
   }
 
   async function detailActivity(label) {
-    for (const name of ['conversation', 'summary']) {
+    for (const name of ['conversation']) {
       const indicator = page.locator(`[data-thread-activity="${name}"]`);
       await indicator.getByText(label, { exact: true }).first().waitFor();
       assert.equal(await indicator.locator('[data-thread-activity-mark]').count(), 1,
