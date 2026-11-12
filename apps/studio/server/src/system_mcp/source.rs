@@ -65,8 +65,6 @@ fn settle_with_recovery(
                     "githubConnectLink",
                     "githubDeviceCode",
                     "githubDeviceDetail",
-                    "userCode",
-                    "verificationUri",
                     "codeExpiresAt",
                 ] {
                     if let Some(value) = progress.get(field) {
@@ -793,7 +791,7 @@ mod tests {
     #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
     async fn postgres_admin_overview_names_foreign_nonadmin_binder_despite_own_device_code()
     -> anyhow::Result<()> {
-        use crate::github::device::{Progress, set_progress_with_authorization_for_test};
+        use crate::github::device::{Progress, set_progress_for_test};
         use system_github_authority::fake::GitHub;
         use uuid::Uuid;
         studio_db::test_util::isolated("github_foreign_binder_recovery", |pool| async move {
@@ -822,17 +820,13 @@ mod tests {
                 project_id: project, client_id: "fixture".into(),
             };
             let user = crate::auth::CurrentUser { user_id: caller, session_id: Uuid::new_v4() };
-            let user_code = "ADMIN-1111";
-            let verification_uri = "https://github.com/login/device?foreign-binder=1111";
-            set_progress_with_authorization_for_test(
-                &pool, org, caller, Some(Progress::Waiting), user_code, verification_uri,
-            ).await?;
+            set_progress_for_test(&pool, org, caller, Some(Progress::Waiting)).await?;
             let overview = crate::github::repositories::overview_with(
                 &state, &user, org, Some(&app), None,
             ).await;
             let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
             let listed = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await;
-            set_progress_with_authorization_for_test(&pool, org, caller, None, user_code, verification_uri).await?;
+            set_progress_for_test(&pool, org, caller, None).await?;
             let overview = overview?.0;
             let read = read?;
             let listed = listed?;
@@ -847,10 +841,13 @@ mod tests {
             assert_eq!(step["otherwise"]["toolAvailable"], false);
             assert_eq!(read["waiting"][0]["nextStep"], *step);
             assert_eq!(listed["waiting"][0]["nextStep"], *step);
-            assert_eq!(read["githubNextStep"]["userCode"], user_code);
+            assert_eq!(read["githubNextStep"]["action"], "wait_for_device_approval");
+            assert!(read["githubNextStep"].get("userCode").is_none());
+            assert!(read["githubNextStep"].get("verificationUri").is_none());
             for recovery in [selected.clone(), read["waiting"][0].clone(), listed["waiting"][0].clone()] {
                 let serialized = serde_json::to_string(&recovery)?;
-                assert!(!serialized.contains(user_code), "Caller authorization cannot repair another binder: {serialized}");
+                assert!(!serialized.contains("userCode") && !serialized.contains("verificationUri"),
+                    "Caller authorization cannot repair another binder: {serialized}");
                 assert!(!serialized.contains("wait_for_device_approval"), "{serialized}");
             }
             let advice = selected["nextStepAdvice"].as_str().unwrap();
@@ -864,7 +861,7 @@ mod tests {
     #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
     async fn postgres_own_binder_device_recovery_is_consistent_across_source_operations()
     -> anyhow::Result<()> {
-        use crate::github::device::{Progress, set_progress_with_authorization_for_test};
+        use crate::github::device::{Progress, set_progress_for_test};
         use system_github_authority::fake::GitHub;
         use uuid::Uuid;
         studio_db::test_util::isolated("github_own_binder_device", |pool| async move {
@@ -887,22 +884,20 @@ mod tests {
                 id: Uuid::new_v4(), actor_id: member, org_id: org,
                 project_id: project, client_id: "fixture".into(),
             };
-            let user_code = "OWNB-1111";
-            let verification_uri = "https://github.com/login/device?own-binder=1111";
             let detail = "The approved authorization could not connect this repository.";
             let recovered_pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_with(pool.connect_options().as_ref().clone())
                 .await?;
+            let starts_before = github.calls("POST", "login/device/code").len();
             for (progress, status) in [
                 (Progress::Waiting, "waiting"),
                 (Progress::Expired, "expired"),
                 (Progress::Failed(detail.into()), "failed"),
             ] {
-                set_progress_with_authorization_for_test(
+                set_progress_for_test(
                     &pool, org, member,
                     Some(if status == "expired" { Progress::Waiting } else { progress }),
-                    user_code, verification_uri,
                 ).await?;
                 if status == "expired" {
                     sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
@@ -924,16 +919,29 @@ mod tests {
                 let waiting = crate::source::readiness::github_waiting_authorizations(
                     &recovered_pool, member,
                 ).await?;
-                set_progress_with_authorization_for_test(
-                    &pool, org, member, None, user_code, verification_uri,
-                ).await?;
+                set_progress_for_test(&pool, org, member, None).await?;
                 let read = read?;
                 let listed = listed?;
-                for field in ["githubDeviceCode", "userCode", "verificationUri", "codeExpiresAt"] {
+                for field in ["githubDeviceCode", "codeExpiresAt"] {
                     assert_eq!(recovered[field], read[field], "A replacement observer must reuse the persisted authorization: {field}");
                 }
+                assert!(recovered.get("userCode").is_none());
+                assert!(recovered.get("verificationUri").is_none());
+                let recovered_step = crate::source::readiness::github_pending_step(
+                    &recovered, true, "member_not_authorized",
+                );
+                assert_eq!(recovered_step.step, read["githubNextStep"]);
                 if status == "waiting" {
                     assert_eq!(waiting.len(), 1);
+                    let expires_at: chrono::DateTime<chrono::Utc> =
+                        serde_json::from_value(recovered["codeExpiresAt"].clone())?;
+                    assert!(expires_at > chrono::Utc::now());
+                    assert_eq!(recovered_step.step["codeExpiresAt"], recovered["codeExpiresAt"]);
+                    assert!(recovered_step.advice.contains("If you have the original code and link"));
+                    assert!(recovered_step.advice.contains(recovered["codeExpiresAt"].as_str().unwrap()));
+                    assert!(waiting[0]["githubNextStepAdvice"].as_str().unwrap()
+                        .contains(recovered["codeExpiresAt"].as_str().unwrap()));
+                    assert!(!serde_json::to_string(&recovered_step.step)?.contains("github/installations"));
                     assert_eq!(waiting[0]["githubNextStep"], read["githubNextStep"]);
                 } else {
                     assert!(waiting.is_empty(), "Terminal or expired authorizations cannot be reported as waiting: {waiting:?}");
@@ -963,8 +971,8 @@ mod tests {
                     let recovery = if *operation == "SELECT" { &payload["error"] } else { *payload };
                     assert_eq!(recovery["githubDeviceCode"], status, "{operation}: {payload}");
                     if status == "waiting" {
-                        assert_eq!(recovery["userCode"], user_code, "{operation}: {payload}");
-                        assert_eq!(recovery["verificationUri"], verification_uri, "{operation}: {payload}");
+                        assert!(recovery.get("userCode").is_none(), "{operation}: {payload}");
+                        assert!(recovery.get("verificationUri").is_none(), "{operation}: {payload}");
                         assert_eq!(recovery["codeExpiresAt"], read["codeExpiresAt"], "{operation}: {payload}");
                     }
                     if status == "failed" {
@@ -974,6 +982,8 @@ mod tests {
                 if status == "waiting" {
                     assert_eq!(read["githubNextStep"]["tool"], "read");
                     assert_eq!(read["githubNextStep"]["path"], "source?wait=github");
+                    assert!(read["githubNextStepAdvice"].as_str().unwrap()
+                        .contains("If you have the original code and link"));
                 } else {
                     assert_eq!(read["githubNextStep"]["tool"], "update");
                     assert_eq!(read["githubNextStep"]["path"], "github/installations");
@@ -986,41 +996,8 @@ mod tests {
                     .bind(project).fetch_one(&pool).await?;
                 assert_eq!(binder, member, "A refused selection must preserve the real binder");
             }
-            set_progress_with_authorization_for_test(
-                &pool, org, member, Some(Progress::Waiting), user_code, verification_uri,
-            ).await?;
-            sqlx::query("UPDATE github_device_codes SET user_code=NULL,verification_uri=NULL WHERE org_id=$1 AND user_id=$2")
-                .bind(org).bind(member).execute(&pool).await?;
-            let starts_before = github.calls("POST", "login/device/code").len();
-            let legacy_read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await?;
-            let legacy_list = execute_with(&state, Ok(&app), &grant, LIST_OPERATION, &Value::Null).await?;
-            let legacy_selected = execute_with(
-                &state, Ok(&app), &grant, SELECT_OPERATION,
-                &json!({"body": "acme/two\nacme/missing"}),
-            ).await;
-            let legacy_refused = selection_refusal_for(&recovered_pool, legacy_selected, (org, member)).await?;
-            for (operation, payload) in [
-                ("READINESS", &legacy_read), ("LIST", &legacy_list), ("SELECT", &legacy_refused),
-            ] {
-                let recovery = if operation == "SELECT" { &payload["error"] } else { payload };
-                assert_eq!(recovery["githubDeviceCode"], "waiting", "{operation}: {payload}");
-                assert!(recovery.get("userCode").is_none(), "{operation}: {payload}");
-                assert!(recovery.get("verificationUri").is_none(), "{operation}: {payload}");
-                let serialized = serde_json::to_string(payload)?;
-                assert!(!serialized.contains("update github/installations")
-                    && !serialized.contains("\"path\":\"github/installations\""), "{operation}: {serialized}");
-                assert!(!serialized.contains(user_code) && !serialized.contains(verification_uri), "{operation}: {serialized}");
-            }
-            assert_eq!(legacy_read["githubNextStep"]["action"], "wait_for_device_approval");
-            assert_eq!(legacy_list["refreshStep"], legacy_read["githubNextStep"]);
-            assert_eq!(legacy_refused["error"]["refreshStep"], legacy_read["githubNextStep"]);
-            let legacy_waiting = crate::source::readiness::github_waiting_authorizations(&recovered_pool, member).await?;
-            assert_eq!(legacy_waiting.len(), 1);
-            assert_eq!(legacy_waiting[0]["githubNextStep"], legacy_read["githubNextStep"]);
-            assert!(legacy_waiting[0]["githubNextStepAdvice"].as_str().unwrap()
-                .contains("If you have the original code and link"));
             assert_eq!(github.calls("POST", "login/device/code").len(), starts_before,
-                "Observing a legacy pending authorization must not start another device flow");
+                "Observing a pending authorization must not start another device flow");
             recovered_pool.close().await;
             Ok(())
         }).await
@@ -1090,13 +1067,16 @@ mod tests {
                     "waiting" => {
                         assert_eq!(read["githubNextStep"]["tool"], "read");
                         assert_eq!(read["githubNextStep"]["path"], "source?wait=github");
-                        assert!(next.contains("Wait for the existing GitHub device approval"), "{next}");
+                        assert!(next.contains("If you have the original code and link"), "{next}");
                         for field in ["userCode", "verificationUri"] {
-                            let existing = read[field].as_str().unwrap();
-                            assert!(!existing.is_empty(), "{read}");
-                            assert!(next.contains(existing), "{next}");
-                            assert_eq!(read["githubNextStep"][field], read[field]);
+                            assert!(read.get(field).is_none(), "{read}");
+                            assert!(read["githubNextStep"].get(field).is_none(), "{read}");
                         }
+                        let expires_at: chrono::DateTime<chrono::Utc> =
+                            serde_json::from_value(read["codeExpiresAt"].clone())?;
+                        assert!(expires_at > chrono::Utc::now());
+                        assert_eq!(read["githubNextStep"]["codeExpiresAt"], read["codeExpiresAt"]);
+                        assert!(next.contains(read["codeExpiresAt"].as_str().unwrap()), "{next}");
                         assert!(!read.to_string().contains("update github/installations"), "{read}");
                         assert!(!read.to_string().contains("\"path\":\"github/installations\""), "{read}");
                     }

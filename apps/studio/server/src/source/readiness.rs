@@ -152,18 +152,12 @@ pub(crate) async fn with_device_progress(
     readiness: &mut Value,
 ) -> AppResult<()> {
     use crate::github::device::Progress;
-    let Some((progress, code, uri, expires_at)) =
+    let Some((progress, expires_at)) =
         crate::github::device::authorization(pool, org, actor).await?
     else {
         readiness["githubDeviceCode"] = json!("none");
         return Ok(());
     };
-    if let Some(code) = code {
-        readiness["userCode"] = json!(code);
-    }
-    if let Some(uri) = uri {
-        readiness["verificationUri"] = json!(uri);
-    }
     readiness["codeExpiresAt"] = json!(expires_at);
     readiness["githubDeviceCode"] = json!(match progress {
         Progress::Waiting => "waiting",
@@ -183,17 +177,11 @@ pub(crate) async fn github_waiting_authorizations(
     Ok(crate::github::device::waiting_authorizations(pool, member)
         .await?
         .into_iter()
-        .map(|(org, code, uri, expires_at)| {
-            let mut progress = json!({
+        .map(|(org, expires_at)| {
+            let progress = json!({
                 "githubDeviceCode": "waiting",
                 "codeExpiresAt": expires_at,
             });
-            if let Some(code) = code {
-                progress["userCode"] = json!(code);
-            }
-            if let Some(uri) = uri {
-                progress["verificationUri"] = json!(uri);
-            }
             let recovery = github_pending_step(&progress, false, "member_not_authorized");
             json!({
                 "organizationId": org,
@@ -272,33 +260,18 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "Read source and follow its githubNextStep for the current member and organization. The current authorization context could not be identified; do not choose an authorization to replace.".to_owned(),
             )
         }
-    } else if readiness["githubDeviceCode"] == "waiting"
-        && (readiness["userCode"].as_str().is_none()
-            || readiness["verificationUri"].as_str().is_none())
-    {
-        (
-            json!({
-                "actor": "bot", "tool": "read", "path": "source?wait=github",
-                "action": "wait_for_device_approval",
-                "codeExpiresAt": readiness["codeExpiresAt"],
-            }),
-            "GitHub device approval is still pending, but the original code and verification link were not retained for this attempt. If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back.".to_owned(),
-        )
     } else if readiness["githubDeviceCode"] == "waiting" {
+        let expiry = readiness["codeExpiresAt"]
+            .as_str()
+            .map(|expires_at| format!(" This attempt expires at {expires_at}."))
+            .unwrap_or_default();
         (
             json!({
                 "actor": "bot", "tool": "read", "path": "source?wait=github",
                 "action": "wait_for_device_approval",
-                "userCode": readiness["userCode"], "verificationUri": readiness["verificationUri"],
                 "codeExpiresAt": readiness["codeExpiresAt"],
             }),
-            format!(
-                "Wait for the existing GitHub device approval; its code is still valid: send one short message of two or three sentences with userCode {} and verificationUri {}, asking the person to enter the code and click Authorize and saying you will continue once they approve. Install the App with installUrl first only if needed. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. Do not start another authorization. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back.",
-                readiness["userCode"].as_str().unwrap_or("already returned"),
-                readiness["verificationUri"]
-                    .as_str()
-                    .unwrap_or("already returned"),
-            ),
+            format!("GitHub device approval is still pending, but the original code and verification link were not retained for this attempt.{expiry} If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back."),
         )
     } else if !admin {
         (

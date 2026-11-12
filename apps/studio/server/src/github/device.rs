@@ -9,7 +9,7 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::time::{Duration, Instant};
@@ -24,42 +24,26 @@ pub(crate) enum Progress {
     Failed(String),
 }
 
-/// A durable attempt identity plus its effective state, including wall-clock expiry.
+/// Advice is current only while its matching row, state, and expiry remain.
 pub(crate) struct Notification {
     org: Uuid,
     member: Uuid,
-    generation: Option<Uuid>,
-    progress: Option<Progress>,
+    observation: Option<(String, Progress, DateTime<Utc>)>,
 }
 
 impl Notification {
     pub(super) async fn capture(pool: &PgPool, org: Uuid, member: Uuid) -> AppResult<Self> {
-        let (generation, progress) = device_store::observation(pool, org, member).await?;
+        let observation = device_store::observation(pool, org, member).await?;
         Ok(Self {
             org,
             member,
-            generation,
-            progress,
+            observation,
         })
     }
 
-    pub(super) fn settled(
-        org: Uuid,
-        member: Uuid,
-        generation: Uuid,
-        progress: Option<Progress>,
-    ) -> Self {
-        Self {
-            org,
-            member,
-            generation: Some(generation),
-            progress,
-        }
-    }
-
     pub(crate) async fn is_current(&self, pool: &PgPool) -> AppResult<bool> {
-        let (generation, progress) = device_store::observation(pool, self.org, self.member).await?;
-        Ok(generation == self.generation && progress == self.progress)
+        Ok(self.observation.is_some()
+            && device_store::observation(pool, self.org, self.member).await? == self.observation)
     }
 }
 
@@ -85,9 +69,7 @@ pub(super) async fn start(
         org,
         member,
         &started.handle,
-        &started.user_code,
-        &started.verification_uri,
-        expires_at,
+        (expires_at - Utc::now()).num_seconds().max(0) as u64,
         pace,
     )
     .await
@@ -180,15 +162,14 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
         Some(Progress::Failed(detail)) => Ended::Failed(detail),
         Some(Progress::Waiting) => unreachable!(),
     };
-    let generation = match device_store::end(&state.pool, org, member, handle, ended).await {
-        Ok(Some(generation)) => generation,
-        Ok(None) => return,
+    match device_store::end(&state.pool, org, member, handle, ended).await {
+        Ok(true) => {}
+        Ok(false) => return,
         Err(error) => {
             tracing::warn!(%error, %member, "a GitHub device code end was not recorded");
             return;
         }
     };
-    let delivery = Notification::settled(org, member, generation, progress);
     match result {
         Ok(()) => {
             tracing::info!(%member, "connected GitHub with a device code");
@@ -198,11 +179,22 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
                 Some(org),
                 true,
                 "connected",
-                Some(&delivery),
+                None,
             )
             .await;
         }
         Err(error) => {
+            let delivery = match Notification::capture(&state.pool, org, member).await {
+                Ok(delivery)
+                    if delivery.observation.as_ref().is_some_and(|(current, state, _)| {
+                        current == handle && Some(state) == progress.as_ref()
+                    }) => delivery,
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(%error, %member, "GitHub failure currency could not be read");
+                    return;
+                }
+            };
             tracing::info!(%member, %error, "a GitHub device code did not connect");
             let detail = recovery(
                 state,
@@ -274,6 +266,9 @@ pub(super) async fn browser_failed(
         };
         let detail = recovery(state, purpose, member, reason).await;
         if let Some(notification) = &before {
+            if notification.observation.is_none() {
+                break (detail, None);
+            }
             match notification.is_current(&state.pool).await {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -286,7 +281,9 @@ pub(super) async fn browser_failed(
         break (detail, before);
     };
     let state = state.clone();
-    let delivery_detail = if matches!(purpose, flows::FlowPurpose::Unknown) {
+    let delivery_detail = if matches!(purpose, flows::FlowPurpose::Unknown)
+        || (org.is_some() && delivery.is_none())
+    {
         uncertain_recovery()
     } else {
         detail.clone()
@@ -326,37 +323,7 @@ pub(crate) async fn set_progress_for_test(
     member: Uuid,
     progress: Option<Progress>,
 ) -> AppResult<()> {
-    set_progress_with_authorization_for_test(
-        pool,
-        org,
-        member,
-        progress,
-        "ABCD-EFGH",
-        "https://github.com/login/device",
-    )
-    .await
-}
-
-#[cfg(test)]
-pub(crate) async fn set_progress_with_authorization_for_test(
-    pool: &PgPool,
-    org: Uuid,
-    member: Uuid,
-    progress: Option<Progress>,
-    user_code: &str,
-    verification_uri: &str,
-) -> AppResult<()> {
-    device_store::begin(
-        pool,
-        org,
-        member,
-        "fixture",
-        user_code,
-        verification_uri,
-        Utc::now() + chrono::Duration::minutes(15),
-        10,
-    )
-    .await?;
+    device_store::begin(pool, org, member, "fixture", 900, 10).await?;
     match progress {
         Some(Progress::Waiting) => {}
         Some(Progress::Expired) => {

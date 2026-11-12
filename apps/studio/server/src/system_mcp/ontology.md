@@ -268,20 +268,24 @@ pending, use its original `userCode` and `verificationUri` if the person has the
 otherwise wait until it finishes or expires. Do not call `update github/installations`
 to replace a waiting attempt. Start or restart authorization only when the returned
 guidance calls for it. Use `redirectUrl` only when the response that starts
-authorization returns no `userCode`, not when older pending metadata lacks it.
+authorization returns no `userCode`, not when a waiting attempt has no display metadata.
 GitHub browser failures and `setup.updated` failures use the same current-attempt guidance.
 A failed browser step does not invalidate a waiting device code. Installation recovery
-retains the stored code and verification URI when available, and its notifications
+reports waiting and absolute expiry without redisplaying the code or verification URI;
+missing display metadata never calls for restarting a valid waiting attempt. Its notifications
 stay in the attempt's organization. Personal identity recovery stays personal regardless of the member's
 administrator role or memberships; its failure notifications retain the member's existing
 subscriptions without including an organization's pending code or verification link.
 Unknown-context events state that authorization changed and Source holds the current step.
-Delivery never delays replacement codes, and each send or retry drops outcomes whose
-attempt was superseded.
+Delivery never delays replacement codes. Before each failure send or retry, it checks the
+handle, effective progress and expiry while the matching row exists, dropping a replaced
+attempt while the row shows its replacement. Success is emitted at handle-matched
+settlement without a durable marker; after the row is gone, delayed or retried success
+cannot be distinguished as the latest outcome. An in-flight request is not recalled.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code in this organization waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt and the original `userCode` and `verificationUri` when retained. Older pending attempts may lack code/URI metadata; this does not authorize replacing a waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
+| read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code in this organization waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | read | `source/repositories` | none | Organization admin only. `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized admin names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before suggesting repository creation. Reads expose no raw upstream errors and never mint authorization links. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after Supabuild verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in Supabuild. |
@@ -614,30 +618,33 @@ while authorization is pending, keep the original `userCode` and `verificationUr
 replace the code. Expired or failed attempts restart only when the returned guidance calls
 for it; use `githubDeviceDetail` for failure context.
 
-Device attempts store absolute expiry and progress per organization and member and
-survive a Studio restart until normal cleanup. A separate identity-only marker
-retains the latest generation. New attempts also store their
-public code and verification URI. Older waiting attempts may lack that display
-metadata: if the person has the original code and verification URI, use them;
-otherwise wait until the attempt finishes or expires. Do not restart authorization
-or switch to a browser flow just because Source cannot replay a waiting code.
+Device attempts use the existing per-organization, per-member storage for their handle,
+absolute expiry and progress, with no new schema or durable identity marker. The public
+`userCode` and `verificationUri` are returned only once by the live authorization-start
+response and are not persisted. Another process or a Studio restart can report waiting
+and absolute expiry but cannot redisplay them. If the person has the original code and
+verification URI, use them; otherwise wait until the attempt finishes or expires.
+Missing display metadata must never instruct restarting a valid waiting attempt or
+switching it to a browser flow.
 The expiry starts before the request to GitHub; reads treat a waiting attempt as
 expired at that time, even before polling settles it. The secret device code stays
 in the GitHub App holder's memory, not in Studio's SQL metadata. Stored pending
 records survive a Studio restart and pods resume polling them. Redemption still
 depends on the configured holder being able to redeem the handle: SQL storage
 neither makes the secret store durable nor provides cross-process routing. A holder
-restart loses its secrets, which SQL metadata cannot restore. Starting a new attempt replaces
-the previous attempt; settlement changes its generation. Successful connection
-removes the code attempt, and normal cleanup removes old attempts. Only the latest
-generation marker remains, without duplicating code, expiry or progress.
+restart loses its secrets, which SQL metadata cannot restore. Starting a new attempt
+replaces the previous attempt. Successful connection removes the code attempt, and
+normal cleanup removes old attempts.
 
-Before each GitHub notification send and retry, Supabuild checks the latest-generation
-marker and effective attempt progress, including expiry. Replacement or settlement makes
-earlier guidance stale, even if a replacement has already connected. Notification
-delivery holds no lock or database transaction across the network request and never
-blocks a replacement code. A request already in flight when its attempt changes is
-not recalled. On receiving an event, still read Source for current guidance.
+Before each GitHub failure notification send and retry, Supabuild checks the stored
+handle, effective progress and absolute expiry against the failure being delivered.
+A replaced attempt is dropped while the row shows its replacement; currency can only
+be checked while a matching row exists. Success is emitted at handle-matched settlement
+without a durable marker. Once the row is gone, delayed or retried success cannot be
+distinguished as the latest attempt's outcome. Notification delivery holds no lock or
+database transaction across the network request and never blocks a replacement code.
+A request already in flight when its attempt changes is not recalled. On receiving an
+event, still read Source for current guidance.
 
 When starting authorization returns no `userCode` (the App's device flow is off), send `installUrl` first. It does not call
 Supabuild back. Then open `redirectUrl` in the same browser already signed in to this Supabuild.
@@ -652,11 +659,11 @@ person says it is already installed, send only `redirectUrl`.
 `yes`, `ok`, `done`, or a pasted link is not proof: `read source`. When connecting fails,
 read source and follow its returned `githubNextStep`, using `githubDeviceDetail` for the
 failure context. Expired and failed attempts can be restarted when that guidance calls for
-`update github/installations`; pending attempts must finish with their existing code.
+`update github/installations`; pending attempts use their existing code if available, or wait until they finish or expire.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The connect link and the code are each one use; a new call replaces the code. |
+| update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. The connect link and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
 
 ## providers
 

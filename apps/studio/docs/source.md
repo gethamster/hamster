@@ -34,19 +34,20 @@ organization's installation.
 `read source` and `read source/repositories` report the member's device
 authorization progress independently of that installation. All authorization
 guidance comes from the same decision, including selected-repository binder
-recovery. While the member's code is waiting, reads and selection recovery return
-the stored `userCode` and `verificationUri` when available, without starting another attempt.
+recovery. While the member's code is waiting, reads and selection recovery report
+waiting and its absolute expiry without starting another attempt or returning the code or link.
 Expired and failed attempts need a new authorization; `githubDeviceDetail` retains
 the failure context.
 Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
 
-Device attempts are stored per organization and member, including the absolute
-expiry and progress; a separate identity-only marker retains the latest generation.
-New attempts also store the public
-`userCode` and `verificationUri`. Older pending attempts may lack that display
-metadata: if the person has the original code and verification URI, use them;
-otherwise wait until the attempt finishes or expires. Do not start another
-authorization while it is waiting; Source cannot replay a code that was not stored.
+Device attempts use the existing per-organization, per-member storage for their
+handle, absolute expiry and progress; no new schema or durable identity marker is
+added. The public `userCode` and `verificationUri` are returned only once, by the
+live authorization-start response, and are not persisted. Another process or a
+Studio restart can report waiting and absolute expiry but cannot redisplay them.
+If the person has the original code and verification URI, use them; otherwise wait
+until the attempt finishes or expires. Missing display metadata must never instruct
+restarting authorization while the attempt is still waiting.
 Expiry is anchored before requesting the code from GitHub; a waiting attempt is
 reported as expired once that time passes, even before polling catches up. The
 secret device code stays in the GitHub App holder's memory, not in Studio's SQL
@@ -55,15 +56,17 @@ them. Redemption still depends on the configured App holder being able to redeem
 the handle: SQL storage neither makes the secret store durable nor provides
 cross-process routing. Restarting the holder loses its secrets; SQL metadata alone
 cannot redeem them. A new attempt replaces the previous
-one for that organization and member. Settlement changes its generation. Successful
-connection removes the code attempt, and normal cleanup removes old attempts; the
-latest-generation marker remains without duplicating their code, expiry or progress.
+one for that organization and member. Successful connection removes the code
+attempt, and normal cleanup removes old attempts.
 
-Notification delivery never blocks a replacement code: before each send and retry,
-Studio checks the latest-generation marker and effective attempt progress, including elapsed expiry.
-A later attempt, even one already connected, invalidates earlier guidance. No
-notification lock or database transaction is held across delivery; a request already
-in flight when its attempt changes is not recalled.
+Failure notification delivery never blocks a replacement code: before each send
+and retry, Studio checks the stored handle, effective progress and absolute expiry
+against the failure being delivered. A replaced attempt is dropped while the row
+shows its replacement; currency can only be checked while a matching row exists.
+Success is emitted at handle-matched settlement without a durable marker. Once the
+row is gone, delayed or retried success cannot be distinguished as the latest
+attempt's outcome. No notification lock or database transaction is held across
+delivery; a request already in flight when its attempt changes is not recalled.
 Personal identity callbacks retain their personal purpose: they never become
 installation recovery because the member is an administrator. Personal failure
 notifications keep the member's existing cross-organization subscriptions and

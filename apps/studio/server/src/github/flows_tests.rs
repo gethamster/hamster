@@ -229,13 +229,11 @@ impl NotificationFixture {
     }
 
     async fn waiting(&self) -> anyhow::Result<()> {
-        super::super::device::set_progress_with_authorization_for_test(
+        super::super::device::set_progress_for_test(
             &self.state.pool,
             self.org,
             self.member,
             Some(super::super::device::Progress::Waiting),
-            "KEEP-CODE",
-            "https://github.com/login/device",
         )
         .await?;
         Ok(())
@@ -295,11 +293,11 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
             "{detail}"
         );
         assert!(
-            detail.contains("KEEP-CODE") && detail.contains("https://github.com/login/device"),
+            detail.contains("original code and verification link were not retained"),
             "{detail}"
         );
         assert!(
-            detail.contains("browser step failed") && detail.contains("still valid"),
+            detail.contains("browser step failed") && detail.contains("Do not start another authorization"),
             "{detail}"
         );
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -344,6 +342,54 @@ async fn postgres_stale_device_settlement_sends_no_notification() -> anyhow::Res
                 Some(super::super::device::Progress::Waiting),
             );
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+async fn postgres_browser_failure_without_device_row_only_notifies_current_source_guidance()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_callback_no_device", |pool| async move {
+        let mut fixture = NotificationFixture::new(pool).await?;
+        let detail = super::super::device::browser_failed(
+            &fixture.state,
+            FlowPurpose::Installation(fixture.org),
+            fixture.member,
+            "The GitHub browser step failed.",
+        )
+        .await;
+        let event = fixture.event().await?;
+        assert_eq!(
+            event["data"]["detail"],
+            "GitHub authorization state changed; the current step is in Source."
+        );
+        assert_no_authorization_material(&event);
+        assert!(detail.contains("Call update github/installations"), "{detail}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+async fn postgres_matched_success_notifies_after_deleting_the_device_row() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_device_success", |pool| async move {
+        let mut fixture = NotificationFixture::new(pool).await?;
+        fixture.waiting().await?;
+        super::super::device::settle_for_test(
+            &fixture.state, fixture.org, fixture.member, "fixture", Ok(()),
+        ).await;
+        assert!(super::super::device::authorization(
+            &fixture.state.pool, fixture.org, fixture.member,
+        ).await?.is_none());
+        let event = fixture.event().await?;
+        assert_eq!(event["data"]["ok"], true);
+        super::super::device::settle_for_test(
+            &fixture.state, fixture.org, fixture.member, "fixture", Ok(()),
+        ).await;
+        assert!(fixture.events.try_recv().is_err());
         Ok(())
     })
     .await
@@ -416,13 +462,11 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
             .execute(&pool)
             .await?;
         elsewhere.member = fixture.member;
-        super::super::device::set_progress_with_authorization_for_test(
+        super::super::device::set_progress_for_test(
             &pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
-            "SECOND-CODE",
-            "https://github.example/second-verification",
         )
         .await?;
         for org in [fixture.org, elsewhere.org] {
@@ -595,11 +639,12 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
             );
             if waiting {
                 assert!(
-                    detail.contains("KEEP-CODE") && detail.contains("still valid"),
+                    detail.contains("original code and verification link were not retained")
+                        && detail.contains("Do not start another authorization"),
                     "{detail}"
                 );
             } else {
-                assert!(detail.contains("personal GitHub settings"), "{detail}");
+                assert_eq!(detail, "GitHub authorization state changed; the current step is in Source.");
             }
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
@@ -678,15 +723,14 @@ async fn stalled_notification_after_replacement(
         .bind(member)
         .fetch_one(&fixture.state.pool)
         .await?;
-        let completed_generation = super::super::device_store::end(
+        assert!(super::super::device_store::end(
             &fixture.state.pool,
             org,
             member,
             &handle,
             super::super::device_store::Ended::Connected,
         )
-        .await?
-        .expect("replacement settled");
+        .await?, "replacement settled");
         assert!(
             super::super::device::authorization(&fixture.state.pool, org, member)
                 .await?
@@ -701,17 +745,6 @@ async fn stalled_notification_after_replacement(
         .fetch_one(&fixture.state.pool)
         .await?;
         assert_eq!(remaining, 0, "completion deletes the polling row");
-        let retained_generation: Uuid = sqlx::query_scalar(
-                "SELECT generation FROM github_device_attempt_generations WHERE org_id=$1 AND user_id=$2",
-            )
-            .bind(org)
-            .bind(member)
-            .fetch_one(&fixture.state.pool)
-            .await?;
-        assert_eq!(
-            retained_generation, completed_generation,
-            "completion retains durable currency after deleting the polling row"
-        );
         super::super::device::settle_for_test(
             &fixture.state,
             org,
@@ -755,13 +788,11 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
             .execute(&pool)
             .await?;
         elsewhere.member = fixture.member;
-        super::super::device::set_progress_with_authorization_for_test(
+        super::super::device::set_progress_for_test(
             &pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
-            "SECOND-CODE",
-            "https://github.example/second-verification",
         )
         .await?;
         for org in [fixture.org, elsewhere.org] {
@@ -893,13 +924,11 @@ async fn postgres_personal_account_lists_all_owned_waiting_authorizations() -> a
         let foreign = NotificationFixture::new(pool).await?;
         fixture.waiting().await?;
         elsewhere.member = fixture.member;
-        super::super::device::set_progress_with_authorization_for_test(
+        super::super::device::set_progress_for_test(
             &fixture.state.pool,
             elsewhere.org,
             fixture.member,
             Some(super::super::device::Progress::Waiting),
-            "SECOND-CODE",
-            "https://github.example/second-verification",
         )
         .await?;
         foreign.waiting().await?;
@@ -918,14 +947,7 @@ async fn postgres_personal_account_lists_all_owned_waiting_authorizations() -> a
             .as_array()
             .expect("waiting authorizations");
         assert_eq!(waiting.len(), 2, "{body}");
-        for (org, code, uri) in [
-            (fixture.org, "KEEP-CODE", "https://github.com/login/device"),
-            (
-                elsewhere.org,
-                "SECOND-CODE",
-                "https://github.example/second-verification",
-            ),
-        ] {
+        for org in [fixture.org, elsewhere.org] {
             let attempt = waiting
                 .iter()
                 .find(|attempt| attempt["organizationId"] == org.to_string())
@@ -934,12 +956,12 @@ async fn postgres_personal_account_lists_all_owned_waiting_authorizations() -> a
                 attempt["githubNextStep"]["action"],
                 "wait_for_device_approval"
             );
-            assert_eq!(attempt["githubNextStep"]["userCode"], code);
-            assert_eq!(attempt["githubNextStep"]["verificationUri"], uri);
+            assert!(attempt["githubNextStep"]["userCode"].is_null());
+            assert!(attempt["githubNextStep"]["verificationUri"].is_null());
+            assert!(attempt["githubNextStep"]["codeExpiresAt"].is_string());
             let advice = attempt["githubNextStepAdvice"].as_str().unwrap();
             assert!(
-                advice.contains(code)
-                    && advice.contains(uri)
+                advice.contains("original code and verification link were not retained")
                     && advice.contains("Do not start another authorization"),
                 "{advice}"
             );
@@ -1016,7 +1038,10 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
             returned.timestamp_micros() <= (received_at + lifetime).timestamp_micros(),
             "authority response latency extended the authorization lifetime"
         );
-        assert_eq!(returned.timestamp_micros(), stored.timestamp_micros());
+        assert!(
+            stored <= returned && returned - stored < chrono::Duration::seconds(1),
+            "persisted remaining whole seconds must not extend the original lifetime"
+        );
         Ok(())
     })
     .await

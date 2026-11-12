@@ -167,17 +167,17 @@ async function run(theme) {
     const previousRepositories = projectRepositories;
     const approval = organizationId => ({
       organizationId,
-      githubNextStep: { action: 'wait_for_device_approval', userCode: `${organizationId}-CODE`, verificationUri: 'https://github.com/login/device', codeExpiresAt: new Date(Date.now() + 900000).toISOString() },
-      githubNextStepAdvice: `Wait for the existing GitHub device approval for ${organizationId}. Do not start another authorization.`,
+      githubNextStep: { action: 'wait_for_device_approval', codeExpiresAt: new Date(Date.now() + 900000).toISOString() },
+      githubNextStepAdvice: `An existing GitHub approval for ${organizationId} is still pending. Its code and verification URL are unavailable; wait for that attempt to finish or expire. Do not start another authorization.`,
     });
     githubWaitingAuthorizations = [approval('org-1'), approval('org-2')];
     const assertApprovals = async container => {
       for (const authorization of githubWaitingAuthorizations) {
-        await container.getByText(authorization.githubNextStep.userCode, { exact: true }).waitFor();
+        await container.getByText(authorization.githubNextStepAdvice, { exact: true }).waitFor();
         assert.equal(await container.getByText(authorization.organizationId, { exact: true }).count(), 1);
         assert.equal(await container.getByText(authorization.githubNextStepAdvice, { exact: true }).count(), 1);
       }
-      assert.equal(await container.getByRole('link', { name: 'https://github.com/login/device', exact: true }).count(), 2);
+      assert.equal(await container.getByRole('status').locator('a, code').count(), 0, 'Waiting progress does not redisplay approval codes or verification links');
     };
     for (const account of [null, { ...previousAccount, relinkToMint: true, relinkToList: true }]) {
       personalAccount = account;
@@ -208,25 +208,6 @@ async function run(theme) {
       await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
       assert.equal(await source.getByRole('alert').filter({ hasText: 'acme/waiting-' }).count(), 0, 'Only the current binder approval replaces binder guidance');
     }
-    const legacyApproval = {
-      organizationId: 'org-1',
-      githubNextStep: { action: 'wait_for_device_approval', codeExpiresAt: new Date(Date.now() + 900000).toISOString() },
-      githubNextStepAdvice: 'An existing GitHub approval is still pending. Its code and verification URL are unavailable; wait for that attempt to finish or expire.',
-    };
-    githubWaitingAuthorizations = [legacyApproval];
-    projectRepositories = [
-      { ...repositorySelection, id: 101, fullName: 'acme/legacy-waiting', waiting: 'binder_not_linked', nextStep: legacyApproval.githubNextStep, nextStepAdvice: legacyApproval.githubNextStepAdvice },
-      { ...repositorySelection, id: 200, fullName: 'acme/foreign-binder', waiting: 'binder_not_linked', nextStep: { action: 'ask_repository_binder' } },
-    ];
-    await page.reload();
-    const legacyRow = source.getByRole('status').filter({ hasText: legacyApproval.githubNextStepAdvice });
-    await legacyRow.getByText(legacyApproval.githubNextStepAdvice, { exact: true }).waitFor();
-    assert.equal(await legacyRow.getByText('org-1', { exact: true }).count(), 1);
-    assert.equal(await legacyRow.locator('a, code').count(), 0, 'Legacy approval has no blank verification link or code');
-    assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0);
-    assert.equal(await source.getByRole('alert').filter({ hasText: 'acme/legacy-waiting' }).count(), 0);
-    await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
-    assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1);
 
     // A code for organization A must not hide organization B's connection action.
     githubWaitingAuthorizations = [approval('org-2')];
@@ -235,7 +216,7 @@ async function run(theme) {
     connected = { installations: 0, members: 1 };
     await page.goto(`${base}#settings/projects/project-1/source`);
     await page.reload();
-    await source.getByText('org-2-CODE', { exact: true }).waitFor();
+    await source.getByText(githubWaitingAuthorizations[0].githubNextStepAdvice, { exact: true }).waitFor();
     assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 1, 'Another organization remains actionable');
 
     // Expiry is a local render boundary, not a reason to fetch or start another code.
@@ -244,13 +225,13 @@ async function run(theme) {
     expiring.githubNextStep.codeExpiresAt = new Date(await page.evaluate(() => Date.now()) + 60000).toISOString();
     githubWaitingAuthorizations = [expiring];
     await page.reload();
-    await source.getByText('org-1-CODE', { exact: true }).waitFor();
+    await source.getByText(expiring.githubNextStepAdvice, { exact: true }).waitFor();
     assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0);
     const loadsBeforeExpiry = organizationLoads;
     const writesBeforeExpiry = writes.length;
     await page.clock.fastForward(60001);
     await source.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
-    assert.equal(await source.getByText('org-1-CODE', { exact: true }).count(), 0);
+    assert.equal(await source.getByText(expiring.githubNextStepAdvice, { exact: true }).count(), 0);
     assert.equal(organizationLoads, loadsBeforeExpiry, 'Expiry restores the action without a fetch');
     assert.equal(writes.length, writesBeforeExpiry);
     await page.clock.resume();
@@ -260,12 +241,13 @@ async function run(theme) {
       githubWaitingAuthorizations = [approval('org-1')];
       connected = { installations: 0, members: 1 };
       await page.reload();
-      await source.getByText('org-1-CODE', { exact: true }).waitFor();
+      await source.getByText(githubWaitingAuthorizations[0].githubNextStepAdvice, { exact: true }).waitFor();
+      const pendingAdvice = githubWaitingAuthorizations[0].githubNextStepAdvice;
       githubWaitingAuthorizations = [];
       connected = { installations: 1, members: 1 };
       const beforeReturn = organizationLoads;
       await page.evaluate(type => (type === 'focus' ? window : document).dispatchEvent(new Event(type)), event);
-      await source.getByText('org-1-CODE', { exact: true }).waitFor({ state: 'detached' });
+      await source.getByText(pendingAdvice, { exact: true }).waitFor({ state: 'detached' });
       assert.ok(organizationLoads > beforeReturn, event + ' reloads organization state');
       assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0, 'Approved installation no longer needs connecting');
 
@@ -274,14 +256,14 @@ async function run(theme) {
       await page.goto(`${base}#settings/github`);
       await page.reload();
       const personal = page.getByRole('region', { name: 'GitHub account', exact: true });
-      await personal.getByText('org-1-CODE', { exact: true }).waitFor();
+      await personal.getByText(githubWaitingAuthorizations[0].githubNextStepAdvice, { exact: true }).waitFor();
       githubWaitingAuthorizations = [];
       personalAccount = previousAccount;
       const beforeAccountReturn = accountLoads;
       await page.evaluate(type => (type === 'focus' ? window : document).dispatchEvent(new Event(type)), event);
       await personal.getByText('Connected as ' + previousAccount.login, { exact: false }).waitFor();
       assert.ok(accountLoads > beforeAccountReturn, event + ' reloads personal state');
-      assert.equal(await personal.getByText('org-1-CODE', { exact: true }).count(), 0);
+      assert.equal(await personal.getByText(pendingAdvice, { exact: true }).count(), 0);
       await page.goto(`${base}#settings/projects/project-1/source`);
     }
     connected = previousConnected;

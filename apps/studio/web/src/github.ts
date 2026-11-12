@@ -1,6 +1,6 @@
 import { request } from './api';
 
-export type GitHubNextStep = { action: string; userCode?: string; verificationUri?: string; codeExpiresAt?: string };
+export type GitHubNextStep = { action: string; codeExpiresAt?: string };
 export type GitHubWaitingAuthorization = { organizationId: string; githubNextStep: GitHubNextStep; githubNextStepAdvice: string };
 /** `unusable`: why GitHub cannot be connected from this Studio: an App whose shared callback can never return here, for an operator to fix, or a sandbox access that can't say which App it holds yet. `relinkToMint`: not linked where the App's key is held, so nothing they added is minted. `relinkToList`: linked before Studio recorded what they can push to, so nothing is listed for them to choose. */
 export type GitHubAccountData = { configured: boolean; unusable?: string | null; githubWaitingAuthorizations?: GitHubWaitingAuthorization[]; account: { login: string; linkedAt: string; relinkToMint?: boolean; relinkToList?: boolean } | null };

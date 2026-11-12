@@ -1030,17 +1030,6 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
--- Name: github_device_attempt_generations; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.github_device_attempt_generations (
-    org_id uuid NOT NULL,
-    user_id uuid NOT NULL,
-    generation uuid NOT NULL,
-    PRIMARY KEY (org_id, user_id)
-);
-
---
 -- Name: github_device_codes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1048,8 +1037,6 @@ CREATE TABLE public.github_device_codes (
     org_id uuid NOT NULL,
     user_id uuid NOT NULL,
     handle text NOT NULL,
-    user_code text,
-    verification_uri text,
     poll_seconds integer NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     next_poll_at timestamp with time zone NOT NULL,
@@ -6067,12 +6054,6 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
-ALTER TABLE ONLY public.github_device_attempt_generations
-    ADD CONSTRAINT github_device_attempt_generations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.github_device_attempt_generations
-    ADD CONSTRAINT github_device_attempt_generations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
 -- Name: github_device_codes github_device_codes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
