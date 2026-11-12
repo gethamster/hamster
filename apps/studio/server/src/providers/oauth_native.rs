@@ -1,10 +1,5 @@
-//! Subscription sign-in through the providers' unmodified native clients, run
-//! in Studio or, on a hosted installation, in a short-lived sign-in sandbox
-//! ([`super::oauth_sandbox`]).
-use super::oauth_sandbox::{self, Member, Placed};
+//! Local subscription sign-in through the providers' unmodified native clients.
 use crate::error::{AppError, AppResult};
-use crate::sandbox_access::{SignInCommand, SignInExec, SignInOutput};
-use futures::StreamExt;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -90,35 +85,16 @@ impl CodeEntry {
     }
 }
 
-/// A sign-in that runs its client in a sandbox placed for `attempt`.
-pub(super) struct SandboxStart {
-    pub pool: sqlx::PgPool,
-    pub attempt: uuid::Uuid,
-    pub member: Member,
-}
-
 /// Start a browser login without reading or changing the user's existing CLI login.
 /// `hosted` means the member's browser cannot reach a loopback listener on this host.
-/// With `sandbox`, the client runs in a sign-in sandbox instead of in Studio.
-pub(super) async fn start(
-    library: &str,
-    hosted: bool,
-    sandbox: Option<SandboxStart>,
-) -> AppResult<NativeLogin> {
-    let limit = if sandbox.is_some() {
-        oauth_sandbox::START_TIMEOUT
-    } else {
-        START_TIMEOUT
-    };
-    tokio::time::timeout(limit, async {
-        match (library, sandbox) {
-            ("codex", None) => codex().await,
-            ("codex", Some(sandbox)) => codex_in_sandbox(sandbox).await,
-            ("claude-code", None) => {
+pub(super) async fn start(library: &str, hosted: bool) -> AppResult<NativeLogin> {
+    tokio::time::timeout(START_TIMEOUT, async {
+        match library {
+            "codex" => codex().await,
+            "claude-code" => {
                 let binary = executable("SYSTEM_CLAUDE_BINARY", "claude")?;
                 claude(binary, hosted, CODE_TIMEOUT).await
             }
-            ("claude-code", Some(sandbox)) => claude_in_sandbox(sandbox, CODE_TIMEOUT).await,
             _ => Err(AppError::Invalid(
                 "This provider has no native sign-in flow.".into(),
             )),
@@ -276,45 +252,26 @@ fn kill_owned_group(id: u32) {
     }
 }
 
-/// Where Codex's app-server reads its JSON-RPC requests.
-enum CodexInput {
-    Local(ChildStdin),
-    Sandbox(mpsc::Sender<Vec<u8>>),
-}
-
-/// Where Codex's app-server writes its JSON-RPC messages, one per line.
-enum CodexOutput {
-    Local(BufReader<ChildStdout>),
-    Sandbox {
-        output:
-            futures::stream::BoxStream<'static, Result<SignInOutput, crate::sandbox_access::Error>>,
-        buffer: Vec<u8>,
-    },
-}
-
-async fn write_message(input: &mut CodexInput, message: Value) -> AppResult<()> {
+async fn write_message(input: &mut ChildStdin, message: Value) -> AppResult<()> {
     let mut bytes = serde_json::to_vec(&message)
         .map_err(|_| unavailable("Could not initialize Codex sign-in."))?;
     bytes.push(b'\n');
-    let stopped = || unavailable("Codex sign-in stopped unexpectedly.");
-    match input {
-        CodexInput::Local(input) => input.write_all(&bytes).await.map_err(|_| stopped()),
-        CodexInput::Sandbox(input) => input.send(bytes).await.map_err(|_| stopped()),
-    }
+    input
+        .write_all(&bytes)
+        .await
+        .map_err(|_| unavailable("Codex sign-in stopped unexpectedly."))
 }
 
-/// The next line Codex printed, without its newline.
-async fn line(output: &mut CodexOutput) -> AppResult<Vec<u8>> {
-    let ended = || unavailable("Codex sign-in stopped before it completed.");
-    let mut line = Vec::new();
-    match output {
-        CodexOutput::Local(output) => loop {
+async fn message(output: &mut BufReader<ChildStdout>) -> AppResult<Value> {
+    loop {
+        let mut line = Vec::new();
+        loop {
             let bytes = output
                 .fill_buf()
                 .await
                 .map_err(|_| unavailable("Could not read Codex sign-in progress."))?;
             if bytes.is_empty() {
-                return Err(ended());
+                return Err(unavailable("Codex sign-in stopped before it completed."));
             }
             let count = bytes
                 .iter()
@@ -327,31 +284,9 @@ async fn line(output: &mut CodexOutput) -> AppResult<Vec<u8>> {
             line.extend_from_slice(&bytes[..count]);
             output.consume(count);
             if complete {
-                return Ok(line);
+                break;
             }
-        },
-        CodexOutput::Sandbox { output, buffer } => loop {
-            if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                return Ok(buffer.drain(..=end).collect());
-            }
-            if buffer.len() > MAX_OUTPUT {
-                return Err(unavailable("Codex sign-in returned too much output."));
-            }
-            match output.next().await {
-                Some(Ok(SignInOutput::Stdout(bytes))) => buffer.extend_from_slice(&bytes),
-                Some(Ok(SignInOutput::Stderr(_))) => {}
-                Some(Ok(SignInOutput::Exit(_))) | None => return Err(ended()),
-                Some(Err(_)) => {
-                    return Err(unavailable("Could not read Codex sign-in progress."));
-                }
-            }
-        },
-    }
-}
-
-async fn message(output: &mut CodexOutput) -> AppResult<Value> {
-    loop {
-        let line = line(output).await?;
+        }
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
@@ -360,7 +295,7 @@ async fn message(output: &mut CodexOutput) -> AppResult<Value> {
     }
 }
 
-async fn response(output: &mut CodexOutput, id: i64) -> AppResult<Value> {
+async fn response(output: &mut BufReader<ChildStdout>, id: i64) -> AppResult<Value> {
     loop {
         let value = message(output).await?;
         if value["id"].as_i64() == Some(id) {
@@ -385,178 +320,34 @@ async fn discard_output(output: impl AsyncRead + Unpin) -> AppResult<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Where a sign-in sandbox keeps the Codex client's private files.
-const SANDBOX_CODEX_HOME: &str = "/tmp/system-codex-sign-in";
-/// Where a sign-in sandbox keeps the Claude client's private files.
-const SANDBOX_CLAUDE_HOME: &str = "/tmp/system-claude-sign-in";
-
-/// `codex app-server` in a sign-in sandbox, with its own empty `CODEX_HOME`.
-fn sandbox_codex() -> SignInCommand {
-    SignInCommand {
-        command: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "umask 077 && mkdir -p \"$CODEX_HOME\" && exec /usr/local/bin/codex -c 'cli_auth_credentials_store=\"file\"' app-server".into(),
-        ],
-        environment: BTreeMap::from([("CODEX_HOME".to_owned(), SANDBOX_CODEX_HOME.to_owned())]),
-        tty: false,
-    }
-}
-
-/// The local client's pipes, or a sandbox exec's streams.
-fn codex_streams(exec: SignInExec) -> (CodexInput, CodexOutput) {
-    (
-        CodexInput::Sandbox(exec.input),
-        CodexOutput::Sandbox {
-            output: exec.output,
-            buffer: Vec::new(),
-        },
-    )
-}
-
 /// Read the installed client's catalog without reading the user's saved login.
-/// With `sandbox`, the client runs in a sign-in sandbox.
-pub(crate) async fn codex_models(sandbox: Option<SandboxStart>) -> AppResult<Vec<Value>> {
-    let limit = if sandbox.is_some() {
-        oauth_sandbox::START_TIMEOUT
-    } else {
-        START_TIMEOUT
-    };
-    tokio::time::timeout(limit, async {
-        if let Some(sandbox) = sandbox {
-            let mut placed = Placed::open(&sandbox.pool, sandbox.attempt, sandbox.member).await?;
-            let (mut input, mut output) = codex_streams(placed.exec(sandbox_codex()).await?);
-            let models = codex_catalog(&mut input, &mut output).await;
-            drop((input, output));
-            placed.close().await;
-            return models;
-        }
+pub(crate) async fn codex_models() -> AppResult<Vec<Value>> {
+    tokio::time::timeout(START_TIMEOUT, async {
         let binary = executable("SYSTEM_CODEX_BINARY", "codex")?;
         let directory = private_directory()?;
         let mut command = Command::new(binary);
-        command
-            .args(["-c", "cli_auth_credentials_store=\"file\"", "app-server"])
-            .current_dir(directory.path())
-            .env("CODEX_HOME", directory.path())
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("CODEX_API_KEY")
-            .env_remove("CODEX_ACCESS_TOKEN")
-            .env_remove("SYSTEM_CODEX_ACCESS_TOKEN")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        command.args(["-c", "cli_auth_credentials_store=\"file\"", "app-server"])
+            .current_dir(directory.path()).env("CODEX_HOME", directory.path())
+            .env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN").env_remove("SYSTEM_CODEX_ACCESS_TOKEN")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut process = ClientProcess::spawn(command, directory)?;
-        let mut input = CodexInput::Local(
-            process
-                .child
-                .stdin
-                .take()
-                .ok_or_else(|| unavailable("Codex input is unavailable."))?,
-        );
-        let mut output = CodexOutput::Local(BufReader::new(
-            process
-                .child
-                .stdout
-                .take()
-                .ok_or_else(|| unavailable("Codex output is unavailable."))?,
-        ));
-        let models = codex_catalog(&mut input, &mut output).await?;
+        let mut input = process.child.stdin.take().ok_or_else(|| unavailable("Codex input is unavailable."))?;
+        let mut output = BufReader::new(process.child.stdout.take().ok_or_else(|| unavailable("Codex output is unavailable."))?);
+        write_message(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"system","version":env!("CARGO_PKG_VERSION")}}})).await?;
+        response(&mut output, 1).await?;
+        write_message(&mut input, json!({"method":"initialized"})).await?;
+        write_message(&mut input, json!({"id":2,"method":"model/list","params":{"limit":100}})).await?;
+        let result = response(&mut output, 2).await?;
+        let models = result["data"].as_array().ok_or_else(|| unavailable("Codex returned an invalid model catalog."))?
+            .iter().filter(|model| model["hidden"] != true).filter_map(|model| {
+                let id = model["model"].as_str().filter(|id| !id.is_empty() && id.len()<=128)?;
+                let name = model["displayName"].as_str().filter(|name| name.len()<=256).unwrap_or(id);
+                Some(json!({"id":id,"name":name}))
+            }).collect();
         process.finish().await?;
         Ok(models)
-    })
-    .await
-    .map_err(|_| unavailable("The Codex model catalog did not respond."))?
-}
-
-async fn codex_catalog(input: &mut CodexInput, output: &mut CodexOutput) -> AppResult<Vec<Value>> {
-    write_message(input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"system","version":env!("CARGO_PKG_VERSION")}}})).await?;
-    response(output, 1).await?;
-    write_message(input, json!({"method":"initialized"})).await?;
-    write_message(
-        input,
-        json!({"id":2,"method":"model/list","params":{"limit":100}}),
-    )
-    .await?;
-    let result = response(output, 2).await?;
-    Ok(result["data"]
-        .as_array()
-        .ok_or_else(|| unavailable("Codex returned an invalid model catalog."))?
-        .iter()
-        .filter(|model| model["hidden"] != true)
-        .filter_map(|model| {
-            let id = model["model"]
-                .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 128)?;
-            let name = model["displayName"]
-                .as_str()
-                .filter(|name| name.len() <= 256)
-                .unwrap_or(id);
-            Some(json!({"id":id,"name":name}))
-        })
-        .collect())
-}
-
-/// What a Codex sign-in runs in: a process in Studio, or a sign-in sandbox.
-enum CodexHost {
-    Local {
-        process: ClientProcess,
-        _errors: PrivateOutput,
-    },
-    Sandbox(Placed),
-}
-
-impl CodexHost {
-    /// The `auth.json` the client saved once its sign-in completed.
-    async fn saved_login(&self) -> AppResult<String> {
-        let auth = match self {
-            Self::Local { process, .. } => {
-                let file = tokio::fs::File::open(process.directory.path().join("auth.json"))
-                    .await
-                    .map_err(|_| unavailable("Codex did not save this sign-in."))?;
-                let mut auth = String::new();
-                file.take((MAX_AUTH + 1) as u64)
-                    .read_to_string(&mut auth)
-                    .await
-                    .map_err(|_| unavailable("Could not read this Codex sign-in."))?;
-                auth
-            }
-            Self::Sandbox(placed) => {
-                let (code, bytes) = placed
-                    .capture(SignInCommand {
-                        command: vec![
-                            "/bin/sh".into(),
-                            "-c".into(),
-                            "cat \"$CODEX_HOME/auth.json\"".into(),
-                        ],
-                        environment: BTreeMap::from([(
-                            "CODEX_HOME".to_owned(),
-                            SANDBOX_CODEX_HOME.to_owned(),
-                        )]),
-                        tty: false,
-                    })
-                    .await?;
-                if code != 0 {
-                    return Err(unavailable("Codex did not save this sign-in."));
-                }
-                String::from_utf8(bytes)
-                    .map_err(|_| unavailable("Could not read this Codex sign-in."))?
-            }
-        };
-        if auth.len() > MAX_AUTH {
-            return Err(unavailable("Codex sign-in data exceeds the size limit."));
-        }
-        Ok(auth)
-    }
-
-    async fn finish(&mut self) -> AppResult<()> {
-        match self {
-            Self::Local { process, .. } => process.finish().await.map(|_| ()),
-            Self::Sandbox(placed) => {
-                placed.close().await;
-                Ok(())
-            }
-        }
-    }
+    }).await.map_err(|_| unavailable("The Codex model catalog did not respond."))?
 }
 
 async fn codex() -> AppResult<NativeLogin> {
@@ -574,52 +365,24 @@ async fn codex() -> AppResult<NativeLogin> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut process = ClientProcess::spawn(command, directory)?;
-    let input = CodexInput::Local(
-        process
-            .child
-            .stdin
-            .take()
-            .ok_or_else(|| unavailable("Codex input is unavailable."))?,
-    );
-    let output = CodexOutput::Local(BufReader::new(
+    let mut input = process
+        .child
+        .stdin
+        .take()
+        .ok_or_else(|| unavailable("Codex input is unavailable."))?;
+    let mut output = BufReader::new(
         process
             .child
             .stdout
             .take()
             .ok_or_else(|| unavailable("Codex output is unavailable."))?,
-    ));
+    );
     let error_output = process
         .child
         .stderr
         .take()
         .ok_or_else(|| unavailable("Codex output is unavailable."))?;
     let errors = PrivateOutput(tokio::spawn(discard_output(error_output)));
-    let host = CodexHost::Local {
-        process,
-        _errors: errors,
-    };
-    codex_login(input, output, host, LOGIN_TIMEOUT).await
-}
-
-async fn codex_in_sandbox(sandbox: SandboxStart) -> AppResult<NativeLogin> {
-    let placed = Placed::open(&sandbox.pool, sandbox.attempt, sandbox.member).await?;
-    let (input, output) = codex_streams(placed.exec(sandbox_codex()).await?);
-    codex_login(
-        input,
-        output,
-        CodexHost::Sandbox(placed),
-        oauth_sandbox::LIFETIME,
-    )
-    .await
-}
-
-/// Starts Codex's device sign-in; the completion waits for it and returns `auth.json`.
-async fn codex_login(
-    mut input: CodexInput,
-    mut output: CodexOutput,
-    mut host: CodexHost,
-    window: Duration,
-) -> AppResult<NativeLogin> {
     write_message(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"system","version":env!("CARGO_PKG_VERSION")}}})).await?;
     response(&mut output, 1).await?;
     write_message(&mut input, json!({"method":"initialized"})).await?;
@@ -657,11 +420,23 @@ async fn codex_login(
                     break;
                 }
             }
-            let auth = host.saved_login().await?;
-            host.finish().await?;
+            let auth_path = process.directory.path().join("auth.json");
+            let file = tokio::fs::File::open(auth_path)
+                .await
+                .map_err(|_| unavailable("Codex did not save this sign-in."))?;
+            let mut auth = String::new();
+            file.take((MAX_AUTH + 1) as u64)
+                .read_to_string(&mut auth)
+                .await
+                .map_err(|_| unavailable("Could not read this Codex sign-in."))?;
+            if auth.len() > MAX_AUTH {
+                return Err(unavailable("Codex sign-in data exceeds the size limit."));
+            }
+            process.finish().await?;
+            drop(errors);
             Ok(BTreeMap::from([("authJson".to_owned(), auth)]))
         };
-        tokio::time::timeout(window, complete)
+        tokio::time::timeout(LOGIN_TIMEOUT, complete)
             .await
             .map_err(|_| unavailable("Codex sign-in expired. Try again."))?
     });
@@ -771,66 +546,20 @@ fn async_terminal(master: File) -> AppResult<AsyncFd<File>> {
         .map_err(|_| unavailable("Could not read Claude sign-in progress."))
 }
 
-/// The client's terminal: a local PTY master, or a sandbox exec with a terminal.
-enum Pty {
-    Local(AsyncFd<File>),
-    Sandbox {
-        input: mpsc::Sender<Vec<u8>>,
-        output:
-            futures::stream::BoxStream<'static, Result<SignInOutput, crate::sandbox_access::Error>>,
-    },
-}
-
-/// The client's terminal and everything the client has printed so far.
+/// The client's PTY master and everything the client has printed so far.
 struct Terminal {
-    pty: Pty,
+    master: AsyncFd<File>,
     output: Vec<u8>,
 }
 
 impl Terminal {
-    fn local(master: File) -> AppResult<Self> {
-        Ok(Self {
-            pty: Pty::Local(async_terminal(master)?),
-            output: Vec::new(),
-        })
-    }
-
-    fn sandbox(exec: SignInExec) -> Self {
-        Self {
-            pty: Pty::Sandbox {
-                input: exec.input,
-                output: exec.output,
-            },
-            output: Vec::new(),
-        }
-    }
-
-    fn append(&mut self, bytes: &[u8]) -> AppResult<bool> {
-        if self.output.len() + bytes.len() > MAX_OUTPUT {
-            return Err(unavailable("The sign-in client returned too much output."));
-        }
-        self.output.extend_from_slice(bytes);
-        Ok(true)
-    }
-
     /// Appends the next output; `false` once the client has closed its terminal.
     /// Cancel-safe: bytes are read and appended in the same poll.
     async fn read(&mut self) -> AppResult<bool> {
-        let master = match &mut self.pty {
-            Pty::Local(master) => master,
-            Pty::Sandbox { output, .. } => {
-                return match output.next().await {
-                    Some(Ok(SignInOutput::Stdout(bytes) | SignInOutput::Stderr(bytes))) => {
-                        self.append(&bytes)
-                    }
-                    Some(Ok(SignInOutput::Exit(_))) | None => Ok(false),
-                    Some(Err(_)) => Err(unavailable("Could not read Claude sign-in progress.")),
-                };
-            }
-        };
         let mut buffer = [0_u8; 4096];
         loop {
-            let mut ready = master
+            let mut ready = self
+                .master
                 .readable()
                 .await
                 .map_err(|_| unavailable("Could not read Claude sign-in progress."))?;
@@ -838,7 +567,13 @@ impl Terminal {
                 Ok(Ok(0)) => return Ok(false),
                 // Linux PTYs report EIO after the last slave closes.
                 Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => return Ok(false),
-                Ok(Ok(count)) => return self.append(&buffer[..count]),
+                Ok(Ok(count)) if self.output.len() + count <= MAX_OUTPUT => {
+                    self.output.extend_from_slice(&buffer[..count]);
+                    return Ok(true);
+                }
+                Ok(Ok(_)) => {
+                    return Err(unavailable("The sign-in client returned too much output."));
+                }
                 Ok(Err(_)) => return Err(unavailable("Could not read Claude sign-in progress.")),
                 Err(_) => continue,
             }
@@ -846,18 +581,10 @@ impl Terminal {
     }
 
     /// Types `bytes` into the client's terminal.
-    async fn write(&mut self, mut bytes: &[u8]) -> AppResult<()> {
-        let master = match &mut self.pty {
-            Pty::Local(master) => master,
-            Pty::Sandbox { input, .. } => {
-                return input
-                    .send(bytes.to_vec())
-                    .await
-                    .map_err(|_| unavailable("Could not send the code to Claude."));
-            }
-        };
+    async fn write(&self, mut bytes: &[u8]) -> AppResult<()> {
         while !bytes.is_empty() {
-            let mut ready = master
+            let mut ready = self
+                .master
                 .writable()
                 .await
                 .map_err(|_| unavailable("Could not send the code to Claude."))?;
@@ -1058,40 +785,6 @@ fn claude_pin() -> &'static str {
 
 /// Hosted sign-in reads the pinned client's screen (its paste-code link, prompt and errors),
 /// so it refuses any other `claude`: another version would fail in ways no test catches.
-fn check_claude_version(succeeded: bool, reported: &[u8], at: &str) -> AppResult<()> {
-    let reported = String::from_utf8_lossy(reported);
-    let version = reported.split_whitespace().next().unwrap_or_default();
-    let pin = claude_pin();
-    if succeeded && version == pin {
-        return Ok(());
-    }
-    tracing::warn!(
-        at,
-        version,
-        pin,
-        "Hosted Claude sign-in refused an unpinned client"
-    );
-    Err(AppError::NotConfigured(format!(
-        "Hosted Claude sign-in needs Supabuild's pinned Claude {pin}. Point SYSTEM_CLAUDE_BINARY at it on this System host."
-    )))
-}
-
-/// The sign-in sandbox's `claude` must be the pinned one too: its image is the
-/// thread image, whose Claude Studio's pin follows.
-async fn ensure_pinned_claude_in(placed: &Placed) -> AppResult<()> {
-    let (code, stdout) = placed
-        .capture(SignInCommand {
-            command: vec!["/usr/local/bin/claude".into(), "--version".into()],
-            environment: BTreeMap::from([(
-                "CLAUDE_CONFIG_DIR".to_owned(),
-                SANDBOX_CLAUDE_HOME.to_owned(),
-            )]),
-            tty: false,
-        })
-        .await?;
-    check_claude_version(code == 0, &stdout, "provider sign-in sandbox")
-}
-
 async fn ensure_pinned_claude(binary: &Path, directory: &Path) -> AppResult<()> {
     let output = Command::new(binary)
         .arg("--version")
@@ -1109,29 +802,16 @@ async fn ensure_pinned_claude(binary: &Path, directory: &Path) -> AppResult<()> 
             tracing::warn!(%error, "Could not ask the Claude sign-in client its version");
             unavailable("Could not start the subscription sign-in client.")
         })?;
-    check_claude_version(
-        output.status.success(),
-        &output.stdout,
-        &binary.display().to_string(),
-    )
-}
-
-/// What a Claude sign-in runs in: a process in Studio, or a sign-in sandbox.
-enum ClaudeHost {
-    Local(ClientProcess),
-    Sandbox(Placed),
-}
-
-impl ClaudeHost {
-    async fn finish(&mut self) -> AppResult<()> {
-        match self {
-            Self::Local(process) => process.finish().await.map(|_| ()),
-            Self::Sandbox(placed) => {
-                placed.close().await;
-                Ok(())
-            }
-        }
+    let reported = String::from_utf8_lossy(&output.stdout);
+    let version = reported.split_whitespace().next().unwrap_or_default();
+    let pin = claude_pin();
+    if output.status.success() && version == pin {
+        return Ok(());
     }
+    tracing::warn!(binary = %binary.display(), version, pin, "Hosted Claude sign-in refused an unpinned client");
+    Err(AppError::NotConfigured(format!(
+        "Hosted Claude sign-in needs Supabuild's pinned Claude {pin}. Point SYSTEM_CLAUDE_BINARY at it on this System host."
+    )))
 }
 
 async fn claude(binary: PathBuf, hosted: bool, code_wait: Duration) -> AppResult<NativeLogin> {
@@ -1152,101 +832,47 @@ async fn claude(binary: PathBuf, hosted: bool, code_wait: Duration) -> AppResult
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN")
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
-    let (process, master) = spawn_terminal(command, directory)?;
-    let mut terminal = Terminal::local(master)?;
-    let host = ClaudeHost::Local(process);
-    if hosted {
-        return claude_paste(terminal, host, code_wait, LOGIN_TIMEOUT).await;
-    }
-    let url = loop {
-        if let Ok(value) = tokio::fs::read_to_string(&url_path).await
-            && !value.is_empty()
-        {
-            break authorization_url(&value, CLAUDE_AUTHORIZATION_HOSTS)?;
-        }
-        if let Ok(more) = tokio::time::timeout(Duration::from_millis(100), terminal.read()).await
-            && !more?
-        {
-            return Err(claude_closed());
-        }
+    let (mut process, master) = spawn_terminal(command, directory)?;
+    let mut terminal = Terminal {
+        master: async_terminal(master)?,
+        output: Vec::new(),
     };
-    Ok(NativeLogin {
-        authorization_url: url,
-        user_code: None,
-        code_entry: None,
-        completion: claude_completion(terminal, host, None, LOGIN_TIMEOUT),
-    })
-}
-
-/// `claude setup-token` in a sign-in sandbox: always the paste-code flow, since the
-/// member's browser reaches no listener there.
-async fn claude_in_sandbox(sandbox: SandboxStart, code_wait: Duration) -> AppResult<NativeLogin> {
-    let placed = Placed::open(&sandbox.pool, sandbox.attempt, sandbox.member).await?;
-    ensure_pinned_claude_in(&placed).await?;
-    let exec = placed
-        .exec(SignInCommand {
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "umask 077 && mkdir -p \"$CLAUDE_CONFIG_DIR\" && exec /usr/local/bin/claude setup-token".into(),
-            ],
-            // No browser opens in the sandbox; the client then shows its paste-code link.
-            environment: BTreeMap::from([
-                ("CLAUDE_CONFIG_DIR".to_owned(), SANDBOX_CLAUDE_HOME.to_owned()),
-                ("BROWSER".to_owned(), "/bin/true".to_owned()),
-                ("TERM".to_owned(), "xterm-256color".to_owned()),
-            ]),
-            tty: true,
-        })
-        .await?;
-    claude_paste(
-        Terminal::sandbox(exec),
-        ClaudeHost::Sandbox(placed),
-        code_wait,
-        oauth_sandbox::LIFETIME,
-    )
-    .await
-}
-
-fn claude_closed() -> AppError {
-    unavailable("Claude could not open its sign-in flow. Try again.")
-}
-
-/// Waits for the client's paste-code link; the member pastes Claude's code back.
-async fn claude_paste(
-    mut terminal: Terminal,
-    host: ClaudeHost,
-    code_wait: Duration,
-    window: Duration,
-) -> AppResult<NativeLogin> {
-    let link = loop {
-        if let Some(link) = claude_manual_link(&terminal.output) {
-            break link;
-        }
-        if !terminal.read().await? {
-            return Err(claude_closed());
-        }
+    let closed = || unavailable("Claude could not open its sign-in flow. Try again.");
+    let (authorization_url, mut paste, code_entry) = if hosted {
+        let link = loop {
+            if let Some(link) = claude_manual_link(&terminal.output) {
+                break link;
+            }
+            if !terminal.read().await? {
+                return Err(closed());
+            }
+        };
+        let (codes, requests) = mpsc::channel(1);
+        (
+            link.url.clone(),
+            Some((link, requests)),
+            Some(CodeEntry {
+                codes,
+                wait: code_wait,
+            }),
+        )
+    } else {
+        let url = loop {
+            if let Ok(value) = tokio::fs::read_to_string(&url_path).await
+                && !value.is_empty()
+            {
+                break authorization_url(&value, CLAUDE_AUTHORIZATION_HOSTS)?;
+            }
+            if let Ok(more) =
+                tokio::time::timeout(Duration::from_millis(100), terminal.read()).await
+                && !more?
+            {
+                return Err(closed());
+            }
+        };
+        (url, None, None)
     };
-    let (codes, requests) = mpsc::channel(1);
-    Ok(NativeLogin {
-        authorization_url: link.url.clone(),
-        user_code: None,
-        code_entry: Some(CodeEntry {
-            codes,
-            wait: code_wait,
-        }),
-        completion: claude_completion(terminal, host, Some((link, requests)), window),
-    })
-}
-
-/// Types pasted codes into the client, reads its verdicts, and returns its token.
-fn claude_completion(
-    mut terminal: Terminal,
-    mut host: ClaudeHost,
-    mut paste: Option<(ManualLink, mpsc::Receiver<CodeRequest>)>,
-    window: Duration,
-) -> LoginCompletion {
-    Box::pin(async move {
+    let completion = Box::pin(async move {
         let complete = async {
             let mut pending: Option<Pending> = None;
             loop {
@@ -1303,12 +929,18 @@ fn claude_completion(
             }
             let token = claude_token(&terminal.output)
                 .ok_or_else(|| unavailable("Claude sign-in was not completed. Try again."))?;
-            host.finish().await?;
+            process.finish().await?;
             Ok(BTreeMap::from([("token".to_owned(), token)]))
         };
-        tokio::time::timeout(window, complete)
+        tokio::time::timeout(LOGIN_TIMEOUT, complete)
             .await
             .map_err(|_| unavailable("Claude sign-in expired. Try again."))?
+    });
+    Ok(NativeLogin {
+        authorization_url,
+        user_code: None,
+        code_entry,
+        completion,
     })
 }
 
@@ -1350,7 +982,7 @@ mod authorization_url_tests {
     }
 }
 
-/// Writes a stand-in for `claude setup-token` that draws like 2.1.312 on a PTY: it
+/// Writes a stand-in for `claude setup-token` that draws like 2.1.311 on a PTY: it
 /// hands the loopback link to `BROWSER`, prints the paste-code link as an OSC 8
 /// hyperlink and places words with cursor movement, accepts `good#<state>`, and
 /// answers anything else with an OAuth error, then waits for Enter and starts over
@@ -1400,7 +1032,7 @@ mod claude_tests {
 
     #[test]
     fn manual_link_is_the_clients_https_redirect_hyperlink() {
-        // Shaped like 2.1.312's output: a wrapped link repeats one hyperlink target.
+        // Shaped like 2.1.311's output: a wrapped link repeats one hyperlink target.
         let output = format!(
             "Browser didn't open?\r\n\x1b]8;id=m4;{MANUAL}\x07https://claude.com/cai\x1b]8;;\x07\r\n\x1b]8;id=m4;{MANUAL}\x07/oauth\x1b]8;;\x07\r\nPaste code here if prompted > "
         );
@@ -1576,47 +1208,5 @@ mod claude_tests {
         );
         // A local sign-in takes the loopback link and reads no paste-code screen.
         assert!(claude(fake, false, CODE_TIMEOUT).await.is_ok());
-    }
-}
-
-#[cfg(test)]
-mod sandbox_stream_tests {
-    use super::*;
-
-    fn exec(events: Vec<SignInOutput>) -> (SignInExec, mpsc::Receiver<Vec<u8>>) {
-        let (input, typed) = mpsc::channel(8);
-        let output = futures::stream::iter(events.into_iter().map(Ok)).boxed();
-        (SignInExec { input, output }, typed)
-    }
-
-    #[tokio::test]
-    async fn a_sandbox_terminal_reads_both_streams_until_exit_and_types_input() {
-        let (exec, mut typed) = exec(vec![
-            SignInOutput::Stdout(b"Paste code ".to_vec()),
-            SignInOutput::Stderr(b"here".to_vec()),
-            SignInOutput::Exit(0),
-            SignInOutput::Stdout(b"after exit".to_vec()),
-        ]);
-        let mut terminal = Terminal::sandbox(exec);
-        while terminal.read().await.expect("terminal output") {}
-        assert_eq!(terminal.output, b"Paste code here");
-        terminal.write(b"code#state").await.expect("typed");
-        assert_eq!(typed.recv().await.expect("input"), b"code#state");
-    }
-
-    #[tokio::test]
-    async fn codex_lines_from_a_sandbox_join_chunks_and_skip_stderr() {
-        let (exec, _typed) = exec(vec![
-            SignInOutput::Stdout(br#"{"id":1,"res"#.to_vec()),
-            SignInOutput::Stderr(b"warning\n".to_vec()),
-            SignInOutput::Stdout(b"ult\":{}}\n\n{\"id\":2,\"result\":{\"ok\":true}}\n".to_vec()),
-            SignInOutput::Exit(0),
-        ]);
-        let (_input, mut output) = codex_streams(exec);
-        assert_eq!(
-            response(&mut output, 2).await.expect("response"),
-            json!({"ok":true})
-        );
-        assert!(message(&mut output).await.is_err(), "the client exited");
     }
 }

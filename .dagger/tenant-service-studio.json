@@ -19,7 +19,6 @@
     ".dagger",
     ".dockerignore",
     "LICENSE",
-    "apps/agent/extensions/sandbox-placement-policy",
     "apps/studio",
     "dagger.json",
     "packages/dependency-preparation",

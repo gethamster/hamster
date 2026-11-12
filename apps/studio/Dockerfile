@@ -25,7 +25,6 @@ COPY packages/provider-library /src/packages/provider-library
 COPY packages/sandbox-credential-relay /src/packages/sandbox-credential-relay
 COPY packages/product-inventory /src/packages/product-inventory
 COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
-COPY apps/agent/extensions/sandbox-placement-policy /src/apps/agent/extensions/sandbox-placement-policy
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates
 COPY apps/studio/server/src ./src
