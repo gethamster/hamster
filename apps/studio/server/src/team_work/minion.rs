@@ -372,7 +372,7 @@ pub(crate) async fn record_coding(
 /// Observe quiescence outside the sandbox: after a suspension request, the
 /// minion's turn must have finished before its owner may stop compute.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
-    let row = sqlx::query("SELECT e.thread_id,e.generation,w.conversation_id,w.actor_id,w.grant_id FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
+    let row = sqlx::query("SELECT e.thread_id,e.generation,w.conversation_id,w.actor_id,w.grant_id,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -388,7 +388,18 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
             return Err(error);
         }
     };
-    let next = if quiet == "running" {
+    // A stop waits for the turn to finish, but not for a hung one. The signs are read
+    // only for a turn that could be hung; a read that fails leaves the turn waited for.
+    let work: String = row.get("state");
+    let silent = super::stall::hung(quiet, &work, true)
+        && super::stall::silent(state, thread, row.get("conversation_id"))
+            .await
+            .unwrap_or(false);
+    let hung = super::stall::hung(quiet, &work, silent);
+    if hung {
+        tracing::warn!(%thread, generation, work, "hung turn no longer holds its thread's stop");
+    }
+    let next = if quiet == "running" && !hung {
         "suspend_requested"
     } else {
         "quiesced"
