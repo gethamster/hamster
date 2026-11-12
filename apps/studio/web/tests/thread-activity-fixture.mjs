@@ -8,21 +8,31 @@ export const title = 'Activity observation';
 export const activeLabel = 'Execution in progress · Editing files';
 export const staleSuffix = ' · Status may be out of date';
 
-export function threadSnapshot({ kind = 'active', reason = 'execution_running', generation = 1, version = 1, stage = 'Execution in progress', progress = 'Editing files', state = 'running', workspace } = {}) {
+export function threadSnapshot({ kind = 'active', reason = 'execution_running', generation = 1, version = 1, stage = 'Execution in progress', progress = 'Editing files', state = 'running', workspace, attentionState: attentionOverride } = {}) {
+  let attentionState = 'Working';
+  if (kind === 'terminal') {
+    attentionState = reason === 'failed' ? 'Needs you' : 'Done';
+  } else if (kind === 'waiting') {
+    attentionState = 'Needs you';
+  }
+  attentionState = attentionOverride ?? attentionState;
   return {
     id: threadId, orgId: 'org', projectId: 'project', project: 'Studio', version,
     runId: null, threadKind: 'work', parentThreadIds: [], title, brief: 'Observe execution activity', summary: '',
-    phase: 'building', revision: 0, stage, state: 'Working', pinned: false, viewerId: 'owner',
+    phase: 'building', revision: 0, stage, state: attentionState, pinned: false, viewerId: 'owner',
     teamWork: {
       state, progress, questions: [], deliveries: [], sourceChanges: [],
-      attention: { stage, state: state === 'completed' ? 'Done' : 'Working', waitingFor: null },
+      attention: { stage, state: attentionState, waitingFor: kind === 'waiting' ? { kind: 'question', message: stage, actionRequired: true } : null },
       ...(workspace ? { workspace } : {}),
       activity: {
         kind, reason, observedAt: new Date(Date.parse(at) + version * 1000).toISOString(),
         execution: { conversationId: 'activity-conversation', sessionId: `execution-${generation}`, retryId: generation > 1 ? `retry-${generation}` : null, generation },
       },
     },
-    messages: [{ id: 'loaded-message', authorId: 'owner', author: 'Owner', text: 'Thread detail loaded', at }],
+    messages: [
+      { id: 'loaded-message', authorId: 'owner', author: 'Owner', text: 'Thread detail loaded', at },
+      { id: `response-${version}`, authorId: 'owner', author: 'Owner', text: `Detail response version ${version}`, at },
+    ],
     members: [{ id: 'owner', name: 'Owner' }], permissions: {},
     records: { artifacts: [], prototypes: [], releases: [], approvals: [] }, discussions: [],
     knowledgeProposals: [], acceptedKnowledge: [], conversationId: null,
@@ -32,12 +42,17 @@ export function threadSnapshot({ kind = 'active', reason = 'execution_running', 
 export async function createActivityFixture() {
   const sockets = new Set();
   const pending = new Set();
+  const pendingList = new Map();
   const reads = { detail: 0, commands: 0, list: 0 };
   const commands = [];
   let snapshot = threadSnapshot();
   let failure = null;
   let held = false;
   let commandSnapshot = null;
+  let listed = null;
+  let listFailure = null;
+  let listHeld = false;
+  let paginateList = false;
   const json = (response, body, status = 200) => {
     response.statusCode = status;
     response.setHeader('Content-Type', 'application/json');
@@ -48,6 +63,22 @@ export async function createActivityFixture() {
     if (failure === 'network') return response.destroy();
     if (failure) return json(response, { error: `Activity refresh failed (${failure})` }, failure);
     json(response, snapshot);
+  }
+  function answerList(response, search = '') {
+    if (response.destroyed) return;
+    if (listFailure === 'network') return response.destroy();
+    if (listFailure) return json(response, { error: `List refresh failed (${listFailure})` }, listFailure);
+    const rows = listed ?? [snapshot];
+    const query = new URLSearchParams(search);
+    const offset = paginateList ? Number(query.get('cursor') || 0) : 0;
+    const limit = paginateList ? Number(query.get('limit') || 50) : rows.length;
+    const summaries = rows.slice(offset, offset + limit)
+      .map(({ messages, members, permissions, knowledgeProposals, acceptedKnowledge, conversationId, ...summary }) =>
+        ({ ...summary, lastMessage: summary.lastMessage ?? null }));
+    json(response, paginateList ? {
+      threads: summaries,
+      nextCursor: offset + limit < rows.length ? String(offset + limit) : null,
+    } : summaries);
   }
   const server = await createServer({
     root: process.env.STUDIO_WEB_ROOT || fileURLToPath(new URL('..', import.meta.url)),
@@ -66,8 +97,11 @@ export async function createActivityFixture() {
           if (path === '/api/v1/intelligence/presentation') return json(response, {});
           if (path === '/api/v1/threads') {
             reads.list++;
-            const { messages, members, permissions, knowledgeProposals, acceptedKnowledge, conversationId, ...summary } = snapshot;
-            return json(response, [{ ...summary, lastMessage: null }]);
+            const search = new URL(request.url, 'http://fixture').search;
+            if (!listHeld) return answerList(response, search);
+            pendingList.set(response, search);
+            response.on('close', () => pendingList.delete(response));
+            return;
           }
           if (path === `/api/v1/threads/${threadId}/commands`) {
             reads.commands++;
@@ -105,6 +139,18 @@ export async function createActivityFixture() {
     base: server.resolvedUrls.local[0], reads, commands,
     set(next) { snapshot = next; failure = null; },
     fail(status) { failure = status; },
+    setList(rows, { paginate = false } = {}) { listed = rows; listFailure = null; paginateList = paginate; },
+    failList(status) { listFailure = status; },
+    holdList() { listHeld = true; },
+    get pendingListSearches() { return [...pendingList.values()]; },
+    releaseList({ cursor, keepHeld = false } = {}) {
+      listHeld = keepHeld;
+      for (const [response, search] of pendingList) {
+        if (cursor !== undefined && new URLSearchParams(search).get('cursor') !== cursor) continue;
+        answerList(response, search);
+        pendingList.delete(response);
+      }
+    },
     command(next) { commandSnapshot = next; },
     hold() { held = true; },
     release() {

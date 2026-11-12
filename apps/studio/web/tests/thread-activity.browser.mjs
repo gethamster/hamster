@@ -60,8 +60,11 @@ try {
 
   async function refresh(options) {
     const before = fixture.reads.detail;
-    fixture.set(snapshot(options));
+    const next = snapshot(options);
+    fixture.set(next);
     await until(() => fixture.reads.detail > before, 'The actual App detail poll reads the configured snapshot');
+    await page.locator('.detail-pane').getByText(next.messages.at(-1).text, { exact: true }).waitFor();
+    return next;
   }
 
   await mount();
@@ -111,28 +114,50 @@ try {
     await expectActivity(false, 'Execution complete');
     console.log('PASS terminal memory: a stale active snapshot for the same execution does not reanimate.');
 
+    await mount({ kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' });
+    await expectActivity(false, 'Execution failed');
     // A viewer explicitly asks for a retry; its command response is a fresh observation of a new execution.
     generation++;
-    fixture.command(snapshot());
+    const retry = snapshot();
+    fixture.command(retry);
+    fixture.hold();
     const beforeCommand = fixture.commands.length;
     await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
     await page.getByRole('button', { name: 'Send message' }).click();
     await until(() => fixture.commands.length > beforeCommand, 'The retry request uses the actual App command path');
     assert.equal(fixture.commands.at(-1).action, 'message');
+    await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
     await expectActivity(true, activeLabel);
+    fixture.release();
     console.log('PASS explicit retry: a command response with a new execution identity can animate.');
 
     const outcomes = [
       { name: 'failed', options: { kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' }, label: 'Execution failed' },
       { name: 'stopped', options: { kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }, label: 'Execution stopped' },
-      { name: 'merged', options: { kind: 'terminal', reason: 'merged', state: 'completed', stage: 'Merged', progress: '' }, label: 'Merged' },
+      { name: 'merged', options: { kind: 'terminal', reason: 'merged', state: 'failed', stage: 'Merged', progress: '' }, label: 'Merged' },
       { name: 'waiting', options: { kind: 'waiting', reason: 'question', state: 'waiting', stage: 'Waiting for your answer', progress: '' }, label: 'Waiting for your answer' },
+      { name: 'parked-other-person', options: { kind: 'waiting', reason: 'question', state: 'waiting', attentionState: 'Working', stage: 'Waiting for an answer', progress: '' }, label: 'Waiting for an answer' },
+      { name: 'failed-turn-with-progress-heading', options: { kind: 'waiting', reason: 'failed_turn', state: 'running', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Execution needs attention' },
+      { name: 'ready-with-progress-heading', options: { kind: 'waiting', reason: 'ready', state: 'ready', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Waiting for a message' },
       { name: 'suspended', options: { kind: 'asleep', reason: 'workspace_suspended', state: 'running', workspace: { phase: 'suspended' } }, label: 'Paused' },
     ];
     for (const { name, options, label } of outcomes) {
       await mount();
       await expectActivity(true, activeLabel);
-      await refresh(options);
+      const observed = await refresh(options);
+      if (name === 'merged') {
+        assert.equal(observed.teamWork.state, 'failed');
+        assert.equal(observed.teamWork.attention.state, 'Done');
+        assert.equal(observed.teamWork.attention.stage, 'Merged');
+      }
+      if (name.endsWith('-with-progress-heading')) {
+        assert.equal(observed.teamWork.state, options.state);
+        assert.equal(observed.teamWork.attention.state, 'Working');
+        assert.equal(observed.teamWork.attention.stage, 'Execution in progress');
+        assert.equal(observed.teamWork.progress, 'Editing files');
+        assert.equal(observed.teamWork.activity.kind, 'waiting');
+        assert.equal(observed.teamWork.activity.reason, options.reason);
+      }
       await expectActivity(false, label);
       console.log(`PASS active -> ${name}: correct static label and no mark in conversation + summary.`);
     }

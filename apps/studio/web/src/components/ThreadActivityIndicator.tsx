@@ -8,9 +8,8 @@ export function ThreadActivityIndicator({ animate, label, surface = "conversatio
   surface?: "conversation" | "summary" | "list" | "chief";
   className?: string;
 }) {
-  return <div data-thread-activity={surface} className={cn("inline-flex items-center gap-2 text-sm text-muted-foreground", className)}>
+  return <span data-thread-activity={surface} className={cn("inline-flex items-center gap-2 text-sm text-muted-foreground", className)}>
     {animate && <LoadingPulseMark inline data-thread-activity-mark />}
-    <span aria-hidden="true">{label}</span>
-    <StatusRegion className="sr-only" aria-live="polite">{label}</StatusRegion>
-  </div>;
+    <StatusRegion inline aria-live="polite">{label}</StatusRegion>
+  </span>;
 }

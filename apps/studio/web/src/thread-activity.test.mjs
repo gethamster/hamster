@@ -19,7 +19,7 @@ test('only fresh active and starting animate; every other kind stays static', ()
   const expected = {
     active: [true, 'Execution in progress · Editing files'],
     starting: [true, 'Starting…'],
-    waiting: [false, 'Execution in progress · Editing files'],
+    waiting: [false, 'Waiting for a message'],
     asleep: [false, 'Paused'],
     queued: [false, 'Queued'],
     terminal: [false, 'Execution in progress · Editing files'],
@@ -38,9 +38,62 @@ test('waiting, progress, needs-you and merged outcomes retain existing wording',
   assert.equal(read('terminal', { work: merged }).label, 'Merged');
   const owner = { title: 'Thread', phase: 'discovery', teamWork: { attention: {} } };
   const presentation = { row: { title: 'Thread', state: 'Needs you', stage: 'Waiting' }, node: {}, owner };
-  assert.equal(read('waiting', { work: null, presentation }).label, 'Needs your input');
+  assert.equal(read('waiting', { work: null, presentation }).label, 'Waiting for a message');
   presentation.row.state = 'Working';
   assert.equal(read('active', { work: null, presentation }).label, 'In progress');
+});
+
+test('waiting list rows retain their stored stages while active rows keep their existing label', () => {
+  for (const stage of ['Waiting for an answer', 'Waiting for a message']) {
+    const owner = { title: 'Thread', phase: 'discovery', teamWork: { attention: { state: 'Working', stage } } };
+    const presentation = { row: { title: 'Thread', state: 'Working', stage }, node: {}, owner };
+    const waiting = read('waiting', { work: null, presentation });
+    assert.equal(waiting.animate, false);
+    assert.equal(waiting.label, stage);
+    const active = read('active', { work: null, presentation });
+    assert.equal(active.animate, true);
+    assert.equal(active.label, 'In progress');
+  }
+});
+
+test('waiting facts replace lagging progress headings with reason-specific existing wording', () => {
+  const expected = {
+    failed_turn: 'Execution needs attention',
+    blocked: 'Execution needs attention',
+    exhausted: 'Execution needs attention',
+    question: 'Waiting for an answer',
+    ready: 'Waiting for a message',
+    waiting: 'Waiting for a message',
+    knowledge_acceptance: 'Review needed',
+    coding_subscription: 'Waiting for a coding subscription',
+    unrecognized: 'Waiting for a message',
+  };
+  for (const [reason, label] of Object.entries(expected)) {
+    const value = read('waiting', { activity: { ...input('waiting').activity, reason } });
+    assert.equal(value.animate, false, reason);
+    assert.equal(value.label, label, reason);
+  }
+});
+
+test('waiting facts reject missing and clearly non-waiting stored stages', () => {
+  const stages = [
+    undefined, 'Execution in progress', 'In progress', 'No action needed', 'Released',
+    'Execution complete', 'Execution stopped', 'Execution failed', 'Merged', 'Execution cancelled',
+  ];
+  for (const stage of stages) {
+    const activity = { ...input('waiting').activity, reason: 'question' };
+    const waitingWork = { ...work, attention: { state: 'Working', stage } };
+    assert.equal(read('waiting', { activity, work: waitingWork }).label, 'Waiting for an answer', String(stage));
+    const owner = { title: 'Thread', phase: 'discovery', teamWork: waitingWork };
+    const presentation = { row: { title: 'Thread', state: 'Working', stage }, node: {}, owner };
+    assert.equal(read('waiting', { activity, work: null, presentation }).label, 'Waiting for an answer', String(stage));
+  }
+});
+
+test('explicit waiting headlines retain progress and active work retains its old labels', () => {
+  const waitingWork = { ...work, attention: { state: 'Working', stage: 'Waiting for an answer' } };
+  assert.equal(read('waiting', { work: waitingWork }).label, 'Waiting for an answer · Editing files');
+  assert.equal(read('active').label, 'Execution in progress · Editing files');
 });
 
 test('browser response freshness expires at the fifteen-second boundary', () => {
@@ -175,7 +228,7 @@ test('server clock skew does not change browser response freshness', () => {
 });
 
 test('terminal reasons override lagging running work and use established outcome labels', () => {
-  const outcomes = { completed: 'Execution complete', stopped: 'Execution stopped', failed: 'Execution failed', merged: 'Merged', cancelled: 'Cancelled' };
+  const outcomes = { completed: 'Execution complete', stopped: 'Execution stopped', failed: 'Execution failed', merged: 'Merged', cancelled: 'Execution cancelled' };
   for (const [reason, label] of Object.entries(outcomes)) {
     const activity = { ...input('terminal').activity, reason };
     const value = read('terminal', { activity });
@@ -185,4 +238,14 @@ test('terminal reasons override lagging running work and use established outcome
   const activity = { ...input('terminal').activity, reason: 'failed' };
   const merged = { state: 'failed', progress: 'Old failure', attention: { state: 'Done', stage: 'Merged' } };
   assert.equal(read('terminal', { activity, work: merged }).label, 'Merged');
+});
+
+test('matching completed and stopped headings retain their existing progress', () => {
+  for (const [reason, stage] of [['completed', 'Execution complete'], ['stopped', 'Execution stopped']]) {
+    const activity = { ...input('terminal').activity, reason };
+    const work = { state: reason, progress: 'Validation passed', attention: { state: 'Done', stage } };
+    const value = read('terminal', { activity, work });
+    assert.equal(value.animate, false);
+    assert.equal(value.label, `${stage} · Validation passed`);
+  }
 });

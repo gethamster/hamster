@@ -16,8 +16,23 @@ const outcomeLabels = {
   stopped: 'Execution stopped',
   failed: 'Execution failed',
   merged: 'Merged',
-  cancelled: 'Cancelled',
+  cancelled: 'Execution cancelled',
 };
+
+const waitingLabels = {
+  failed_turn: 'Execution needs attention',
+  blocked: 'Execution needs attention',
+  exhausted: 'Execution needs attention',
+  question: 'Waiting for an answer',
+  ready: 'Waiting for a message',
+  waiting: 'Waiting for a message',
+  knowledge_acceptance: 'Review needed',
+  coding_subscription: 'Waiting for a coding subscription',
+};
+
+const nonWaitingStages = new Set([
+  'Execution in progress', 'In progress', 'No action needed', 'Released', ...Object.values(outcomeLabels),
+]);
 
 function executionKey(execution) {
   return execution ? JSON.stringify([execution.conversationId, execution.sessionId, execution.retryId, execution.generation]) : null;
@@ -27,10 +42,16 @@ function activityLabel(activity, work, presentation) {
   const summary = workSummaryText(work).headline;
   const status = presentation && threadListPresentation(presentation.row, presentation.node, presentation.owner).status;
   if (activity?.kind === 'terminal' && outcomeLabels[activity.reason]) {
-    return activity.reason === 'failed' && work?.attention?.state === 'Done' && summary
+    return summary && (work?.attention?.stage === outcomeLabels[activity.reason]
+      || (activity.reason === 'failed' && work?.attention?.state === 'Done'))
       ? summary : outcomeLabels[activity.reason];
   }
   if (['starting', 'asleep', 'queued'].includes(activity?.kind)) return labels[activity.kind];
+  if (activity?.kind === 'waiting') {
+    const stage = work?.attention?.stage || presentation?.owner?.teamWork?.attention?.stage;
+    if (!stage || nonWaitingStages.has(stage)) return waitingLabels[activity.reason] || waitingLabels.waiting;
+    return summary || stage;
+  }
   return summary || status || labels.unknown;
 }
 

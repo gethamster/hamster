@@ -8,7 +8,7 @@ import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, setti
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
-import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
+import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { singleFlight } from "./single-flight.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
@@ -20,6 +20,7 @@ import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -188,36 +189,52 @@ function WorkspaceApp() {
   useEffect(()=>{
     // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
     if(!orgId||(!threadsActive&&loadedRef.current))return;
-    const controller=new AbortController();
-    const refresh=singleFlight(async()=>{
+    let controller: AbortController;
+    let refresh: () => Promise<void>;
+    function restart(){
+      controller?.abort();
+      threadActivity.invalidateList();
+      const observationBoundary=threadActivity.listReadBoundary();
+      const current=controller=new AbortController();
+      refresh=singleFlight(async()=>{
       try {
         const issued=createdRef.current.length;
         // A poll refreshes every loaded thread, within the server's page limit.
         const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
-        const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:controller.signal});
+        const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:current.signal});
         const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
-        if(!controller.signal.aborted){
-          const beyond=itemsRef.current.length>limit;
-          setItems(previous=>{const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));writeCachedList(listCache,orgId,next);return next;});
+        if(!current.signal.aborted){
+          const previous=itemsRef.current, beyond=previous.length>limit;
+          const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
+          observeList(acceptedThreadObservations(previous,polled),observationBoundary,polled);
+          itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
           if(!beyond)setNextCursor(cursor);
           loadedRef.current=true;setLoading(false);setLoaded(true);
         }
-      } catch(error){if(!controller.signal.aborted){setNotice(userMessage(error));setLoading(false);}}
-    });
-    void refresh();
+      } catch(error){if(!current.signal.aborted){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));setLoading(false);}}
+      });
+      if(!threadsActive||!document.hidden)void refresh();
+    }
+    function wake(){if(threadsActive&&!document.hidden)restart();}
+    function visibility(){if(!threadsActive)return;if(document.hidden){controller.abort();threadActivity.invalidateList();}else restart();}
+    restart();
     const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
-    return ()=>{controller.abort();window.clearInterval(timer);};
+    window.addEventListener("focus",wake);window.addEventListener("online",wake);document.addEventListener("visibilitychange",visibility);
+    return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener("focus",wake);window.removeEventListener("online",wake);document.removeEventListener("visibilitychange",visibility);};
   },[orgId,threadsActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
     setLoadingMore(true);
+    const observationBoundary=threadActivity.listReadBoundary();
     try{
       const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
       if(generation!==organizationGeneration.current)return;
-      setItems(previous=>[...previous,...response.threads.filter(item=>!previous.some(value=>value.id===item.id))]);
+      const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
+      observeList(accepted,observationBoundary,response.threads);
+      itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
-    }catch(error){if(generation===organizationGeneration.current)setNotice(userMessage(error));}
+    }catch(error){if(generation===organizationGeneration.current){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));}}
     finally{setLoadingMore(false);}
   }
   useEffect(()=>{
@@ -260,7 +277,14 @@ function WorkspaceApp() {
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
   const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
-  const threadActivity = useThreadActivityStatus(activityRoute, thread);
+  const threadActivity = useThreadActivityStatus(activityRoute, thread, `${orgId}:${threadsActive}`);
+  function observeList(rows:ThreadSummary[],observedBoundary:object,returnedRawRows:ThreadSummary[]){
+    const graph=reconcileConversations([],rows);
+    const presentations=conversationRows(graph,rows,session.user.id)
+      .filter(row=>row.id===row.ownerId&&row.parentId===null)
+      .map(row=>({row,node:graph.find(node=>node.id===row.id)!,owner:rows.find(owner=>owner.id===row.ownerId)!}));
+    threadActivity.observeList(presentations,observedBoundary,returnedRawRows);
+  }
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
@@ -464,12 +488,15 @@ function WorkspaceApp() {
               {rows.map(t => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
+                const owner=items.find(item=>item.id===t.ownerId);
+                const root=t.id===t.ownerId&&t.parentId===null;
+                const activity=root&&owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                 return (
                   <ListRow key={t.id}
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
-                    trailing={t.status}
+                    trailing={activity?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}
                     onClick={() => openThread(t.id)}
                   />
                 );
