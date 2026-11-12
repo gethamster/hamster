@@ -299,6 +299,15 @@ async fn readiness_as(
         };
         result["githubMemberAuthorized"] = json!(authorized);
         result["mustConnectGitHub"] = json!(authorized == Some(false));
+        if !admin {
+            crate::source::readiness::with_device_progress(
+                &state.pool,
+                grant.org_id,
+                grant.actor_id,
+                &mut result,
+            )
+            .await?;
+        }
     }
     crate::source::readiness::with_subscription(
         &state.pool,
@@ -1134,6 +1143,8 @@ mod tests {
             assert_eq!(read["githubNextStep"]["path"], "github/installations");
             assert_device_code_guidance_with_redirect_fallback(read["connectStep"].as_str().unwrap());
             assert_device_code_guidance_with_redirect_fallback(read["availableNote"].as_str().unwrap());
+            assert_eq!(read["refreshStep"]["tool"], "update");
+            assert_eq!(read["refreshStep"]["path"], "github/installations");
             assert_eq!(read["repositoriesComplete"], true);
             let flows: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM github_flows WHERE user_id=$1")
@@ -1185,6 +1196,29 @@ mod tests {
             assert_eq!(failed["unreachableAccounts"][0]["retryable"], true);
             assert_eq!(failed["unreachableAccounts"][0]["nextStep"]["path"], "source/repositories");
             assert!(!failed["unreachableAccounts"].to_string().contains("127.0.0.1"));
+            assert_eq!(failed["refreshStep"]["tool"], "read", "{failed}");
+            assert_eq!(failed["refreshStep"]["path"], "source/repositories", "{failed}");
+            let available_note = failed["availableNote"].as_str().expect("repository guidance");
+            assert!(
+                available_note.to_ascii_lowercase().contains("retry"),
+                "{available_note}"
+            );
+            for field in [
+                "availableNote", "refreshStep", "nextStep", "githubNextStep",
+                "githubNextStepAdvice", "connectStep",
+            ] {
+                let guidance = failed[field].to_string();
+                for forbidden in [
+                    "github/installations", "link_own_github_identity",
+                    "userCode", "verificationUri", "redirectUrl",
+                    "authorize GitHub", "connect GitHub",
+                ] {
+                    assert!(
+                        !guidance.contains(forbidden),
+                        "Unknown member authorization must retry the read, not authorize: {field}: {guidance}"
+                    );
+                }
+            }
             Ok(())
         })
         .await

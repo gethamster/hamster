@@ -36,8 +36,8 @@ authorization progress independently of that installation. All authorization
 guidance comes from the same decision, including selected-repository binder
 recovery. While the member's code is waiting, reads and selection recovery report
 waiting and its absolute expiry without starting another attempt or returning the code or link.
-Expired and failed attempts need a new authorization; `githubDeviceDetail` retains
-the failure context.
+Expired and failed attempts need a new authorization unless the member is now
+known to be authorized; `githubDeviceDetail` retains the failure context.
 Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
 
 Device attempts use the existing per-organization, per-member storage for their

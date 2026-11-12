@@ -1035,3 +1035,273 @@ async fn postgres_device_expiry_is_anchored_before_delayed_authority_response() 
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and loopback GitHub"]
+async fn postgres_successful_browser_link_supersedes_failed_device_recovery() -> anyhow::Result<()> {
+    browser_link_supersedes_terminal_device_recovery(
+        "github::flows::tests::postgres_successful_browser_link_supersedes_failed_device_recovery",
+        false,
+    ).await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and loopback GitHub"]
+async fn postgres_successful_browser_link_supersedes_expired_device_recovery() -> anyhow::Result<()> {
+    browser_link_supersedes_terminal_device_recovery(
+        "github::flows::tests::postgres_successful_browser_link_supersedes_expired_device_recovery",
+        true,
+    ).await
+}
+
+async fn browser_link_supersedes_terminal_device_recovery(
+    test: &str,
+    expired: bool,
+) -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_TEST_BROWSER_LINK_TERMINAL_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .await?;
+        anyhow::ensure!(status.success(), "browser-link regression child failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_browser_terminal", |pool| async move {
+        use super::super::device::{Progress, set_progress_for_test};
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let (other, project) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Unlinked administrator')")
+            .bind(other).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(other).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Organization administrator'")
+            .bind(Uuid::new_v4()).bind(org).bind(other).execute(&pool).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Browser terminal','browser-terminal')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(member).execute(&pool).await?;
+        // Organization administration does not grant project read permission.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(other).execute(&pool).await?;
+        let member_token = "m".repeat(43);
+        let other_token = "o".repeat(43);
+        for (actor, token) in [(member, &member_token), (other, &other_token)] {
+            state.authz.check(actor, org, project, "read").await?;
+            state.authz.check(actor, org, org, "manage_org").await?;
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Browser terminal',$5,now()+interval '1 hour')")
+                .bind(Uuid::new_v4()).bind(actor).bind(org).bind(project).bind(hash(token))
+                .execute(&pool).await?;
+        }
+        let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+        super::super::app::GitHub::new(
+            super::super::app::Source::Key(GitHubApp::fixture(&api)),
+            "http://localhost",
+        ).install()?;
+        let starts_before = github.calls("POST", "login/device/code").len();
+        let (progress, status) = if expired {
+            (Progress::Expired, "expired")
+        } else {
+            (Progress::Failed("A previous authorization failed.".into()), "failed")
+        };
+        {
+            for actor in [member, other] {
+                set_progress_for_test(&pool, org, actor, Some(progress.clone())).await?;
+            }
+            let flow = random_state().map_err(|_| anyhow::anyhow!("random state"))?;
+            record_flow(&pool, &flow, member, Some(org), None).await?;
+            assert_eq!(take_flow(&pool, &flow, member).await?, (Some(org), None));
+            // The HTTP callback additionally needs a configured credential gateway;
+            // use its real GitHub exchange and browser-link settlement here.
+            let (_, linked) = system_github_authority::App::fixture(1, &api).link(
+                &wire::LinkRequest {
+                    member, code: "writer".into(),
+                    redirect_uri: "http://localhost/api/v1/github/callback".into(),
+                    installation: None,
+                },
+            ).await?;
+            finish_link(&state, member, Some(org), &linked).await?;
+            for path in ["source", "source/repositories"] {
+                let missing = browser_terminal_tool(&state, &other_token, "read", json!({"path": path})).await?;
+                assert_eq!(missing["githubMemberAuthorized"], false, "{missing}");
+                assert_eq!(missing["githubDeviceCode"], status, "{missing}");
+                assert!(missing.to_string().contains("github/installations"), "{missing}");
+            }
+            let selected = browser_terminal_tool(
+                &state, &member_token, "update",
+                json!({"path": "source/repositories", "body": "acme/two"}),
+            ).await?;
+            assert_eq!(selected["repositories"][0]["fullName"], "acme/two", "{selected}");
+            for path in ["source", "source/repositories"] {
+                let read = browser_terminal_tool(&state, &member_token, "read", json!({"path": path})).await?;
+                assert_eq!(read["githubMemberAuthorized"], true, "{read}");
+                for field in [
+                    "nextStep", "githubNextStep", "githubNextStepAdvice",
+                    "availableNote", "refreshStep", "connectStep",
+                ] {
+                    let guidance = read[field].to_string();
+                    for forbidden in [
+                        "github/installations", "link_own_github_identity",
+                        "userCode", "verificationUri", "redirectUrl",
+                    ] {
+                        assert!(!guidance.contains(forbidden),
+                            "Successful browser link must supersede {status}: {path}.{field}: {guidance}");
+                    }
+                }
+                let guidance = read.to_string();
+                assert!(
+                    !guidance.contains("update github/installations")
+                        && !guidance.contains("\"path\":\"github/installations\"")
+                        && !guidance.contains("link_own_github_identity"),
+                    "Successful browser link must not restart authorization anywhere: {guidance}"
+                );
+            }
+            let retained = super::super::device::authorization(&pool, org, member).await?;
+            assert_eq!(retained.map(|value| value.0), Some(progress),
+                "Read-side recovery must not reconcile terminal device rows");
+        }
+        set_progress_for_test(&pool, org, member, Some(Progress::Waiting)).await?;
+        for path in ["source", "source/repositories"] {
+            let read = browser_terminal_tool(&state, &member_token, "read", json!({"path": path})).await?;
+            assert_eq!(read["githubMemberAuthorized"], true, "{read}");
+            assert_eq!(read["githubDeviceCode"], "waiting", "{read}");
+            assert_eq!(read["githubNextStep"]["action"], "wait_for_device_approval", "{read}");
+            assert!(!read.to_string().contains("\"path\":\"github/installations\""), "{read}");
+            if path == "source/repositories" {
+                assert_eq!(read["refreshStep"], read["githubNextStep"], "{read}");
+            }
+        }
+        assert_eq!(github.calls("POST", "login/device/code").len(), starts_before);
+        Ok(())
+    }).await
+}
+
+async fn browser_terminal_tool(
+    state: &AppState,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let body = json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    });
+    let origin = url::Url::parse(state.config.origin())?;
+    let request = Request::post("/mcp")
+        .header("host", &origin[url::Position::BeforeHost..url::Position::AfterPort])
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .body(Body::from(body.to_string()))?;
+    let response = crate::system_mcp::router(state.clone()).with_state(state.clone())
+        .oneshot(request).await?;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+    assert_eq!(status, StatusCode::OK, "MCP {name} {arguments}: {}", String::from_utf8_lossy(&bytes));
+    let result: Value = serde_json::from_slice(&bytes)?;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_ne!(result["result"]["isError"], true, "{result}");
+    Ok(result["result"]["structuredContent"].clone())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and loopback GitHub"]
+async fn postgres_viewer_source_preserves_own_waiting_authorization() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_TEST_VIEWER_GITHUB_WAITING_CHILD";
+    const TEST: &str = "github::flows::tests::postgres_viewer_source_preserves_own_waiting_authorization";
+    if std::env::var_os(CHILD).is_none() {
+        let status = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .status().await?;
+        anyhow::ensure!(status.success(), "viewer authorization regression child failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_viewer_waiting", |pool| async move {
+        use super::super::device::{Progress, set_progress_for_test};
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let admin: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let (viewer, project) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Waiting Viewer')")
+            .bind(viewer).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(viewer).execute(&pool).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Viewer waiting','viewer-waiting')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(viewer).execute(&pool).await?;
+        state.authz.check(viewer, org, project, "read").await?;
+        assert!(matches!(
+            state.authz.check(viewer, org, org, "manage_org").await,
+            Err(AppError::Forbidden)
+        ));
+        let token = "v".repeat(43);
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Viewer waiting',$5,now()+interval '1 hour')")
+            .bind(Uuid::new_v4()).bind(viewer).bind(org).bind(project).bind(hash(&token))
+            .execute(&pool).await?;
+        let (_, api) = system_github_authority::fake::GitHub::serve().await?;
+        super::super::app::GitHub::new(
+            super::super::app::Source::Key(GitHubApp::fixture(&api)),
+            "http://localhost",
+        ).install()?;
+        let foreign_detail = "FOREIGN-ADMIN-FAILED-AUTHORIZATION";
+        set_progress_for_test(&pool, org, admin, Some(Progress::Failed(foreign_detail.into()))).await?;
+        set_progress_for_test(&pool, org, viewer, Some(Progress::Waiting)).await?;
+        let expiry: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
+                .bind(org).bind(viewer).fetch_one(&pool).await?;
+        let response = account(
+            State(state.clone()),
+            CurrentUser { user_id: viewer, session_id: Uuid::new_v4() },
+        ).await?;
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+        let settings: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(settings["githubWaitingAuthorizations"].as_array().unwrap().len(), 1, "{settings}");
+        let attempt = &settings["githubWaitingAuthorizations"][0];
+        assert_eq!(attempt["organizationId"], org.to_string());
+        assert_eq!(attempt["githubNextStep"]["action"], "wait_for_device_approval");
+        assert_eq!(attempt["githubNextStep"]["codeExpiresAt"], json!(expiry));
+        assert!(!settings.to_string().contains(foreign_detail), "{settings}");
+        assert!(!settings.to_string().contains("link_own_github_identity"), "{settings}");
+
+        let source = browser_terminal_tool(&state, &token, "read", json!({"path": "source"})).await?;
+        assert_eq!(source["canConfigure"], false, "{source}");
+        assert_eq!(source["githubMemberAuthorized"], false, "{source}");
+        assert_eq!(source["githubDeviceCode"], "waiting", "{source}");
+        assert_eq!(source["codeExpiresAt"], json!(expiry), "{source}");
+        assert_eq!(source["githubNextStep"]["action"], "wait_for_device_approval", "{source}");
+        assert!(!source.to_string().contains("link_own_github_identity"), "{source}");
+        assert!(!source.to_string().contains(foreign_detail), "{source}");
+
+        let expired_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE github_device_codes SET expires_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2 RETURNING expires_at",
+        ).bind(org).bind(viewer).fetch_one(&pool).await?;
+        let source = browser_terminal_tool(&state, &token, "read", json!({"path": "source"})).await?;
+        assert_eq!(source["githubDeviceCode"], "expired", "{source}");
+        assert_eq!(source["githubNextStep"]["action"], "link_own_github_identity", "{source}");
+        assert!(!source.to_string().contains(foreign_detail), "{source}");
+        let response = account(
+            State(state.clone()),
+            CurrentUser { user_id: viewer, session_id: Uuid::new_v4() },
+        ).await?;
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+        let settings: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(settings["githubWaitingAuthorizations"], json!([]), "{settings}");
+        assert!(!settings.to_string().contains(foreign_detail), "{settings}");
+        let retained: (String, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT status,expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
+                .bind(org).bind(viewer).fetch_one(&pool).await?;
+        assert_eq!(retained, ("waiting".into(), expired_at),
+            "Read and account handlers must not reconcile the expired device row");
+        Ok(())
+    }).await
+}

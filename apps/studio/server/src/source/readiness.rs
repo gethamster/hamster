@@ -237,6 +237,16 @@ pub(crate) struct GitHubRecovery {
 
 /// Foreign binders pass no actor progress: their authorization is not this member's attempt.
 pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) -> GitHubRecovery {
+    if readiness["githubMemberAuthorized"] == true
+        && readiness["githubConnected"] == true
+        && matches!(readiness["githubDeviceCode"].as_str(), Some("expired" | "failed"))
+        && matches!(reason, "member_not_authorized" | "refresh")
+    {
+        return GitHubRecovery {
+            step: Value::Null,
+            advice: "This member is already linked to GitHub. Choose from the available repositories.".to_owned(),
+        };
+    }
     let context = match reason {
         "binder_not_linked" => "The member who chose this repository has not linked GitHub.",
         "binder_must_reconnect" => {
@@ -272,6 +282,13 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "codeExpiresAt": readiness["codeExpiresAt"],
             }),
             format!("GitHub device approval is still pending, but the original code and verification link were not retained for this attempt.{expiry} If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back."),
+        )
+    } else if reason == "refresh"
+        && readiness.get("githubMemberAuthorized").is_some_and(Value::is_null)
+    {
+        (
+            json!({"actor": "bot", "tool": "read", "path": "source/repositories", "retryable": true}),
+            "GitHub did not confirm this member's authorization. Retry read source/repositories when GitHub answers.".to_owned(),
         )
     } else if !admin {
         (
