@@ -33,6 +33,10 @@ side (`SUPABUILD_DEV_SLOT=N`, ports shifted by `N×1000`, web on `28765 + N×100
   `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open`. The first start builds everything and
   takes a while; it needs a `.env` (copy `.env.example`), gcloud application-default
   credentials for the models, and about 20 GiB of free disk.
+- For Studio or MCP-only checks (OAuth, setup, source, GitHub connect) that start no
+  Discovery or Delivery work, `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open --no-sandboxes`
+  skips the sandbox images, OpenShell gateway and sandbox placement, so it starts much
+  faster. Anything that needs a sandbox fails there; restart without the option.
 - A stack serves the revision it was started from. After changing or merging code,
   stop it (Ctrl-C or stop the background task) and start it again before testing.
 - Never stop, reset or reuse another person's slot. `cargo dev reset` only on your own,

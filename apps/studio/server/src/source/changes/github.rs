@@ -598,6 +598,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
             &mut tx,
             input.operation_id,
             current["merge_commit_sha"].as_str(),
+            own_head_ref(&current, repository),
         )
         .await?;
         tx.commit().await?;
@@ -638,7 +639,13 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
             "GitHub has not merged this change. Refresh its required reviews and checks.".into(),
         ));
     }
-    finish(&mut tx, input.operation_id, merged["sha"].as_str()).await?;
+    finish(
+        &mut tx,
+        input.operation_id,
+        merged["sha"].as_str(),
+        own_head_ref(&current, repository),
+    )
+    .await?;
     crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
     tx.commit().await?;
     let result = read_pr(app, repository, number, token).await?;
@@ -695,12 +702,26 @@ async fn record_merge(
     Ok(())
 }
 
+/// The pull request's head branch when that branch is in `repository` itself. A fork's
+/// branch name says nothing about a thread (`is_thread_pr`).
+fn own_head_ref<'a>(pull: &'a Value, repository: &Repository) -> Option<&'a str> {
+    (pull["head"]["repo"]["id"].as_i64() == Some(repository.binder.repository_id))
+        .then(|| pull["head"]["ref"].as_str())
+        .flatten()
+        .filter(|branch| !branch.is_empty())
+}
+
+/// Records the merge with the pull request's head branch, which names its delivery thread
+/// (`team_work::delivery_branch`): a thread's attention reads it to tell that the thread's
+/// pull request is merged (`team_work/attention.rs`). `updated_at` stays the time of the
+/// merge when an approval is replayed, because attention compares it with later retries.
 async fn finish(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     sha: Option<&str>,
+    head_ref: Option<&str>,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,updated_at=now() WHERE id=$1").bind(id).bind(sha).execute(&mut **tx).await?;
+    sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,head_ref=COALESCE($3,head_ref),updated_at=CASE WHEN stage='merged' THEN updated_at ELSE now() END WHERE id=$1").bind(id).bind(sha).bind(head_ref).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -792,6 +813,13 @@ mod tests {
         assert!(valid_pr(&row, &repo));
         assert!(!project(&row, &repo, false).can_approve);
         assert!(project(&row, &repo, true).can_approve);
+        // Only a branch in the repository itself is recorded as the pull request's head.
+        assert_eq!(own_head_ref(&row, &repo), None);
+        let mut own = row.clone();
+        own["head"]["repo"]["id"] = json!(9);
+        assert_eq!(own_head_ref(&own, &repo), Some("change"));
+        own["head"]["repo"]["id"] = json!(10);
+        assert_eq!(own_head_ref(&own, &repo), None);
         let mut other = row;
         other["base"]["repo"]["id"] = json!(10);
         assert!(!valid_pr(&other, &repo));
