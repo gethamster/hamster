@@ -5,6 +5,7 @@ mod federation;
 pub mod fences;
 mod fixed_profiles;
 mod github;
+pub mod handover;
 pub mod identity;
 pub mod image_registry;
 pub mod limits;
@@ -195,8 +196,24 @@ pub async fn serve(
     app: App,
     stop: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
+    serve_handing_over(listener, app, stop, std::time::Duration::ZERO).await
+}
+
+/// As [`serve`], for a platform that starts the next instance beside this one. After a
+/// stop request this instance first serves as before for the `handover` time
+/// ([`handover`]). Then the stop goes on as in [`serve`].
+pub async fn serve_handing_over(
+    listener: tokio::net::TcpListener,
+    app: App,
+    stop: impl Future<Output = ()>,
+    handover: std::time::Duration,
+) -> std::io::Result<()> {
     let drain = app.drain.clone();
     let serve = axum::serve(listener, router(app));
+    let stop = async {
+        stop.await;
+        handover::hand_over(handover).await;
+    };
     tokio::select! {
         served = async { serve.await } => served,
         () = drain::stopped(&drain, stop) => Ok(()),
