@@ -45,6 +45,7 @@ fn project_revision(row: &Value) -> Change {
         can_review: false,
         can_approve: false,
         can_reject: false,
+        latest_change_id: None,
         checks: Vec::new(),
         files: None,
         diff: None,
