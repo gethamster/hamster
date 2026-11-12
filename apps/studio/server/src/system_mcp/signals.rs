@@ -78,7 +78,7 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     (
         "",
         Parity::Excluded(
-            "POST adds an application and returns its token, which Studio shows once to the person, never to an agent",
+            "POST adds an application and returns its token, which Supabuild shows once to the person, never to an agent",
         ),
     ),
     ("/{credential}/revoke", Parity::Mcp(&[REVOKE])),

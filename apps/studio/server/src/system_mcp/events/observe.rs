@@ -707,7 +707,7 @@ pub fn finish_summary(data: &mut Value) {
     if summary.contains(url) {
         return;
     }
-    data["summary"] = json!(format!("{summary} Open in Studio: {url}"));
+    data["summary"] = json!(format!("{summary} Open in Supabuild: {url}"));
 }
 
 type Facts = (String, bool, String, Option<(&'static str, Value)>);
@@ -1524,7 +1524,7 @@ mod tests {
         );
         assert!(
             failed.get("untrusted").is_none(),
-            "Studio wrote this error: {failed}"
+            "Supabuild wrote this error: {failed}"
         );
         let mut stalled = invocation_payload(
             "progress",
@@ -2188,7 +2188,7 @@ mod tests {
         finish_summary(&mut proposal);
         assert_eq!(
             proposal["summary"],
-            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Studio: https://studio.example/doc"
+            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Supabuild: https://studio.example/doc"
         );
         assert!(
             proposal["untrusted"]
@@ -2207,7 +2207,7 @@ mod tests {
         finish_summary(&mut asked);
         assert_eq!(
             asked["summary"],
-            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Studio: https://studio.example/thread"
+            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
         );
         assert!(asked.get("answerWith").is_some());
 
@@ -2221,7 +2221,7 @@ mod tests {
         finish_summary(&mut teammate);
         assert_eq!(
             teammate["summary"],
-            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Studio: https://studio.example/thread"
+            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
         );
         assert!(teammate.get("answerWith").is_none());
 
@@ -2242,7 +2242,7 @@ mod tests {
         finish_summary(&mut approval);
         assert_eq!(
             approval["summary"],
-            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Studio: https://studio.example/change"
+            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Supabuild: https://studio.example/change"
         );
 
         let mut ask = json!({

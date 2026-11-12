@@ -69,7 +69,7 @@ fn card_tools_are_complete_and_explicit() {
         "Decisions",
         "Find decisions",
         "Open decision",
-        "Capture to Studio",
+        "Capture to Supabuild",
         "Show threads",
         "Get guidance",
         "Open message",
@@ -815,7 +815,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             match action {
                 ChangeAction::Approve => {
                     json!(
-                        "Approving a pull request here needs organization admin access in Studio."
+                        "Approving a pull request here needs organization admin access in Supabuild."
                     )
                 }
                 _ => json!(forbidden),
@@ -844,14 +844,14 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Unavailable("storage".into())),
             (
                 json!(true),
-                json!("Studio couldn't confirm this. Check the change before trying again.")
+                json!("Supabuild couldn't confirm this. Check the change before trying again.")
             )
         );
         assert_eq!(
             recovery(AppError::Invalid("No.".into())),
             (
                 json!(false),
-                json!("Studio couldn't do that. Review it in Studio.")
+                json!("Supabuild couldn't do that. Review it in Supabuild.")
             )
         );
         let invalid = action.request(&json!({"extra": 1})).err().unwrap();
@@ -1578,7 +1578,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             next.starts_with(
                 "Delivered. Pull request: https://github.com/acme/shop/pull/42. Preview: "
             ) && next.ends_with(&format!(
-                "Studio: {}",
+                "Supabuild: {}",
                 status["studioUrl"].as_str().unwrap()
             )),
             "the next step in words, after the JSON: {next}"
