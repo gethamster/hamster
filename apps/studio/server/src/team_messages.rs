@@ -91,18 +91,18 @@ async fn teammates(
             "grantors must be approve or git_merge.".into(),
         ));
     }
-    let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id \
-         WHERE {MEMBER} AND u.id<>$3 ORDER BY u.name,u.id LIMIT 200"
-    ))
-    .bind(grant.org_id)
-    .bind(grant.project_id)
-    .bind(grant.actor_id)
-    .fetch_all(&mut *conn)
-    .await?;
-    let reachable = reach(conn, grant.org_id, &ids).await?;
     let Some(action) = args.grantors else {
-        return Ok(json!({ "teammates": reachable.iter().map(Reach::json).collect::<Vec<_>>() }));
+        let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id \
+             WHERE {MEMBER} AND u.id<>$3 ORDER BY u.name,u.id LIMIT 200"
+        ))
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .bind(grant.actor_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        return Ok(json!({ "teammates": reach(conn, grant.org_id, &ids).await?
+            .iter().map(Reach::json).collect::<Vec<_>>() }));
     };
     let roles: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
         "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND builtin \
@@ -123,35 +123,81 @@ async fn teammates(
     .bind(grant.project_id)
     .fetch_one(&mut *conn)
     .await?;
-    let mut teammates = Vec::new();
-    for teammate in reachable {
-        for (id, name, actions) in &roles {
-            match state
-                .authz
-                .require_delegation_in_tx(
-                    conn,
-                    teammate.id,
-                    grant.org_id,
-                    grant.project_id,
-                    actions,
-                )
-                .await
-            {
-                Ok(()) => {
-                    let mut value = teammate.json();
-                    value["grant"] = json!({
-                        "role": {"id": id, "name": name},
-                        "resource": resource,
-                    });
-                    teammates.push(value);
+    let own_role = delegable_role(state, conn, grant, grant.actor_id, &roles).await?;
+    let mut selected = Vec::new();
+    let mut cursor: Option<(String, Uuid)> = None;
+    // Page readers, not results: an empty answer considers everyone who is messageable.
+    loop {
+        let page: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+            "SELECT u.id,u.name FROM users u JOIN memberships m ON m.user_id=u.id \
+             WHERE {MEMBER} AND u.id<>$3 \
+             AND ($4::text IS NULL OR (u.name,u.id)>($4,$5)) \
+             ORDER BY u.name,u.id LIMIT 200"
+        ))
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .bind(grant.actor_id)
+        .bind(cursor.as_ref().map(|(name, _)| name.as_str()))
+        .bind(cursor.as_ref().map(|(_, id)| *id))
+        .fetch_all(&mut *conn)
+        .await?;
+        if page.is_empty() {
+            break;
+        }
+        for (actor, name) in page {
+            if let Some(role) = delegable_role(state, conn, grant, actor, &roles).await? {
+                selected.push((actor, role));
+                if selected.len() == 200 {
                     break;
                 }
-                Err(AppError::Forbidden) => {}
-                Err(error) => return Err(error),
             }
+            cursor = Some((name, actor));
+        }
+        if selected.len() == 200 {
+            break;
         }
     }
-    Ok(json!({ "teammates": teammates }))
+    let ids: Vec<Uuid> = selected.iter().map(|(id, _)| *id).collect();
+    let reachable = reach(conn, grant.org_id, &ids).await?;
+    let teammates: Vec<Value> = reachable
+        .iter()
+        .zip(&selected)
+        .map(|(teammate, (_, index))| {
+            let (id, name, _) = &roles[*index];
+            let mut value = teammate.json();
+            value["grant"] = json!({"role": {"id": id, "name": name}, "resource": resource});
+            value
+        })
+        .collect();
+    let mut result = json!({ "teammates": teammates });
+    if let Some(index) = own_role {
+        let (id, name, actions) = &roles[index];
+        result["you"] = json!({"grant": {
+            "role": {"id": id, "name": name, "actions": actions}, "resource": resource,
+        }});
+    }
+    Ok(result)
+}
+
+async fn delegable_role(
+    state: &AppState,
+    conn: &mut PgConnection,
+    grant: &Grant,
+    actor: Uuid,
+    roles: &[(Uuid, String, Vec<String>)],
+) -> AppResult<Option<usize>> {
+    for (index, (_, _, actions)) in roles.iter().enumerate() {
+        match state
+            .authz
+            .require_delegation_in_tx(conn, actor, grant.org_id, grant.project_id, actions)
+            .await
+        {
+            Ok(()) => return Ok(Some(index)),
+            Err(AppError::Forbidden) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a member hears about a message, and if not, why, as the sender may know it.
