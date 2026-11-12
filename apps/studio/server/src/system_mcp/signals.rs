@@ -414,7 +414,7 @@ mod tests {
                     (incident, owner.org_id, owner.project_id, "incident"),
                     (foreign, other.org_id, other.project_id, "trace"),
                 ] {
-                    sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,$4,'Investigate timeout','Inspect the recorded timeout','{\"traceId\":\"0123456789abcdef0123456789abcdef\"}'::jsonb,'suggested')")
+                    sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,$4,'Investigate timeout','Inspect the recorded timeout','{\"scope\":\"product\",\"traceId\":\"0123456789abcdef0123456789abcdef\"}'::jsonb,'suggested')")
                         .bind(id).bind(org).bind(project).bind(kind).execute(&pool).await?;
                 }
                 let snapshot = || async {
@@ -528,7 +528,7 @@ mod tests {
             let producer: Value = http.post(format!("{origin}/v1/telemetry/credentials"))
                 .bearer_auth(&token).header("X-Tenant-ID", "tenant-events")
                 .header("Idempotency-Key", Uuid::new_v4().to_string())
-                .json(&json!({"project_id":"project-events","scope":"inference","environment":"permissions","name":"permission-telemetry"}))
+                .json(&json!({"project_id":"project-events","scope":"product","environment":"permissions","name":"permission-telemetry"}))
                 .send().await?.error_for_status()?.json().await?;
             let producer_token = producer["token"].as_str()
                 .ok_or_else(|| anyhow::anyhow!("Signals did not issue the producer token"))?;
@@ -585,9 +585,9 @@ mod tests {
             }
             tokio::time::timeout(std::time::Duration::from_secs(20), async {
                 loop {
-                    let inference = get("/v1/inference?project_id=project-events".into()).await?;
-                    let metrics = get("/v1/telemetry/metrics?project_id=project-events&scope=inference&environment=permissions".into()).await?;
-                    let errors = get("/v1/telemetry/errors?project_id=project-events&scope=inference&environment=permissions".into()).await?;
+                    let inference = get("/v1/inference?project_id=project-events&scope=product&environment=permissions".into()).await?;
+                    let metrics = get("/v1/telemetry/metrics?project_id=project-events&scope=product&environment=permissions".into()).await?;
+                    let errors = get("/v1/telemetry/errors?project_id=project-events&scope=product&environment=permissions".into()).await?;
                     if inference["items"].as_array().is_some_and(|items| items.iter()
                         .any(|item| item["trace_id"] == trace_id))
                         && metrics["items"].as_array().is_some_and(|items| items.iter()
@@ -602,13 +602,19 @@ mod tests {
             }).await??;
             let issues = get("/v1/issues".into()).await?;
             let incidents = get("/v1/incidents".into()).await?;
-            let issue: Uuid = serde_json::from_value(issues["items"][0]["id"].clone())?;
-            let incident: Uuid = serde_json::from_value(incidents["items"][0]["id"].clone())?;
-            assert_eq!(issues["items"][0]["project_id"], "project-events");
-            assert_eq!(incidents["items"][0]["project_id"], "project-events");
-            assert_eq!(incidents["items"][0]["status"], "open");
+            let issue = issues["items"].as_array()
+                .and_then(|items| items.iter().find(|item|
+                    item["scope"] == "product" && item["project_id"] == "project-events"))
+                .ok_or_else(|| anyhow::anyhow!("Signals fixture needs a Product issue for project-events"))?;
+            let incident = incidents["items"].as_array()
+                .and_then(|items| items.iter().find(|item|
+                    item["scope"] == "product" && item["project_id"] == "project-events"
+                        && item["status"] == "open"))
+                .ok_or_else(|| anyhow::anyhow!("Signals fixture needs an open Product incident for project-events"))?;
+            let issue: Uuid = serde_json::from_value(issue["id"].clone())?;
+            let incident: Uuid = serde_json::from_value(incident["id"].clone())?;
             let suggestion = Uuid::new_v4();
-            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{}','suggested')")
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{\"scope\":\"product\"}','suggested')")
                 .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
             for (label, role, may_read, may_manage) in [
                 ("administrator", "Organization administrator", false, false),
@@ -659,11 +665,11 @@ mod tests {
                     (super::REVOKE, json!({"credentialId":credential,"operationId":format!("revoke-{actor}")}), true),
                     (super::CLOSE, json!({"incidentId":incident,"operationId":format!("close-{actor}"),"reason":"Resolved the permission fixture."}), true),
                     (super::SOURCES, json!({}), false),
-                    (super::TRACES, json!({"scope":"inference","environment":"permissions"}), false),
-                    (super::TRACE, json!({"traceId":trace_id,"scope":"inference","environment":"permissions"}), false),
-                    (super::METRICS, json!({"scope":"inference","environment":"permissions"}), false),
-                    (super::SERIES, json!({"name":metric_name,"type":"gauge","unit":"1","aggregation":"avg","scope":"inference","environment":"permissions"}), false),
-                    (super::ERRORS, json!({"scope":"inference","environment":"permissions"}), false),
+                    (super::TRACES, json!({"scope":"product","environment":"permissions"}), false),
+                    (super::TRACE, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
+                    (super::METRICS, json!({"scope":"product","environment":"permissions"}), false),
+                    (super::SERIES, json!({"name":metric_name,"type":"gauge","unit":"1","aggregation":"avg","scope":"product","environment":"permissions"}), false),
+                    (super::ERRORS, json!({"scope":"product","environment":"permissions"}), false),
                     (super::INFERENCE, json!({}), false),
                     (super::ISSUES, json!({}), false),
                     (super::ISSUE, json!({"issueId":issue}), false),
@@ -703,7 +709,7 @@ mod tests {
                         } else {
                             match operation {
                                 super::SOURCES => assert!(result["items"].as_array().unwrap().iter()
-                                    .any(|item| item["scope"] == "inference" && item["environment"] == "permissions"),
+                                    .any(|item| item["scope"] == "product" && item["environment"] == "permissions"),
                                     "{label}: {operation}: {result}"),
                                 super::TRACES => assert!(result["items"].as_array().unwrap().iter()
                                     .any(|item| item["trace_id"] == trace_id),
