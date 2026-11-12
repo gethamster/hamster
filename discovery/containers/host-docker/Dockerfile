@@ -20,7 +20,6 @@ COPY examples ./examples
 COPY contracts/examples.json ./contracts/examples.json
 COPY apps/studio/server/src/system_updates/wire.rs ./apps/studio/server/src/system_updates/wire.rs
 COPY apps/studio/deploy/identity/launch-studio.py ./apps/studio/deploy/identity/launch-studio.py
-COPY apps/studio/server/examples/provider-sign-in/policy.yaml ./apps/studio/server/examples/provider-sign-in/policy.yaml
 COPY apps/studio/server/examples/team-workspace/policy.yaml ./apps/studio/server/examples/team-workspace/policy.yaml
 COPY apps/studio/server/examples/thread-minion/policy.yaml ./apps/studio/server/examples/thread-minion/policy.yaml
 # The registry and target caches outlive this layer, one pair per architecture, so a

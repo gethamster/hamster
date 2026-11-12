@@ -78,12 +78,11 @@ pub fn is_previous_profile(
     let (library, method) = match (
         annotations["system.library"].as_str(),
         annotations["system.method"].as_str(),
-        execution_scope,
     ) {
-        (Some("codex"), Some("subscription"), crate::ExecutionScope::Process) => {
-            ("codex", "subscription")
+        (Some("our-git"), Some("token")) => ("our-git", "token"),
+        (Some(library), Some(method)) if crate::FIXED_MODEL_HOSTS.contains(&library) => {
+            (library, method)
         }
-        (Some("our-git"), Some("token"), _) => ("our-git", "token"),
         _ => return Ok(false),
     };
     let id = value["id"]
@@ -96,17 +95,49 @@ pub fn is_previous_profile(
             .ok_or("Missing provider configuration.")?,
     )
     .map_err(|_| "Invalid provider configuration.")?;
-    let mut expected =
-        crate::resolve_for_scope(library, method, id, &public, execution_scope)?.profile;
-    if library == "our-git" {
-        expected["credentials"][0]["envVars"] = serde_json::json!([crate::OUR_GIT_TOKEN_KEY]);
-    } else {
-        expected["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+    let current = crate::resolve_for_scope(library, method, id, &public, execution_scope)?.profile;
+    for previous in previous_recipes(library, current, execution_scope) {
+        let previous = DynamicMessage::decode(
+            descriptor.clone(),
+            encode("ProviderProfile", &previous)?.as_slice(),
+        )
+        .map_err(|_| "Invalid provider profile.")?;
+        if message == previous {
+            return Ok(true);
+        }
     }
-    let expected =
-        DynamicMessage::decode(descriptor, encode("ProviderProfile", &expected)?.as_slice())
-            .map_err(|_| "Invalid provider profile.")?;
-    Ok(message == expected)
+    Ok(false)
+}
+
+/// Every recipe this library published before the current one, newest first.
+fn previous_recipes(
+    library: &str,
+    mut recipe: Value,
+    execution_scope: crate::ExecutionScope,
+) -> Vec<Value> {
+    if library == "our-git" {
+        recipe["credentials"][0]["envVars"] = serde_json::json!([crate::OUR_GIT_TOKEN_KEY]);
+        return vec![recipe];
+    }
+    // A model library changed only in the process scope: its endpoint did not opt
+    // out of the reserved-syntax scan. A sandbox-scoped recipe has no earlier form.
+    if execution_scope != crate::ExecutionScope::Process {
+        return Vec::new();
+    }
+    if let Some(endpoints) = recipe["endpoints"].as_array_mut() {
+        for endpoint in endpoints {
+            if let Some(endpoint) = endpoint.as_object_mut() {
+                endpoint.remove("allowUninspectedCredentials");
+            }
+        }
+    }
+    let mut recipes = vec![recipe.clone()];
+    // Before that, the Codex recipe named only the Codex binary.
+    if library == "codex" {
+        recipe["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+        recipes.push(recipe);
+    }
+    recipes
 }
 
 #[cfg(test)]
@@ -114,38 +145,151 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codex_upgrade_recognizes_only_the_exact_previous_process_recipe() {
-        let current = crate::resolve(
-            "codex",
-            "subscription",
-            "0123456789abcdef0123456789abcdef",
-            &[("accountId".into(), "account-example".into())].into(),
-        )
-        .unwrap()
-        .profile;
+    fn codex_upgrade_recognizes_only_the_exact_previous_recipes() {
+        let resolve = |scope| {
+            crate::resolve_for_scope(
+                "codex",
+                "subscription",
+                "0123456789abcdef0123456789abcdef",
+                &[("accountId".into(), "account-example".into())].into(),
+                scope,
+            )
+            .unwrap()
+            .profile
+        };
+        let check = |value: &Value, scope| {
+            is_previous_profile(&encode("ProviderProfile", value).unwrap(), scope).unwrap()
+        };
+        let process = crate::ExecutionScope::Process;
+        let current = resolve(process);
         assert_eq!(
             current["binaries"],
             serde_json::json!([
                 {"path":"/usr/local/bin/codex"}, {"path":"/usr/local/bin/system-agent"}
             ])
         );
-        let check = |value: &Value| {
-            is_previous_profile(
-                &encode("ProviderProfile", value).unwrap(),
-                crate::ExecutionScope::Process,
-            )
+        // The Responses websocket carries conversation text: see `profiles.rs`.
+        assert_eq!(current["endpoints"][0]["allowUninspectedCredentials"], true);
+        assert!(!check(&current, process));
+
+        // The recipe before the websocket fix scanned messages for reserved syntax.
+        let mut scanned = current.clone();
+        scanned["endpoints"][0]
+            .as_object_mut()
             .unwrap()
-        };
-        assert!(!check(&current));
-        let mut previous = current;
-        previous["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
-        assert!(check(&previous));
-        assert!(validate_profile(&encode("ProviderProfile", &previous).unwrap()).is_err());
-        let mut widened = previous.clone();
+            .remove("allowUninspectedCredentials");
+        assert!(check(&scanned, process));
+        assert!(validate_profile(&encode("ProviderProfile", &scanned).unwrap()).is_err());
+
+        // The first recipe also named only the Codex binary.
+        let mut first = scanned.clone();
+        first["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+        assert!(check(&first, process));
+        // That binary list never existed together with the opt-out.
+        let mut mixed = current.clone();
+        mixed["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+        assert!(!check(&mixed, process));
+
+        let mut widened = first.clone();
         widened["binaries"][0]["path"] = serde_json::json!("/**");
-        assert!(!check(&widened));
-        previous["endpoints"][0]["host"] = serde_json::json!("attacker.example");
-        assert!(!check(&previous));
+        assert!(!check(&widened, process));
+        first["endpoints"][0]["host"] = serde_json::json!("attacker.example");
+        assert!(!check(&first, process));
+
+        // A sandbox-scoped recipe is the Kata runtime's: it keeps the scan and has
+        // no earlier form.
+        let sandbox = crate::ExecutionScope::Sandbox;
+        let current = resolve(sandbox);
+        assert!(
+            current["endpoints"][0]
+                .get("allowUninspectedCredentials")
+                .is_none()
+        );
+        assert!(!check(&current, sandbox));
+        assert!(
+            validate_profile_for_scope(&encode("ProviderProfile", &current).unwrap(), sandbox)
+                .is_ok()
+        );
+        assert!(!check(&current, process));
+    }
+
+    #[test]
+    fn every_fixed_host_model_recipe_has_one_scanned_previous_form() {
+        for library in crate::FIXED_MODEL_HOSTS {
+            let entry = crate::entry(library).unwrap();
+            let public: crate::Configuration = if *library == "codex" {
+                [("accountId".into(), "account-example".into())].into()
+            } else {
+                Default::default()
+            };
+            for method in entry.methods {
+                let resolve = |scope| {
+                    crate::resolve_for_scope(
+                        library,
+                        method.id,
+                        "0123456789abcdef0123456789abcdef",
+                        &public,
+                        scope,
+                    )
+                    .unwrap()
+                    .profile
+                };
+                let check = |value: &Value, scope| {
+                    is_previous_profile(&encode("ProviderProfile", value).unwrap(), scope).unwrap()
+                };
+                let process = crate::ExecutionScope::Process;
+                let current = resolve(process);
+                assert!(!check(&current, process), "{library}");
+                let mut scanned = current;
+                for endpoint in scanned["endpoints"].as_array_mut().unwrap() {
+                    assert_eq!(endpoint["allowUninspectedCredentials"], true, "{library}");
+                    endpoint
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("allowUninspectedCredentials");
+                }
+                assert!(check(&scanned, process), "{library}");
+                scanned["endpoints"][0]["host"] = serde_json::json!("attacker.example");
+                assert!(!check(&scanned, process), "{library}");
+                // The Kata runtime refuses the opt-out, so its recipes keep the scan.
+                let sandbox = crate::ExecutionScope::Sandbox;
+                let kata = resolve(sandbox);
+                for endpoint in kata["endpoints"].as_array().unwrap() {
+                    assert!(
+                        endpoint.get("allowUninspectedCredentials").is_none(),
+                        "{library}"
+                    );
+                }
+                assert!(!check(&kata, sandbox), "{library}");
+            }
+        }
+        // A configured endpoint keeps the scan and has no in-place update.
+        for (library, method, public) in [
+            (
+                "openai-compatible",
+                "api-key",
+                [("endpoint", "https://models.example.com/v1")],
+            ),
+            ("bedrock", "api-key", [("region", "us-east-1")]),
+        ] {
+            let public = public.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+            let profile =
+                crate::resolve(library, method, "0123456789abcdef0123456789abcdef", &public)
+                    .unwrap()
+                    .profile;
+            assert!(
+                profile["endpoints"][0]
+                    .get("allowUninspectedCredentials")
+                    .is_none()
+            );
+            assert!(
+                !is_previous_profile(
+                    &encode("ProviderProfile", &profile).unwrap(),
+                    crate::ExecutionScope::Process
+                )
+                .unwrap()
+            );
+        }
     }
 
     #[test]

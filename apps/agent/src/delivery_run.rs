@@ -48,6 +48,9 @@ const REPORT_RETRIES: u32 = 1;
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
+/// What a session that replaces another is told about the one before it.
+const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
+                       it made are in the checkouts: keep what serves the scope.";
 const SUMMARY_CHARS: usize = 4000;
 
 /// Deliver this thread's accepted scope.
@@ -67,7 +70,8 @@ pub struct Input {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
     /// Set only when the request names a coding harness. Otherwise the call uses the
-    /// subscription the member has connected.
+    /// subscription the member has connected. A harness other than the one the thread's
+    /// session runs on starts a new session on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
 }
@@ -103,6 +107,14 @@ struct Check {
     argv: Vec<String>,
 }
 
+/// A dependency the session could not fetch: pinned to `commit` of the repository at `url`.
+#[derive(Debug, Clone, Deserialize)]
+struct Dependency {
+    #[serde(default)]
+    url: String,
+    commit: String,
+}
+
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +124,9 @@ pub(crate) struct Report {
     summary: String,
     #[serde(default)]
     blocked: Option<String>,
+    /// Set by a blocked session when what it misses is a pinned Git dependency.
+    #[serde(default)]
+    dependency: Option<Dependency>,
     #[serde(default)]
     repositories: Vec<Delivered>,
     #[serde(default)]
@@ -152,11 +167,17 @@ impl Report {
 pub(crate) struct Progress {
     operation_id: String,
     attempt_id: Option<String>,
+    /// The harness of `attempt_id`. Absent in a file an earlier release wrote.
+    harness: Option<Harness>,
     /// Turns this round gave the session.
     turns: u32,
     fix_rounds: u32,
     process_retries: u32,
     report_retries: u32,
+    /// Harnesses whose session could not run in this round.
+    unusable: Vec<Harness>,
+    /// Commits of pinned dependencies whose checkout the session was given in this round.
+    dependencies: Vec<String>,
 }
 
 impl Progress {
@@ -167,6 +188,7 @@ impl Progress {
         Self {
             operation_id: operation_id.to_owned(),
             attempt_id: self.attempt_id,
+            harness: self.harness,
             ..Self::default()
         }
     }
@@ -180,6 +202,8 @@ pub(crate) trait Effects: Send + Sync {
     /// Repository checkouts already in the sandbox.
     fn checkouts(&self) -> Vec<PathBuf>;
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf>;
+    /// Whether the checkout has `commit` anywhere in its history.
+    async fn has_commit(&self, checkout: &Path, commit: &str) -> bool;
     /// The local application, when the thread works on one and has no repository.
     fn application(&self) -> Option<PathBuf>;
     /// The coding harnesses the member has a subscription connected for, in the order a
@@ -204,6 +228,8 @@ pub(crate) trait Effects: Send + Sync {
 enum Step {
     /// Give the session another turn with this message.
     Turn(String),
+    /// The session's harness cannot run: start a session on this one.
+    Replace(Harness),
     /// Return this result to the model.
     Done(Value),
 }
@@ -380,11 +406,10 @@ async fn turn<E: Effects>(
     let result = match steered {
         Some(result) => result,
         None => {
-            // A session that replaces one that cannot be steered gets the task and what
-            // the lost one was about to be told.
+            // A new session gets the task, and what an earlier one was about to be told.
             let prompt = match message {
-                Some(message) if progress.attempt_id.is_some() => format!("{task}\n\n{message}"),
-                _ => task.to_owned(),
+                Some(message) => format!("{task}\n\n{message}"),
+                None => task.to_owned(),
             };
             effects
                 .session(Session::Start {
@@ -400,6 +425,10 @@ async fn turn<E: Effects>(
         .as_str()
         .map(str::to_owned)
         .or(progress.attempt_id.take());
+    progress.harness = serde_json::from_value(result["harness"].clone())
+        .ok()
+        .or(progress.harness)
+        .or(Some(harness));
     progress.turns = number;
     effects.save(progress)?;
     Ok(result)
@@ -557,6 +586,185 @@ async fn check<E: Effects>(
     Ok(Ok(runs))
 }
 
+/// A session whose process stopped again cannot run on its harness in this round. The
+/// next connected harness takes over, unless the request named this one.
+///
+/// Foundry, 12 November 2026: a member's Codex session lost its connection on every turn
+/// ("websocket closed by server before response.completed"). The thread reported the same
+/// failure six times and asked for help twice; nothing tried another harness.
+async fn unusable<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    why: &str,
+) -> Step {
+    let stopped = progress.harness;
+    if let Some(stopped) = stopped
+        && !progress.unusable.contains(&stopped)
+    {
+        progress.unusable.push(stopped);
+    }
+    let others: Vec<Harness> = effects
+        .connected()
+        .into_iter()
+        .filter(|harness| !progress.unusable.contains(harness))
+        .collect();
+    let stopped = stopped.map_or("The coding session", named);
+    match others.first() {
+        Some(next) if input.harness.is_none() => {
+            effects
+                .say(&format!(
+                    "{stopped} could not run: {why}. Starting {} instead.",
+                    named(*next)
+                ))
+                .await;
+            Step::Replace(*next)
+        }
+        Some(other) => Step::Done(failed(
+            format!(
+                "{stopped} stopped again without finishing: {why} The member also has {} connected.",
+                named(*other)
+            ),
+            "Record this with team_progress and ask the member with team_question whether to use the other harness. If they agree, call delivery_run with a new operationId and harness set to it. Do not take over the session's work.",
+        )),
+        None => Step::Done(failed(
+            format!("{stopped} stopped again without finishing: {why}"),
+            "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Studio Settings, and end the turn. Do not take over the session's work.",
+        )),
+    }
+}
+
+/// Ends the thread's session so another can start: one primary session runs at a time.
+async fn retire<E: Effects>(effects: &E, input: &Input, progress: &mut Progress) {
+    if let Some(attempt_id) = progress.attempt_id.take() {
+        let cancelled = effects
+            .session(Session::Cancel {
+                operation_id: format!("{}:retire:{}", input.operation_id, progress.turns + 1),
+                attempt_id,
+            })
+            .await;
+        if let Err(error) = cancelled {
+            tracing::warn!(failure = %format!("{error:#}"), "The earlier coding session was not cancelled");
+        }
+    }
+    progress.harness = None;
+    progress.process_retries = 0;
+    progress.report_retries = 0;
+}
+
+/// Whether a repository's name suggests it is the one at `url`: `oss-adam` for
+/// `https://github.com/gethamster/adam.git`. It only orders the search.
+fn alike(full_name: &str, url: &str) -> bool {
+    let name = |text: &str| {
+        let text = text.trim_end_matches('/').trim_end_matches(".git");
+        text.rsplit('/').next().unwrap_or(text).to_ascii_lowercase()
+    };
+    let (ours, theirs) = (name(full_name), name(url));
+    ours.contains(&theirs) || theirs.contains(&ours)
+}
+
+/// The checkout that has `commit`: one the thread has, or the first repository of the
+/// project that has it once checked out. A repository is checked out to look, because
+/// Source cannot say which repository has a commit and the checkout is what the session
+/// needs. One that does not have the commit stays; nothing publishes an untouched checkout.
+/// `Err` says which repository could not be looked in, when none that could has the commit.
+async fn holder<E: Effects>(
+    effects: &E,
+    wanted: &Dependency,
+    commit: &str,
+) -> Result<Option<PathBuf>, String> {
+    let existing = effects.checkouts();
+    for path in &existing {
+        if effects.has_commit(path, commit).await {
+            return Ok(Some(path.clone()));
+        }
+    }
+    let mut offered = effects
+        .repositories()
+        .await
+        .map_err(|error| format!("The project's repositories could not be listed: {error:#}"))?;
+    if offered.is_empty() {
+        return Ok(None);
+    }
+    let mut unread = None;
+    effects
+        .say("The coding session needs a repository the code depends on. Looking for it in the project.")
+        .await;
+    // Stable, so repositories whose name gives no hint keep the project's order.
+    offered.sort_by_key(|repository| !alike(&repository.full_name, &wanted.url));
+    for repository in offered {
+        let path = match effects.checkout(&repository.repository_id).await {
+            Ok(path) => path,
+            Err(error) => {
+                unread.get_or_insert(format!(
+                    "{} could not be checked out: {error:#}",
+                    repository.full_name
+                ));
+                continue;
+            }
+        };
+        if !existing.contains(&path) && effects.has_commit(&path, commit).await {
+            effects
+                .say(&format!(
+                    "Checked out {}, which the code depends on. The coding session continues.",
+                    repository.full_name
+                ))
+                .await;
+            return Ok(Some(path));
+        }
+    }
+    unread.map_or(Ok(None), Err)
+}
+
+/// Gives a session that is blocked on a pinned Git dependency the checkout that has the
+/// pinned commit. `None` leaves the question to a member: the report names no dependency,
+/// no repository of the project has the commit, or the session was given it in this round.
+///
+/// Foundry, 12 November 2026: thread b5f36880 could not build `apps/agent`, which pins
+/// `https://github.com/gethamster/adam.git`. The project has that repository as `oss-adam`,
+/// one of ten, and the thread had checked out only the one its scope changes. The session
+/// reported blocked and a member was asked for access nobody could give.
+async fn dependency<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    report: &Report,
+) -> Option<Step> {
+    let wanted = report.dependency.as_ref()?;
+    let commit = wanted.commit.trim();
+    // Git reads the commit as an argument: only an object name is passed on.
+    let named = (7..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !named || progress.dependencies.iter().any(|given| given == commit) {
+        return None;
+    }
+    let path = match holder(effects, wanted, commit).await {
+        Ok(path) => path?,
+        // The report stays, so the same call looks again.
+        Err(unread) => {
+            return Some(Step::Done(failed(
+                format!(
+                    "The coding session needs the repository with commit {commit}, which the \
+                     code depends on, and not every repository of the project could be looked \
+                     in. {unread}"
+                ),
+                "Call delivery_run again with the same operationId and no message. If it fails \
+                 the same way again, record it with team_progress and ask with team_question.",
+            )));
+        }
+    };
+    progress.dependencies.push(commit.to_owned());
+    let url = match wanted.url.trim() {
+        "" => "the dependency's URL, as the lockfile has it",
+        url => url,
+    };
+    Some(Step::Turn(format!(
+        "The project has the repository with commit {commit}: it is checked out at {path}. \
+         Point Git at it as /sandbox/.coding/{GUIDE_FILE} says \
+         (`git config --global url.\"{path}\".insteadOf \"{url}\"`), install again and \
+         continue the task. Do not change that checkout. Then write the report.",
+        path = path.display()
+    )))
+}
+
 /// What follows a turn of the session that stopped in `state`.
 async fn after<E: Effects>(
     effects: &E,
@@ -570,10 +778,7 @@ async fn after<E: Effects>(
             .as_str()
             .map_or_else(|| format!("its turn ended {state}"), str::to_owned);
         if progress.process_retries >= PROCESS_RETRIES {
-            return Ok(Step::Done(failed(
-                format!("The coding session stopped again without finishing: {why}"),
-                "Record this with team_progress and end the turn. Do not take over the session's work.",
-            )));
+            return Ok(unusable(effects, input, progress, &why).await);
         }
         progress.process_retries += 1;
         return Ok(Step::Turn(format!(
@@ -602,6 +807,9 @@ async fn after<E: Effects>(
         }
     };
     if report.status == Standing::Blocked {
+        if let Some(step) = dependency(effects, progress, &report).await {
+            return Ok(step);
+        }
         return Ok(Step::Done(json!({"state":"blocked",
             "question": report.blocked.unwrap_or(report.summary),
             "next":"Put this to a permitted respondent with team_question and waitForAnswer true, then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."})));
@@ -653,22 +861,53 @@ pub(crate) async fn run<E: Effects>(
         Err(choose) => return Ok(choose),
     };
     let task = task(&status, &places, input.message.as_deref());
-    let harness = match harness(&effects.connected(), input.harness) {
-        Ok(harness) => harness,
-        // A thread that has its session keeps it; only a new session needs the choice.
-        Err(_) if progress.attempt_id.is_some() => input.harness.unwrap_or(Harness::Claude),
-        Err(unconnected) => return Ok(unconnected),
+    // A file an earlier release wrote names the session and not its harness.
+    if let (Some(attempt_id), None, Some(_)) =
+        (&progress.attempt_id, progress.harness, input.harness)
+    {
+        progress.harness = effects
+            .session(Session::Inspect {
+                attempt_id: attempt_id.clone(),
+                wait_seconds: None,
+            })
+            .await
+            .ok()
+            .and_then(|session| serde_json::from_value(session["harness"].clone()).ok());
+    }
+    // A round that names another harness than the thread's session runs on replaces the
+    // session. Foundry, 12 November 2026: rounds that named Claude and Cursor were given
+    // to the thread's Codex session, which could not connect, and failed as Codex had.
+    let replaces = progress.turns == 0
+        && progress.attempt_id.is_some()
+        && matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current);
+    let mut harness = match progress
+        .harness
+        .filter(|_| progress.attempt_id.is_some() && !replaces)
+    {
+        // The thread's session keeps its harness.
+        Some(current) => current,
+        None => match harness(&effects.connected(), input.harness) {
+            Ok(harness) => harness,
+            Err(unconnected) => return Ok(unconnected),
+        },
     };
+    if replaces {
+        retire(effects, input, &mut progress).await;
+    }
     // A round's first call gives the session its turn; a repeat of the call only waits.
     let mut latest = None;
     if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
         effects.say("The coding session is working.").await;
-        let follow_up = input.message.as_deref().map(|message| {
-            format!(
-                "A follow-up for this thread, as written:\n{message}\n\nDo what it asks within \
-                 the accepted scope, then write the report again."
-            )
-        });
+        let follow_up = if progress.attempt_id.is_some() {
+            input.message.as_deref().map(|message| {
+                format!(
+                    "A follow-up for this thread, as written:\n{message}\n\nDo what it asks \
+                     within the accepted scope, then write the report again."
+                )
+            })
+        } else {
+            replaces.then(|| EARLIER.to_owned())
+        };
         latest = Some(
             turn(
                 effects,
@@ -707,6 +946,12 @@ pub(crate) async fn run<E: Effects>(
                     )
                     .await?,
                 );
+            }
+            Step::Replace(next) => {
+                retire(effects, input, &mut progress).await;
+                harness = next;
+                latest =
+                    Some(turn(effects, input, harness, &mut progress, &task, Some(EARLIER)).await?);
             }
         }
     }
@@ -760,6 +1005,10 @@ impl Effects for Sandbox {
             .as_str()
             .context("The checkout returned no path")?
             .into())
+    }
+
+    async fn has_commit(&self, checkout: &Path, commit: &str) -> bool {
+        crate::source_checkout::has_commit(checkout, commit).await
     }
 
     fn application(&self) -> Option<PathBuf> {

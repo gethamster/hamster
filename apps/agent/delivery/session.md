@@ -29,6 +29,28 @@ Install the repository's dependencies (`npm ci`, `pnpm install`, `uv sync`,
 hosts are unreachable: if the work needs one, report that as blocked; do not try
 to reach it another way.
 
+A dependency pinned to a commit of a private Git repository (a Cargo `git`
+dependency, a Go module, an npm Git package) cannot be fetched from its host
+here. The project can have that repository under another name: a checkout under
+`/sandbox/repos` has it when
+`git -C /sandbox/repos/<repository> cat-file -e <commit>^{commit}` succeeds. Tell
+Git to use that checkout, then install again:
+
+```sh
+git config --global url."/sandbox/repos/<repository>".insteadOf "<the dependency's URL, as the lockfile has it>"
+```
+
+Cargo fetches with the `git` command here, so it obeys this. Do not change the
+manifest or the lockfile for it. If no checkout has the commit, report blocked
+with the dependency in the report, as the lockfile has it:
+
+```json
+{"status":"blocked","blocked":"<the dependency that cannot be fetched>","dependency":{"url":"<URL>","commit":"<full commit>"}}
+```
+
+System then looks for the commit in the project's other repositories, checks out
+the one that has it and tells you where it is. Do not look for it another way.
+
 ## Branches and publishing
 
 - A repository under `/sandbox/repos` whose remote is System's own Git: commit on

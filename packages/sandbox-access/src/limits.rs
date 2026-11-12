@@ -45,11 +45,6 @@ pub fn budget(tenant: &str, method: &str, caller: Caller) -> (String, u32) {
         (format!("{tenant}:forward:{role}"), FORWARD_LIMIT)
     } else if matches!(caller, Caller::Owner) {
         (format!("{tenant}:lifecycle:{role}"), OWNER_LIFECYCLE_LIMIT)
-    } else if matches!(caller, Caller::Studio)
-        && crate::policy::STUDIO_SIGN_IN_METHODS.contains(&method)
-    {
-        // Sign-in sandboxes never spend the window Studio's provider writes use.
-        (format!("{tenant}:sign-in:{role}"), LIFECYCLE_LIMIT)
     } else {
         (format!("{tenant}:lifecycle:{role}"), LIFECYCLE_LIMIT)
     }

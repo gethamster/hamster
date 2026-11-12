@@ -14,10 +14,6 @@ use tonic::{
 use tonic_prost::ProstCodec;
 use uuid::Uuid;
 mod providers;
-mod sign_in;
-pub use sign_in::{
-    SIGN_IN_TEMPLATE, SignInCommand, SignInExec, SignInOutput, SignInPhase, SignInSandbox,
-};
 
 #[derive(Clone, PartialEq, Message)]
 struct WorkspaceSelector {
@@ -125,6 +121,10 @@ pub enum Error {
     NotConfigured,
     #[error("sandbox access is unavailable")]
     Unavailable,
+    /// The gateway answered but refused the provider's profile; its diagnostics
+    /// are logged where the refusal is seen.
+    #[error("the sandbox gateway refused the provider profile")]
+    ProfileRefused,
     #[error("sandbox access returned {0}")]
     Status(tonic::Code),
     /// A refusal, with the fixed code its body names, if any.
@@ -282,8 +282,12 @@ impl SandboxAccess {
         if !status.is_success() {
             let body = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
             let error = body.as_ref().map(|body| &body["error"]);
-            let code = error.and_then(|error| error["code"].as_str()).map(str::to_owned);
-            let device_state = error.and_then(|error| error["deviceState"].as_str()).map(str::to_owned);
+            let code = error
+                .and_then(|error| error["code"].as_str())
+                .map(str::to_owned);
+            let device_state = error
+                .and_then(|error| error["deviceState"].as_str())
+                .map(str::to_owned);
             let interval = error.and_then(|error| error["interval"].as_u64());
             return Err(Error::Http {
                 status: status.as_u16(),

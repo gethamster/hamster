@@ -9,6 +9,10 @@ struct Fake {
     state: Option<&'static str>,
     offered: Vec<Repository>,
     existing: Vec<PathBuf>,
+    /// Checkouts that have the commit a dependency is pinned to.
+    holders: Vec<&'static str>,
+    /// Repositories Source refuses to check out.
+    refused: Vec<&'static str>,
     sessions: Mutex<VecDeque<Value>>,
     reports: Mutex<VecDeque<Result<Report, String>>>,
     validations: Mutex<VecDeque<Value>>,
@@ -82,7 +86,18 @@ impl Effects for Fake {
 
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf> {
         self.log(format!("checkout:{repository_id}"));
+        anyhow::ensure!(
+            !self.refused.contains(&repository_id),
+            "Source refused the checkout"
+        );
         Ok(format!("/sandbox/repos/{repository_id}").into())
+    }
+
+    async fn has_commit(&self, checkout: &Path, commit: &str) -> bool {
+        self.log(format!("look:{}:{commit}", checkout.display()));
+        self.holders
+            .iter()
+            .any(|holder| Path::new(holder) == checkout)
     }
 
     fn application(&self) -> Option<PathBuf> {
@@ -109,8 +124,11 @@ impl Effects for Fake {
                 ..
             } => format!("steer:{operation_id}:{message}"),
             Session::Inspect { .. } => "inspect".into(),
-            Session::Cancel { .. } => "cancel".into(),
+            Session::Cancel { attempt_id, .. } => format!("cancel:{attempt_id}"),
         });
+        if matches!(input, Session::Cancel { .. }) {
+            return Ok(json!({"state":"cancelled"}));
+        }
         self.sessions
             .lock()
             .unwrap()
@@ -395,6 +413,201 @@ async fn a_blocked_session_returns_its_question_and_runs_no_check() {
     assert_eq!(fake.count("validate:") + fake.count("complete:"), 0);
 }
 
+const PINNED: &str = "5d0f2c1e9a7b4c3d8e6f0a1b2c3d4e5f60718293";
+
+/// A session that could not fetch a dependency pinned to a commit of `url`.
+fn blocked_on(url: &str) -> Result<Report, String> {
+    Report::parse(&format!(
+        r#"{{"status":"blocked","blocked":"cargo fetch cannot read {url} at {PINNED}.",
+            "dependency":{{"url":"{url}","commit":"{PINNED}"}}}}"#
+    ))
+}
+
+/// A project of five repositories, of which the thread checked out `web` for its scope.
+fn five_repositories(names: [&str; 5]) -> Fake {
+    Fake {
+        offered: names
+            .iter()
+            .map(|name| Repository {
+                repository_id: (*name).into(),
+                full_name: format!("tessera/{name}"),
+            })
+            .collect(),
+        existing: vec!["/sandbox/repos/web".into()],
+        ..Fake::default()
+    }
+}
+
+#[tokio::test]
+async fn a_session_blocked_on_a_pinned_dependency_gets_the_project_repository_that_has_it() {
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/oss-adam"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    // The name is only where the search starts: `oss-adam` for `.../adam.git`.
+    assert_eq!(fake.count("checkout:"), 1, "{calls:?}");
+    assert_eq!(fake.count("checkout:oss-adam"), 1, "{calls:?}");
+    let steer = calls
+        .iter()
+        .find(|call| call.starts_with("steer:round-1:turn:2:"))
+        .unwrap();
+    for needle in [
+        "/sandbox/repos/oss-adam",
+        "https://github.com/gethamster/adam.git",
+        PINNED,
+    ] {
+        assert!(steer.contains(needle), "{needle}: {steer}");
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:") && call.contains("tessera/oss-adam")),
+        "members see which repository was added: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_dependency_is_found_by_its_commit_when_no_name_matches() {
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/infra"],
+        refused: vec!["api"],
+        ..five_repositories(["web", "api", "docs", "infra", "tools"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let looked: Vec<&str> = calls
+        .iter()
+        .filter_map(|call| call.strip_prefix("look:"))
+        .map(|call| call.split(':').next().unwrap())
+        .collect();
+    // The thread's own checkout first, a refused repository skipped, nothing after the find.
+    assert_eq!(
+        looked,
+        [
+            "/sandbox/repos/web",
+            "/sandbox/repos/docs",
+            "/sandbox/repos/infra"
+        ],
+        "{calls:?}"
+    );
+    assert_eq!(fake.count("checkout:tools"), 0, "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_checkout_the_thread_already_has_is_named_and_nothing_is_checked_out() {
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/web"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("checkout:"), 0, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("steer:") && call.contains("/sandbox/repos/web")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_dependency_no_repository_has_is_the_members_question() {
+    let fake = five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+        .with_sessions(&["idle"])
+        .with_reports(vec![blocked_on("https://github.com/gethamster/adam.git")]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert!(result["question"].as_str().unwrap().contains(PINNED));
+    assert_eq!(fake.count("steer:"), 0, "the session got no further turn");
+
+    // A session that is given the repository and still cannot fetch is not given it twice.
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/oss-adam"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        blocked_on("https://github.com/gethamster/adam.git"),
+    ]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("steer:"), 1, "{:?}", fake.calls());
+    assert_eq!(fake.count("checkout:"), 1, "{:?}", fake.calls());
+
+    // A repository that could not be looked in is not a question for a member: the same
+    // call looks again.
+    let fake = Fake {
+        refused: vec!["infra"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![blocked_on("https://github.com/gethamster/adam.git")]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("tessera/infra could not be checked out"),
+        "{result}"
+    );
+    assert!(
+        result["next"]
+            .as_str()
+            .unwrap()
+            .contains("same operationId")
+    );
+
+    // What is not a commit never reaches Git.
+    let unusable = Report::parse(
+        r#"{"status":"blocked","blocked":"Which branch?","dependency":{"url":"https://example.com/a.git","commit":"--upload-pack=x"}}"#,
+    );
+    let fake = five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+        .with_sessions(&["idle"])
+        .with_reports(vec![unusable]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("look:") + fake.count("checkout:"), 0);
+}
+
 #[tokio::test]
 async fn a_session_that_outlasts_the_call_is_continued_by_the_same_call_and_never_started_twice() {
     let fake = Fake {
@@ -452,6 +665,7 @@ async fn a_session_whose_process_stops_is_continued_once_then_reported() {
 
     let twice = Fake {
         offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex]),
         ..Fake::default()
     }
     .with_sessions(&["failed", "interrupted"]);
@@ -459,8 +673,189 @@ async fn a_session_whose_process_stops_is_continued_once_then_reported() {
         .await
         .unwrap();
     assert_eq!(result["state"], "failed", "{result}");
-    assert!(result["what"].as_str().unwrap().contains("stopped again"));
+    assert_eq!(
+        result["what"],
+        "Codex stopped again without finishing: exit 134"
+    );
+    assert!(
+        result["next"]
+            .as_str()
+            .unwrap()
+            .contains("connected again in Studio Settings"),
+        "{result}"
+    );
     assert_eq!(twice.count("steer:"), 1);
+    assert_eq!(twice.count("start:"), 1);
+}
+
+#[tokio::test]
+async fn a_harness_that_cannot_run_hands_over_to_the_next_connected_one() {
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex, Harness::Claude]),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed", "idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let starts: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("start:"))
+        .collect();
+    assert_eq!(starts.len(), 2, "{calls:?}");
+    assert!(starts[0].starts_with("start:round-1:start:1:Codex:"));
+    assert!(
+        starts[1].starts_with("start:round-1:start:3:Claude:"),
+        "{}",
+        starts[1]
+    );
+    // The new session gets the whole task and is told another worked before it.
+    assert!(
+        starts[1].contains("Fix the tabs.") && starts[1].contains("An earlier coding session"),
+        "{}",
+        starts[1]
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "say:Codex could not run: exit 134. Starting Claude instead."),
+        "{calls:?}"
+    );
+    assert_eq!(fake.load().harness, Some(Harness::Claude));
+
+    // Every connected harness failing is reported once, with nothing left to try.
+    let all = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex, Harness::Claude]),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed", "failed", "failed"]);
+    let result = run(&all, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "Claude stopped again without finishing: exit 134"
+    );
+    assert_eq!(all.count("start:"), 2);
+}
+
+#[tokio::test]
+async fn a_named_harness_that_cannot_run_is_reported_with_the_other_one_connected() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed"]);
+    let asked = Input {
+        harness: Some(Harness::Codex),
+        ..input("round-1", Some("Fix the tabs with Codex."))
+    };
+    let result = run(&fake, &asked, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "Codex stopped again without finishing: exit 134 The member also has Claude connected."
+    );
+    assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
+}
+
+#[tokio::test]
+async fn a_round_that_names_another_harness_starts_a_session_on_it() {
+    let thread_on_codex = |harness| {
+        let fake = Fake {
+            existing: vec!["/sandbox/repos/oss-system".into()],
+            ..Fake::default()
+        };
+        *fake.progress.lock().unwrap() = Progress {
+            operation_id: "round-1".into(),
+            attempt_id: Some("att-1".into()),
+            harness,
+            turns: 2,
+            process_retries: 1,
+            ..Progress::default()
+        };
+        fake
+    };
+    let claude = Input {
+        harness: Some(Harness::Claude),
+        ..input("round-2", Some("Use Claude Code, not Codex."))
+    };
+
+    let fake = thread_on_codex(Some(Harness::Codex))
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &claude, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("cancel:att-1"), 1, "{calls:?}");
+    let start = calls
+        .iter()
+        .find(|call| call.starts_with("start:"))
+        .unwrap();
+    assert!(
+        start.starts_with("start:round-2:start:1:Claude:"),
+        "{start}"
+    );
+    assert!(
+        start.contains("Use Claude Code, not Codex.")
+            && start.contains("An earlier coding session"),
+        "{start}"
+    );
+    assert_eq!(fake.load().harness, Some(Harness::Claude));
+
+    // A progress file of an earlier release does not name the harness: the session says.
+    let legacy = thread_on_codex(None);
+    *legacy.sessions.lock().unwrap() = [
+        json!({"attemptId":"att-1","harness":"codex","state":"failed"}),
+        json!({"attemptId":"att-2","harness":"claude","state":"idle"}),
+    ]
+    .into();
+    let legacy = legacy.with_reports(vec![delivered()]).with_checks(&[true]);
+    let result = run(&legacy, &claude, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(legacy.count("start:round-2:start:1:Claude:"), 1);
+    assert_eq!(legacy.count("steer:"), 0);
+
+    // The harness the session already runs on keeps the session.
+    let same = thread_on_codex(Some(Harness::Codex))
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    let codex = Input {
+        harness: Some(Harness::Codex),
+        ..input("round-2", Some("Also cover the back button."))
+    };
+    let result = run(&same, &codex, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(same.count("steer:round-2:turn:1:"), 1, "{:?}", same.calls());
+    assert_eq!(same.count("start:") + same.count("cancel:"), 0);
+
+    // A harness the member has not connected replaces nothing.
+    let unconnected = Fake {
+        subscriptions: Some(vec![Harness::Codex]),
+        ..thread_on_codex(Some(Harness::Codex))
+    };
+    let result = run(&unconnected, &claude, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member has no Claude subscription connected. They have Codex connected."
+    );
+    assert_eq!(
+        unconnected.count("start:") + unconnected.count("steer:") + unconnected.count("cancel:"),
+        0,
+        "{:?}",
+        unconnected.calls()
+    );
 }
 
 #[tokio::test]
@@ -780,6 +1175,7 @@ fn the_guide_is_written_where_the_task_names_it() {
         "/sandbox/.coding/report.json",
         "\"status\": \"delivered\"",
         "\"status\":\"blocked\"",
+        "\"dependency\":{\"url\":",
         "never a command you wrote only so that it passes",
     ] {
         assert!(GUIDE.contains(needle), "{needle}");

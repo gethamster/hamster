@@ -2797,6 +2797,8 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
             .bind(owner.org_id)
             .fetch_one(&pool)
             .await?;
+    let previous_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+    let environment = crate::integrations::conversations::fake_harness::Environment::capture();
     // SAFETY: these database tests run serially.
     unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "g".repeat(48)) };
     let sent = crate::team_messages::execute(&state, &sender, "messages.send", &json!({
@@ -2845,6 +2847,11 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
             serde_json::from_value(resolved["role"]["id"].clone())?,
             project
         )
+    );
+    drop(environment);
+    assert_eq!(
+        std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok(),
+        previous_secret
     );
     Ok(())
 }

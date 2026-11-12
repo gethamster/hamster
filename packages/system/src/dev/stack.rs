@@ -3,7 +3,7 @@
 use super::{
     access,
     build::{self, Artifacts},
-    claude, gateway, identity,
+    gateway, identity,
     layout::{Layout, Slot, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
@@ -264,11 +264,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "SYSTEM_OWNER_SUBJECT",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
-        // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
-        "SYSTEM_CLAUDE_BINARY",
-        "SYSTEM_CODEX_BINARY",
-        // `hosted` makes a loopback stack use the paste-code sign-in hosted members get.
-        "STUDIO_PROVIDER_SIGNIN",
     ]) {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
@@ -343,14 +338,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
         ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
-        // The sign-in template's policy, the same file sandbox access pins.
-        (
-            "STUDIO_PROVIDER_SIGNIN_POLICY_FILE",
-            layout
-                .path("policies/provider-sign-in.yaml")
-                .to_string_lossy()
-                .into_owned(),
-        ),
     ]);
     // An external Our Git host, which replaces the stack's bundled one (`our_git.rs`).
     for key in [
@@ -563,17 +550,6 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
-    // Only hosted Claude sign-in needs the client, so the rest of the stack runs without it.
-    match claude::pinned(layout) {
-        Ok(Some(client)) => {
-            studio.env(claude::BINARY_SETTING, client);
-        }
-        Ok(None) => {}
-        Err(error) => eprintln!(
-            "warning: hosted Claude sign-in is unavailable: {error:#}. Set {} to the pinned Claude client to use it.",
-            claude::BINARY_SETTING
-        ),
-    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);

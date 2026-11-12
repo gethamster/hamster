@@ -3652,7 +3652,6 @@ dependencies = [
  "system-provider-library",
  "system-sandbox-access",
  "system-sandbox-credential-relay",
- "system-sandbox-placement-policy",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
