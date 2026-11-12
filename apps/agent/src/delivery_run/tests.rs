@@ -9,6 +9,10 @@ struct Fake {
     state: Option<&'static str>,
     offered: Vec<Repository>,
     existing: Vec<PathBuf>,
+    /// Checkouts that have the commit a dependency is pinned to.
+    holders: Vec<&'static str>,
+    /// Repositories Source refuses to check out.
+    refused: Vec<&'static str>,
     sessions: Mutex<VecDeque<Value>>,
     reports: Mutex<VecDeque<Result<Report, String>>>,
     validations: Mutex<VecDeque<Value>>,
@@ -82,7 +86,18 @@ impl Effects for Fake {
 
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf> {
         self.log(format!("checkout:{repository_id}"));
+        anyhow::ensure!(
+            !self.refused.contains(&repository_id),
+            "Source refused the checkout"
+        );
         Ok(format!("/sandbox/repos/{repository_id}").into())
+    }
+
+    async fn has_commit(&self, checkout: &Path, commit: &str) -> bool {
+        self.log(format!("look:{}:{commit}", checkout.display()));
+        self.holders
+            .iter()
+            .any(|holder| Path::new(holder) == checkout)
     }
 
     fn application(&self) -> Option<PathBuf> {
@@ -396,6 +411,201 @@ async fn a_blocked_session_returns_its_question_and_runs_no_check() {
     );
     assert!(result["next"].as_str().unwrap().contains("team_question"));
     assert_eq!(fake.count("validate:") + fake.count("complete:"), 0);
+}
+
+const PINNED: &str = "5d0f2c1e9a7b4c3d8e6f0a1b2c3d4e5f60718293";
+
+/// A session that could not fetch a dependency pinned to a commit of `url`.
+fn blocked_on(url: &str) -> Result<Report, String> {
+    Report::parse(&format!(
+        r#"{{"status":"blocked","blocked":"cargo fetch cannot read {url} at {PINNED}.",
+            "dependency":{{"url":"{url}","commit":"{PINNED}"}}}}"#
+    ))
+}
+
+/// A project of five repositories, of which the thread checked out `web` for its scope.
+fn five_repositories(names: [&str; 5]) -> Fake {
+    Fake {
+        offered: names
+            .iter()
+            .map(|name| Repository {
+                repository_id: (*name).into(),
+                full_name: format!("tessera/{name}"),
+            })
+            .collect(),
+        existing: vec!["/sandbox/repos/web".into()],
+        ..Fake::default()
+    }
+}
+
+#[tokio::test]
+async fn a_session_blocked_on_a_pinned_dependency_gets_the_project_repository_that_has_it() {
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/oss-adam"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    // The name is only where the search starts: `oss-adam` for `.../adam.git`.
+    assert_eq!(fake.count("checkout:"), 1, "{calls:?}");
+    assert_eq!(fake.count("checkout:oss-adam"), 1, "{calls:?}");
+    let steer = calls
+        .iter()
+        .find(|call| call.starts_with("steer:round-1:turn:2:"))
+        .unwrap();
+    for needle in [
+        "/sandbox/repos/oss-adam",
+        "https://github.com/gethamster/adam.git",
+        PINNED,
+    ] {
+        assert!(steer.contains(needle), "{needle}: {steer}");
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:") && call.contains("tessera/oss-adam")),
+        "members see which repository was added: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_dependency_is_found_by_its_commit_when_no_name_matches() {
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/infra"],
+        refused: vec!["api"],
+        ..five_repositories(["web", "api", "docs", "infra", "tools"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let looked: Vec<&str> = calls
+        .iter()
+        .filter_map(|call| call.strip_prefix("look:"))
+        .map(|call| call.split(':').next().unwrap())
+        .collect();
+    // The thread's own checkout first, a refused repository skipped, nothing after the find.
+    assert_eq!(
+        looked,
+        [
+            "/sandbox/repos/web",
+            "/sandbox/repos/docs",
+            "/sandbox/repos/infra"
+        ],
+        "{calls:?}"
+    );
+    assert_eq!(fake.count("checkout:tools"), 0, "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_checkout_the_thread_already_has_is_named_and_nothing_is_checked_out() {
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/web"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("checkout:"), 0, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("steer:") && call.contains("/sandbox/repos/web")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_dependency_no_repository_has_is_the_members_question() {
+    let fake = five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+        .with_sessions(&["idle"])
+        .with_reports(vec![blocked_on("https://github.com/gethamster/adam.git")]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert!(result["question"].as_str().unwrap().contains(PINNED));
+    assert_eq!(fake.count("steer:"), 0, "the session got no further turn");
+
+    // A session that is given the repository and still cannot fetch is not given it twice.
+    let fake = Fake {
+        holders: vec!["/sandbox/repos/oss-adam"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        blocked_on("https://github.com/gethamster/adam.git"),
+        blocked_on("https://github.com/gethamster/adam.git"),
+    ]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("steer:"), 1, "{:?}", fake.calls());
+    assert_eq!(fake.count("checkout:"), 1, "{:?}", fake.calls());
+
+    // A repository that could not be looked in is not a question for a member: the same
+    // call looks again.
+    let fake = Fake {
+        refused: vec!["infra"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![blocked_on("https://github.com/gethamster/adam.git")]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("tessera/infra could not be checked out"),
+        "{result}"
+    );
+    assert!(
+        result["next"]
+            .as_str()
+            .unwrap()
+            .contains("same operationId")
+    );
+
+    // What is not a commit never reaches Git.
+    let unusable = Report::parse(
+        r#"{"status":"blocked","blocked":"Which branch?","dependency":{"url":"https://example.com/a.git","commit":"--upload-pack=x"}}"#,
+    );
+    let fake = five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+        .with_sessions(&["idle"])
+        .with_reports(vec![unusable]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("look:") + fake.count("checkout:"), 0);
 }
 
 #[tokio::test]
@@ -965,6 +1175,7 @@ fn the_guide_is_written_where_the_task_names_it() {
         "/sandbox/.coding/report.json",
         "\"status\": \"delivered\"",
         "\"status\":\"blocked\"",
+        "\"dependency\":{\"url\":",
         "never a command you wrote only so that it passes",
     ] {
         assert!(GUIDE.contains(needle), "{needle}");
