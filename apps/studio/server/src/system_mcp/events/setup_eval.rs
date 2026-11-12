@@ -35,7 +35,6 @@ mod edges;
 #[path = "setup_resume_eval.rs"]
 mod resume;
 use crate::system_mcp::{server::INSTRUCTIONS, setup, source};
-use std::os::unix::fs::PermissionsExt;
 
 /// Studio's public origin: HTTPS, so the Claude sign-in takes a pasted code as hosted Studio does.
 const ORIGIN: &str = "https://studio.example";
@@ -315,29 +314,6 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
     Ok(())
 }
 
-/// `claude setup-token` as the pinned client draws it on a PTY: it prints the paste-code link
-/// and waits for a code that never comes.
-fn claude(directory: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    let pins: Value = serde_json::from_str(include_str!("../../../../provider-clients.json"))?;
-    let pin = pins["clients"]["claude"]["version"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("provider-clients.json pins claude"))?;
-    let path = directory.join("claude");
-    std::fs::write(
-        &path,
-        format!(
-            r#"#!/bin/sh
-[ "${{1-}}" = --version ] && {{ echo '{pin} (Claude Code)'; exit 0; }}
-manual="https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=eval"
-printf "Browser didn't open? Use the url below to sign in\r\n\033]8;id=a;%s\007%s\033]8;;\007\r\nPaste code here if prompted > " "$manual" "$manual"
-while read -r line; do :; done
-"#
-        ),
-    )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
-    Ok(path)
-}
-
 /// Studio's GitHub App, pointed at the fake, as the tenant's own App with a key made for
 /// this run and registered with the fake.
 async fn github_app(
@@ -381,11 +357,9 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
     };
     let (github, api) = system_github_authority::fake::GitHub::serve().await?;
     github_app(&github, &api).await?;
-    let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
     unsafe {
-        std::env::set_var("SYSTEM_CLAUDE_BINARY", claude(client.path())?);
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
     }

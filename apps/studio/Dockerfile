@@ -10,13 +10,6 @@ COPY apps/studio/docs/*-eval-contracts.md /src/docs/
 COPY apps/studio/evals /src/evals
 RUN npm run build
 
-# Studio's subscription sign-in clients (Settings → Providers), pinned in
-# apps/studio/provider-clients.json and verified against those pins.
-FROM node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2 AS provider-clients
-COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
-COPY apps/studio/scripts/provider-clients.mjs /src/apps/studio/scripts/provider-clients.mjs
-RUN node --use-env-proxy /src/apps/studio/scripts/provider-clients.mjs /clients
-
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /src/apps/studio/server
 COPY packages/github-authority /src/packages/github-authority
@@ -24,13 +17,16 @@ COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
 COPY packages/sandbox-credential-relay /src/packages/sandbox-credential-relay
 COPY packages/product-inventory /src/packages/product-inventory
-COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
+# Studio's tests use system-sandbox-access (a dev-dependency); Cargo still reads its
+# manifest and path dependencies when it resolves the locked release build.
+COPY packages/sandbox-access /src/packages/sandbox-access
+COPY packages/platform-telemetry /src/packages/platform-telemetry
+COPY apps/agent/extensions/sandbox-network-profile /src/apps/agent/extensions/sandbox-network-profile
+COPY apps/agent/extensions/sandbox-placement-policy /src/apps/agent/extensions/sandbox-placement-policy
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates
 COPY apps/studio/server/src ./src
 COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-version
-# Hosted Claude sign-in refuses a client other than this pin.
-COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
 # Source snapshots can preserve mtimes older than the shared Cargo target cache.
 # Refresh copied inputs when this layer runs so Cargo recompiles the current source.
 # Each architecture keeps its own caches, so AMD64 and ARM64 builds neither wait on
@@ -49,7 +45,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=backend /studio /usr/local/bin/studio
 COPY --from=web /src/web/dist /app/web
 COPY packages/dependency-preparation/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
-COPY --from=provider-clients /clients/ /usr/local/bin/
 COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 # Studio reports this revision in its error telemetry; it reads the sidecar beside its
 # executable. Keep this last so only this small layer changes from commit to commit.

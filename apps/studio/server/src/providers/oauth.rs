@@ -271,15 +271,6 @@ pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) ->
     })
 }
 
-/// `STUDIO_PROVIDER_SIGNIN=hosted` makes a loopback installation use the hosted
-/// sign-in (Claude shows a code the member pastes back) instead of a loopback
-/// listener, so a local stack can exercise the path hosted members take.
-const SIGNIN_SETTING: &str = "STUDIO_PROVIDER_SIGNIN";
-
-fn forced_hosted() -> bool {
-    std::env::var(SIGNIN_SETTING).is_ok_and(|value| value == "hosted")
-}
-
 async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<Value> {
     authorize(&state, &user, &request).await?;
     let mut callback = url::Url::parse(&state.config.public_origin)
@@ -355,8 +346,7 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
     } else {
         let login = match attempt.request.library_id.as_str() {
             "codex" | "claude-code" => {
-                super::oauth_native::start(&attempt.request.library_id, !local || forced_hosted())
-                    .await
+                super::oauth_native::start(&attempt.request.library_id).await
             }
             "cursor" => super::oauth_cursor::start().await,
             _ => Err(AppError::NotFound),

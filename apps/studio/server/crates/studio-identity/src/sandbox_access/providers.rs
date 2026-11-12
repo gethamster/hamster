@@ -331,12 +331,53 @@ impl SandboxAccess {
                     )
                     .await?;
                 if result["imported"] != true {
-                    return Err(Error::Unavailable);
+                    return self
+                        .confirm_refused_import(resolved, &result, nonce, member, organization)
+                        .await;
                 }
             }
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    /// The gateway answered an import without `imported`. It refuses an id it
+    /// already stores with a diagnostic, so a profile that is now visible (for
+    /// example one a concurrent save imported) is success. Otherwise log the
+    /// gateway's diagnostics, which name the reason, and report the refusal.
+    async fn confirm_refused_import(
+        &self,
+        resolved: &Resolved,
+        result: &Value,
+        nonce: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let profile = resolved.profile["id"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?;
+        let stored = match self
+            .provider_rpc(
+                "GetProviderProfile",
+                "GetProviderProfileRequest",
+                "ProviderProfileResponse",
+                json!({"id":profile}),
+                nonce,
+                member,
+                organization,
+            )
+            .await
+        {
+            Ok(existing) => Some(existing),
+            Err(Error::Status(tonic::Code::NotFound)) => None,
+            Err(error) => return Err(error),
+        };
+        refused_import_outcome(
+            profile,
+            resolved.execution_scope.as_str(),
+            result,
+            stored.as_ref(),
+        )
     }
 
     async fn connect_provider_one(
@@ -550,9 +591,79 @@ fn standard_profile(resolved: &Resolved) -> Result<Resolved, Error> {
     .map_err(|_| Error::NotConfigured)
 }
 
+/// Decides a refused import from the profile the gateway shows afterwards.
+fn refused_import_outcome(
+    profile: &str,
+    scope: &str,
+    result: &Value,
+    stored: Option<&Value>,
+) -> Result<(), Error> {
+    match stored {
+        Some(existing) if existing["profile"]["id"] == profile => {
+            let stored_scope =
+                existing["profile"]["annotations"]["system.provider-execution-scope"]
+                    .as_str()
+                    .unwrap_or("process");
+            if stored_scope == scope {
+                Ok(())
+            } else {
+                Err(Error::ExecutionScopeMismatch)
+            }
+        }
+        _ => {
+            // Diagnostics describe the profile definition, never credentials.
+            tracing::warn!(
+                %profile,
+                diagnostics = %result["diagnostics"],
+                "sandbox gateway refused the provider profile"
+            );
+            Err(Error::ProfileRefused)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "dual_tests.rs"]
 mod dual_tests;
+
+#[cfg(test)]
+mod refused_import_tests {
+    use super::*;
+
+    const ID: &str = "connection-0123456789abcdef0123456789abcdef";
+
+    fn stored(scope: Option<&str>) -> Value {
+        let mut annotations = json!({});
+        if let Some(scope) = scope {
+            annotations["system.provider-execution-scope"] = json!(scope);
+        }
+        json!({"profile":{"id":ID,"annotations":annotations}})
+    }
+
+    #[test]
+    fn a_profile_the_gateway_already_stores_is_success() {
+        let refused = json!({"diagnostics":[{"message":"already exists"}]});
+        assert!(refused_import_outcome(ID, "process", &refused, Some(&stored(None))).is_ok());
+        assert!(
+            refused_import_outcome(ID, "sandbox", &refused, Some(&stored(Some("sandbox")))).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_stored_profile_in_another_scope_is_a_mismatch() {
+        let outcome = refused_import_outcome(ID, "sandbox", &json!({}), Some(&stored(None)));
+        assert!(matches!(outcome, Err(Error::ExecutionScopeMismatch)));
+    }
+
+    #[test]
+    fn a_missing_profile_is_a_refusal_not_an_outage() {
+        let outcome = refused_import_outcome(ID, "process", &json!({}), None);
+        assert!(matches!(outcome, Err(Error::ProfileRefused)));
+        let other = json!({"profile":{"id":"connection-other"}});
+        let outcome = refused_import_outcome(ID, "process", &json!({}), Some(&other));
+        assert!(matches!(outcome, Err(Error::ProfileRefused)));
+    }
+}
 
 #[cfg(test)]
 mod runtime_tests {
