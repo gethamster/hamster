@@ -2,8 +2,8 @@
 
 Your team's Supabuild. Every path acts in one project: this connection's home project, or
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
-You have six tools: `create`, `read`, `update`,
-`delete`, `search` and `message`. Each takes a `path` naming a thing; `create`, `update`,
+You have five tools: `read`, `search`, `create`,
+`update` and `message`. Each takes a `path` naming a thing; `create`, `update`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This
 ontology is the whole contract: every path that exists, what each verb does on it, and what
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
@@ -19,10 +19,9 @@ person asks to share feedback with this project.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
 - `update` changes something that exists: answers a question or a message, corrects a private
   fact, records a decision, moves a Source change or an incident to its next step, revokes a
-  credential, or changes this connection's setup.
-- `delete` removes or ends something: stopping a delivery thread's work, the cancel call for a
-  Discovery ask, revoking an invitation or a grant, forgetting a private fact, or stopping the
-  webhook.
+  credential, or changes this connection's setup. It also ends things: stopping a delivery
+  thread's work, the cancel call for a Discovery ask, revoking an invitation, removing a grant,
+  forgetting a private fact, or removing the webhook.
 - `search` finds by words or by a request: published knowledge, the team's terms, or your
   private facts. It changes nothing.
 - `message` sends a message to an agent conversation (a delivery thread or a Discovery ask),
@@ -31,7 +30,8 @@ person asks to share feedback with this project.
 The verbs are the only actions. A step on something that exists is a noun under it, not a new
 verb: `update changes/<changeId>/approval` approves, `update incidents/<incidentId>/closure`
 closes, and `create threads/<threadId>/deliveries/retries` adds a retry. `update` moves a thing
-to its next state; `create` adds a new record under it. A `q` that is one filter of a listing,
+to its next state, including its end state (`cancellation`, `removal`, `revocation`); `create`
+adds a new record under it. There is no `delete`. A `q` that is one filter of a listing,
 as in `signals/traces`, stays on `read`; `search` is for finding by words across a collection.
 
 ## How to call
@@ -39,8 +39,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - `path` is `segment/segment/...` with an optional `?name=value&...` query. A leading `/` is
   optional. IDs are the UUIDs that results give you.
 - `body` is Markdown for the agent that receives it. Say what you want in plain words;
-  nothing in it is read as settings. A path that takes no body refuses one; `read` and
-  `delete` take none.
+  nothing in it is read as settings. A path that takes no body refuses one; `read` takes none.
 - A path or query that holds `?`, `#`, `&` or `%` as text percent-encodes it (`%3F`, `%23`,
   `%26`, `%25`); `+` is a plus sign, not a space. Give each query name once.
 - A change whose path below shows `?key=<key>` needs one: a stable
@@ -73,7 +72,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
   `Waiting for setup: <their request in their words>` so it survives a disconnect, finish
-  what it needs, then `create discovery` with it. Delete that fact only after `create discovery`
+  what it needs, then `create discovery` with it. Forget that fact only after `create discovery`
   accepted it; if it failed, keep the fact for the next try. When what a saved request needs
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
@@ -185,7 +184,7 @@ own, named by its `invocationId`.
 | read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it, with `read messages?state=pending`, when the person asks what waits for them. |
 | read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. For routed teammate questions, the first recorded answer wins. A competing answer returns `alreadyAnswered` with the committed `answeredRequests`, without replacing it or resuming work again. Exact retries recover the original result. |
-| delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
+| update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Supabuild record, returned as the tool result's content:
 `{invocationId, createdAt, status, result?, error?, inputRequests?, progress?, pollAfterMs?}`.
@@ -243,7 +242,7 @@ doing the work.
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. |
 | update | `threads/<threadId>/questions/<questionId>?key=<key>` | required: your answer | Answers a question the thread's agent asked you; the work then continues. Only the asked respondent can answer. A question with `waitForAnswer: false` remains open through completion; its late answer is recorded without reopening the completed thread. Assess the answer against delivered behavior and explicitly request linked follow-up when needed. |
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
-| delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its environment is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
+| update | `threads/<threadId>/cancellation?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its environment is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
 To start a thread, `create discovery` with the delivery request in the body.
 
@@ -510,7 +509,7 @@ working for someone else does. Each fact has a `factId` and a `version`.
 | search | `memory?q=<words>[&limit=1-50][&offset=<n>]` | none | Your facts matching the words, with `nextOffset` while more remain. |
 | create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to, or a request waiting for setup (`Waiting for setup: …`). |
 | update | `memory/<factId>?key=<key>&version=<n>` | required: the corrected fact | Corrects a fact at its current `version`; a stale version is a `conflict`, so read it again. |
-| delete | `memory/<factId>?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Supabuild will not learn it again on its own; only the person can remember it again. |
+| update | `memory/<factId>/removal?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Supabuild will not learn it again on its own; only the person can remember it again. |
 
 Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updated`,
 `restored`, `forgotten`, …) and a `citation`. Supabuild also consolidates what the person says in
@@ -526,13 +525,13 @@ invitation, change membership, or start a Discovery ask.
 |---|---|---|---|
 | read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available invitation handoff. Nothing is sent or changed. |
 | create | `invitations?subject=<identity user ID>` | required: the teammate's name | Organization admin, on an independent installation with its own identity service. Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `signInUrl` and `guidance`. No email is sent: the person sends the teammate `signInUrl`, and the invitation expires after seven days. The same account again renews its pending invitation. |
-| delete | `invitations/<invitationId>` | none | Organization admin, on an independent installation. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
+| update | `invitations/<invitationId>/revocation` | none | Organization admin, on an independent installation. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` sends nothing and is refused with `forbidden` and the `handoff` of
 `read invitations` when it needs a step only the person can take: without `subject`,
 because creating a new identity account needs the person's own Supabuild sign-in within the
 last five minutes, and on a provisioned hosted instance, where the account site holds invitations.
-`delete invitations/<invitationId>` on a provisioned hosted instance is refused the same way. Follow
+`update invitations/<invitationId>/revocation` on a provisioned hosted instance is refused the same way. Follow
 the refusal's `recovery`.
 
 Local agent instruction:
@@ -602,7 +601,7 @@ no longer need.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across the organization. The person must manage access there and be able to delegate each of the role's actions. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
-| delete | `grants/<grantId>` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
+| update | `grants/<grantId>/removal` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
 ## help
 
@@ -735,7 +734,7 @@ only your own connection's webhook.
 |---|---|---|---|
 | read | `webhook` | none | Where events go (host only), which events, and the latest delivery and its error. |
 | update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated` and `setup.updated` (all but `setup.updated` by default). A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
-| delete | `webhook` | none | Stops the webhook. |
+| update | `webhook/removal` | none | Stops the webhook. |
 
 The body here is the Authorization value, sent with every event as given (for example
 `Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.

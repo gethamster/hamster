@@ -1,4 +1,6 @@
-//! System's MCP tools: `create`, `read`, `update`, `delete`, `search` and `message`. Each takes
+//! System's MCP tools: `read`, `search`, `create`, `update` and `message`. `delete` is no longer
+//! listed: ending a thing is `update` to its end state, and a `delete` call is refused with
+//! that call (`MOVED`). Each takes
 //! a resource path from the ontology (`ontology.md`, served by `read /` and as `system://ontology`) and,
 //! where a path says so, a freeform Markdown body. A route turns the verb and path into one
 //! Studio operation under the caller's verified grant; the arguments it builds are checked
@@ -63,7 +65,7 @@ impl Verb {
                 "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
-                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Supabuild link where the item has one."
@@ -95,9 +97,9 @@ impl Verb {
     /// can fetch from the web, and both Chief and the delivery agents publish knowledge,
     /// which may change or remove a still-proposed document (decided ones are refused,
     /// `knowledge_files` `lifecycle_guard`). Their own records only add, but the turn they
-    /// start can overwrite, so they stay destructive. `delete` stays inside Studio: it stops
-    /// a delivery thread's work (deleting its sandbox), forgets a fact, removes the webhook,
-    /// or is the cancel call for an ask. Every change is keyed in its path or replays by its content, so
+    /// start can overwrite, so they stay destructive. `update` also ends things: it stops a
+    /// delivery thread's work (deleting its sandbox), forgets a fact, removes the webhook or a
+    /// grant, revokes an invitation, or is the cancel call for an ask. Every change is keyed in its path or replays by its content, so
     /// the same arguments apply at most once: each tool is idempotent.
     fn annotations(self) -> Value {
         let mut hints = match self {
@@ -141,9 +143,19 @@ impl Verb {
     }
 }
 
+/// The verbs `tools/list` lists. `Delete` still parses, so a client that kept the old list is
+/// told the update that replaced its call.
+pub const LISTED: [Verb; 5] = [
+    Verb::Create,
+    Verb::Read,
+    Verb::Update,
+    Verb::Search,
+    Verb::Message,
+];
+
 /// Tool definitions as `tools/list` returns them.
 pub fn definitions() -> Vec<Value> {
-    Verb::ALL
+    LISTED
         .into_iter()
         .map(|verb| {
             json!({

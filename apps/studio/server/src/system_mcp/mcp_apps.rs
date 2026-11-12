@@ -1,5 +1,5 @@
 //! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees seven card tools beside the
-//! six path tools, and the MCP Apps view that renders them; a pinned card host also gets the
+//! five path tools, and the MCP Apps view that renders them; a pinned card host also gets the
 //! routing paragraph. Each card tool translates its arguments to one path call and runs it through the
 //! same route, schema, grant, links and untrusted marking as the path tools, then shapes the
 //! successful result for its card. The cards reach nothing the path tools don't; which tools a

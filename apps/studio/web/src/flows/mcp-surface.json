@@ -805,15 +805,15 @@
     },
     {
       "server": "instance",
-      "name": "delete invitations/<invitationId>",
+      "name": "update invitations/<invitationId>/revocation",
       "description": "Permanently revokes a pending invitation on an independent installation with its own identity service, including eligible capability-owned Standalone installations whose identity mode remains hosted. Confirm with the person first. Provisioned hosted tenant requests are refused with account-site handoff guidance; this operation does not withdraw an account invitation. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
-      "verb": "delete",
-      "path": "invitations/<invitationId>",
+      "verb": "update",
+      "path": "invitations/<invitationId>/revocation",
       "availability": [
         "localOrSelfHostedOnly"
       ]
@@ -856,15 +856,15 @@
     },
     {
       "server": "instance",
-      "name": "delete grants/<grantId>",
+      "name": "update grants/<grantId>/removal",
       "description": "Removes a role grant immediately. No body or request key is accepted.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. On the resource whose grant you remove, you must be allowed to manage access, delegate permissions, and perform every action included in that grant.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
-      "verb": "delete",
-      "path": "grants/<grantId>",
+      "verb": "update",
+      "path": "grants/<grantId>/removal",
       "availability": []
     },
     {
@@ -1198,7 +1198,7 @@
     },
     {
       "server": "instance",
-      "name": "delete threads/<threadId>?key=<key>",
+      "name": "update threads/<threadId>/cancellation?key=<key>",
       "description": "Permanently stops a thread’s work, withdraws unsent messages and questions, and retires its sandbox. Completed threads cannot be stopped, and repeating a stopped request is safe. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires thread comment and execute permissions.",
@@ -1214,8 +1214,8 @@
       ],
       "surface": "path",
       "cardOnly": false,
-      "verb": "delete",
-      "path": "threads/<threadId>?key=<key>",
+      "verb": "update",
+      "path": "threads/<threadId>/cancellation?key=<key>",
       "availability": []
     },
     {
@@ -1758,15 +1758,15 @@
     },
     {
       "server": "instance",
-      "name": "delete discovery/<invocationId>",
+      "name": "update discovery/<invocationId>/cancellation",
       "description": "Returns finished Chief requests unchanged and refuses cancellation of active work. Completed, failed or cancelled requests return unchanged, while other states conflict without stopping active work. The instance bearer token must be valid, unexpired and unrevoked. The conversation must be in the same organization and project. Recipients cannot cancel.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the MCP conversation’s creator with full conversation read and current source permissions may request cancellation.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
-      "verb": "delete",
-      "path": "discovery/<invocationId>",
+      "verb": "update",
+      "path": "discovery/<invocationId>/cancellation",
       "availability": []
     },
     {
@@ -2756,15 +2756,15 @@
     },
     {
       "server": "instance",
-      "name": "delete webhook",
+      "name": "update webhook/removal",
       "description": "Stops event deliveries to this connection’s webhook. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may change only the current connection’s webhook.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
-      "verb": "delete",
-      "path": "webhook",
+      "verb": "update",
+      "path": "webhook/removal",
       "availability": []
     },
     {
@@ -2932,7 +2932,7 @@
     },
     {
       "server": "instance",
-      "name": "delete memory/<factId>?key=<key>&version=<n>",
+      "name": "update memory/<factId>/removal?key=<key>&version=<n>",
       "description": "Forgets a fact and prevents relearning it until you explicitly ask to remember it again. The expected current version is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
@@ -2944,8 +2944,8 @@
       ],
       "surface": "path",
       "cardOnly": false,
-      "verb": "delete",
-      "path": "memory/<factId>?key=<key>&version=<n>",
+      "verb": "update",
+      "path": "memory/<factId>/removal?key=<key>&version=<n>",
       "availability": []
     },
     {
@@ -3317,12 +3317,12 @@
         "instance:read threads/<threadId>/deliveries",
         "instance:message threads/<threadId>?key=<key>",
         "instance:create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>",
-        "instance:delete threads/<threadId>?key=<key>",
+        "instance:update threads/<threadId>/cancellation?key=<key>",
         "instance:create discovery?key=<key>",
         "instance:message discovery/<invocationId>?key=<key>",
         "instance:create feedback?key=<key>[&traceId=<traceId>]",
         "instance:read discovery/<invocationId>",
-        "instance:delete discovery/<invocationId>"
+        "instance:update discovery/<invocationId>/cancellation"
       ]
     },
     {
@@ -3351,7 +3351,7 @@
         "account:list_invitations",
         "instance:read invitations",
         "instance:create invitations?subject=<identity user ID>",
-        "instance:delete invitations/<invitationId>"
+        "instance:update invitations/<invitationId>/revocation"
       ]
     },
     {
@@ -3380,7 +3380,7 @@
         "instance:search memory?q=<words>[&limit=1-50][&offset=<n>]",
         "instance:create memory?key=<key>",
         "instance:update memory/<factId>?key=<key>&version=<n>",
-        "instance:delete memory/<factId>?key=<key>&version=<n>"
+        "instance:update memory/<factId>/removal?key=<key>&version=<n>"
       ]
     },
     {
@@ -3391,7 +3391,7 @@
         "instance:read help",
         "instance:read webhook",
         "instance:update webhook?url=<url>[&events=<event>,<event>]",
-        "instance:delete webhook",
+        "instance:update webhook/removal",
         "instance:read teammates",
         "instance:message teammates/<memberId>?key=<key>",
         "instance:message teammates?key=<key>&to=<memberId>,<memberId>",
@@ -3413,7 +3413,7 @@
         "account:transfer_instance_ownership",
         "instance:read members",
         "instance:create grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]",
-        "instance:delete grants/<grantId>"
+        "instance:update grants/<grantId>/removal"
       ]
     },
     {

@@ -56,7 +56,7 @@ const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.meta.url), 'utf8')).trim();
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
-const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
+const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message'];
 /** Model tools beside the cards: the path tools alone. Tool problems are `create feedback/tools`. */
 const MODEL_TOOLS = [...PATH_TOOLS];
 /** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
