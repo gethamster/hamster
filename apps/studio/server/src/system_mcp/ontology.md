@@ -598,8 +598,9 @@ and references first; open an available decision card only on request.
 ## github
 
 Connecting the GitHub App is an organization admin's step. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
-When it returns `userCode`, send one short message, two or three sentences: install the App
-with `installUrl` on the account that owns the code (leave this out when the person says it
+When it returns `userCode`, send one short message, two or three sentences: why, in a few
+words (Supabuild works on their code in GitHub, so it needs access to their repositories);
+install the App with `installUrl` on the account that owns the code (leave this out when the person says it
 is already installed), then enter `userCode` at `verificationUri` and click Authorize, and
 you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later
 setup steps, and do not ask them to tell you when they are done. If you can run commands
