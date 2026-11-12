@@ -50,6 +50,19 @@ async fn session_grant(
 fn valid_session(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
+/// [`admit`] as a workspace or the host Agent calls it, for contract tests.
+#[cfg(test)]
+pub(crate) async fn admit_for_test(
+    state: &AppState,
+    headers: HeaderMap,
+    input: Value,
+) -> AppResult<Value> {
+    let input = serde_json::from_value(input)
+        .map_err(|_| AppError::Invalid("Provide a native admission.".into()))?;
+    admit(State(state.clone()), headers, Json(input))
+        .await
+        .map(|Json(admitted)| admitted)
+}
 async fn admit(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -70,6 +83,9 @@ async fn admit(
     crate::team_work::workspace::require_project(&workspace, grant.org_id, grant.project_id)?;
     // Existing roots keep their qualified runtime when the organization's
     // default changes. The live grant is still revalidated on every admission.
+    let booted_revision = workspace
+        .as_ref()
+        .and_then(|binding| binding.revision.clone());
     let existing = sqlx::query("SELECT b.conversation_id,c.runtime_url,c.application_id,c.application_revision,c.execution_tenant,c.execution_project FROM intelligence_external_native_sessions b JOIN agent_conversations c ON c.id=b.conversation_id WHERE b.external_grant_id=$1 AND b.root_session_id=$2")
         .bind(grant.id).bind(&input.session_id).fetch_optional(&state.pool).await?;
     let execution = if let Some(row) = existing.as_ref() {
@@ -89,7 +105,13 @@ async fn admit(
                 .ok_or(AppError::Forbidden)?,
         }
     } else {
-        clients::organization_execution(grant.org_id)?
+        let mut execution = clients::organization_execution(grant.org_id)?;
+        // A workspace generation works under the revision it booted with (its binding
+        // records it), which a later release leaves behind the organization's.
+        if let Some(revision) = booted_revision.clone() {
+            execution.revision = revision;
+        }
+        execution
     };
     if execution.application_id != input.application_id
         || execution.revision != input.application_revision
@@ -108,6 +130,7 @@ async fn admit(
         "external-native-{}",
         hex::encode(Sha256::digest(format!("{}:{}", grant.id, input.session_id)))
     );
+    let created = existing.is_none();
     let conversation = if let Some(row) = existing {
         row.get("conversation_id")
     } else {
@@ -129,6 +152,15 @@ async fn admit(
         ))
         .execute(&mut *tx)
         .await?;
+    // A new root is created under the organization's revision; it belongs to its
+    // workspace generation's.
+    if let Some(revision) = booted_revision.filter(|_| created) {
+        sqlx::query("UPDATE agent_conversations SET application_revision=$2 WHERE id=$1 AND harness_session_id IS NULL AND application_revision IS DISTINCT FROM $2")
+            .bind(conversation)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+    }
     let row=sqlx::query("SELECT org_id,project_id,creator_id,application_id,application_revision,runtime_url,harness_session_id FROM agent_conversations WHERE id=$1 FOR UPDATE").bind(conversation).fetch_one(&mut *tx).await?;
     if row.get::<Uuid, _>("org_id") != grant.org_id
         || row.get::<Option<Uuid>, _>("project_id") != Some(grant.project_id)

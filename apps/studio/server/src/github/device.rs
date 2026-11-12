@@ -2,19 +2,22 @@
 //! the App and enters the code on GitHub. Nothing redirects back to Studio, so their
 //! browser needs no Studio sign-in. Studio asks GitHub, through whoever holds the App's
 //! key, until they approve it or the code expires, then connects the installations
-//! they can push in, as the browser callback does.
-use super::{GitHubApp, flows};
+//! they can push in, as the browser callback does. The pending codes live in the
+//! database, so a replaced Studio pod does not lose them.
+use super::{
+    GitHubApp,
+    device_store::{self, Ended},
+    flows,
+};
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+pub(crate) use device_store::progress;
 
 /// How the newest device code of a member, for one organization, stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,25 +30,10 @@ pub(crate) enum Progress {
     Failed(String),
 }
 
-struct Pending {
-    handle: String,
-    progress: Progress,
-}
-
-// ponytail: in memory, for one Studio process. A restart drops the codes in
-// progress and readiness shows none, so the agent starts again.
-static DEVICES: LazyLock<Mutex<HashMap<(Uuid, Uuid), Pending>>> = LazyLock::new(Default::default);
-
-fn devices() -> std::sync::MutexGuard<'static, HashMap<(Uuid, Uuid), Pending>> {
-    DEVICES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Start a device code for `member` to connect `org`'s installations, and wait for
-/// it in the background. `None` when the App's holder cannot start one (device flow
-/// off on the App, or a sandbox access older than device codes): the connect link
-/// is then the only way.
+/// Start a device code for `member` to connect `org`'s installations. It is kept in
+/// the database, and [`run`] asks GitHub until they approve it or it expires.
+/// `None` when the App's holder cannot start one (device flow off on the App, or a
+/// sandbox access older than device codes): the connect link is then the only way.
 pub(super) async fn start(
     state: &AppState,
     app: &GitHubApp,
@@ -59,21 +47,21 @@ pub(super) async fn start(
             return None;
         }
     };
-    devices().insert(
-        (org, member),
-        Pending {
-            handle: started.handle.clone(),
-            progress: Progress::Waiting,
-        },
-    );
-    tokio::spawn(wait(
-        state.clone(),
-        member,
+    // ponytail: GitHub's interval plus its 5-second slow_down step, so one pace suits both answers.
+    let pace = started.interval.max(5) + 5;
+    if let Err(error) = device_store::begin(
+        &state.pool,
         org,
-        started.handle,
+        member,
+        &started.handle,
         started.expires_in,
-        started.interval,
-    ));
+        pace,
+    )
+    .await
+    {
+        tracing::warn!(%error, "GitHub device code could not be kept; only the connect link is offered");
+        return None;
+    }
     Some(json!({
         "userCode": started.user_code,
         "verificationUri": started.verification_uri,
@@ -81,81 +69,84 @@ pub(super) async fn start(
     }))
 }
 
-/// How the member's newest device code for `org` stands, if they started one and
-/// it did not connect.
-pub(crate) fn progress(org: Uuid, member: Uuid) -> Option<Progress> {
-    devices()
-        .get(&(org, member))
-        .map(|pending| pending.progress.clone())
-}
+/// How long `read source?wait=github` holds the call: under the shortest client
+/// timeouts, which give up at about 60 seconds.
+const WAIT: Duration = Duration::from_secs(45);
 
-fn is_newest(org: Uuid, member: Uuid, handle: &str) -> bool {
-    devices()
-        .get(&(org, member))
-        .is_some_and(|pending| pending.handle == handle)
-}
-
-async fn wait(
-    state: AppState,
-    member: Uuid,
-    org: Uuid,
-    handle: String,
-    expires_in: u64,
-    interval: u64,
-) {
-    let deadline = Instant::now() + Duration::from_secs(expires_in);
-    // ponytail: GitHub's interval plus its 5-second slow_down step, so one pace suits both answers.
-    let every = Duration::from_secs(interval.max(5) + 5);
-    loop {
-        tokio::time::sleep(every).await;
-        // A newer code replaced this one: that one reports.
-        if !is_newest(org, member, &handle) {
-            return;
-        }
-        if Instant::now() >= deadline {
-            return settle(&state, org, member, &handle, Err(AppError::LoginExpired)).await;
-        }
-        let answer = match GitHubApp::current().await {
-            Ok(app) => app.authority.device_link(&handle, member, org).await,
-            Err(error) => Err(error),
-        };
-        let result = match answer {
-            Ok(None) | Err(AppError::Unavailable(_)) => continue,
-            Ok(Some(linked)) => flows::finish_link(&state, member, Some(org), &linked).await,
-            Err(AppError::ReauthenticationRequired) => Err(AppError::LoginExpired),
-            Err(error) => Err(error),
-        };
-        return settle(&state, org, member, &handle, result).await;
+/// Hold until the member's device code for `org` stops waiting (approved, expired or
+/// failed) or [`WAIT`] passes. Returns at once when no code is waiting.
+pub(crate) async fn until_settled(state: &AppState, org: Uuid, member: Uuid) {
+    let deadline = Instant::now() + WAIT;
+    while matches!(
+        progress(&state.pool, org, member).await,
+        Ok(Some(Progress::Waiting))
+    ) && Instant::now() < deadline
+    {
+        // ponytail: polls the table each 250 ms; a Notify if many agents wait at once.
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
+/// Ask GitHub about every device code that is due, on every Studio pod. A pod
+/// claims a row before it asks, so a code is asked once per pace however many
+/// pods run, and a code a replaced pod left is finished by the next pod.
+pub async fn run(state: AppState) {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        match device_store::claim_due(&state.pool).await {
+            Ok(due) => {
+                for code in due {
+                    tokio::spawn(poll(state.clone(), code));
+                }
+            }
+            Err(error) => tracing::warn!(%error, "GitHub device codes pending"),
+        }
+    }
+}
+
+async fn poll(state: AppState, code: device_store::Due) {
+    let device_store::Due {
+        org,
+        member,
+        handle,
+        expired,
+    } = code;
+    if expired {
+        return settle(&state, org, member, &handle, Err(AppError::LoginExpired)).await;
+    }
+    let answer = match GitHubApp::current().await {
+        Ok(app) => app.authority.device_link(&handle, member, org).await,
+        Err(error) => Err(error),
+    };
+    let result = match answer {
+        Ok(None) | Err(AppError::Unavailable(_)) => return,
+        Ok(Some(linked)) => flows::finish_link(&state, member, Some(org), &linked).await,
+        Err(AppError::ReauthenticationRequired) => Err(AppError::LoginExpired),
+        Err(error) => Err(error),
+    };
+    settle(&state, org, member, &handle, result).await;
+}
+
 /// Record how the code ended and tell the member's agent, as the callback does.
+/// Only the pod that ends the newest code tells them.
 async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result: AppResult<()>) {
     let detail = result
         .as_ref()
         .err()
         .map(|error| flows::failure_detail(flows::failure_code(error)));
-    {
-        let mut devices = devices();
-        if devices
-            .get(&(org, member))
-            .is_some_and(|pending| pending.handle == handle)
-        {
-            match (&result, &detail) {
-                (Ok(()), _) => {
-                    devices.remove(&(org, member));
-                }
-                (Err(AppError::LoginExpired), _) => {
-                    if let Some(pending) = devices.get_mut(&(org, member)) {
-                        pending.progress = Progress::Expired;
-                    }
-                }
-                (Err(_), detail) => {
-                    if let Some(pending) = devices.get_mut(&(org, member)) {
-                        pending.progress = Progress::Failed(detail.clone().unwrap_or_default());
-                    }
-                }
-            }
+    let ended = match (&result, &detail) {
+        (Ok(()), _) => Ended::Connected,
+        (Err(AppError::LoginExpired), _) => Ended::Expired,
+        (Err(_), detail) => Ended::Failed(detail.as_deref().unwrap_or_default()),
+    };
+    match device_store::end(&state.pool, org, member, handle, ended).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, %member, "a GitHub device code end was not recorded");
+            return;
         }
     }
     match (&result, detail) {

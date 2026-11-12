@@ -53,22 +53,22 @@ impl Verb {
     fn description(self) -> &'static str {
         match self {
             Verb::Search => {
-                "Search Studio by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
+                "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one item or list a collection in Studio by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
+                r#"Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Create something new in Studio by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, share the person's feedback with this project (feedback, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
+                "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, share the person's feedback with this project (feedback, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
-                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
-                ". Returns the result as JSON, with a Studio link where the item has one."
+                ". Returns the result as JSON, with a Supabuild link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                "Cancel or remove something in Supabuild by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
             }
             Verb::Message => {
                 "Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -79,12 +79,12 @@ impl Verb {
     /// A person-readable name, shown by clients that list tools.
     fn title(self) -> &'static str {
         match self {
-            Verb::Create => "Create in Studio",
-            Verb::Read => "Read from Studio",
-            Verb::Update => "Update in Studio",
-            Verb::Delete => "Delete from Studio",
-            Verb::Search => "Search Studio",
-            Verb::Message => "Message a Studio agent",
+            Verb::Create => "Create in Supabuild",
+            Verb::Read => "Read from Supabuild",
+            Verb::Update => "Update in Supabuild",
+            Verb::Delete => "Delete from Supabuild",
+            Verb::Search => "Search Supabuild",
+            Verb::Message => "Message a Supabuild agent",
         }
     }
 
@@ -453,7 +453,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             crate::system_mcp::people::REMOVE_GRANT,
             object(json!({"grantId": uuid()}), &["grantId"]),
         ),
-        ("source.get", object(json!({}), &[])),
+        (
+            "source.get",
+            object(json!({"wait":{"type":"string","enum":["github"]}}), &[]),
+        ),
         (
             crate::system_mcp::source::LIST_OPERATION,
             object(json!({}), &[]),
@@ -804,7 +807,7 @@ pub(super) fn failure(error: AppError) -> (u16, String) {
     let status = error.into_response().status().as_u16();
     let message = match status {
         501 | 503 => message,
-        500.. => "Studio could not complete this request.".into(),
+        500.. => "Supabuild could not complete this request.".into(),
         _ => message,
     };
     (status, message)
@@ -856,18 +859,21 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this organization's members, roles, groups, grants and pending invitations are visible.".into(),
         ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
+        ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Supabuild link); once it is done, read source again.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an organization admin can connect GitHub. Tell the person an admin has to do it, then read source again.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
+        // Sign-in attempts live in the server process, so a restart (such as a release
+        // rollout) drops them along with any code already pasted.
+        ("not_found", _) if route.entity() == "providers" => "This sign-in no longer exists, for example because Supabuild restarted. Tell the person the sign-in has to start again, call update providers/subscription again, and send the new authorizationUrl. A code from the old sign-in does not work.".into(),
         ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
         ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
         ("conflict", _) if route.entity() == "changes" => "Nothing changed. Read changes/<changeId> (or read changes) for its current id, state, headSha and blockers, then call again with that exact head, or a new key if this one named a different change.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
-        ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Studio, then read source again.".into(),
+        ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Supabuild, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
@@ -947,7 +953,7 @@ pub fn thread_next_step(status: &Value) -> String {
             .filter_map(|item| link(&item["studioUrl"]))
             .collect::<Vec<_>>();
         return with_links(format!(
-            "Review the Thread’s {} repository changes in Studio. {}",
+            "Review the Thread’s {} repository changes in Supabuild. {}",
             changes.len(),
             links.join(" ")
         ));
@@ -978,12 +984,12 @@ pub fn thread_next_step(status: &Value) -> String {
     // anyone else who can approve.
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
-            "The change is awaiting your approval — approve and merge it with {}, or in Studio: {review}",
+            "The change is awaiting your approval — approve and merge it with {}, or in Supabuild: {review}",
             act("approval")
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
-            "The change is awaiting approval by someone with organization admin access in Studio: {review}"
+            "The change is awaiting approval by someone with organization admin access in Supabuild: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"
@@ -995,19 +1001,19 @@ pub fn thread_next_step(status: &Value) -> String {
         }),
         Some("held") => attention(),
         Some("available") if delivered && change["canReview"] == true => with_links(format!(
-            "Delivered. The change is ready to submit for review — submit it with {}, or in Studio: {review}",
+            "Delivered. The change is ready to submit for review — submit it with {}, or in Supabuild: {review}",
             act("submission")
         )),
         Some("available") if delivered => with_links(format!(
             "Delivered. The change waits for someone with write access to Git to submit it: {review}"
         )),
-        _ if delivered => format!("{} Studio: {studio}", with_links("Delivered.".into())),
+        _ if delivered => format!("{} Supabuild: {studio}", with_links("Delivered.".into())),
         _ => {
             let attention = &status["attention"];
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
-                Some(stage) => format!("{label}: {stage}. Studio: {studio}"),
-                None => format!("{label}. Studio: {studio}"),
+                Some(stage) => format!("{label}: {stage}. Supabuild: {studio}"),
+                None => format!("{label}. Supabuild: {studio}"),
             }
         }
     }

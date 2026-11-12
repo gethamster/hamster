@@ -36,16 +36,46 @@ checkpoints and calls `team.suspend` once, at the end of its turn. System record
 that ask and moves it to `suspend_requested` once no preview of the thread has been
 used for 10 minutes, or at the latest 60 minutes after the ask; a delivery before
 then withdraws it. System also asks for a generation a preview woke with no message
-to run, and requests suspension of any thread whose runtime never asks, 70 minutes
-after its last message, completion and preview use or 60 minutes into a preview's
-hold, and only 70 minutes after its generation's last code checkpoint (a running
-coding session takes one about once a minute), even mid-turn; its stop then waits
-for that turn. System observes the
-finished turn from Adam history (no inference); the
-owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
-holds every message from `suspend_requested` until then. Each wake activates the
-next System generation; System refuses stale or concurrent activations, and the
-owner holds an exclusive lock on its runtime so a second owner cannot start.
+to run, and requests suspension of any thread whose runtime never asks, including
+failed or blocked threads that saved no draft, 70 minutes after its last message,
+completion and preview use or 60 minutes into a preview's hold. It also waits
+70 minutes after the generation's last code checkpoint. A live coding process
+renews its observation about once a minute through the existing supervisor watcher,
+independently of checkpoint capture. A coding run's protection is a lease that
+live reports and checkpoints renew for 70 minutes, not proof that the process
+has died. A live run whose reports and checkpoints both stop arriving for that
+long can be stopped; its files are kept and a retry wakes it.
+A missing terminal callback cannot block suspension forever. Failed terminal
+reports are retried, including attempts already ended when the watcher starts.
+System observes the finished turn from Adam history before allowing the stop;
+validation within that turn must finish too. A thread whose history cannot be
+read is not stopped. A thread whose turn is still running is not stopped while
+it shows signs of work; a working turn is never stopped.
+A hung turn does not hold a thread. A thread is silent when it shows no sign of
+work for 45 minutes: no copied history event, no saved code and no coding report
+since the generation started. When work is running and its thread is silent,
+System records the generation lost. The owner then restarts the same sandbox with
+the installed agent and its files, and the thread continues from the recovery
+notice. After three such restarts in six hours System blocks the work for its
+owner and restarts nothing more. When work is not running and its thread is
+silent, a stop no longer waits for the turn: the sandbox stops with its files,
+and the next message wakes a new generation.
+A preview in use holds its running unit for at most 60 minutes.
+The owner acknowledges, stops exactly that sandbox and records `stopped` after
+checking the adapter's sandbox identity and stopped result. The adapter can
+also report an absent sandbox as stopped; this is not exclusively a directly
+observed provider phase. Admission holds every message from `suspend_requested`
+until then. A retained stop preserves the disk, including uncommitted files;
+without a saved checkpoint it does not protect against later provider disk loss.
+Failed and blocked threads keep their disk; a completed thread without a kept
+preview is retired as before.
+Each wake activates the next System generation on the retained sandbox, without
+restoring an older checkpoint over its files. System refuses stale or concurrent
+activations, and the owner holds an exclusive lock on its runtime so a second
+owner cannot start. A failed thread remains failed until retry; suspension alone
+never retries it. Already queued deliveries and `team.retry` wake the thread
+without Chief execution, though a new composer reply to blocked work can still
+require Chief routing.
 
 After each provider start the owner first delivers the installed release's agent
 (`apps/agent/src/minion_owner/delivery.rs`): images carry only the operating
@@ -62,8 +92,33 @@ keeps the agent it started with until its next start: threads are short and stop
 settled. The always-on team workspace moves to a newly installed agent once Studio has
 seen it quiet for five minutes (`quietSeconds`, the signal idle stopping uses): the owner
 ends that generation and reboots the same sandbox in place, keeping its files and Chief's
-sessions, so no Chief turn is interrupted. The image's `/usr/local/bin/system-agent` runs
+sessions, so no Chief turn is interrupted. Activity is a message, a workspace callback, or
+events that a session produced (Studio copies them every two seconds). Reading is not
+activity: neither Studio's transcript copy itself nor a browser that keeps a conversation
+open. A turn counts as quiet only when it produces no event and makes no callback for five
+minutes, for example one command that runs that long. A workspace that is never quiet
+moves after 24 hours on an agent that is no longer the installed one, the limit a
+workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
+During an update, a thread on the earlier agent sends no periodic live reports,
+so only its checkpoints renew the lease between coding operations; a thread
+without a repository has no checkpoints.
+
+A release also changes the application revision in the organization execution grant
+(`execution.json`). The agent in a generation accepts only conversations signed for the
+revision it booted with, so the owner reports that revision when it activates a workspace
+generation (`applicationRevision` in `workspace_activate`). Studio records it on the
+generation's binding, signs for it while that binding is active, and returns it in the
+workspace's desired state. While Studio returns the revision a generation booted with,
+the owner keeps that generation serving when only the revision changes, or the revision
+and the host Agent's address (`runtimeUrl`, which no sandbox uses and a Standalone install
+moves with each Agent revision); it takes the current grant with its next generation,
+usually the agent upgrade above. The conversations of such a workspace take the
+organization's current owner (`runtime_url` and revision) within five minutes and keep
+their sessions, so they hold no retained Agent (`current_owner.rs`). A change to an
+organization, tenant, project or application, or a generation Studio signs no such revision for (an owner or a Studio from
+before this report), still ends the generation at once with "organization execution
+grant changed".
 
 A new team-workspace image alone replaces no workspace: its digest changes on every
 build. A workspace is copied into a sandbox from the installed image only when the
@@ -286,12 +341,24 @@ the same recovery, so a later replacement supersedes the copy like any unsent on
 
 ## Team workspace
 
-Studio requests one Chief workspace for every project (at startup and every ten
-seconds for projects created since), and the owner places it. The privileged
-lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
-and `conversations.message`; Chief delegates delivery with `create_thread`.
-A workspace whose agent stops serving is recorded `workspace_lost` and booted in
-place as its next generation; drafts restore from checkpoints after replacement.
+Studio requests one Chief workspace for each ordinary project at startup and every
+ten seconds for projects created since; the owner places it. Installation telemetry
+has no automatic Studio project or Chief workspace. The privileged lifecycle action
+`workspace_ensure {projectId}` requests an ordinary project workspace immediately.
+Members talk to Chief with `conversations.create` and `conversations.message`;
+Chief delegates delivery with `create_thread`. A workspace whose agent stops serving
+is recorded `workspace_lost` and booted in place as its next generation; drafts
+restore from checkpoints after replacement.
+
+When idle sleep is configured, Studio copies bounded transcripts before stopping
+compute. A silent running turn protects its workspace for at most 30 minutes from
+its recorded start. Completed turns and older stuck turns may sleep once the
+configured quiet period has elapsed.
+
+Connected-agent follow-ups request compute before checking fresh invocation
+status. Scheduled memory work retries an expected startup wait every 15 seconds
+with the same run, conversation and operation, retaining its evidence claim
+without charging an attempt. The existing ten-minute run lease bounds this wait.
 
 ## Not covered here
 

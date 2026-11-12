@@ -912,7 +912,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         progress["summary"],
         format!(
-            "“Events” reported progress: “Running tests.” Open in Studio: http://localhost/#thread={thread}"
+            "“Events” reported progress: “Running tests.” Open in Supabuild: http://localhost/#thread={thread}"
         )
     );
 
@@ -930,7 +930,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         theirs["summary"],
         format!(
-            "“Events” asked a teammate: “Which API?” Open in Studio: http://localhost/#thread={thread}"
+            "“Events” asked a teammate: “Which API?” Open in Supabuild: http://localhost/#thread={thread}"
         )
     );
     let mine = Uuid::new_v4();
@@ -1234,7 +1234,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "{help}"
     );
     // The person approves how a decision is told: in text, and the card when they ask for it.
-    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it.";
+    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it.";
     for said in [&help["suggestion"]["ask"], &help["suggestion"]["onYes"][1]] {
         assert!(
             said.as_str().is_some_and(|s| s.contains(text_first)),
@@ -1305,7 +1305,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         data["summary"],
         format!(
-            "{actor} proposed “Later proposal” for you to accept or reject. Open in Studio: {link}"
+            "{actor} proposed “Later proposal” for you to accept or reject. Open in Supabuild: {link}"
         )
     );
     assert_eq!(

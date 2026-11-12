@@ -156,7 +156,9 @@ async fn trace_link(state: &AppState, grant: &Grant, id: &str) -> Option<Value> 
     .await
     .ok()?;
     let (tenant, project) = required_project_binding(tenant, project).ok()?;
-    let client = Clients::configured(grant.org_id).ok()?;
+    let client = Clients::configured(grant.org_id)
+        .ok()?
+        .within_signals_project(grant.project_id);
     let end = Utc::now();
     let start = end - chrono::Duration::days(30);
     let start = start.to_rfc3339();

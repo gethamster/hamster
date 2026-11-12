@@ -810,7 +810,7 @@ async fn ensure_pinned_claude(binary: &Path, directory: &Path) -> AppResult<()> 
     }
     tracing::warn!(binary = %binary.display(), version, pin, "Hosted Claude sign-in refused an unpinned client");
     Err(AppError::NotConfigured(format!(
-        "Hosted Claude sign-in needs Studio's pinned Claude {pin}. Point SYSTEM_CLAUDE_BINARY at it on this System host."
+        "Hosted Claude sign-in needs Supabuild's pinned Claude {pin}. Point SYSTEM_CLAUDE_BINARY at it on this System host."
     )))
 }
 

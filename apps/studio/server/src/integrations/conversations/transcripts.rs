@@ -346,6 +346,7 @@ pub(crate) async fn sync(
         generation.number,
         start,
         &events,
+        route,
     )
     .await?;
     Ok(Sync::Copied(copied))
@@ -389,6 +390,7 @@ async fn store(
     generation: i64,
     start: i64,
     events: &[Value],
+    route: Option<Uuid>,
 ) -> AppResult<u64> {
     let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
     let Some(&last) = indexes.last() else {
@@ -409,7 +411,18 @@ async fn store(
         .bind(last)
         .execute(&mut *tx)
         .await?;
+    if copied > 0 {
+        crate::team_work::workspace::touch_conversation(&mut *tx, conversation, generation, route)
+            .await?;
+    }
     tx.commit().await?;
+    if copied > 0
+        && crate::tenant_activity::workspace_events(pool, conversation, generation, last, copied)
+            .await
+            .is_err()
+    {
+        tracing::warn!("Managed tenant workspace activity could not be recorded");
+    }
     Ok(copied)
 }
 
@@ -552,6 +565,7 @@ impl Live {
                 self.generation,
                 self.cursor,
                 &events,
+                self.conversation.minion.as_ref().map(|route| route.binding),
             )
             .await?;
             self.cursor += events.len() as i64;
@@ -719,7 +733,8 @@ async fn owner(pool: &PgPool, conversation: Uuid) -> AppResult<Uuid> {
 
 async fn sync_conversation(state: &AppState, conversation: Uuid) -> AppResult<Sync> {
     let actor = owner(&state.pool, conversation).await?;
-    let loaded = match super::load(state, actor, conversation, "read").await {
+    // Reading is not activity in the conversation's workspace; copied events are.
+    let loaded = match super::load_without_activity(state, actor, conversation, "read").await {
         Ok(loaded) => loaded,
         // Access was revoked; nothing may be read on the owner's behalf.
         Err(AppError::Forbidden | AppError::NotFound | AppError::Unauthorized) => {
@@ -747,10 +762,7 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     let Some(conversation) = due else {
         return Ok(false);
     };
-    // New events are activity: a long turn stays on the sync schedule after its message.
-    if let Sync::Copied(1..) = sync_conversation(state, conversation).await? {
-        touch(&state.pool, conversation).await?;
-    }
+    sync_conversation(state, conversation).await?;
     Ok(true)
 }
 

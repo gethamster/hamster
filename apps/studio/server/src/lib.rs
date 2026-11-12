@@ -27,6 +27,7 @@ pub mod telemetry;
 mod telemetry_grpc;
 mod telemetry_http;
 pub mod telemetry_investigation;
+pub(crate) mod tenant_activity;
 pub mod variables;
 pub mod vocabulary;
 pub mod webhooks;
@@ -77,6 +78,14 @@ fn health_response(
     }
     if let Some(snapshot) = snapshot {
         counters.headers(&snapshot, &mut response);
+    }
+    // Tells tenant-manager to delay replacing Studio while a provider sign-in is pending.
+    if let Some(seconds) = providers::rollout_hold_seconds()
+        && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
+    {
+        response
+            .headers_mut()
+            .insert("x-system-rollout-hold", value);
     }
     response
 }

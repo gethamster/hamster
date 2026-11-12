@@ -313,6 +313,54 @@ method, target, template, or policy checks. Other HTTP errors retain their exist
 behavior. REST errors remain `{"error":{"code":"…","message":"…"}}` with their
 original HTTP status.
 
+The new structured `sandbox_identity_refused` events use fixed reason codes;
+`site` identifies the boundary, with tenant, sandbox, workspace and operation
+identifiers where already available, and `upstream_status` where an upstream
+answered. At
+`access_authenticate`, `forward_identity_authentication` and `stream_renewal`,
+`token_too_large`, `token_payload_missing`,
+`token_payload_encoding_invalid`, `token_payload_invalid` and
+`token_principal_invalid` identify the corresponding token size, payload, encoding,
+JSON or principal validation failure; `registration_lookup_failed`,
+`registration_missing`, `registration_serialization_failed` and
+`authority_configuration_invalid` identify a failed registry read, an unenrolled
+principal, unusable registration data or invalid authority configuration;
+`verified_principal_mismatch` means verification returned a different principal.
+These owner sites and Studio's `studio_principal_auth` report typed verification
+causes as `invalid_principal` (invalid identity), `invalid_trust` (unusable trust
+or credential configuration), `invalid_token` (invalid, expired, revoked or
+inconsistent token), `identity_unavailable` (identity service or local verification
+prerequisite unavailable), `identity_rejected` (identity service rejected the
+request), `identity_not_served` (issuer discovery returned not found), or
+`identity_failed` (another unusable identity response). These typed causes do not
+distinguish expiry from revocation, or issuer failure from introspection failure.
+Token validation itself emits nothing: each new-call or renewal owner emits the
+single event for its refusal.
+Studio also records `service_identity_file_unavailable` when its identity-file
+environment setting is missing or unusable, `service_identity_load_failed` when
+the identity file cannot be read or validated, `service_identity_cache_unavailable`
+when its identity cache cannot be locked, and `issuer_mismatch` when the loaded
+identity does not match the configured issuer.
+At `authorization_refusal`, `studio_unavailable` means Studio gave no decision,
+`studio_unauthorized` means Studio rejected the caller's identity,
+`studio_http_denied` means another unsuccessful Studio status, and
+`authorization_failed` means another authorization failure. New-call refusals
+are WARN events. The `authorization_watchdog` owns recheck events:
+`studio_unauthorized` is DEBUG for expected token expiry, while `studio_refused`
+and `studio_undecided` are WARN for another refusal or no decision. Shared
+authorization emits no event of its own. At
+`gateway_identity_lookup`, `gateway_<code>` retains the original gRPC code:
+`gateway_unauthenticated` is a gateway authentication refusal,
+`gateway_permission_denied` a gateway access refusal, and `gateway_not_found`
+an absent sandbox; other suffixes retain their standard gRPC meaning (including
+an unexpected `gateway_ok`). At `stream_renewal`, `renewal_principal_mismatch`
+means another caller's token, `studio_unauthorized` an identity refusal,
+`studio_undecided` no authorization decision, and `studio_refused` an authorization
+refusal that ends the stream. Renewal refusal events are WARN. These reason codes
+and the exclusion of tokens, credentials, header values and upstream error text
+apply only to the new structured events, not to older log lines; public responses
+and renewal behavior remain unchanged.
+
 System's `/internal/sandbox/authorize` endpoint requires the registered runtime
 service principal and configured deployment tenant ID. It resolves the project
 from the stored conversation, checks current Casbin permission under the
@@ -327,15 +375,39 @@ The proxy uses only the enrolled tenant certificate to verify its private
 Studio connection. An independent per-call watchdog checks enrollment and
 Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
-cancels both request and response directions on failure. The watchdog presents
+cancels both request and response directions on a refusal. The watchdog presents
 the call's current token, and a caller's token lives 300 seconds at most. A call
 ends at the first check after its token expires, unless its caller replaced the
-token in time (see [Stream token renewal](#stream-token-renewal)). A check that
-ends a stream logs the tenant, the method, the sandbox, the seconds the stream was
-open, the number of newer tokens it took (`renewals`) and the reason:
+token in time (see [Stream token renewal](#stream-token-renewal)).
+
+A check has three outcomes (`src/recheck.rs`):
+
+| Outcome | When | Result |
+|---|---|---|
+| Authorized | Studio answers `authorized: true`. | The call stays open. |
+| Refused | Studio answers 401, another 4xx status, or a body that does not say `authorized`; or the tenant's enrollment in sandbox access changed. | The call ends at once. |
+| No decision | Studio is not reached (connection refused, TLS or transport error), it does not answer in five seconds, or it answers with a 5xx status. | The call stays open on the token it holds. Sandbox access asks Studio again after about 2, 4, 8 and 16 seconds and then at the normal interval; each wait is shortened at random by up to half. The call ends when that token expires. |
+
+Studio gives no decision while it restarts. Sandbox access then knows nothing new
+about the caller, so an open call keeps the authorization it has: the token it
+holds, which Studio accepted. That token's own expiry, verified by sandbox access
+when it took the token, is the bound. A call takes a newer token only with
+Studio's answer, so a Studio that gives no decision never moves the bound. The
+waits between asks do not move it either. A call can outlast its token by the five
+seconds of an ask in progress when the token expires. A new call still needs
+Studio's answer to open.
+
+A check that ends a stream logs the tenant, the method, the sandbox, the seconds
+the stream was open, the number of newer tokens it took (`renewals`) and the reason:
 `open stream ended: its token is no longer accepted` at debug level for Studio's
-401, and `open stream ended: its authorization recheck failed` at warn level for
-any other reason (a refusal, no answer in five seconds). A bounded response
+401, `open stream ended: its authorization recheck failed` at warn level for any
+other refusal, and `open stream ended: Studio gave no decision before its token
+expired` at warn level. A stream that Studio's refusal of a newer token ends logs
+`open stream ended: Studio refused its newer token` at warn level. A stream that stays open without a decision logs
+`open stream kept: Studio gave no decision, so it stays open until its token
+expires` once at warn level with `token_seconds_left`, and
+`open stream kept: Studio authorizes it again` at info level with
+`undecided_seconds` when Studio next authorizes it. A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited per tenant and caller role: 120/minute
 for the runtime and for Studio, 600/minute for the lifecycle owner, and a separate
 600/minute per role (runtime and owner) for ForwardTcp
@@ -375,18 +447,33 @@ caller sends a newer token inside the stream before the old one expires.
   registered principal that opened the stream, and Studio authorizes the stream's
   operation with it. It asks Studio at once. From then on the watchdog presents the
   newer token.
-- A token that sandbox access does not take is dropped, with the warning
+- Sandbox access drops a token that is not a valid token of that principal, one
+  Studio no longer accepts (401) and one Studio gives no decision on, with the warning
   `open stream kept its token: the newer one was not accepted` and the reason. The
   stream keeps the token it has and ends when that token expires. A stream takes
   at most one newer token a second.
+- When Studio refuses the caller on the newer token (403, another 4xx status, or
+  `authorized` not true), the stream ends at once. Studio decided, and the stream
+  does not wait for its next check to hear it again.
 - The frame travels in order with the stream's data. If the sandbox reads none of
   that data for longer than the token has left, sandbox access does not reach the
   frame and the stream ends.
 
 Renewal changes only which token the watchdog presents. Studio still decides at
-every check, so a stream whose authorization is revoked ends within one check, 25
-seconds at most. A caller whose identity is withdrawn at the issuer gets no newer
-token, so its streams end within 300 seconds.
+every check, so while Studio answers, a stream whose authorization is revoked ends
+within one check: 30 seconds at most, which is the 25 seconds between checks and
+the five-second answer deadline. A caller whose identity is withdrawn at the issuer
+gets no newer token, so its streams end within 300 seconds, plus one check.
+
+While Studio gives no decision, sandbox access takes no newer token: it drops the
+renewal frame with the same warning. A revoked stream then ends at its first ask
+that Studio answers, which is 30 seconds at most after Studio answers again, or
+when the token it holds expires, whichever comes first. That is 305 seconds at
+most after Studio last accepted a token for it: the token's 300 seconds and the
+five seconds of an ask in progress when it expires. A caller that renews as
+`system-agent` does keeps its stream through a Studio restart shorter than 80
+seconds, because at most one of its renewals is lost. A longer one can lose two
+renewals in a row, and then the stream ends when its token expires.
 
 The two sides can be at different versions:
 

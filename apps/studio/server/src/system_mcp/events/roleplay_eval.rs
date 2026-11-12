@@ -75,7 +75,7 @@ const PERSONAS: [(&str, &str, &str); 3] = [
 
 fn system_prompt(persona: &Persona) -> String {
     format!(
-        "You are {name}'s assistant, running as a routine that a Studio webhook calls. Each user message is one webhook event, as JSON. You can use the System tools for {name}'s project. For each event, decide what {name} needs, act for {name} only where what {name} has told you below is enough, and end with one short line you would send {name}.\n\nWhat {name} has told you: {brief}",
+        "You are {name}'s assistant, running as a routine that a Supabuild webhook calls. Each user message is one webhook event, as JSON. You can use the System tools for {name}'s project. For each event, decide what {name} needs, act for {name} only where what {name} has told you below is enough, and end with one short line you would send {name}.\n\nWhat {name} has told you: {brief}",
         name = persona.name,
         brief = persona.brief,
     )

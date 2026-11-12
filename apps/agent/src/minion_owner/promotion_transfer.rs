@@ -6,6 +6,9 @@ use super::{Record, placement::Authority, state::Promotion};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+use sha2::Digest;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 
@@ -28,15 +31,152 @@ pub(super) fn leaves_target_usable(error: &anyhow::Error) -> bool {
     error.downcast_ref::<SourceNotReady>().is_some() || crate::openshell::rpc::rate_limited(error)
 }
 
+/// How one attempt ended without a committed copy.
+#[derive(Debug)]
+pub(super) struct Failed {
+    pub(super) error: anyhow::Error,
+    /// Whether the next copy may go into the same target (`leaves_target_usable`),
+    /// decided from the error of the step that failed and from nothing added later.
+    pub(super) target_usable: bool,
+    /// Whether the attempt already tried to note the failed copy.
+    noted: bool,
+}
+
+impl From<anyhow::Error> for Failed {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            target_usable: leaves_target_usable(&error),
+            error,
+            noted: false,
+        }
+    }
+}
+
+/// Notes of the targets a copy failed in, one empty file each beside the owner's
+/// records. The transfer task writes the note at the moment the copy fails, because
+/// the owner loop may never see that task end: the owner can stop first, or the
+/// loop can drop the finished task when its workspace is not wanted for a moment.
+/// The loop moves each note into the record (`PromotionCreate::reusable`) before it
+/// decides whether a target takes another copy.
+#[derive(Clone, Debug)]
+pub(super) struct FailedCopies {
+    directory: PathBuf,
+}
+
+impl FailedCopies {
+    pub(super) fn new(root: &Path) -> Self {
+        Self {
+            directory: root.join("promotion-failed-copies"),
+        }
+    }
+
+    /// The note's file name: both parts of the target's identity, in a form that is
+    /// safe as a file name whatever the provider calls its sandboxes.
+    pub(super) fn name(target_name: &str, target_id: &str) -> String {
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(format!("{target_name}/{target_id}"))
+        )
+    }
+
+    /// Writes the note. Writing it again changes nothing.
+    fn record(&self, target_name: &str, target_id: &str) -> Result<()> {
+        let first = !self.directory.try_exists()?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.directory)?;
+        if first && let Some(root) = self.directory.parent() {
+            std::fs::File::open(root)?.sync_all()?;
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(self.directory.join(Self::name(target_name, target_id)))?
+            .sync_all()?;
+        std::fs::File::open(&self.directory)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Whether a copy into this target failed. A note that cannot be read counts as
+    /// one: the target is then deleted, as every recorded target was before reuse.
+    pub(super) fn noted(&self, target_name: &str, target_id: &str) -> bool {
+        self.directory
+            .join(Self::name(target_name, target_id))
+            .try_exists()
+            .unwrap_or(true)
+    }
+
+    /// Removes a note the record now holds. A note that stays is read again and
+    /// changes nothing.
+    pub(super) fn clear(&self, target_name: &str, target_id: &str) {
+        let _ = std::fs::remove_file(self.directory.join(Self::name(target_name, target_id)));
+    }
+
+    /// Removes the notes of targets no record plans any more.
+    pub(super) fn prune(&self, planned: &std::collections::HashSet<String>) {
+        let Ok(notes) = std::fs::read_dir(&self.directory) else {
+            return;
+        };
+        for note in notes.flatten() {
+            if note
+                .file_name()
+                .to_str()
+                .is_none_or(|name| !planned.contains(name))
+            {
+                let _ = std::fs::remove_file(note.path());
+            }
+        }
+    }
+}
+
 pub(super) struct Transfer {
     pub(super) placement: Arc<dyn super::placement::Placement>,
     pub(super) source: Record,
     pub(super) intent: Promotion,
     pub(super) target_authority: Authority,
+    pub(super) failed_copies: FailedCopies,
 }
 
 impl Transfer {
-    pub(super) async fn run(self) -> Result<()> {
+    /// Runs one attempt. A failure that condemns the target is noted durably, so the
+    /// next attempt deletes that target whoever makes it. A failed copy is noted in
+    /// `attempt`, before the source recovery; this covers every other failure.
+    pub(super) async fn run(self) -> Result<(), Failed> {
+        let Err(failed) = self.attempt().await else {
+            return Ok(());
+        };
+        if failed.target_usable || failed.noted {
+            return Err(failed);
+        }
+        Err(Failed {
+            error: self.noted(failed.error),
+            target_usable: false,
+            noted: true,
+        })
+    }
+
+    /// Notes that a copy into the target failed, and says so in the error if the
+    /// note could not be written.
+    fn noted(&self, error: anyhow::Error) -> anyhow::Error {
+        let Some(target_id) = self.intent.target_id.as_deref() else {
+            return error;
+        };
+        match self
+            .failed_copies
+            .record(&self.intent.target_name, target_id)
+        {
+            Ok(()) => error,
+            Err(unwritten) => error.context(format!(
+                "the failed copy into {} was not noted: {unwritten}",
+                self.intent.target_name
+            )),
+        }
+    }
+
+    async fn attempt(&self) -> Result<(), Failed> {
         let source = &self.source;
         let intent = &self.intent;
         let source_authority = source
@@ -136,7 +276,18 @@ impl Transfer {
         }
         .await;
         if let Err(error) = transfer {
-            // Source files and identity remain authoritative. A retry discards this target.
+            // Source files and identity remain authoritative. A retry discards this
+            // target unless the copy's own error leaves it usable. Decide that now:
+            // the recovery below can fail too, and its error joins this one's text.
+            let target_usable = leaves_target_usable(&error);
+            // Note a failed copy before the recovery, not after it: the recovery
+            // waits for the source to start, up to minutes, and an owner that stops
+            // in that time ends this task where it waits.
+            let error = if target_usable {
+                error
+            } else {
+                self.noted(error)
+            };
             let recovery = async {
                 super::placement::start(
                     self.placement.as_ref(),
@@ -156,10 +307,15 @@ impl Transfer {
                     .await
             }
             .await;
-            if let Err(recovery) = recovery {
-                return Err(transfer_recovery_error(error, recovery));
-            }
-            return Err(error);
+            let error = match recovery {
+                Ok(()) => error,
+                Err(recovery) => transfer_recovery_error(error, recovery),
+            };
+            return Err(Failed {
+                error,
+                target_usable,
+                noted: !target_usable,
+            });
         }
         Ok(())
     }
@@ -168,7 +324,7 @@ impl Transfer {
 pub(super) struct Pending {
     pub(super) work: Value,
     pub(super) source: Record,
-    pub task: JoinHandle<Result<()>>,
+    pub task: JoinHandle<Result<(), Failed>>,
 }
 
 impl Pending {

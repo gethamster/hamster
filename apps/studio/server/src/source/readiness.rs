@@ -135,7 +135,9 @@ pub(crate) async fn with_connect_link(
         None => "none",
     });
     use crate::github::device::Progress;
-    readiness["githubDeviceCode"] = json!(match crate::github::device::progress(org, actor) {
+    readiness["githubDeviceCode"] = json!(match crate::github::device::progress(pool, org, actor)
+        .await?
+    {
         Some(Progress::Waiting) => "waiting",
         Some(Progress::Expired) => "expired",
         Some(Progress::Failed(detail)) => {
@@ -162,7 +164,7 @@ fn connect_link_step(readiness: &Value) -> Option<&'static str> {
         _ => None,
     }
 }
-const DEVICE_CODE_WAITING: &str = "githubDeviceCode is waiting: the person has not approved userCode on GitHub yet. Tell them to install the App with installUrl on the account that owns the code if they have not, then enter userCode at verificationUri. Studio connects GitHub by itself once they approve; when they say they are done, read source again";
+const DEVICE_CODE_WAITING: &str = "githubDeviceCode is waiting: the person has not approved userCode on GitHub yet. Without a webhook or events subscription, call read source?wait=github, which returns as soon as they approve, for about 2 minutes in all; do not ask them to tell you when they are done";
 const DEVICE_CODE_EXPIRED: &str = "githubDeviceCode is expired: the person did not approve userCode in time. Call update github/installations again and send the new userCode with verificationUri";
 const DEVICE_CODE_FAILED: &str = "githubDeviceCode is failed: the person approved the code, but GitHub did not connect. Follow githubDeviceDetail, which says the next step";
 const CONNECT_LINK_UNOPENED: &str = "githubConnectLink is unopened: the person has not opened redirectUrl yet. Tell them the App install on GitHub is not enough, and send only redirectUrl again";
@@ -173,7 +175,7 @@ const CONNECT_LINK_EXPIRED: &str = "githubConnectLink is expired: the person did
 /// relative link opens nothing from the person's chat.
 fn subscription_fallback(origin: &str) -> String {
     if origin.is_empty() {
-        format!("{SUBSCRIPTION_FALLBACK} in Studio Settings → Providers.")
+        format!("{SUBSCRIPTION_FALLBACK} in Supabuild Settings → Providers.")
     } else {
         format!("{SUBSCRIPTION_FALLBACK} at {origin}/#settings/providers.")
     }
@@ -183,10 +185,10 @@ const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this ch
 const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, send the authorizationUrl, and for claude or codex ask them to paste back the code it shows, then give it to update providers/subscription/code. Cursor has no code: read the attempt after they sign in.";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
-pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
+pub(crate) const APP_MISSING: &str = "Supabuild's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
 /// Studio can't learn its GitHub App right now; it asks again by itself.
 const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
-const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Studio.";
+const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Supabuild.";
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
     rows.into_iter()
@@ -296,19 +298,19 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
         format!("{GITHUB_UNAVAILABLE} Continue with the coding subscription.")
     } else if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
         format!(
-            "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue with the coding subscription."
+            "an organization admin can connect Our Git in Supabuild at {url}. {APP_MISSING} Tell the person once, and continue with the coding subscription."
         )
     } else if readiness["appConfigured"] == false {
         format!("{APP_MISSING} Tell the person once, and continue with the coding subscription.")
     } else if readiness["provider"] == "our_git" {
-        format!("an organization admin can reconnect Our Git in Studio at {url}.")
+        format!("an organization admin can reconnect Our Git in Supabuild at {url}.")
     } else if admin {
         let mut how = Vec::new();
         if let Some(step) = connect_link_step(readiness) {
             how.push(step.to_owned());
         } else if readiness["githubConnected"] == false {
             how.push(
-                "call update github/installations. When it returns userCode, send in one message installUrl (leave it out if they say the App is already installed) and userCode with verificationUri: they install the App on the account that owns the code, then enter the code on GitHub. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Their browser needs no Studio sign-in, and Studio connects GitHub by itself once they approve. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
+                "call update github/installations. When it returns userCode, send one short message of two or three sentences: install the App with installUrl on the account that owns the code (leave this out if they say it is already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself once they approve: without a webhook or events subscription, call read source?wait=github right after, which returns as soon as they approve, for about 2 minutes in all. Without userCode, send installUrl first, then redirectUrl in the same browser, after they sign in to this Supabuild there; if they say the App is already installed, send only redirectUrl, since installing on GitHub alone does not connect it. A reply of done is not proof: read source".to_owned(),
             );
         }
         if readiness["repositories"]
@@ -330,7 +332,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
         )
     } else {
         format!(
-            "an organization admin can set up source in Studio at {url}. {}",
+            "an organization admin can set up source in Supabuild at {url}. {}",
             source_steps(readiness)
         )
     }

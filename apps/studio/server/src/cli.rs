@@ -1,4 +1,4 @@
-//! Process entry: configuration, logging, database pool and HTTP server.
+//! Process entry: configuration, logging, the database pool and the HTTP server.
 use crate::{AppState, authz::Authorization, config::Config};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
@@ -196,8 +196,9 @@ async fn serve() -> anyhow::Result<()> {
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
+    let tenant_activity = crate::tenant_activity::start(state.clone())?;
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
-    let telemetry_project = crate::telemetry::start_installation_project(state.clone());
+    crate::telemetry::retire_installation_projects(&state).await?;
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
@@ -270,6 +271,8 @@ async fn serve() -> anyhow::Result<()> {
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
     // Installation tokens for project repositories, renewed before they expire.
     let github_rotation = tokio::spawn(crate::github::tokens::run(state.clone()));
+    // Device codes members started for GitHub: any pod finishes them, so a release loses none.
+    let github_devices = tokio::spawn(crate::github::device::run(state.clone()));
     let source_merges = tokio::spawn(crate::source::run(state.clone()));
     let dependency_preparations = tokio::spawn(crate::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
@@ -301,10 +304,10 @@ async fn serve() -> anyhow::Result<()> {
         }
         exporter.abort();
     }
-    team_dispatch.abort();
-    if let Some(task) = telemetry_project {
-        task.abort();
+    if let Some(reporter) = tenant_activity {
+        reporter.abort();
     }
+    team_dispatch.abort();
     chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();
@@ -315,6 +318,7 @@ async fn serve() -> anyhow::Result<()> {
     owner_move.abort();
     event_sweep.abort();
     github_rotation.abort();
+    github_devices.abort();
     source_merges.abort();
     dependency_preparations.abort();
     vocabulary_watch.abort();

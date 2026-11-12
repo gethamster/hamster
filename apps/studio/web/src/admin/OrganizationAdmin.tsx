@@ -9,22 +9,34 @@ import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
-import { pageTitles, type AdminData, type OrganizationPage } from './admin-types';
+import { pageTitles, type AccessData, type AdminData, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
 import { userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
 
+type LoadedData = { kind: 'organization'; data: AdminData } | { kind: 'access'; data: AccessData };
+
 export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; projectId: string; page: OrganizationPage }) {
-  const { refresh: refreshSession } = useAuth();
+  const { session, refresh: refreshSession } = useAuth();
+  const canManageOrganization = !!session.organizations.find(organization => organization.id === orgId)?.canManageOrganization;
   const mounted = useRef(true);
-  const [data, setData] = useState<AdminData | null>(null);
+  const [data, setData] = useState<LoadedData | null>(null);
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
   const [busy, setBusy] = useState(false);
   const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const next = await request<AdminData>(base, { signal });
+    let next: LoadedData;
+    if (page === 'access') {
+      const [options, overview] = await Promise.all([
+        request<ProjectAccessOptions>(`${base}/projects/${encodeURIComponent(projectId)}/access-options`, { signal }),
+        canManageOrganization ? request<AdminData>(base, { signal }) : Promise.resolve(null),
+      ]);
+      next = { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, resources: overview?.resources ?? [] } };
+    } else {
+      next = { kind: 'organization', data: await request<AdminData>(base, { signal }) };
+    }
     if (mounted.current && !signal?.aborted) setData(next);
-  }, [base]);
+  }, [base, page, projectId, canManageOrganization]);
   const load = useCallback((signal?: AbortSignal) => refresh(signal).catch(failure => {
     if (signal?.aborted || !mounted.current) return;
     setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
@@ -52,7 +64,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       return false;
     } finally { if (mounted.current) setBusy(false); }
   }
-  const props = data ? { data, base, busy, mutate } : null;
+  const props = data?.kind === 'organization' ? { data: data.data, base, busy, mutate } : null;
   return <section aria-label={`${pageTitles[page]} settings`} className="grid gap-5">
     {!data && <PanelContentHeader title={pageTitles[page]} />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
@@ -65,8 +77,8 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       {(page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
       {page === 'groups' && <GroupsPage {...props} />}
       {page === 'roles' && <RolesPage {...props} />}
-      {page === 'access' && <AccessPage {...props} projectId={projectId} />}
       {page === 'activity' && <ActivityPage data={props.data} />}
     </>}
+    {page === 'access' && data?.kind === 'access' && <AccessPage data={data.data} base={base} busy={busy} mutate={mutate} projectId={projectId} canManageOrganization={canManageOrganization} />}
   </section>;
 }

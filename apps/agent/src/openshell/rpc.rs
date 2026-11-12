@@ -75,6 +75,37 @@ fn refused_by_request(status: &tonic::Status) -> bool {
             && http_refusal(status).is_some_and(|http| http.is_client_error()))
 }
 
+/// Whether Access itself answered that it could not complete the call: a 502 or 503
+/// with Access's own error body, as when Studio gives no authorization decision or the
+/// gateway does not answer the sandbox identity lookup. Asking again within a second
+/// meets the same condition, spends the tenant's access limit and makes Access ask
+/// Studio again, so such a read is not replayed. A failure without Access's answer (a
+/// reset connection, or a proxy in front of Access) is still replayed.
+fn unavailable_at_access(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::Internal
+        && http_refusal(status).is_some_and(|http| {
+            http == http::StatusCode::BAD_GATEWAY || http == http::StatusCode::SERVICE_UNAVAILABLE
+        })
+        && status
+            .message()
+            .split_once(": ")
+            .is_some_and(|(_, body)| body.starts_with(r#"{"error":{"code":""#))
+}
+
+/// Whether Access answered 401: it, or Studio when Access asked it, did not accept the
+/// caller's token. That says nothing about the sandbox, and the caller presents its
+/// current token with the next call. The gateway's own `Unauthenticated` is a different
+/// answer: it can mean the sandbox's supervisor lost its session.
+/// [`status_error`] keeps the HTTP status only in its explanation.
+pub(crate) fn identity_not_accepted(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<tonic::Status>()
+        .is_some_and(|status| status.code() == tonic::Code::Internal)
+        && error
+            .chain()
+            .any(|cause| cause.to_string().contains("HTTP 401 "))
+}
+
 /// A refused call as one error shape: `describe`'s explanation after `context`, marked
 /// [`CallerRefused`] when the refusal is the caller side's, over a source status with the
 /// same code so callers can still read it. The source drops the message, metadata and
@@ -314,6 +345,7 @@ impl Rpc {
                     status.code(),
                     tonic::Code::Unavailable | tonic::Code::Internal | tonic::Code::Unknown
                 ) && !refused_by_request(status)
+                    && !unavailable_at_access(status)
             });
             if retry && attempt < 2 {
                 tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
@@ -649,6 +681,80 @@ mod http_error_tests {
             "stream reset"
         )));
         assert!(!refused_by_request(&tonic::Status::unavailable("down")));
+    }
+
+    #[tokio::test]
+    async fn a_read_access_answered_unavailable_is_not_replayed_but_a_failing_proxy_is() {
+        // Access's own 502 and 503: a replay spends the tenant's limit and asks Studio
+        // again for the same answer.
+        for (http, code) in [
+            (
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "authorization_unavailable",
+            ),
+            (http::StatusCode::BAD_GATEWAY, "gateway_unavailable"),
+            (
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "upstream_unavailable",
+            ),
+        ] {
+            let body: &'static [u8] = Box::leak(
+                format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#)
+                    .into_bytes()
+                    .into_boxed_slice(),
+            );
+            let status = call(http, body).await;
+            assert!(unavailable_at_access(&status), "{code}");
+            assert!(
+                refused_by_caller(&status),
+                "{code} says nothing about the sandbox"
+            );
+        }
+        // A proxy in front of Access, a timeout and a broken connection carry no answer
+        // of Access's own.
+        let proxy = call(
+            http::StatusCode::BAD_GATEWAY,
+            b"<html><h1>502 Bad Gateway</h1></html>",
+        )
+        .await;
+        assert!(!unavailable_at_access(&proxy));
+        let timeout = call(
+            http::StatusCode::GATEWAY_TIMEOUT,
+            br#"{"error":{"code":"upstream_timeout","message":"upstream_timeout"}}"#,
+        )
+        .await;
+        assert!(!unavailable_at_access(&timeout));
+        assert!(!unavailable_at_access(&tonic::Status::internal(
+            "stream reset"
+        )));
+        assert!(!unavailable_at_access(&tonic::Status::unavailable("down")));
+    }
+
+    #[tokio::test]
+    async fn only_a_401_from_access_reads_as_an_identity_that_was_not_accepted() {
+        let refused = call(
+            http::StatusCode::UNAUTHORIZED,
+            br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+        )
+        .await;
+        let error = status_error("OpenShell execution returned", &refused);
+        assert!(identity_not_accepted(&error), "{error:#}");
+        assert!(error.downcast_ref::<CallerRefused>().is_none());
+        // The gateway's own answer can be about the sandbox's supervisor session.
+        let gateway = status_error(
+            "OpenShell execution returned",
+            &tonic::Status::unauthenticated("supervisor token rejected"),
+        );
+        assert!(!identity_not_accepted(&gateway));
+        let denied = status_error(
+            "OpenShell execution returned",
+            &call(
+                http::StatusCode::FORBIDDEN,
+                br#"{"error":{"code":"authorization_denied","message":"authorization_denied"}}"#,
+            )
+            .await,
+        );
+        assert!(!identity_not_accepted(&denied));
     }
 
     #[tokio::test]

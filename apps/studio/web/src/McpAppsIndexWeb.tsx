@@ -33,7 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AccessView } from "./admin/AccessPage";
-import type { Access, AdminData } from "./admin/admin-types";
+import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { AgentWebhook } from "./AgentWebhook";
 import type { AgentWebhook as Webhook } from "./agent-connections";
@@ -57,8 +57,8 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {
-    const { admin, access } = data as { admin: AdminData; access: Access };
-    return <AccessView data={admin} base="" busy={false} mutate={async () => false} projectId={access.resource.id} access={access}
+    const { admin, access } = data as { admin: AccessData; access: Access };
+    return <AccessView data={admin} base="" busy={false} mutate={async () => false} canManageOrganization projectId={access.resource.id} access={access}
       loading={false} error="" retryable={false} reload={async () => {}} />;
   },
 };

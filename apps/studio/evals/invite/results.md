@@ -4,8 +4,7 @@ Written contracts with three partial hosted observations, not completed live Eva
 The [contracts](../../docs/invite-eval-contracts.md) define **21 bot Evals**;
 [13-invite](../../web/src/flows/13-invite.json) contains **21 authored bot
 illustrations and no browser-only steps**. These are examples, not recordings or
-execution evidence. With 36 COL rules the subtotal is **57**; 9 LEARN rules and
-2 separate TEAM contracts make **68 registered rules**. All 21 remain NOT RUN; INV-20 is unused.
+execution evidence. All 21 remain NOT RUN; INV-20 is unused.
 The fictional organization and workspace are both named Tessera. Each actual
 per-address result chat repeats the tool message verbatim with its full email,
 without an added summary, offer or role readback; INV-23 uses result order.

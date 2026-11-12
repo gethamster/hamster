@@ -441,19 +441,64 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     Ok(files)
 }
 
-/// Digest of the organization execution grant a generation boots with. The agent
-/// accepts only conversations stamped with this grant's application revision.
-pub fn execution_sha256(root: &std::path::Path) -> anyhow::Result<String> {
-    use sha2::Digest;
-    let bytes = std::fs::read(root.join("execution.json")).context("execution.json")?;
-    Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
+/// The organization execution grant as a generation boots with it. The agent accepts
+/// only conversations stamped with the application revision of the grant it booted with.
+pub struct Grant {
+    /// SHA-256 of the whole grant.
+    pub sha256: String,
+    /// SHA-256 of the grant without its application revisions and runtime URLs: the
+    /// organizations and their tenants, projects and applications. The runtime URL is
+    /// the host Agent's address. No sandbox uses it, and a Standalone install moves the
+    /// Agent to another port with every Agent revision.
+    pub scope_sha256: String,
+    /// The application revision, when every organization's grant names the same one.
+    pub revision: Option<String>,
 }
 
-/// A serving workspace whose generation booted with another (or an unrecorded)
-/// execution grant refuses every new conversation Studio stamps with the current
-/// grant, so it must boot its next generation.
-pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
-    booted != Some(current)
+impl Grant {
+    pub fn read(root: &std::path::Path) -> anyhow::Result<Self> {
+        use sha2::Digest;
+        type Grants = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>>;
+        let digest = |bytes: &[u8]| format!("{:x}", sha2::Sha256::digest(bytes));
+        let bytes = std::fs::read(root.join("execution.json")).context("execution.json")?;
+        let sha256 = digest(&bytes);
+        // A grant of another shape has no revision to set apart: any change replaces it.
+        let Ok(mut grants) = serde_json::from_slice::<Grants>(&bytes) else {
+            return Ok(Self {
+                scope_sha256: sha256.clone(),
+                sha256,
+                revision: None,
+            });
+        };
+        let mut revisions: Vec<Option<Value>> = grants
+            .values_mut()
+            .map(|grant| {
+                grant.remove("runtimeUrl");
+                grant.remove("revision")
+            })
+            .collect();
+        revisions.dedup();
+        let revision = match revisions.as_slice() {
+            [Some(Value::String(revision))] if !revision.is_empty() => Some(revision.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            sha256,
+            scope_sha256: digest(&serde_json::to_vec(&grants)?),
+            revision,
+        })
+    }
+
+    /// True when a serving workspace needs a new generation to work under this grant.
+    /// `booted` is the grant its generation booted with. `booted_scope` is given only
+    /// while System signs for the application revision that generation booted with:
+    /// then a grant that differs only in its revisions and runtime URLs keeps the
+    /// generation, which a release would otherwise end in the middle of a turn. Any
+    /// other change, or a generation System signs another revision for, boots the next
+    /// generation.
+    pub fn replaces(&self, booted: Option<&str>, booted_scope: Option<&str>) -> bool {
+        booted != Some(self.sha256.as_str()) && booted_scope != Some(self.scope_sha256.as_str())
+    }
 }
 
 /// How long a booted generation's agent has to answer its health route.
@@ -659,22 +704,55 @@ mod tests {
     #[test]
     fn a_workspace_boots_again_when_its_execution_grant_changes() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join("execution.json"),
-            br#"{"org":{"revision":"a"}}"#,
-        )
-        .unwrap();
-        let booted = super::execution_sha256(root.path()).unwrap();
-        assert!(!super::grant_changed(Some(&booted), &booted));
-        std::fs::write(
-            root.path().join("execution.json"),
-            br#"{"org":{"revision":"b"}}"#,
-        )
-        .unwrap();
-        let current = super::execution_sha256(root.path()).unwrap();
-        assert!(super::grant_changed(Some(&booted), &current));
-        // A generation booted before grants were recorded is refreshed once.
-        assert!(super::grant_changed(None, &current));
+        let write = |grant: serde_json::Value| {
+            std::fs::write(root.path().join("execution.json"), grant.to_string()).unwrap();
+            super::Grant::read(root.path()).unwrap()
+        };
+        let grant = |url: &str, revision: &str| {
+            serde_json::json!({"org": {"tenantId": "t", "projectId": "p", "runtimeUrl": url,
+                "applicationId": "system-agent", "revision": revision}})
+        };
+        let booted = write(grant("http://127.0.0.1:1/", "source:a"));
+        assert_eq!(booted.revision.as_deref(), Some("source:a"));
+        let (full, scope) = (
+            Some(booted.sha256.as_str()),
+            Some(booted.scope_sha256.as_str()),
+        );
+        assert!(!booted.replaces(full, None));
+        // A release changes the revision, and on a Standalone install the host Agent's
+        // port with it: a generation System signs for stays.
+        let released = write(grant("http://127.0.0.1:1/", "source:b"));
+        assert!(!released.replaces(full, scope));
+        assert!(!write(grant("http://127.0.0.1:2/", "source:b")).replaces(full, scope));
+        // A generation System does not sign the booted revision for boots again, as
+        // does one booted before grants were recorded.
+        assert!(released.replaces(full, None));
+        assert!(released.replaces(None, None));
+        // Any other field still needs a new generation.
+        let mut others = vec![serde_json::json!({"org": booted_grant(), "second": booted_grant()})];
+        for (field, value) in [
+            ("tenantId", "other"),
+            ("projectId", "other"),
+            ("applicationId", "other"),
+        ] {
+            let mut other = serde_json::json!({"org": booted_grant()});
+            other["org"][field] = value.into();
+            others.push(other);
+        }
+        for other in others {
+            assert!(write(other.clone()).replaces(full, scope), "{other}");
+        }
+        // Organizations on different revisions name no single revision to record.
+        let mut mixed = serde_json::json!({"org": booted_grant(), "second": booted_grant()});
+        mixed["second"]["revision"] = "source:b".into();
+        assert_eq!(write(mixed).revision, None);
+        assert_eq!(write(serde_json::json!({})).revision, None);
+        assert_eq!(write(serde_json::json!({"current": true})).revision, None);
+    }
+    fn booted_grant() -> serde_json::Value {
+        serde_json::json!({"tenantId": "t", "projectId": "p",
+            "runtimeUrl": "http://127.0.0.1:1/", "applicationId": "system-agent",
+            "revision": "source:a"})
     }
     use super::*;
     use serde_json::json;
