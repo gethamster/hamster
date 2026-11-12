@@ -131,7 +131,7 @@ pub(super) async fn execute_with(
                 .unwrap_or_default()
                 .to_owned();
             result["summary"] = json!(format!(
-                "Studio accepted the test event at {host} and now sends this connection's events there. Tell the person where their updates go, and that the next real event proves delivery: read webhook shows lastDeliveryAt, or lastDeliveryError if it failed."
+                "Supabuild accepted the test event at {host} and now sends this connection's events there. Tell the person where their updates go, and that the next real event proves delivery: read webhook shows lastDeliveryAt, or lastDeliveryError if it failed."
             ));
             Ok(result)
         }
@@ -290,7 +290,7 @@ async fn test(
         "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "data": {
             "connectionId": grant.id,
-            "summary": "Studio will send its events for this agent connection here.",
+            "summary": "Supabuild will send its events for this agent connection here.",
             "readWith": {"tool": "read", "arguments": {"path": "help"}},
         },
     })
@@ -359,10 +359,10 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "cursor" => "Cursor automation",
         _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
     };
-    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>). Studio sends a signed test event first, so the receiver must answer it with 2xx.";
+    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>). Supabuild sends a signed test event first, so the receiver must answer it with 2xx.";
     let agents = format!("{}/#settings/agents", state.config.origin());
     let studio = format!(
-        "Or, in Studio, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save."
+        "Or, in Supabuild, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save."
     );
     let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
@@ -370,7 +370,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             subscribed.join(", ")
         )],
         "openai" => {
-            let mut steps = vec!["This client subscribes to Studio events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.".to_owned()];
+            let mut steps = vec!["This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.".to_owned()];
             if webhooks.is_empty() {
                 steps.push("Until then this connection hears no events.".into());
             }
@@ -457,7 +457,7 @@ fn suggestion(receiver: &str, agents: &str, claude: bool) -> Value {
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
 /// A decision.requested event is told in text, and its card opens when the person asks to see
 /// it (with `show_decision`, as `onYes` says).
-const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Studio link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Studio link. When a Discovery ask needs your answer, I tell you the question and the choices. When a teammate messages you or replies, I tell you who it is and what they wrote, and send your reply or acknowledgement back. When a delivery thread completes, or its change is submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
+const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it. When a delivery thread needs your answer, I tell you which work and the question, with its Supabuild link, and send your answer back. When a change is awaiting your approval, I tell you its name and how big it is, with the Supabuild link. When a Discovery ask needs your answer, I tell you the question and the choices. When a teammate messages you or replies, I tell you who it is and what they wrote, and send your reply or acknowledgement back. When a delivery thread completes, or its change is submitted, approved, merged or held, I tell you what happened. Progress and failures get a line each, naming the work. When a setup step you started in the browser finishes or fails, such as GitHub or your coding subscription, I tell you as a Supabuild update, even when it was already done.";
 
 /// The offer a ChatGPT agent makes once, when it has subscribed to nothing yet: it subscribes
 /// itself, so the person only chooses what to watch, and approves how it tells them.

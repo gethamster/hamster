@@ -58,7 +58,7 @@ async fn execute_with(
         let current = readiness_as(state, grant, true).await?;
         if current["provider"] == "our_git" {
             return Err(AppError::Conflict(format!(
-                "This project uses Our Git. Switching it to GitHub is done in Studio at {}, not here.",
+                "This project uses Our Git. Switching it to GitHub is done in Supabuild at {}, not here.",
                 current["studioUrl"].as_str().unwrap_or_default()
             )));
         }
@@ -131,7 +131,7 @@ async fn execute_with(
     result["available"] = json!(repositories);
     // Reach is what GitHub listed for the member when they last connected.
     result["availableNote"] = json!(
-        "These are the repositories the member could push to when they last connected GitHub; if one is missing, they reconnect GitHub in Studio settings to refresh it."
+        "These are the repositories the member could push to when they last connected GitHub; if one is missing, they reconnect GitHub in Supabuild settings to refresh it."
     );
     if must_link {
         result["mustConnectGitHub"] = json!(true);
@@ -290,19 +290,19 @@ fn step(why: crate::github::repositories::Waiting) -> &'static str {
     use crate::github::repositories::Waiting;
     match why {
         Waiting::InstallationNotConnected => {
-            "a member who can push to one of its repositories connects (or reconnects) their GitHub account in Studio settings"
+            "a member who can push to one of its repositories connects (or reconnects) their GitHub account in Supabuild settings"
         }
         Waiting::InstallationGone => {
-            "GitHub no longer has the App installed there; install it again, or disconnect it in Studio settings"
+            "GitHub no longer has the App installed there; install it again, or disconnect it in Supabuild settings"
         }
         Waiting::BinderGone => {
-            "the member who chose it is no longer in Studio; a manager who can push to it removes it, saves, and chooses it again"
+            "the member who chose it is no longer in Supabuild; a manager who can push to it removes it, saves, and chooses it again"
         }
         Waiting::BinderNotLinked => {
-            "the member who chose it connects their GitHub account in Studio settings, or a manager who can push to it removes it, saves, and chooses it again"
+            "the member who chose it connects their GitHub account in Supabuild settings, or a manager who can push to it removes it, saves, and chooses it again"
         }
         Waiting::BinderMustReconnect => {
-            "the member who chose it reconnects their GitHub account once in Studio settings, or a manager who can push to it removes it, saves, and chooses it again"
+            "the member who chose it reconnects their GitHub account once in Supabuild settings, or a manager who can push to it removes it, saves, and chooses it again"
         }
     }
 }
@@ -356,7 +356,7 @@ fn resolve(
                 .ok_or_else(|| match must_link {
                     true => AppError::Invalid(MUST_CONNECT.into()),
                     false => AppError::Invalid(format!(
-                        "{name} isn't one you could push to when you last connected GitHub. Pick one from read source/repositories, or reconnect GitHub in Studio settings to refresh them."
+                        "{name} isn't one you could push to when you last connected GitHub. Pick one from read source/repositories, or reconnect GitHub in Supabuild settings to refresh them."
                     )),
                 })?;
             Ok(Selected {
@@ -428,7 +428,7 @@ mod tests {
             let admin: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
             let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
             let (unlinked, elsewhere, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            for (user, name) in [(unlinked, "Unlinked"), (elsewhere, "Linked in Studio only")] {
+            for (user, name) in [(unlinked, "Unlinked"), (elsewhere, "Linked in Supabuild only")] {
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                     .bind(user)
                     .bind(name)
