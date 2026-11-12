@@ -220,6 +220,94 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id,created_at) SELECT $1,$2,'retry-after-merge',id,$3,now()+interval '1 second' FROM team_deliveries WHERE thread_id=$1 LIMIT 1")
         .bind(thread).bind(actor).bind(grant).execute(&pool).await?;
     failed(&super::status(&state, actor, org, thread).await?);
+
+    // A GitHub pull request has no submission. Studio records its head branch when it
+    // merges it, and that branch names the thread. A pull request that is another
+    // thread's, or one Studio reviewed and did not merge, leaves the retry prompt.
+    sqlx::query("DELETE FROM team_delivery_retries WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM source_submissions WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    failed(&super::status(&state, actor, org, thread).await?);
+    let operation = "INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method,stage,head_ref) VALUES($1,$2,$3,$4,'a','b','squash',$5,$6)";
+    let other = Uuid::new_v4();
+    sqlx::query(operation)
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(actor)
+        .bind("github:9:91")
+        .bind("merged")
+        .bind(format!("system/{}-other", &other.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+    let (pull, branch) = (
+        Uuid::new_v4(),
+        format!("system/{}-fix-login", &thread.to_string()[..8]),
+    );
+    sqlx::query(operation)
+        .bind(pull)
+        .bind(project)
+        .bind(actor)
+        .bind("github:9:92")
+        .bind("reviewed")
+        .bind(&branch)
+        .execute(&pool)
+        .await?;
+    failed(&super::status(&state, actor, org, thread).await?);
+    sqlx::query(
+        "UPDATE source_review_operations SET stage='merged',merge_sha='c',updated_at=now() WHERE id=$1",
+    )
+    .bind(pull)
+    .execute(&pool)
+    .await?;
+    let merged = json!({"stage":"Merged","state":"Done","waitingFor":null});
+    let status = super::status(&state, actor, org, thread).await?;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["attention"], merged, "{status}");
+    let view = crate::workspace::project_thread(&state, actor, thread).await?;
+    assert_eq!(view["stage"], "Merged", "{view}");
+    let mut conn = pool.acquire().await?;
+    let listed = attentions_in_tx(&mut conn, &[thread], actor).await?;
+    assert_eq!(listed[&thread]["state"], "Done", "{listed:?}");
+    drop(conn);
+    // A branch that names the whole thread id is the thread's too.
+    sqlx::query("UPDATE source_review_operations SET head_ref=$2 WHERE id=$1")
+        .bind(pull)
+        .bind(format!("feature/{thread}"))
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        super::status(&state, actor, org, thread).await?["attention"],
+        merged
+    );
+    // A merge from before Studio recorded the branch says nothing about a thread.
+    sqlx::query("UPDATE source_review_operations SET head_ref=NULL WHERE id=$1")
+        .bind(pull)
+        .execute(&pool)
+        .await?;
+    failed(&super::status(&state, actor, org, thread).await?);
+    sqlx::query("UPDATE source_review_operations SET head_ref=$2 WHERE id=$1")
+        .bind(pull)
+        .bind(&branch)
+        .execute(&pool)
+        .await?;
+    // An Our Git change that still waits for its review comes first.
+    let pending = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,'g','h','i',$5)")
+        .bind(pending).bind(project).bind(thread).bind(repository).bind(actor).execute(&pool).await?;
+    failed(&super::status(&state, actor, org, thread).await?);
+    sqlx::query("DELETE FROM source_submissions WHERE id=$1")
+        .bind(pending)
+        .execute(&pool)
+        .await?;
+    // A retry after the pull request merged, failing again, asks for a retry.
+    sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id,created_at) SELECT $1,$2,'retry-after-pull-request',id,$3,now()+interval '1 second' FROM team_deliveries WHERE thread_id=$1 LIMIT 1")
+        .bind(thread).bind(actor).bind(grant).execute(&pool).await?;
+    failed(&super::status(&state, actor, org, thread).await?);
     Ok(())
 }
 

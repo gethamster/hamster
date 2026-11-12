@@ -172,6 +172,16 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
         system_agent::delivery_run::GUIDE,
         "the session reads the guide this binary carries"
     );
+    // The model cannot run a check or write evidence itself: delivery_run runs the checks
+    // the session names, in code. Foundry, 12 November 2026: a minion validated its work
+    // with a command it wrote for the purpose (`sh -c 'test "$(git rev-parse HEAD)" = …'`).
+    let tools = source("src/capabilities.rs");
+    assert!(
+        !tools.contains("\"validation_run\","),
+        "validation_run is not a tool"
+    );
+    assert!(tools.contains("\"delivery_run\","));
+    assert!(instructions.contains("You have no shell"));
     assert!(
         source("delivery/instructions.md").lines().count() <= 80,
         "the minion's prompt is paid on every model call"

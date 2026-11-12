@@ -151,6 +151,31 @@ pub(crate) async fn ensure_published(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Like [`ensure_published`], for a workspace where every repository of the project was
+/// checked out: a checkout the work never touched has nothing to publish.
+///
+/// Local stack, 12 November 2026: a project had two repositories and the change was in
+/// one. Completion asked for a published thread branch in the other, so the coding session
+/// pushed an empty one.
+pub(crate) async fn ensure_changes_published(workspace: &Path) -> Result<()> {
+    for directory in crate::validation::revisions(workspace).keys() {
+        let directory = Path::new(directory);
+        if directory.starts_with(ROOT) && !untouched(directory).await {
+            ensure_repository_published(directory).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the checkout has no commit beyond the branch it cloned and no local change.
+async fn untouched(directory: &Path) -> bool {
+    let ahead =
+        git(local_git(directory).args(["rev-list", "--count", "refs/remotes/origin/HEAD..HEAD"]))
+            .await;
+    let changed = git(local_git(directory).args(["status", "--porcelain"])).await;
+    matches!((ahead.as_deref(), changed.as_deref()), (Ok("0"), Ok("")))
+}
+
 async fn ensure_repository_published(directory: &Path) -> Result<()> {
     let branch = git(local_git(directory).args(["symbolic-ref", "--quiet", "HEAD"]))
         .await
@@ -646,6 +671,11 @@ mod tests {
             .arg(work.path()))
         .await?;
         ensure_repository_published(work.path()).await?;
+        // A fresh checkout has nothing of its own to publish; a local edit or a commit has.
+        assert!(untouched(work.path()).await);
+        std::fs::write(work.path().join("draft.txt"), "not committed")?;
+        assert!(!untouched(work.path()).await);
+        std::fs::remove_file(work.path().join("draft.txt"))?;
         git(local_git(work.path()).args([
             "-c",
             "user.name=Test",
@@ -657,6 +687,7 @@ mod tests {
             "Unpublished change",
         ]))
         .await?;
+        assert!(!untouched(work.path()).await);
         assert!(
             ensure_repository_published(work.path())
                 .await

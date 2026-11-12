@@ -66,7 +66,8 @@ pub struct Input {
     /// `chooseRepositories` asked for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
-    /// The coding harness for a new session: claude unless the request names another.
+    /// Set only when the request names a coding harness. Otherwise the call uses the
+    /// subscription the member has connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
 }
@@ -181,12 +182,16 @@ pub(crate) trait Effects: Send + Sync {
     async fn checkout(&self, repository_id: &str) -> anyhow::Result<PathBuf>;
     /// The local application, when the thread works on one and has no repository.
     fn application(&self) -> Option<PathBuf>;
+    /// The coding harnesses the member has a subscription connected for, in the order a
+    /// new session prefers them.
+    fn connected(&self) -> Vec<Harness>;
     async fn session(&self, input: Session) -> anyhow::Result<Value>;
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
     fn clear_report(&self);
     async fn validate(&self, run: Run) -> anyhow::Result<Value>;
-    /// Whether the passing runs are of the current revisions and every branch is published.
+    /// Whether the passing runs are of the current revisions and every repository the work
+    /// changed is published.
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
@@ -212,6 +217,44 @@ fn tail(text: &str, limit: usize) -> String {
     characters[characters.len().saturating_sub(limit)..]
         .iter()
         .collect()
+}
+
+fn named(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude",
+        Harness::Codex => "Codex",
+        Harness::Cursor => "Cursor",
+    }
+}
+
+/// The harness of a new session: the one the request names, or the first the member has
+/// connected. `Err` is the result for a member who has not connected it.
+///
+/// Local stack, 12 November 2026: a request that named Codex reached the thread without
+/// that sentence, the session started with Claude, and the member had only Codex
+/// connected. It failed twice before the thread said so.
+fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Value> {
+    const NEXT: &str = "Ask the member with team_question and waitForAnswer true to connect it in Studio Settings, then end the turn. The thread resumes when they do. Never simulate the work.";
+    match asked {
+        Some(asked) if connected.contains(&asked) => Ok(asked),
+        Some(asked) => Err(failed(
+            match connected.first() {
+                Some(other) => format!(
+                    "The member has no {} subscription connected. They have {} connected.",
+                    named(asked),
+                    named(*other)
+                ),
+                None => format!("The member has no {} subscription connected.", named(asked)),
+            },
+            NEXT,
+        )),
+        None => connected.first().copied().ok_or_else(|| {
+            failed(
+                "The member has no coding subscription connected, so no coding session can start.",
+                NEXT,
+            )
+        }),
+    }
 }
 
 /// One line for each knowledge file the binding names, as a path in the sandbox's tree.
@@ -313,6 +356,7 @@ async fn places<E: Effects>(
 async fn turn<E: Effects>(
     effects: &E,
     input: &Input,
+    harness: Harness,
     progress: &mut Progress,
     task: &str,
     message: Option<&str>,
@@ -345,7 +389,7 @@ async fn turn<E: Effects>(
             effects
                 .session(Session::Start {
                     operation_id: format!("{round}:start:{number}"),
-                    harness: input.harness.unwrap_or(Harness::Claude),
+                    harness,
                     prompt,
                     wait_seconds: Some(SESSION_WAIT_SECS),
                 })
@@ -418,8 +462,14 @@ fn summary(report: &Report) -> String {
     }
 }
 
-/// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`].
-async fn fix<E: Effects>(effects: &E, progress: &mut Progress, problem: String) -> Step {
+/// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`]. `what` tells the
+/// thread's members which kind of problem it is.
+async fn fix<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    what: &str,
+    problem: String,
+) -> Step {
     if progress.fix_rounds >= FIX_ROUNDS {
         return Step::Done(failed(
             format!("The coding session did not fix this in {FIX_ROUNDS} rounds. {problem}"),
@@ -429,7 +479,7 @@ async fn fix<E: Effects>(effects: &E, progress: &mut Progress, problem: String) 
     progress.fix_rounds += 1;
     effects
         .say(&format!(
-            "A check failed. The coding session is fixing it ({} of {FIX_ROUNDS}).",
+            "{what}. The coding session is fixing it ({} of {FIX_ROUNDS}).",
             progress.fix_rounds
         ))
         .await;
@@ -452,13 +502,35 @@ async fn check<E: Effects>(
     for (index, check) in report.checks.iter().enumerate() {
         let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
         let command = check.argv.join(" ");
-        let result = effects
+        let ran = effects
             .validate(Run {
                 operation_id: operation_id.clone(),
                 command: check.argv.clone(),
                 directory: Some(check.directory.clone()),
             })
-            .await?;
+            .await;
+        let result = match ran {
+            Ok(result) => result,
+            // Studio not taking the record is not the session's to fix.
+            Err(error) if error.is::<crate::client::CapabilityError>() => return Err(error),
+            // The runner refused the check as the report wrote it (a directory that is
+            // not a checkout, an empty command): the session wrote it, so it rewrites it.
+            Err(error) => {
+                let problem = format!(
+                    "System could not run the check `{command}` in {}: {error:#}. A check's \
+                     directory is a repository's checkout path itself, never a directory \
+                     inside it; put the subdirectory in the command.",
+                    check.directory.display()
+                );
+                return Ok(Err(fix(
+                    effects,
+                    progress,
+                    "A check could not run",
+                    problem,
+                )
+                .await));
+            }
+        };
         if result["passed"] == true {
             runs.push(operation_id);
             continue;
@@ -480,7 +552,7 @@ async fn check<E: Effects>(
                 OUTPUT_TAIL
             )
         );
-        return Ok(Err(fix(effects, progress, problem).await));
+        return Ok(Err(fix(effects, progress, "A check failed", problem).await));
     }
     Ok(Ok(runs))
 }
@@ -540,7 +612,7 @@ async fn after<E: Effects>(
     };
     if let Err(error) = effects.publishable(&runs).await {
         let problem = format!("The work cannot be completed yet: {error:#}.");
-        return Ok(fix(effects, progress, problem).await);
+        return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
     let summary = summary(&report);
     let completion = effects
@@ -581,6 +653,12 @@ pub(crate) async fn run<E: Effects>(
         Err(choose) => return Ok(choose),
     };
     let task = task(&status, &places, input.message.as_deref());
+    let harness = match harness(&effects.connected(), input.harness) {
+        Ok(harness) => harness,
+        // A thread that has its session keeps it; only a new session needs the choice.
+        Err(_) if progress.attempt_id.is_some() => input.harness.unwrap_or(Harness::Claude),
+        Err(unconnected) => return Ok(unconnected),
+    };
     // A round's first call gives the session its turn; a repeat of the call only waits.
     let mut latest = None;
     if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
@@ -591,7 +669,17 @@ pub(crate) async fn run<E: Effects>(
                  the accepted scope, then write the report again."
             )
         });
-        latest = Some(turn(effects, input, &mut progress, &task, follow_up.as_deref()).await?);
+        latest = Some(
+            turn(
+                effects,
+                input,
+                harness,
+                &mut progress,
+                &task,
+                follow_up.as_deref(),
+            )
+            .await?,
+        );
     }
     loop {
         let attempt_id = progress
@@ -608,7 +696,17 @@ pub(crate) async fn run<E: Effects>(
                 return Ok(result);
             }
             Step::Turn(message) => {
-                latest = Some(turn(effects, input, &mut progress, &task, Some(&message)).await?);
+                latest = Some(
+                    turn(
+                        effects,
+                        input,
+                        harness,
+                        &mut progress,
+                        &task,
+                        Some(&message),
+                    )
+                    .await?,
+                );
             }
         }
     }
@@ -669,6 +767,27 @@ impl Effects for Sandbox {
         application.is_dir().then_some(application)
     }
 
+    fn connected(&self) -> Vec<Harness> {
+        // The same references a coding process is given (`coding::Supervisor::command_with`).
+        let snapshot = |key: &str| {
+            crate::provider_environment::var(key)
+                .ok()
+                .flatten()
+                .is_some_and(|reference| !reference.is_empty())
+        };
+        [
+            (Harness::Claude, snapshot("CLAUDE_CODE_OAUTH_TOKEN")),
+            (Harness::Codex, snapshot("SYSTEM_CODEX_ACCESS_TOKEN")),
+            (
+                Harness::Cursor,
+                std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(harness, connected)| connected.then_some(harness))
+        .collect()
+    }
+
     async fn session(&self, input: Session) -> anyhow::Result<Value> {
         crate::coding::execute(self.client.clone(), input).await
     }
@@ -690,7 +809,7 @@ impl Effects for Sandbox {
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()> {
         let (root, workspace) = crate::coding::sandbox_dirs();
         crate::validation::ensure_current(&root, &workspace, runs)?;
-        crate::source_checkout::ensure_published(&workspace).await
+        crate::source_checkout::ensure_changes_published(&workspace).await
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
