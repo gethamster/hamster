@@ -229,7 +229,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             None,
             "human",
             legacy,
-            operations::Dispatch::Queued,
+            Sending {
+                dispatch: operations::Dispatch::Queued,
+                wait: None,
+            },
         )
         .await
     }
@@ -264,7 +267,9 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 | AppError::NotFound
                 | AppError::Invalid(_) => "rejected",
                 AppError::Unavailable(_) if !delivery_started && lease.was_pending() => "pending",
-                AppError::AgentSessionStarting | AppError::WorkspaceStartFailed(_)
+                AppError::AgentSessionStarting
+                | AppError::AgentUnreachable
+                | AppError::WorkspaceStartFailed(_)
                     if lease.was_pending() =>
                 {
                     "pending"

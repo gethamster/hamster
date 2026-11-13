@@ -114,7 +114,7 @@ fn card_tools_are_complete_and_explicit() {
         assert!(meta.get("anthropic/alwaysLoad").is_none(), "{name}");
         let description = tool["description"].as_str().unwrap();
         assert!(description.chars().count() <= 1024, "{name}");
-        assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
+        assert!(tool.get("outputSchema").is_none(), "{name}: the schema is not listed");
         let refusal = tools::result(tools::error("invalid_input", 400, "No.", "Fix it."), true);
         assert_eq!(conforms(card, &refusal), Ok(()), "a refusal conforms");
         assert!(
@@ -217,7 +217,9 @@ fn translated(card: Card, arguments: Value) -> Translated {
 fn routed(translated: &Translated) -> tools::Call {
     match tools::route(translated.verb, &translated.arguments) {
         Ok(tools::Resolved::Call(call)) => call,
-        Ok(tools::Resolved::Ontology) => panic!("cards never read the ontology"),
+        Ok(tools::Resolved::Ontology | tools::Resolved::Section(_)) => {
+            panic!("cards never read the ontology")
+        }
         Err(refusal) => panic!("{} did not route: {refusal}", translated.arguments),
     }
 }
@@ -1019,14 +1021,18 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 18);
     assert_eq!(
-        listed[7..14],
+        listed.len(),
+        16,
+        "a new capability is a path route, not a tool (.agents/skills/system-mcp-routes)"
+    );
+    assert_eq!(
+        listed[5..12],
         tools_json()[..],
         "the SDK passes every card field through"
     );
-    assert_eq!(listed[14], serde_json::to_value(decide_definition())?);
-    for (listed, action) in listed[15..].iter().zip(ChangeAction::ALL) {
+    assert_eq!(listed[12], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[13..].iter().zip(ChangeAction::ALL) {
         assert_eq!(listed, &serde_json::to_value(action.definition())?);
     }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
@@ -1075,7 +1081,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 18, "{listed}");
+    assert_eq!(names.len(), 16, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
     for action in ChangeAction::ALL {
         assert!(names.contains(&action.name()), "{listed}");
@@ -1094,7 +1100,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14, "{kind}: cards, never decide");
+        assert_eq!(tools.len(), 12, "{kind}: cards, never decide");
         assert!(
             tools.iter().all(|tool| tool["name"] != DECIDE
                 && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),
@@ -1131,7 +1137,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
 
     let other = || grant_for("claude-code");
     let listed = rpc(other(), "tools/list", json!({})).await?;
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 5);
     let resources = rpc(other(), "resources/list", json!({})).await?;
     assert_eq!(
         resources["result"]["resources"].as_array().unwrap().len(),
@@ -1198,7 +1204,7 @@ async fn a_failed_classification_is_retryable_for_cards() -> anyhow::Result<()> 
     let listed = rpc("tools/list", json!({})).await?;
     assert_eq!(
         listed["result"]["tools"].as_array().unwrap().len(),
-        7,
+        5,
         "{listed}"
     );
     let card = call_as(state.clone(), grant(), None, "open_decisions", json!({})).await?;

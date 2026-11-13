@@ -117,7 +117,7 @@ fn args(path: &str, body: Option<&str>) -> Value {
 fn call(verb: Verb, path: &str, body: Option<&str>) -> Call {
     match route(verb, &args(path, body)) {
         Ok(Resolved::Call(call)) => call,
-        Ok(Resolved::Ontology) => panic!("{path} is the ontology"),
+        Ok(Resolved::Ontology | Resolved::Section(_)) => panic!("{path} is the ontology"),
         Err(refused) => panic!("{} {path} refused: {refused}", verb.name()),
     }
 }
@@ -133,13 +133,10 @@ fn refused(verb: Verb, path: &str, body: Option<&str>) -> Value {
 }
 
 #[test]
-fn six_tools_named_by_verb_with_honest_hints() {
+fn five_tools_named_by_verb_with_honest_hints() {
     let defs = definitions();
     let names: Vec<_> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
-    assert_eq!(
-        names,
-        ["create", "read", "update", "delete", "search", "message"]
-    );
+    assert_eq!(names, ["create", "read", "update", "search", "message"]);
     for def in &defs {
         let name = def["name"].as_str().unwrap();
         let schema = &def["inputSchema"];
@@ -155,7 +152,7 @@ fn six_tools_named_by_verb_with_honest_hints() {
             assert!(schema.get(composition).is_none(), "{composition}");
         }
         let properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
-        if matches!(name, "read" | "delete") {
+        if name == "read" {
             assert_eq!(properties, ["path"], "{name} takes no body");
         } else {
             assert_eq!(properties, ["body", "path"]);
@@ -190,8 +187,7 @@ fn six_tools_named_by_verb_with_honest_hints() {
         assert_eq!(hints["readOnlyHint"], reads, "{name}");
         assert_eq!(hints["destructiveHint"], !reads, "{name}");
         assert_eq!(
-            hints["openWorldHint"],
-            !reads && name != "delete",
+            hints["openWorldHint"], !reads,
             "{name}: only agent work reaches past Supabuild"
         );
         // Keyed routes enforce their key (`writes_need_a_key_and_refusals_teach_it`); the rest
@@ -320,6 +316,7 @@ fn effect(operation: &str) -> Effect {
         | "invitations.revoke"
         | "grants.create"
         | "grants.remove"
+        | crate::system_mcp::feedback::TOOLS_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -346,15 +343,14 @@ fn every_routes_effect_fits_its_tools_hints() {
             Effect::StartsAgentWork | Effect::ResumesAgentWork => {
                 assert!(hint("destructiveHint") && hint("openWorldHint"), "{label}")
             }
-            Effect::Cancels => {
-                assert!(hint("destructiveHint") && !hint("openWorldHint"), "{label}")
-            }
+            // Cancels and removals are updates now, so they share update's hints.
+            Effect::Cancels => assert!(hint("destructiveHint"), "{label}"),
             // A tool's hints are its worst route's: a record shares a tool with routes that
             // start agent work or cancel it, and is never labelled less than a change.
             Effect::Records => assert!(hint("destructiveHint"), "{label}"),
         }
     }
-    for verb in Verb::ALL {
+    for verb in LISTED {
         assert!(
             ROUTES.iter().any(|route| route.verb == verb),
             "{} serves at least one route",
@@ -404,6 +400,7 @@ fn search_and_read_split_queries_from_lookups() {
             "grants.create",
             "team.retry",
             "chief.start",
+            crate::system_mcp::feedback::TOOLS_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
             "projects.create",
@@ -414,8 +411,12 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Update),
         [
+            "invitations.revoke",
+            "grants.remove",
             "team.answer",
+            "team.stop",
             "chief.update",
+            "chief.cancel",
             "knowledge.decide",
             "changes.submit",
             "changes.approve",
@@ -425,22 +426,17 @@ fn search_and_read_split_queries_from_lookups() {
             "providers.subscription.start",
             "providers.subscription.code",
             "webhook.save",
+            "webhook.remove",
             "memory.remember",
+            "memory.forget",
             "messages.respond",
             "signals.revoke",
             "incidents.close"
         ]
     );
-    assert_eq!(
-        routes(Verb::Delete),
-        [
-            "invitations.revoke",
-            "grants.remove",
-            "team.stop",
-            "chief.cancel",
-            "webhook.remove",
-            "memory.forget"
-        ]
+    assert!(
+        routes(Verb::Delete).is_empty(),
+        "delete is not a route verb"
     );
 }
 
@@ -452,7 +448,10 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer, false);
     let text = result["content"][0]["text"].as_str().unwrap();
-    assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
+    assert!(
+        text.starts_with(INDEX.as_str()),
+        "the contract still comes first"
+    );
     assert!(text.contains("## Ask the person first"), "{text}");
     assert!(
         text.ends_with("> Do you want Supabuild updates in this chat?\n"),
@@ -479,6 +478,61 @@ fn read_root_offers_updates_after_setup_while_setup_is_missing() {
     ));
 }
 
+/// `read /` fits a client's tool result: Claude Code refused the whole ontology (77,807
+/// characters) as the first call. A new section adds one index line, not its text.
+#[test]
+fn read_root_is_a_short_index_and_sections_read_in_full() {
+    assert!(
+        INDEX.chars().count() <= 16_000,
+        "{} characters",
+        INDEX.chars().count()
+    );
+    for core in [
+        "## How to call",
+        "## Rules",
+        "## Sections",
+        "## Errors",
+        "## Setup still missing",
+    ] {
+        assert!(INDEX.contains(core), "the index carries {core}");
+    }
+    for name in section_names() {
+        assert!(
+            INDEX.contains(&format!("- `{name}`: ")),
+            "the index names {name}"
+        );
+        let Ok(Resolved::Section(text)) =
+            route(Verb::Read, &args(&format!("ontology/{name}"), None))
+        else {
+            panic!("read ontology/{name} is its section");
+        };
+        assert!(
+            text.starts_with(&format!("## {name}\n")) && text.contains("| Verb |"),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        route(Verb::Read, &args("ontology", None)),
+        Ok(Resolved::Section(ONTOLOGY))
+    ));
+    let missing = route(Verb::Read, &args("ontology/nowhere", None))
+        .err()
+        .unwrap();
+    let error = &missing["structuredContent"]["error"];
+    assert_eq!(error["code"], "not_found");
+    assert!(
+        error["message"].as_str().unwrap().contains("threads"),
+        "{error}"
+    );
+    let wrong = route(Verb::Update, &args("ontology/threads", None))
+        .err()
+        .unwrap();
+    assert_eq!(
+        wrong["structuredContent"]["error"]["allow"],
+        json!(["read"])
+    );
+}
+
 #[test]
 fn read_root_is_the_ontology() {
     for path in ["/", ""] {
@@ -490,7 +544,7 @@ fn read_root_is_the_ontology() {
     for knowledge in [None, Some(&json!({"revision":null,"documents":[]}))] {
         let result = ontology(knowledge);
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with(ONTOLOGY), "the contract comes first");
+        assert!(text.starts_with(INDEX.as_str()), "the contract comes first");
         assert!(text.contains("## Your team's knowledge types"));
         assert_eq!(result["structuredContent"]["uri"], ONTOLOGY_URI);
         assert_eq!(
@@ -840,8 +894,8 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"threadId":T,"deliveryId":D,"operationId":"retry-1"}),
         ),
         (
-            Verb::Delete,
-            format!("threads/{T}?key=stop-1"),
+            Verb::Update,
+            format!("threads/{T}/cancellation?key=stop-1"),
             None,
             "team.stop",
             json!({"threadId":T,"operationId":"stop-1"}),
@@ -896,8 +950,8 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"invocationId":I,"responses":[{"requestId":"scope-choice","optionId":"small"}]}),
         ),
         (
-            Verb::Delete,
-            format!("discovery/{I}"),
+            Verb::Update,
+            format!("discovery/{I}/cancellation"),
             None,
             "chief.cancel",
             json!({"invocationId":I}),
@@ -1055,8 +1109,8 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"url":"https://example.com/hook","events":["thread.updated"]}),
         ),
         (
-            Verb::Delete,
-            "webhook".into(),
+            Verb::Update,
+            "webhook/removal".into(),
             None,
             "webhook.remove",
             json!({}),
@@ -1112,6 +1166,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            "feedback/tools?kind=broken&tool=read%20threads".into(),
+            Some("read threads returned 500."),
+            crate::system_mcp::feedback::TOOLS_OPERATION,
+            json!({"kind":"broken","tool":"read threads","body":"read threads returned 500."}),
+        ),
+        (
+            Verb::Create,
             "feedback?key=report-1&traceId=0000000000000000000000000000000a".into(),
             Some("Checkout lost the cart."),
             crate::system_mcp::feedback::PROJECT_OPERATION,
@@ -1132,8 +1193,8 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"operationId":"correct-1","factId":D,"expectedVersion":2,"body":"Prefers release notes as numbered lists."}),
         ),
         (
-            Verb::Delete,
-            format!("memory/{D}?key=forget-1&version=3"),
+            Verb::Update,
+            format!("memory/{D}/removal?key=forget-1&version=3"),
             None,
             "memory.forget",
             json!({"operationId":"forget-1","factId":D,"expectedVersion":3}),
@@ -1278,8 +1339,8 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"subject":"zitadel-123","name":"Ada Lovelace"}),
         ),
         (
-            Verb::Delete,
-            format!("invitations/{D}"),
+            Verb::Update,
+            format!("invitations/{D}/revocation"),
             None,
             "invitations.revoke",
             json!({"invitationId":D}),
@@ -1299,8 +1360,8 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"roleId":D,"groupId":T}),
         ),
         (
-            Verb::Delete,
-            format!("grants/{D}"),
+            Verb::Update,
+            format!("grants/{D}/removal"),
             None,
             "grants.remove",
             json!({"grantId":D}),
@@ -1331,12 +1392,49 @@ fn each_path_and_verb_runs_its_studio_operation() {
 }
 
 #[test]
-fn cancelling_an_ask_is_a_delete() {
-    let cancel = call(Verb::Delete, &format!("discovery/{I}"), None);
+fn old_delete_calls_name_their_update_replacement() {
+    for (path, to) in [
+        (
+            format!("threads/{T}?key=k"),
+            "threads/<threadId>/cancellation",
+        ),
+        (
+            format!("memory/{D}?key=k&version=1"),
+            "memory/<factId>/removal",
+        ),
+        (
+            format!("invitations/{D}"),
+            "invitations/<invitationId>/revocation",
+        ),
+        (format!("grants/{D}"), "grants/<grantId>/removal"),
+        ("webhook".to_owned(), "webhook/removal"),
+    ] {
+        let error = refused(Verb::Delete, &path, None);
+        assert_eq!(error["code"], "method_not_allowed", "{path}");
+        assert_eq!(error["status"], 405);
+        assert_eq!(error["allow"], json!(["update"]), "{path}");
+        assert!(error["recovery"].as_str().unwrap().contains(to), "{error}");
+    }
+}
+
+#[test]
+fn cancelling_an_ask_is_an_update_to_its_cancellation() {
+    let cancel = call(Verb::Update, &format!("discovery/{I}/cancellation"), None);
     assert_eq!(cancel.operation(), "chief.cancel");
     says(
-        &refused(Verb::Delete, &format!("discovery/{I}"), Some("stop")),
-        &["delete discovery/<invocationId>", "no body"],
+        &refused(
+            Verb::Update,
+            &format!("discovery/{I}/cancellation"),
+            Some("stop"),
+        ),
+        &["update discovery/<invocationId>/cancellation", "no body"],
+    );
+    let moved = refused(Verb::Delete, &format!("discovery/{I}"), None);
+    assert_eq!(moved["code"], "method_not_allowed", "{moved}");
+    assert_eq!(moved["status"], 405);
+    says(
+        &moved,
+        &["update with path discovery/<invocationId>/cancellation"],
     );
     for path in [
         format!("threads/{T}/questions/{Q}"),
@@ -1397,8 +1495,8 @@ fn calls_that_moved_to_another_verb_name_it() {
             Verb::Update,
             format!("discovery/{I}?state=cancelled"),
             None,
-            "delete",
-            "delete with path discovery/<invocationId>",
+            "update",
+            "update with path discovery/<invocationId>/cancellation",
         ),
     ] {
         let error = refused(verb, &path, body);
@@ -1419,11 +1517,8 @@ fn calls_that_moved_to_another_verb_name_it() {
 fn wrong_paths_and_verbs_return_the_ontology_section() {
     let thread_update = refused(Verb::Update, "threads/x", Some("x"));
     assert_eq!(thread_update["ontology"], section("threads"));
-    assert_eq!(thread_update["allow"], json!(["read", "delete", "message"]));
-    says(
-        &thread_update,
-        &["update", "threads/x", "read", "delete", "message"],
-    );
+    assert_eq!(thread_update["allow"], json!(["read", "message"]));
+    says(&thread_update, &["update", "threads/x", "read", "message"]);
 
     let create_thread = refused(Verb::Create, "threads", Some("Build checkout"));
     assert_eq!(create_thread["code"], "method_not_allowed");
@@ -1482,7 +1577,7 @@ fn writes_need_a_key_and_refusals_teach_it() {
             format!("threads/{T}/deliveries/{D}/retries"),
             None,
         ),
-        (Verb::Delete, format!("threads/{T}"), None),
+        (Verb::Update, format!("threads/{T}/cancellation"), None),
     ] {
         let error = refused(verb, &path, body);
         assert_eq!(error["code"], "invalid_input", "{path}");
@@ -2135,7 +2230,6 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "create",
         "read",
         "update",
-        "delete",
         "message",
         r#"On a new connection, first call read with path "/""#,
         "?key=",
@@ -2287,10 +2381,11 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
         let mut result =
             json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
+        // First, so a client that cuts a long result short still shows it.
         result["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("## Setup still missing")
+            .starts_with("## Setup still missing")
     };
     let next = "Connect GitHub.";
     assert!(shown(

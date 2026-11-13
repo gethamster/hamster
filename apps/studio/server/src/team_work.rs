@@ -1611,8 +1611,9 @@ pub(crate) async fn delegate(
     receipt(state, thread, false).await
 }
 
-/// A delegation receipt names the thread and its binding; the thread's progress
-/// is read separately with team.get and is not a source of this conversation.
+/// A delegation receipt names the thread, its Studio link and its binding; the thread's
+/// progress is read separately with team.get and is not a source of this conversation.
+/// The link is here so Chief cites a real one: without it a model composes its own.
 async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
     let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
         .bind(thread)
@@ -1620,6 +1621,7 @@ async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Va
         .await?;
     Ok(
         json!({"threadId":thread,"state":row.get::<String,_>("state"),
+        "studioUrl":crate::system_mcp::links::thread(state.config.origin(), &thread.to_string()),
         "scopeBinding":row.get::<Option<Value>,_>("scope_binding"),"replayed":replayed}),
     )
 }
@@ -1796,6 +1798,8 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .execute(&mut *tx)
             .await?;
         sqlx::query(&format!("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).execute(&mut *tx).await?;
+    } else if matches!(&result, Err(AppError::AgentUnreachable)) {
+        hold_for_unreachable_agent(&mut tx, delivery).await?;
     } else {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
@@ -1834,6 +1838,20 @@ async fn withdraw_if_stopped(
             .execute(&mut **tx)
             .await?;
     }
+    Ok(())
+}
+
+/// The agent, or the relay in front of it, is restarting or being replaced. Nothing was
+/// delivered and nothing is wrong with this delivery, so it keeps its retry budget and
+/// its place, like one whose environment is not ready yet, and is sent again shortly.
+async fn hold_for_unreachable_agent(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    delivery: Uuid,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_deliveries SET failure_code='agent_unreachable',next_attempt_at=now()+interval '5 seconds' WHERE id=$1")
+        .bind(delivery)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

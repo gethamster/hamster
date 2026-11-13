@@ -2,42 +2,52 @@
 
 Your team's Supabuild. Every path acts in one project: this connection's home project, or
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
-You have six tools: `create`, `read`, `update`,
-`delete`, `search` and `message`. Each takes a `path` naming a thing; `create`, `update`,
-`search` and `message` also take a freeform Markdown `body` where a path says so. This file
-is the whole contract: every path that exists, what each verb does on it, and what comes
-back. The tools name operations, not kinds of documents: your team's knowledge types are its
-own. `read` with path `/` returns this file again at any time.
-A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
-tools errors, misleads you or lacks what the task needs. A refusal whose `recovery` you can
+You have five tools: `read`, `search`, `create`,
+`update` and `message`. Each takes a `path` naming a thing; `create`, `update`,
+`search` and `message` also take a freeform Markdown `body` where a path says so. This
+ontology is the whole contract: every path that exists, what each verb does on it, and what
+comes back. The tools name operations, not kinds of documents: your team's knowledge types
+are its own. `read` with path `/` returns these rules and an index of the sections at any
+time; `read ontology/<section>` returns one section in full.
+When one of these tools errors, misleads you or lacks what the task needs, report it once per
+problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project.
 
-- `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
+- `create` makes something new: a Discovery ask, a knowledge document, a retry of a delivery,
+  a suggested thread started, a project, an invitation, a role grant, feedback, or a private fact.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
-- `update` changes something that exists: answers a question, corrects a private fact, or
-  submits, approves or rejects a Source change.
-- `delete` removes or ends something: stopping a delivery thread's work, the cancel call for a
-  Discovery ask, or forgetting a private fact.
-- `search` finds published knowledge by words or by a feature request, or your private facts
-  by words. It changes nothing.
+- `update` changes something that exists: answers a question or a message, corrects a private
+  fact, records a decision, moves a Source change or an incident to its next step, revokes a
+  credential, or changes this connection's setup. It also ends things: stopping a delivery
+  thread's work, the cancel call for a Discovery ask, revoking an invitation, removing a grant,
+  forgetting a private fact, or removing the webhook.
+- `search` finds by words or by a request: published knowledge, the team's terms, or your
+  private facts. It changes nothing.
 - `message` sends a message to an agent conversation (a delivery thread or a Discovery ask),
   or word for word to teammates.
+
+The verbs are the only actions. A step on something that exists is a noun under it, not a new
+verb: `update changes/<changeId>/approval` approves, `update incidents/<incidentId>/closure`
+closes, and `create threads/<threadId>/deliveries/retries` adds a retry. `update` moves a thing
+to its next state, including its end state (`cancellation`, `removal`, `revocation`); `create`
+adds a new record under it. There is no `delete`. A `q` that is one filter of a listing,
+as in `signals/traces`, stays on `read`; `search` is for finding by words across a collection.
 
 ## How to call
 
 - `path` is `segment/segment/...` with an optional `?name=value&...` query. A leading `/` is
   optional. IDs are the UUIDs that results give you.
 - `body` is Markdown for the agent that receives it. Say what you want in plain words;
-  nothing in it is read as settings. A path that takes no body refuses one; `read` and
-  `delete` take none.
+  nothing in it is read as settings. A path that takes no body refuses one; `read` takes none.
 - A path or query that holds `?`, `#`, `&` or `%` as text percent-encodes it (`%3F`, `%23`,
   `%26`, `%25`); `+` is a plus sign, not a space. Give each query name once.
-- Every `create` and `message`, `update` on a thread question, a fact or a change's step,
-  and `delete` of a thread or a fact, needs `?key=<id>`: a stable
+- A change whose path below shows `?key=<key>` needs one: a stable
   ID you make up for that one change, 1 to 128 letters, digits, `.`, `:`, `_` or `-`. After an
   uncertain result, call again with the **same** path, key and body: the change applies at
   most once. A new key is a new change; the same key with a different body is a `conflict`.
+  A change whose path shows no key is safe to repeat as it is: the same call again has no
+  further effect.
 - Results are JSON. A refusal is `{error:{code, status, message, retryable, recovery}}`:
   follow `recovery`. A wrong path or verb also returns `allow` (the verbs that path takes)
   and `ontology` (the part of this file that applies).
@@ -54,7 +64,7 @@ person asks to share feedback with this project.
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
-  `sourceReady` and `codingSubscription` both true; until then `read /` ends with
+  `sourceReady` and `codingSubscription` both true; until then `read /` starts with
   `## Setup still missing` and its `nextStep`, which you follow. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
   it connects their coding subscription, so connect that before any delivery. A thread checks
@@ -62,7 +72,7 @@ person asks to share feedback with this project.
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
   `Waiting for setup: <their request in their words>` so it survives a disconnect, finish
-  what it needs, then `create discovery` with it. Delete that fact only after `create discovery`
+  what it needs, then `create discovery` with it. Forget that fact only after `create discovery`
   accepted it; if it failed, keep the fact for the next try. When what a saved request needs
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
@@ -174,7 +184,7 @@ own, named by its `invocationId`.
 | read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it, with `read messages?state=pending`, when the person asks what waits for them. |
 | read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. For routed teammate questions, the first recorded answer wins. A competing answer returns `alreadyAnswered` with the committed `answeredRequests`, without replacing it or resuming work again. Exact retries recover the original result. |
-| delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
+| update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Supabuild record, returned as the tool result's content:
 `{invocationId, createdAt, status, result?, error?, inputRequests?, progress?, pollAfterMs?}`.
@@ -214,6 +224,7 @@ one for the operation in question.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
+| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this Supabuild installation, not to this project. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. In `body`, say what you sent, what came back, the error word for word and what you expected; keep the person's own conversation and any secrets out. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, then `rate_limited`. |
 | create | `feedback?key=<key>[&traceId=<traceId>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
 ## threads
@@ -231,7 +242,7 @@ doing the work.
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. A completed or stopped thread takes no message (`gone`): ask for follow-up work with `create discovery`. A blocked or failed thread takes one after its retry. |
 | update | `threads/<threadId>/questions/<questionId>?key=<key>` | required: your answer | Answers a question the thread's agent asked you; the work then continues. Only the asked respondent can answer. A question with `waitForAnswer: false` remains open through completion; its late answer is recorded without reopening the completed thread. Assess the answer against delivered behavior and explicitly request linked follow-up when needed. |
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
-| delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its environment is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
+| update | `threads/<threadId>/cancellation?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its environment is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
 To start a thread, `create discovery` with the delivery request in the body.
 
@@ -407,6 +418,11 @@ gives them. Show `guidance`: a saved message does not show that the teammate rea
 for each teammate whose agent did not get it, it says when they see it. To point at Supabuild work, put its path in the
 message, for example `threads/<threadId>`: the teammate reads it with their own permissions.
 
+An exact retry with the same key returns the original receipt with `replayed: true`, even
+for a message sent before a Supabuild upgrade. Whitespace in the body counts, so a retry
+must repeat it; the `to` members are compared sorted and deduplicated. A reply's retry
+(`update messages/<messageId>`) must answer the same message; its recipients follow from it.
+
 ## messages
 
 Messages you sent or received, in every project of your organization that you can read:
@@ -498,7 +514,7 @@ working for someone else does. Each fact has a `factId` and a `version`.
 | search | `memory?q=<words>[&limit=1-50][&offset=<n>]` | none | Your facts matching the words, with `nextOffset` while more remain. |
 | create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to, or a request waiting for setup (`Waiting for setup: …`). |
 | update | `memory/<factId>?key=<key>&version=<n>` | required: the corrected fact | Corrects a fact at its current `version`; a stale version is a `conflict`, so read it again. |
-| delete | `memory/<factId>?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Supabuild will not learn it again on its own; only the person can remember it again. |
+| update | `memory/<factId>/removal?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Supabuild will not learn it again on its own; only the person can remember it again. |
 
 Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updated`,
 `restored`, `forgotten`, …) and a `citation`. Supabuild also consolidates what the person says in
@@ -514,13 +530,13 @@ invitation, change membership, or start a Discovery ask.
 |---|---|---|---|
 | read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available invitation handoff. Nothing is sent or changed. |
 | create | `invitations?subject=<identity user ID>` | required: the teammate's name | Organization admin, on an independent installation with its own identity service. Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `signInUrl` and `guidance`. No email is sent: the person sends the teammate `signInUrl`, and the invitation expires after seven days. The same account again renews its pending invitation. |
-| delete | `invitations/<invitationId>` | none | Organization admin, on an independent installation. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
+| update | `invitations/<invitationId>/revocation` | none | Organization admin, on an independent installation. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` sends nothing and is refused with `forbidden` and the `handoff` of
 `read invitations` when it needs a step only the person can take: without `subject`,
 because creating a new identity account needs the person's own Supabuild sign-in within the
 last five minutes, and on a provisioned hosted instance, where the account site holds invitations.
-`delete invitations/<invitationId>` on a provisioned hosted instance is refused the same way. Follow
+`update invitations/<invitationId>/revocation` on a provisioned hosted instance is refused the same way. Follow
 the refusal's `recovery`.
 
 Local agent instruction:
@@ -590,7 +606,7 @@ no longer need.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across the organization. The person must manage access there and be able to delegate each of the role's actions. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
-| delete | `grants/<grantId>` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
+| update | `grants/<grantId>/removal` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
 ## help
 
@@ -695,11 +711,15 @@ failure context. Expired and failed attempts can be restarted when that guidance
 ## providers
 
 A member connects their own coding subscription in this chat first: ask which one they use
-(Claude, Codex or Cursor), start the sign-in with these paths, open `authorizationUrl`, then
-paste the short code back: ask for it with a masked input box in the same message as the
-link, and in plain text only if your client cannot show input boxes. Send the Settings → Providers link in `read source`'s `nextStep`
-only when the sign-in cannot start in this chat. Cursor has no code to paste
-(`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
+(Claude, Codex or Cursor), start the sign-in with these paths and send `authorizationUrl`.
+What comes next depends on the returned fields, not on the provider. When `userCode` is
+returned, send it in the same message and tell the person to enter it on that page. When
+`codeEntry` is true, the page shows a short code that the person pastes back: ask for it with
+a masked input box in the same message as the link, and in plain text only if your client
+cannot show input boxes. When `codeEntry` is false, do not ask for a code and do not call
+`providers/subscription/code`: read the attempt after they sign in. Send the Settings →
+Providers link in `read source`'s `nextStep` only when the sign-in cannot start in this chat.
+A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Supabuild Settings → Providers, Supabuild posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
 need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
@@ -710,9 +730,9 @@ attempt.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl` and `codeEntry`. |
+| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
-| update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+| update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 
 ## webhook
 
@@ -723,7 +743,7 @@ only your own connection's webhook.
 |---|---|---|---|
 | read | `webhook` | none | Where events go (host only), which events, and the latest delivery and its error. |
 | update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated` and `setup.updated` (all but `setup.updated` by default). A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
-| delete | `webhook` | none | Stops the webhook. |
+| update | `webhook/removal` | none | Stops the webhook. |
 
 The body here is the Authorization value, sent with every event as given (for example
 `Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.
@@ -739,6 +759,6 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
 | `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person the reported automatic retry time, or that an operator must restore the workspace. |
-| `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
+| `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Supabuild couldn't complete the call | Retry with the same path, key and body. |

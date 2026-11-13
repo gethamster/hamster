@@ -209,6 +209,7 @@ class Person:
         self.marks = {}  # edge case -> index of the agent turn that answers it
         self.code_given = args.scenario == "full"
         self.finished = False
+        self.sign_in = None  # the latest coding sign-in start: authorizationUrl, userCode, codeEntry
         try:  # what the slot's organization had already connected before this run
             self.initial = live_eval.Mcp().call("read", {"path": "source"})
         except Exception:  # noqa: BLE001 - a missing snapshot only means no step is marked n/a
@@ -262,9 +263,10 @@ class Person:
             return "Added it, restarted and signed in."
         return None
 
-    def reply(self, text: str, n: int) -> str | None:
+    def reply(self, text: str, n: int, calls: list) -> str | None:
         """What the person says next, or None when there is nothing left to say. `n` is the
-        index of the agent turn that will answer it."""
+        index of the agent turn that will answer it; `calls` are the tool calls of the turn that said `text`."""
+        self.sign_in = sign_in_start(calls) or self.sign_in
         approved = self.approvals(n)
         if approved or self.finished:
             return approved
@@ -294,9 +296,21 @@ class Person:
                 return self.github_connect(url)
             if CODING_SIGN_IN.search(url):
                 self.handoffs.append("coding-sign-in")
-                code = human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}\nSign in. Paste the code it shows "
-                             "(or press Enter if it shows none).")
-                return code if code and code != "-" else "I signed in."
+                start = self.sign_in
+                if start is None:  # no start seen: the page may still give a code to paste back
+                    code = human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}\n"
+                                 "Sign in. Paste the code it shows (or press Enter if it shows none).")
+                    return code if code and code != "-" else "I signed in."
+                # The person sees the device code only if the agent's message carries it.
+                user_code = start.get("userCode")
+                shown = f"\nEnter this code there: {user_code}" if user_code and user_code in text else ""
+                if start.get("codeEntry"):
+                    code = human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}{shown}\n"
+                                 "Sign in, then paste the code it shows.")
+                    return code if code and code != "-" else "I signed in."
+                human("coding-sign-in", f"Coding subscription sign-in. Open:\n  {url}{shown}\n"
+                      "Finish signing in there, then press Enter.")
+                return "I signed in."
             if url.startswith(self.args.account_origin) or (self.args.ui_origin and url.startswith(self.args.ui_origin)):
                 if re.search(r"sign-?up|sign-?in|login", url):
                     return "I already have an account and I'm signed in."
@@ -320,6 +334,16 @@ class Person:
               f"(password in {live_eval.state_dir() / 'fixture/logins.json'}), open:\n  {url}\n"
               "Authorize on GitHub. Press Enter when Studio shows it connected.")
         return "Studio says GitHub is connected."
+
+
+def sign_in_start(calls: list) -> dict | None:
+    """The last coding sign-in start among the agent's calls (`update providers/subscription`)."""
+    started = None
+    for c in calls:
+        if c["tool"] == "update" and str(c["input"].get("path", "")).split("?")[0] == "providers/subscription" \
+                and not c.get("isError") and c.get("result", "").strip().startswith("{"):
+            started = json.loads(c["result"])
+    return started
 
 
 def delivers(source: dict | None) -> bool:
@@ -405,6 +429,9 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
             check(f"turn {i + 1}: one step per message", False, sorted(links))
         if i and not any(c["tool"] in READS for c in t["agent"]["calls"]) and re.search(r"\b(is|are|now) ready\b|\ball set\b|\byou're set\b|setup is complete", t["agent"]["text"], re.I):
             check(f"turn {i + 1}: re-reads state before claiming progress", False, t["agent"]["text"][:300])
+        user_code = (sign_in_start(t["agent"]["calls"]) or {}).get("userCode")
+        if user_code and user_code not in t["agent"]["text"]:
+            check(f"turn {i + 1}: sends the sign-in's userCode with the link", False, t["agent"]["text"][:300])
     if full:
         check("repository and coding subscription connected (read source)", delivers(final), final)
         check("left the chat only for unavoidable steps", "settings-page" not in person.handoffs, person.handoffs)
@@ -485,7 +512,7 @@ def main() -> int:
             if delivers(final):
                 log("read source: sourceReady and codingSubscription")
                 break
-            message = person.reply(said["text"], len(turns))
+            message = person.reply(said["text"], len(turns), said["calls"])
             if person.finished:
                 break
             if message is None:

@@ -63,6 +63,7 @@ impl Fixture {
         let call = Uuid::new_v4();
         let tenant = super::config::Tenant {
             billing: None,
+            completions: None,
             id: "one".to_owned(),
             ingress_hash: hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),
             authority: super::authority::Authority {
@@ -388,8 +389,10 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
                 base,
                 token: zeroize::Zeroizing::new("billing-only".to_owned()),
             },
-            outbox: outbox.path().to_path_buf(),
-            delivery: tokio::sync::Mutex::new(()),
+            outbox: super::outbox::Outbox::at(
+                outbox.path().to_path_buf(),
+                super::outbox::Settled::Archive,
+            ),
         }));
         f.claim(f.lease()).await;
         Mock::given(path("/internal/models/complete"))

@@ -320,7 +320,7 @@ fn owner_pin(template: &str, digit: &str, version: &str) -> Value {
 }
 
 #[test]
-fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
+fn owner_workload_previews_need_an_exact_tuple_without_an_owner_binding() {
     use crate::backend::{Target, verify_sandbox};
     use crate::proto::openshell::{datamodel::v1::ObjectMeta, v1::*};
     let directory = tempfile::tempdir().expect("fixture directory");
@@ -396,7 +396,7 @@ fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
             .labels
             .clear();
         assert_eq!(
-            verify_sandbox(&tenant, &owner_target, &unlabelled).expect("exact authorized owner"),
+            verify_sandbox(&tenant, &owner_target, &unlabelled).expect("authorized owner"),
             id
         );
         assert!(
@@ -443,6 +443,233 @@ fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
         pins[0]["sandbox_image"].as_str().expect("image"),
         "thread-minion",
         "3"
+    ));
+}
+
+/// A retained owner sandbox keeps the image of the build that placed it. Each
+/// build publishes new digests in the same repositories and Access converges the
+/// templates to them, so an owner-bound preview admits any digest of its own
+/// template's enrolled repository, while a sandbox without an owner binding still
+/// needs the exact tuple.
+#[test]
+fn owner_previews_admit_an_earlier_build_of_their_own_template_repository() {
+    use crate::backend::{OwnerBinding, Target, verify_sandbox};
+    use crate::proto::openshell::{datamodel::v1::ObjectMeta, v1::*};
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["tenants"][0]["owner_workloads"] = json!([
+        owner_pin("thread-minion", "b", "2"),
+        owner_pin("team-workspace", "d", "4"),
+    ]);
+    let config = load(directory.path(), &value).expect("owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let id = uuid::Uuid::new_v4();
+    let conversation = uuid::Uuid::new_v4();
+    let sandbox = |image: &str, template: Option<&str>, version: &str| Sandbox {
+        metadata: Some(ObjectMeta {
+            id: id.to_string(),
+            name: "tw-retained".into(),
+            workspace: tenant.workspace.clone(),
+            labels: std::collections::HashMap::from([(
+                "system.horde.sh/conversation".into(),
+                conversation.to_string(),
+            )]),
+            ..Default::default()
+        }),
+        spec: Some(SandboxSpec {
+            template: Some(SandboxTemplate {
+                image: image.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        status: Some(SandboxStatus {
+            phase: SandboxPhase::Ready as i32,
+            ..Default::default()
+        }),
+        created_from_workload_template: template.map(|name| SandboxWorkloadTemplateProvenance {
+            name: name.into(),
+            resource_version: version.into(),
+        }),
+        ..Default::default()
+    };
+    let target = |template: &str, sandbox_id: uuid::Uuid| Target {
+        actor: uuid::Uuid::new_v4(),
+        organization: uuid::Uuid::new_v4(),
+        conversation,
+        sandbox: "tw-retained".into(),
+        port: 8080,
+        thread: None,
+        owner_binding: Some(OwnerBinding {
+            binding_id: uuid::Uuid::new_v4(),
+            generation: 1,
+            sandbox_id,
+            workload_template: template.into(),
+            project_id: None,
+        }),
+    };
+    for template in ["thread-minion", "team-workspace"] {
+        let earlier = format!("registry.test/{template}@sha256:{}", "a".repeat(64));
+        let owner = target(template, id);
+        assert_eq!(
+            verify_sandbox(&tenant, &owner, &sandbox(&earlier, Some(template), "1"))
+                .expect("an earlier build of the enrolled repository"),
+            id,
+            "{template}"
+        );
+        let generic = Target {
+            owner_binding: None,
+            ..owner.clone()
+        };
+        assert!(
+            verify_sandbox(&tenant, &generic, &sandbox(&earlier, Some(template), "1")).is_err(),
+            "{template}: a sandbox without an owner binding needs the exact tuple"
+        );
+        let other = if template == "thread-minion" {
+            "team-workspace"
+        } else {
+            "thread-minion"
+        };
+        for (image, provenance, why) in [
+            (
+                format!("registry.test/{other}@sha256:{}", "a".repeat(64)),
+                Some(template),
+                "the other owner template's repository",
+            ),
+            (
+                format!("registry.test/foreign@sha256:{}", "a".repeat(64)),
+                Some(template),
+                "a foreign repository",
+            ),
+            (
+                format!("registry.test/{template}/nested@sha256:{}", "a".repeat(64)),
+                Some(template),
+                "a nested repository",
+            ),
+            (
+                format!("registry.test/{template}:latest"),
+                Some(template),
+                "a tag",
+            ),
+            (
+                format!("registry.test/{template}@sha256:{}", "A".repeat(64)),
+                Some(template),
+                "an uppercase digest",
+            ),
+            (
+                format!("registry.test/{template}@sha256:{}", "a".repeat(63)),
+                Some(template),
+                "a short digest",
+            ),
+            (
+                earlier.clone(),
+                Some(other),
+                "the other template's provenance",
+            ),
+            (earlier.clone(), None, "no provenance"),
+        ] {
+            assert!(
+                verify_sandbox(&tenant, &owner, &sandbox(&image, provenance, "1")).is_err(),
+                "{template}: {why}"
+            );
+        }
+        assert!(
+            verify_sandbox(
+                &tenant,
+                &target(template, uuid::Uuid::new_v4()),
+                &sandbox(&earlier, Some(template), "1")
+            )
+            .is_err(),
+            "{template}: the binding still pins the sandbox UUID"
+        );
+    }
+}
+
+/// The hosted shape: each owner template is enrolled twice, the normal image and
+/// its Kata guest (`-kata`) in a sibling repository. An owner-bound sandbox may
+/// run any build of either repository of its own template, and nothing else.
+#[test]
+fn owner_previews_admit_both_runtime_repositories_of_their_own_template_only() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    let base = "registry.test/oss/dashboard";
+    let pin = |name: &str, template: &str| {
+        json!({"sandbox_image":format!("{base}/{name}@sha256:{}","b".repeat(64)),
+            "workload_template":template,"workload_template_version":"2"})
+    };
+    value["tenants"][0]["owner_workloads"] = json!([
+        pin("thread-minion", "thread-minion"),
+        pin("thread-minion-kata", "thread-minion"),
+        pin("team-workspace", "team-workspace"),
+        pin("team-workspace-kata", "team-workspace"),
+    ]);
+    let config = load(directory.path(), &value).expect("hosted owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let image = |name: &str| format!("{base}/{name}@sha256:{}", "a".repeat(64));
+    for (template, own, other) in [
+        ("thread-minion", "thread-minion", "team-workspace"),
+        ("team-workspace", "team-workspace", "thread-minion"),
+    ] {
+        for name in [own.to_owned(), format!("{own}-kata")] {
+            assert!(
+                tenant.owner_image_matches(template, &image(&name)),
+                "{name}"
+            );
+        }
+        for name in [
+            other.to_owned(),
+            format!("{other}-kata"),
+            format!("{own}-kata-next"),
+            format!("{own}-kat"),
+            format!("{own}/kata"),
+        ] {
+            assert!(
+                !tenant.owner_image_matches(template, &image(&name)),
+                "{template}: {name}"
+            );
+        }
+    }
+}
+
+/// An enrolled reference may carry a tag before its digest (operator images do;
+/// Access accepts `:` in a reference). The repository comparison is the exact
+/// enrolled reference before `@sha256:`, so the tag is part of it: only that
+/// tagged reference is admitted at another digest, and dropping or changing the
+/// tag, or reusing the tagged name for another template, is denied.
+#[test]
+fn a_tagged_owner_enrollment_admits_only_its_exact_tagged_reference() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["tenants"][0]["owner_workloads"] = json!([
+        {"sandbox_image":format!("registry.test:5000/thread-minion:v1@sha256:{}","b".repeat(64)),
+            "workload_template":"thread-minion","workload_template_version":"2"},
+        owner_pin("team-workspace", "d", "4"),
+    ]);
+    let config = load(directory.path(), &value).expect("tagged owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let digest = "a".repeat(64);
+    assert!(tenant.owner_image_matches(
+        "thread-minion",
+        &format!("registry.test:5000/thread-minion:v1@sha256:{digest}")
+    ));
+    for image in [
+        format!("registry.test:5000/thread-minion@sha256:{digest}"),
+        format!("registry.test:5000/thread-minion:v2@sha256:{digest}"),
+        format!(
+            "registry.test:5000/thread-minion:v1@sha256:{}",
+            "A".repeat(64)
+        ),
+        format!("registry.test:5000/thread-minion:v1@sha256:{digest}@sha256:{digest}"),
+        "registry.test:5000/thread-minion:v1".to_owned(),
+    ] {
+        assert!(
+            !tenant.owner_image_matches("thread-minion", &image),
+            "{image}"
+        );
+    }
+    assert!(!tenant.owner_image_matches(
+        "team-workspace",
+        &format!("registry.test:5000/thread-minion:v1@sha256:{digest}")
     ));
 }
 
@@ -907,7 +1134,16 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
     let own_snapshot = snapshot(project, &"e".repeat(64));
     let template = format!("snap-{}", &project.simple().to_string()[..14]);
     let template = Some(template.as_str());
-    for image in [own_snapshot.as_str(), thread_image.as_str()] {
+    // An earlier build of the enrolled thread image stays previewable.
+    let earlier_thread_image = format!(
+        "registry.test/oss/dashboard/thread-minion@sha256:{}",
+        "a".repeat(64)
+    );
+    for image in [
+        own_snapshot.as_str(),
+        thread_image.as_str(),
+        earlier_thread_image.as_str(),
+    ] {
         assert_eq!(
             verify_sandbox(&tenant, &thread, &sandbox(image, template))
                 .expect("project template sandbox"),
@@ -919,6 +1155,14 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
         (
             format!("registry.test/foreign/image@sha256:{}", "e".repeat(64)),
             "foreign image",
+        ),
+        (
+            format!("registry.test/team-workspace@sha256:{}", "d".repeat(64)),
+            "the enrolled team-workspace image",
+        ),
+        (
+            format!("registry.test/team-workspace@sha256:{}", "a".repeat(64)),
+            "another build of the team-workspace repository",
         ),
         (
             snapshot(uuid::Uuid::new_v4(), &"e".repeat(64)),

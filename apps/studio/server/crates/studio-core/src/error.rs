@@ -92,6 +92,10 @@ pub enum AppError {
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
+    /// No connection to the agent was made, or the relay in front of it had no agent to
+    /// give the message to (a restart or a release); the message was not delivered.
+    #[error("The agent did not receive the message. Retry with the same operation ID.")]
+    AgentUnreachable,
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -132,7 +136,9 @@ impl IntoResponse for AppError {
             }
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
             Self::ThreadEnded(message) => (StatusCode::GONE, message.clone()),
-            Self::AgentSessionStarting => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
+            Self::AgentSessionStarting | Self::AgentUnreachable => {
+                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
+            }
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
             Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
@@ -166,6 +172,10 @@ impl IntoResponse for AppError {
         }
         if matches!(self, Self::AgentSessionStarting) {
             body["code"] = json!("agent_session_starting");
+            body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::AgentUnreachable) {
+            body["code"] = json!("agent_unreachable");
             body["retryable"] = json!(true);
         }
         if matches!(self, Self::AgentSessionEnded) {

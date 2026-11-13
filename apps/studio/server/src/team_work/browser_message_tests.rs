@@ -254,7 +254,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(deliveries(pool, thread).await?.len(), 1);
     // Ended work hands every later composer message to Chief too, never the delivery
     // agent's refusal: nothing is queued and the work stays where it ended.
-    for (work, op) in [("completed", "after-completed"), ("stopped", "after-stopped")] {
+    for (work, op) in [
+        ("completed", "after-completed"),
+        ("stopped", "after-stopped"),
+    ] {
         sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
             .bind(thread)
             .bind(work)

@@ -441,7 +441,8 @@ Studio's existing `/health` response identifies the installed entry with
 configuration is valid, it also reports `x-system-health-instance` (a new UUID
 for each server instance), `x-system-health-observed-at` (Unix seconds), and
 `x-system-http-requests` and `x-system-http-server-errors` counters. The
-counters include completed HTTP responses except `/health` and `/healthz`;
+counters include completed HTTP responses except `/health`, `/healthz`,
+`/readyz` and `/version`;
 server errors are responses with a 5xx status. They contain no request paths,
 user identifiers, or payloads and do not send data to another service.
 

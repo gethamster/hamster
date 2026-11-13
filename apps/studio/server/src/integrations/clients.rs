@@ -445,28 +445,64 @@ impl Clients {
 pub async fn json_response(
     response: Result<reqwest::Response, reqwest::Error>,
 ) -> AppResult<Value> {
-    let mut response = response.map_err(|_| {
+    let (status, bytes) = receive(response).await?;
+    interpret(status, &bytes)
+}
+
+/// Why a backend request ended without a complete response.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    /// No connection was made: the backend did not receive the request.
+    Unreached,
+    /// The request was sent and no response arrived: the backend may have acted.
+    Lost,
+    /// The response began and was cut off.
+    Interrupted,
+    TooLarge,
+}
+
+impl From<Transport> for AppError {
+    fn from(transport: Transport) -> Self {
         AppError::Unavailable(
-            "Backend response was lost; retry with the same operation ID to reconcile.".into(),
+            match transport {
+                Transport::Unreached | Transport::Lost => {
+                    "Backend response was lost; retry with the same operation ID to reconcile."
+                }
+                Transport::Interrupted => {
+                    "Backend response was interrupted; reconcile the original operation."
+                }
+                Transport::TooLarge => "Backend response exceeds the supported size.",
+            }
+            .into(),
         )
+    }
+}
+
+/// Reads a backend response's status and bounded body.
+pub(crate) async fn receive(
+    response: Result<reqwest::Response, reqwest::Error>,
+) -> Result<(reqwest::StatusCode, Vec<u8>), Transport> {
+    use system_service_lifecycle::wait::{Reach, reach_of};
+    let mut response = response.map_err(|error| match reach_of(&error) {
+        Reach::Unreached => Transport::Unreached,
+        _ => Transport::Lost,
     })?;
     let status = response.status();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| {
-        AppError::Unavailable(
-            "Backend response was interrupted; reconcile the original operation.".into(),
-        )
-    })? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| Transport::Interrupted)? {
         if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err(AppError::Unavailable(
-                "Backend response exceeds the supported size.".into(),
-            ));
+            return Err(Transport::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
+    Ok((status, bytes))
+}
+
+/// What a backend's complete response means to the caller.
+pub(crate) fn interpret(status: reqwest::StatusCode, bytes: &[u8]) -> AppResult<Value> {
     if !status.is_success() {
         if matches!(status.as_u16(), 401 | 403) {
-            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
             let rejection = match body["error"].as_str() {
                 Some("Session access denied.") => "session_owner",
                 Some("This deployment does not accept a forwarded principal.") => {
@@ -483,13 +519,13 @@ pub async fn json_response(
         // The lifecycle owner has not (re)published this environment's route, for
         // example just after it restarted: it forwarded nothing to the agent.
         if status.as_u16() == 503
-            && serde_json::from_slice::<Value>(&bytes).unwrap_or_default()["code"]
+            && serde_json::from_slice::<Value>(bytes).unwrap_or_default()["code"]
                 == "environment_not_ready"
         {
             return Err(AppError::AgentSessionStarting);
         }
         if status.as_u16() == 409 {
-            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
             match body["code"].as_str() {
                 // Eve guarantees these rejections have not delivered this message.
                 // A starting session must retain its original delivery identity.
@@ -507,7 +543,7 @@ pub async fn json_response(
                 "The backend rejected a conflicting operation or version.".into(),
             ),
             400 | 422 => {
-                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                let body = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
                 let message = match body["error"].as_str() {
                     Some("metric_query_too_wide") => {
                         "Narrow the time range, service, or metric labels."
@@ -534,7 +570,7 @@ pub async fn json_response(
             ),
         });
     }
-    serde_json::from_slice(&bytes).map_err(|_| {
+    serde_json::from_slice(bytes).map_err(|_| {
         AppError::Unavailable(
             "Backend returned an unreadable receipt; reconcile the original operation.".into(),
         )

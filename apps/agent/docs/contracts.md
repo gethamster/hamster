@@ -66,11 +66,18 @@ permit nonhuman replies. An assignee or actor identifier alone cannot confer
 human authority. Newly discovered retained Run questions are projected in the same
 workspace response that obtains them.
 
-Email outbox recovery excludes envelopes with an old organization policy revision
-before it applies the bounded delivery limit. Original envelopes and revision
-witnesses remain unchanged. Current authorization, session, owner, and lease
-checks still control admission. This rule does not authorize a resend of an
-old-policy envelope.
+Before it applies the bounded delivery limit, email outbox recovery skips
+envelopes with an older organization policy revision, an ended conversation
+session, an actor who is no longer a valid member, a connection now configured
+for another resource or mailbox, a thread binding no longer live for the actor,
+or a revoked confirmed email binding. Recovery checks every other refusal only
+per envelope, so such an envelope still takes a slot in the batch: source
+revalidation, another thread of the conversation, comment or read
+authorization, and an audience change. Recovery never resends an envelope
+stamped with an older policy revision: it keeps its outbox state (a queued
+envelope stays queued) and its attempts, and gets no terminal state. Current
+authorization, session, owner, and lease checks still run on each selected
+envelope before it is leased.
 
 ## Retained execution ownership
 

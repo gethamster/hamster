@@ -4,9 +4,11 @@ Connected agents (Claude Code, Codex, others) reach System at `/mcp` on the
 installation's public origin (for example `https://<tenant>.tryhamster.dev/mcp`)
 with a member's grant. Studio answers it directly (MCP Streamable HTTP through the
 `rmcp` SDK, protocol revisions 2024-11-05 through 2026-07-28, no server sessions) and
-resolves the grant on every request. There are six tools: `create`, `read`, `update`,
-`delete`, `search` and `message`: create, read, update and delete over a path, plus search
-and messaging an agent. The tools name operations, never kinds of documents. Each takes a
+resolves the grant on every request. There are five tools: `read`, `search`, `create`,
+`update` and `message`: read, create and update over a path, plus search and messaging an
+agent. Ending a thing is an `update` to its end state (`…/cancellation`, `…/removal`,
+`…/revocation`); `delete` is no longer listed, and a `delete` call is refused with the update
+that replaced it. The tools name operations, never kinds of documents. Each takes a
 `path` naming a thing, REST-style: IDs go in the path, and filters and the retry key go in
 the `?query`, with `?`, `#` and `%` percent-encoded and each query name given once.
 `create`, `update`, `search` and `message` also take a `body`, freeform Markdown for the
@@ -112,10 +114,10 @@ audited as an agent operation (`system_mcp/people.rs`):
 - `create invitations?subject=<identity user ID>` invites an existing identity account
   (`identity_admin::invite_existing_as`: `manage_org` and the identity service's ownership
   check). It returns `invitationId` and `signInUrl`; no email is sent.
-- `delete invitations/<invitationId>` revokes a pending invitation
+- `update invitations/<invitationId>/revocation` revokes a pending invitation
   (`identity_admin::revoke_invitation_as`: `manage_org`).
 - `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and
-  `&resource=<resourceId>`, this project by default) and `delete grants/<grantId>` grant and
+  `&resource=<resourceId>`, this project by default) and `update grants/<grantId>/removal` grant and
   remove a role (`authz::create_grant_as`, `authz::remove_grant_as`: Manage access and the
   right to delegate each of the role's actions on the resource). Studio has no single role per
   member, so a role change is a grant and a removal.
@@ -125,7 +127,7 @@ Two invitation steps stay with the person, and the agent gets `forbidden` with t
 needs an installation admin's browser sign-in within the last five minutes
 (`authorize_identity`), which an agent token cannot give, so `create invitations` without
 `subject` is refused. A provisioned hosted instance gets its members from the
-account site, so `create invitations` and `delete invitations/<invitationId>`
+account site, so `create invitations` and `update invitations/<invitationId>/revocation`
 there point to the account connection's `invite_teammate`; `read members` there
 returns `invitationsNote` instead of `invitations`. Grants stay
 Studio's in both modes: the account site sets only the initial Viewer or administrator roles.
@@ -180,12 +182,6 @@ path, key and body, and the change applies at most once. The same key with a dif
 body is a `conflict`; a new key is a new change. Answering Chief's question in a
 Discovery ask and cancelling an ask need no key: a repeat has no further effect. A read
 or search simply runs again.
-
-An exact authorized message retry also accepts a retained unversioned SHA256 or HMAC
-receipt and upgrades that receipt to HMAC-only version 1. New messages use version 1.
-Version 1 never accepts a SHA256 fallback. Body whitespace remains significant.
-Direct recipients are sorted and deduplicated. Replies bind the reply target, not a
-recipient set.
 
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
@@ -246,7 +242,7 @@ copies the session's latest events into Studio first.
 
 `update discovery/<invocationId>/requests/<requestId>` answers one of the agent's
 questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
-The same ask continues. `delete discovery/<invocationId>` is the cancel call, and today it
+The same ask continues. `update discovery/<invocationId>/cancellation` is the cancel call, and today it
 stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for
 input is refused with `conflict`, because a running ask can't be cancelled yet.
 
@@ -341,7 +337,7 @@ or failed work refuses it as `conflict` until it is retried.
 answers the agent's question with the answer in `body`; only the asked respondent can
 answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
-owner grant must be active. `delete threads/<threadId>?key=<key>`, with no body, stops the
+owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
 the environment's bindings are revoked and the lifecycle owner deletes its sandbox, and it
 takes no more messages, answers or retries. It needs `execute` on the thread, not the
@@ -467,7 +463,7 @@ instructions a Studio-configured routine is given.
   stored as given. These subscriptions do not expire, end with the connection, move to the
   new grant when its token is replaced. The connection's own agent can set, read and remove
   the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
-  value as body, `read webhook`, `delete webhook`; operations `webhook.save`, `webhook.get`,
+  value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
   `webhook.remove`), with the same checks and test event; `events` defaults to all three.
   `read help` reports a connection's webhooks and the steps its client needs. While a
   connection has no webhook and its client cannot subscribe itself, it also returns a
