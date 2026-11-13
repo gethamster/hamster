@@ -1351,3 +1351,41 @@ async fn an_unreachable_studio_is_logged_once_with_its_failure() {
     let _ = server.kill();
     let _ = server.wait();
 }
+
+/// The kind of failure comes from the error's causes, never from the server's address: an
+/// address that contains "certificate" still reads as a refused connection, or as a
+/// timeout for a server that takes the connection and never answers the TLS handshake.
+#[tokio::test]
+async fn a_server_address_does_not_decide_the_failure_kind() {
+    // Takes connections (the kernel's backlog) and never speaks.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("https://{}", listener.local_addr().unwrap());
+    for (case, failure) in [("refused", "connection refused"), ("silent", "timed out")] {
+        let mut f = Fixture::new().await;
+        let base = if case == "refused" {
+            format!("http://{REFUSED}/certificate")
+        } else {
+            let binding =
+                crate::authority::Binding::new(&format!("{silent}/"), TEST_CA, &"x".repeat(32))
+                    .unwrap();
+            only_tenant(&mut f.broker).authority =
+                crate::authority::Authority::new(&binding).unwrap();
+            format!("{silent}/certificate")
+        };
+        only_tenant(&mut f.broker).authority.base = base.clone();
+        let logs = Logs::capture();
+        assert_eq!(
+            status(&f.broker, f.request()).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{case}"
+        );
+        let lines = logs.lines("studio_unreachable");
+        assert_eq!(lines.len(), 1, "{case}: {lines:#?}");
+        assert!(
+            lines[0].contains(&format!("server={base}"))
+                && lines[0].contains(&format!("failure=\"{failure}\""))
+                && !lines[0].contains("certificate not trusted"),
+            "{case}: {lines:#?}"
+        );
+    }
+}

@@ -153,12 +153,14 @@ impl Authority {
 /// Why a connection to an authority failed, as far as the error tells it: the server's
 /// certificate is not trusted by the pinned bundle, the connection was refused, it timed
 /// out, or something else. A renewed certificate the bundle does not hold yet reads as
-/// the first; a server that is down, as the second or third.
+/// the first; a server that is down, as the second or third. Only the causes below the
+/// client's own error are read: that error's text carries the request URL, and a server
+/// address must not decide the kind. A cause the match does not know reads as `other`.
 fn connect_failure(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         return "timed out";
     }
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    let mut cause = std::error::Error::source(error);
     while let Some(error) = cause {
         if let Some(io) = error.downcast_ref::<std::io::Error>() {
             match io.kind() {
