@@ -288,7 +288,7 @@ read it is refused (`conflict`) and nothing changes.
 | update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (organization admin for a pull request). A live `thread:` change is refused: submit it first. A `held` submission is refused until its thread is reconciled and submitted again. |
 | update | `changes/<changeId>/rejection?key=<key>&head=<headSha>` | none | Rejects a thread's change that is available, held or awaiting approval, and deletes its thread branch while it still points at that head. Needs Write Git. An approved or merged change is refused, and nothing merged is deleted. |
 
-Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha` and `studioUrl`.
+Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha`, `pullRequest` for a GitHub change, and `studioUrl`.
 An Our Git approval usually returns `approved`, since Source merges it just after; read
 the change again for `merged` and its `mergeSha`.
 
