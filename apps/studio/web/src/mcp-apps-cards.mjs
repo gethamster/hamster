@@ -332,7 +332,7 @@ const STEP_LABELS = {
   orient: "Getting oriented",
   context: "Checking existing decisions",
   knowledge_context: "Checking existing decisions",
-  knowledge_files: "Drafting the proposal",
+  knowledge_files: "Drafting the document",
   memory_search: "Checking team memory",
   research_search: "Researching",
   research_fetch: "Researching",
