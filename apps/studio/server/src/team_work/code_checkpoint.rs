@@ -201,14 +201,15 @@ async fn commit(
     // A digest already committed had its parts verified then, and they stay while
     // its row exists (pruning removes only parts without a checkpoint row). The
     // row lock keeps a concurrent commit from pruning it before the upsert, so an
-    // unchanged re-commit only records when this work was last captured.
+    // unchanged re-commit only records when this work was last captured. The code
+    // changed (`progressed_at`) only when the digest was not already the latest.
     let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_code_checkpoints WHERE thread_id=$1 AND digest=$2 AND size=$3 AND parts=$4 FOR UPDATE)")
         .bind(binding.thread).bind(digest).bind(size).bind(count)
         .fetch_one(&mut *tx).await?;
     if !known {
         verify(state, storage, binding, digest, count, size).await?;
     }
-    let id: Uuid = sqlx::query_scalar("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (thread_id,digest) DO UPDATE SET generation=excluded.generation,sandbox_id=excluded.sandbox_id,repositories=excluded.repositories,created_at=now() RETURNING id")
+    let id: Uuid = sqlx::query_scalar("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (thread_id,digest) DO UPDATE SET generation=excluded.generation,sandbox_id=excluded.sandbox_id,repositories=excluded.repositories,created_at=now(),progressed_at=CASE WHEN team_code_checkpoints.created_at=(SELECT max(created_at) FROM team_code_checkpoints WHERE thread_id=$2) THEN team_code_checkpoints.progressed_at ELSE now() END RETURNING id")
         .bind(Uuid::new_v4()).bind(binding.thread).bind(digest).bind(size).bind(count)
         .bind(binding.generation).bind(&binding.sandbox_id).bind(repositories)
         .fetch_one(&mut *tx).await?;

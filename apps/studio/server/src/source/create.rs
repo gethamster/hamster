@@ -27,13 +27,13 @@ fn default_branch() -> String {
 }
 
 pub(super) fn available() -> bool {
-    [
-        "STUDIO_OUR_GIT_URL",
-        "STUDIO_OUR_GIT_MERGE_TOKEN",
-        "STUDIO_OUR_GIT_DELIVERY_TOKEN",
-    ]
-    .iter()
-    .all(|name| studio_core::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    our_git::configured_base().is_some()
+        && [
+            "STUDIO_OUR_GIT_MERGE_TOKEN",
+            "STUDIO_OUR_GIT_DELIVERY_TOKEN",
+        ]
+        .iter()
+        .all(|name| studio_core::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 fn name(input: &str) -> AppResult<String> {
     let name = input.trim().to_ascii_lowercase();
