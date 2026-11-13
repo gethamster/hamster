@@ -237,27 +237,34 @@ to its operator-owned target. Browser/runtime requests cannot supply that target
 ## What the person reads
 
 Studio answers each model refusal a person can act on with HTTP 409, a stable
-`code`, `retryable: false` and one sentence as its `error`:
+`code`, `retryable` and one sentence as its `error`. The sentences are in
+[`apps/studio/web/src/model-refusals.json`](../apps/studio/web/src/model-refusals.json)
+(`sentences`, by code); Studio's table (`ModelRefusal` in
+`apps/studio/server/crates/studio-core/src/error.rs`) and its tests keep that file
+equal to what Studio sends.
 
-| Code | When | Sentence |
+| Code | State that produces it | Who can act |
 |---|---|---|
-| `hosted_model_not_enrolled` | The provider's connection must be enrolled first | The hosted model is not enrolled for this instance. Ask your instance operator to enroll it. |
-| `hosted_model_not_turned_on` | The organization has no active selected connection for the provider | This organization has no hosted model turned on. Ask an administrator to turn one on. |
-| `platform_connection_not_added` | Studio can't add or use the organization's derived Vertex connection | Studio can’t add this organization’s AI model connection. Ask your instance operator. |
-| `platform_connection_reselect` | With `platform_connection: "derived"`, another Vertex connection is selected while the derived one is active | This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again. |
-| `provider_not_supported_on_hosted_transport` | The hosted transport does not serve the selected provider | This installation's hosted model transport does not support the selected provider yet. |
-| `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport. |
-| `installation_model_budget_used` | A direct provider call finds its conversation or installation window used | This installation used its model budget. Ask an administrator to raise the budget. |
-| `conversation_model_budget_used` | The conversation's window has no call, input or output left | This conversation has used its model allowance for now. Try again later. |
-| `instance_model_budget_used` | The instance's aggregate window has no call, input or output left | This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it. |
-| `model_request_too_large` | One call's input can never be admitted: above the per-call ceiling of 2 MiB, above the conversation's or the instance's whole input window, or (native) above the policy's input limit | This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files. If it still fails, the conversation is too long to continue. |
+| `hosted_model_not_enrolled` | The provider's connection must be enrolled first | The instance operator |
+| `provider_not_supported_on_hosted_transport` | The hosted transport does not serve the selected provider | Whoever chooses the model: choose another provider |
+| `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | The instance operator |
+| `hosted_model_not_turned_on` | The organization has no active selected connection for the provider, and an administrator can select or create one | An organization administrator |
+| `platform_connection_not_added` | Studio can't add or use the organization's derived Vertex connection | The instance operator |
+| `platform_connection_reselect` | With `platform_connection: "derived"`, another Vertex connection is selected while the derived one is active | An organization administrator |
+| `conversation_model_budget_used` | The conversation's window has no call, input or output left | Nobody: a later try works |
+| `instance_model_budget_used` | The instance's aggregate window has no call, input or output left | Nobody, unless it keeps happening: the instance operator sets the window |
+| `model_request_too_large` | One call's input can never be admitted: above the per-call ceiling of 2 MiB, above the conversation's or the instance's whole input window, or (native) above the policy's input limit | The person: fewer or smaller files |
 
-A conversation's window starts at its first call and ends `duration_seconds`
-later. The next call after that opens a new window for the same conversation,
-so a later try works; this holds for a delivery thread, which keeps one
-conversation for its whole life. The instance window is shared by every
-conversation. Both window lengths are configurable (`duration_seconds` and
-`window_seconds`, 60 to 3600 seconds), so no sentence names a length.
+Hosted and direct provider calls read the same windows and answer with the same
+codes. Both window lengths are configurable (`duration_seconds` and
+`window_seconds`, 60 to 3600 seconds), so no sentence names a length, and the
+operator's policy sets their sizes. A conversation's window starts at its first
+call and ends `duration_seconds` later; the next call opens a new window for the
+same conversation, so a later try works, also in a delivery thread, which keeps
+one conversation for its whole life. `retryable` is `true` exactly for the two
+used windows: the same call can succeed later without anyone changing anything.
+Nothing retries on it automatically: the Agent never retries a typed refusal
+within the call.
 
 A model call's input is the system text, the tools, the conversation's history
 and the files of the message being sent. A message's text is at most 32,000
@@ -269,41 +276,54 @@ from both of its routes to Studio: the host runtime's broker route and a sandbox
 runtime's conversation operations route. Its failed turn carries the code as
 `details.personFacingReason`. The web app shows that code's sentence in the
 failed-turn row after the last message, in Chief's conversation and in a thread
-alike. Its map from code to sentence is `apps/studio/web/src/model-refusals.json`;
-a Studio test checks that it holds exactly Studio's sentences, and an Agent test
-that its codes are exactly the Agent's allow-list.
+alike. Studio's tests check that the map holds exactly Studio's table, and the
+Agent's tests that its codes (`ADMISSION_REASONS`) are exactly the map's.
 
-Nothing else from Studio reaches the person as written:
+Nothing else reaches the person as written:
 
 - A refusal without one of these codes, or a 400, 401, 404 or other 4xx, ends the
-  Agent's model call with its own sentence: "Studio could not start the model
-  call. Start the work again. If it fails again, ask your Supabuild
-  administrator." A 403 ends it with "Studio refused the model call for this
-  session. Start the work again. If it fails again, ask your Supabuild
-  administrator." Studio's text stays in the Agent's warning log.
+  Agent's model call with its own sentence (`RESERVATION_FAILED` in
+  `apps/agent/src/model_broker.rs`), a 403 with `RESERVATION_REFUSED`. Studio's
+  text stays in the Agent's warning log.
 - A 502, 503 or 504 on `budget.reserve`, with a JSON, HTML or empty body, and a
   connection that was never made, are waited out within the model call's one wait
-  of up to 45 seconds, which also covers the broker's own 503. If Studio is still
-  down at the end, the call ends with "Studio did not answer, so the model call
-  did not start. Try again in a few minutes."
-- The web app never shows a failed turn's `message`. Without a known reason,
-  Chief's conversation shows "Chief couldn’t get a response from the selected
-  model. Try again." for a failed model call ("Chief couldn’t complete this
-  reply. Try again." for any other failure), and a thread shows "The agent
-  stopped before it finished. Send your message again."
+  of up to 45 seconds, which also covers the broker's own 503; after it the call
+  ends with `RESERVATION_UNAVAILABLE`.
+- The web app never shows any other text of a failed turn. Without a known reason,
+  Chief's conversation and a thread show their fixed lines.
 - A delivery thread's failure text (its `progress`, shown in the thread, the
   thread card, `read threads/<id>`, `team.get` and subscriber events) is
-  "Delivery execution failed: " and the sentence for a coded reason, or
-  "Delivery execution failed." otherwise. A Discovery ask to Chief that fails
-  (`read discovery/<invocationId>`, the capture card) reports the coded
-  sentence, or "Chief's turn failed.". Neither is ever the failed turn's
-  `message`. A thread that failed before this change keeps its stored text, which
-  may quote a provider, until the delivery agent reports progress or completes or
-  a recovery replaces it. Stopping such a thread quotes it as its last progress.
+  "Delivery execution failed: " and the refusal's sentence, or "Delivery execution
+  failed." otherwise. A Discovery ask to Chief that fails (`read
+  discovery/<invocationId>`, the capture card) reports the refusal's sentence, or
+  "Chief's turn failed.". A thread that failed before this change keeps its stored
+  text, which may quote a provider, until the delivery agent reports progress or
+  completes or a recovery replaces it. Stopping such a thread quotes it as its last
+  progress.
 
-To add a refusal, add its variant to Studio's `AppError::model_refusals` and its
-code to `AppError::model_refusal_code`, the code to the Agent's `ADMISSION_REASONS`,
-and its sentence to the web map.
+### Mixed versions
+
+Studio and the Agent release separately (`contracts/interfaces.json`):
+`studio-agent-api` level 3 is Studio sending these codes, and `agent-harness`
+level 2 is the Agent setting `personFacingReason` for them. Neither consumer's
+`speaks` rises, so either side may run beside an earlier one, and each reads the
+other's earlier form:
+
+- An earlier Agent passes Studio's sentence on as the failed turn's `message`. Studio
+  and the web app show a `message` only when it is, character for character, one of
+  Studio's sentences: today's, or one an earlier Studio sent without a code
+  (`earlierSentences` in the map). Any other `message` is never shown.
+- With an earlier Studio, which sends some refusals without a code, the Agent passes
+  an uncoded 409 on as written only when its text is exactly one of those earlier
+  sentences (`EARLIER_STUDIO_SENTENCES`), as it did before; any other uncoded text
+  reads as `RESERVATION_FAILED`.
+
+Release order: none is needed for these levels. The transitional readings go when
+the contract raises `agent-harness` `min` to 2 and `studio-agent-api` `min` to 3,
+each one release after every consumer speaks the new level.
+
+To add a refusal: add a row to Studio's `model_refusals!` table, its code to the
+Agent's `ADMISSION_REASONS`, its sentence to the map, and its row to the table above.
 
 ## Calls and recovery
 

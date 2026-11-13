@@ -109,9 +109,9 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":
   |---|---|---|
   | None | none: the call adds the derived connection, selected | nobody needs to |
   | Derived active and selected | none: the call is admitted | nobody needs to |
-  | Derived active, another selected | `platform_connection_reselect`: "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again." | an administrator, with the `select` operation below |
-  | Derived active, none selected | `hosted_model_not_turned_on`: "This organization has no hosted model turned on. Ask an administrator to turn one on." | an administrator, with `select` |
-  | Derived revoked or otherwise not active, or no derived row beside a row made by hand (active or not, selected or not) | `platform_connection_not_added`: "Studio can’t add this organization’s AI model connection. Ask your instance operator." | the operator, with the replacement procedure |
+  | Derived active, another selected | `platform_connection_reselect` | an administrator, with the `select` operation below |
+  | Derived active, none selected | `hosted_model_not_turned_on` | an administrator, with `select` |
+  | Derived revoked or otherwise not active, or no derived row beside a row made by hand (active or not, selected or not) | `platform_connection_not_added` | the operator, with the replacement procedure |
 
   Without the field (self-hosted), a state with nothing selected answers
   `hosted_model_not_turned_on`: an administrator can create or select a connection.
@@ -230,8 +230,8 @@ row, so a revocation stays final in the product. Two cases need an operator:
 - an organization whose administrator revoked its platform connection.
 
 Until the operator acts, every model call of that organization is refused. With
-`platform_connection: "derived"`, Studio answers both cases with "Studio can’t add
-this organization’s AI model connection. Ask your instance operator." The person
+`platform_connection: "derived"`, Studio answers both cases with `platform_connection_not_added`, whose sentence
+names the operator. The person
 reads it in Chief's conversation and in a thread (see
 [What the person reads](model-studio-admission.md#what-the-person-reads)).
 
