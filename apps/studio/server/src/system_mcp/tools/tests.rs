@@ -471,14 +471,21 @@ fn read_root_offers_message_delivery_without_waiting_for_setup() {
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     // Setup leads the read and the offer comes in the same read, not after setup.
-    assert!(text.starts_with("## Setup still missing\n\nConnect GitHub.\n\n"), "{text}");
+    assert!(
+        text.starts_with("## Setup still missing\n\nConnect GitHub.\n\n"),
+        "{text}"
+    );
     assert!(
         text.ends_with(
             "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Supabuild updates in this chat?\n"
         ),
         "{text}"
     );
-    assert_eq!(text.matches("## Messages from teammates").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("## Messages from teammates").count(),
+        1,
+        "{text}"
+    );
 }
 
 /// `read /` fits a client's tool result: Claude Code refused the whole ontology (77,807

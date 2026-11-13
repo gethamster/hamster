@@ -727,7 +727,10 @@ mod tests {
                 .as_str()
                 .expect("root text");
             // Receiving delivery ends the offer in the text too.
-            assert!(!text.contains("Offer this on the first read of this conversation"), "{text}");
+            assert!(
+                !text.contains("Offer this on the first read of this conversation"),
+                "{text}"
+            );
             if pending > 0 {
                 let waiting = if pending == 1 {
                     "1 message waits".to_owned()
@@ -765,9 +768,14 @@ mod tests {
                     .as_str()
                     .expect("root text");
                 // No waiting notice: the read carries the offer once, in its own section.
-                assert_eq!(text.matches("## Messages from teammates").count(), 1, "{text}");
                 assert_eq!(
-                    text.matches("Offer this on the first read of this conversation").count(),
+                    text.matches("## Messages from teammates").count(),
+                    1,
+                    "{text}"
+                );
+                assert_eq!(
+                    text.matches("Offer this on the first read of this conversation")
+                        .count(),
                     1,
                     "{text}"
                 );

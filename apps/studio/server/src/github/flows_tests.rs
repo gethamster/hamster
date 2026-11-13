@@ -178,8 +178,9 @@ impl NotificationFixture {
     async fn with_stalled_receiver(pool: PgPool, stalled: bool) -> anyhow::Result<Self> {
         use axum::{Router, routing::post};
         use base64::{Engine as _, engine::general_purpose::STANDARD};
-        // The receiver below is on loopback, which Studio calls only when `cargo dev` opts in
-        // (`Sender::for_config`), as a local Studio would.
+        // The receiver below is on loopback. Test builds send setup notifications through
+        // `Sender::for_config` (`system_mcp/setup.rs:226-227`), which calls a loopback receiver
+        // only with `STUDIO_DEV_WEBHOOKS=loopback`; a non-test build uses `Sender::default`.
         let webhooks = crate::integrations::conversations::fake_harness::Environment::keys(&[
             "STUDIO_DEV_WEBHOOKS",
         ]);
