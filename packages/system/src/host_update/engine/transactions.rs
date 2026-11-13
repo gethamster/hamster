@@ -178,7 +178,7 @@ impl Engine<'_> {
         let held = if planned.no_change {
             None
         } else {
-            self.host.hold(&release.catalog)?
+            self.host.hold(&release.catalog, &planned.services)?
         };
         Ok(
             json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"retired_services":planned.retired,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change,"held":held}),
@@ -323,7 +323,7 @@ impl Engine<'_> {
                 json!({"status":"ready","changed":false,"release_id":resolved.release.release_id,"cleanup_held":cleanup_held}),
             );
         }
-        if let Some(reason) = self.host.hold(&resolved.catalog)? {
+        if let Some(reason) = self.host.hold(&resolved.catalog, &plan.services)? {
             anyhow::bail!(reason);
         }
         self.verify_receipt(

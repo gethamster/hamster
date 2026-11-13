@@ -63,6 +63,8 @@ Pinning saves an artifact-to-release selection; the next reconciliation applies 
 
 A targeted Studio update changes `studioArtifact`, `studioPath`, and the Studio application manifest while retaining Agent's selected metadata. Agent updates do the converse. The embedded asset receipt is rebuilt from the selected artifact identities. Dependencies restart services whose catalog commands or environment reference the changed dependency.
 
+A provider sign-in in progress lives only in the running Studio, which advertises it with `x-system-rollout-hold` on its local `/health`. On a Mac, an update that would restart Studio waits while that header is present and reports why, without stopping anything. One release waits at most 600 seconds from the first hold it saw, and an update that leaves Studio running, such as a targeted Agent update, never waits.
+
 ## Release trust and acquisition
 
 The trusted public key verifies a schema-1 envelope containing `key_id`, base64

@@ -42,8 +42,9 @@ pub trait Host {
         self.apply(catalog, services)
     }
     /// A user-facing reason this installation cannot take the signed catalog yet.
-    /// Checked before anything is downloaded or stopped.
-    fn hold(&self, _catalog: &Value) -> Result<Option<String>> {
+    /// Checked before anything is downloaded or stopped; `services` are the ones the
+    /// update would restart.
+    fn hold(&self, _catalog: &Value, _services: &[String]) -> Result<Option<String>> {
         Ok(None)
     }
     fn quiesce(&self) -> Result<()>;

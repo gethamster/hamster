@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    net::{SocketAddr, TcpStream},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
     process::{Command, Stdio},
     thread,
@@ -370,6 +370,32 @@ pub(super) fn studio_url(catalog: &Catalog) -> Option<String> {
         Some(origin) => Some(format!("http://{}:{port}", origin.host_str()?)),
         None => Some(format!("http://127.0.0.1:{port}")),
     }
+}
+/// Whether the running Studio asks updates to wait before replacing it. A Studio
+/// that does not answer holds nothing, so it cannot block an update.
+pub(super) fn studio_holds_rollout(catalog: &Catalog) -> bool {
+    let Some(mut address) = catalog
+        .profile
+        .services
+        .get("studio")
+        .and_then(|studio| studio.environment.get("STUDIO_BIND"))
+        .and_then(|bind| bind.parse::<SocketAddr>().ok())
+    else {
+        return false;
+    };
+    if address.ip().is_unspecified() {
+        address.set_ip(match address {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .no_proxy()
+        .build()
+        .ok()
+        .and_then(|client| client.get(format!("http://{address}/health")).send().ok())
+        .is_some_and(|response| response.headers().contains_key("x-system-rollout-hold"))
 }
 pub(super) fn status(catalog: &Catalog, state: &Path) -> Result<Value> {
     let processes = read(state)?;

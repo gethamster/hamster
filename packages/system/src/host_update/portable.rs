@@ -132,8 +132,11 @@ impl Host for PortableHost<'_> {
     fn health(&self) -> Result<Value> {
         updates::health(self.state, self.scope)
     }
-    fn hold(&self, catalog: &Value) -> Result<Option<String>> {
-        updates::hold(self.state, catalog)
+    fn hold(&self, catalog: &Value, services: &[String]) -> Result<Option<String>> {
+        if let Some(reason) = updates::hold(self.state, catalog)? {
+            return Ok(Some(reason));
+        }
+        updates::sign_in_hold(self.state, self.scope, catalog, services)
     }
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value> {
         let report = updates::apply(

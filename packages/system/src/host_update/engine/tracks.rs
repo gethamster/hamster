@@ -228,7 +228,7 @@ impl Engine<'_> {
         let held = if no_change {
             None
         } else {
-            self.host.hold(&resolved.catalog)?
+            self.host.hold(&resolved.catalog, &planned.services)?
         };
         Ok(Some(
             json!({"track":track,"manifest_digest":digest,"feature_flags":entry.feature_flags,"release_id":planned.release_id,"catalog_sha256":planned.catalog_sha256,"versions":resolved.release.artifacts.iter().map(|(id,p)|(id,&p.version)).collect::<BTreeMap<_,_>>(),"artifacts":planned.artifacts,"services":planned.services,"retired_services":planned.retired,"no_change":no_change,"held":held}),
