@@ -1,6 +1,6 @@
 import { ApiError, post } from "./api";
 import { clearOperation, pendingOperation, reserveOperation } from "./agent-intelligence";
-import { commandBody, createMessageOutbox, messageValue, outcome, reservationName, type MessageValue, type SendAnswer } from "./message-outbox.mjs";
+import { commandBody, createMessageOutbox, messageValue, reservationName, type MessageValue, type SendAnswer } from "./message-outbox.mjs";
 import { answeredThrough, lastIssued } from "./thread-requests.mjs";
 import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
 
@@ -13,9 +13,6 @@ export const threadMessages = createMessageOutbox({
 
 /** The server's answer to a failed send; no status when there was no answer. */
 const answerOf = (error: unknown): SendAnswer => error instanceof ApiError ? error : {};
-
-/** What the server's answer to a failed send decides. */
-export const sendOutcome = (error: unknown) => outcome(answerOf(error));
 
 /** Reserves the message and sends it. Resolves with the thread's detail when the server
  * accepts it; rejects with the server's error after recording the outcome. Returns null,

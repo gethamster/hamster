@@ -118,6 +118,9 @@ const page = await browser.newPage();
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 const input = page.getByRole('textbox', { name: 'Message Chief', exact: true });
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+// A refusal of the conversation shows in the conversation, never in the composer's error slot.
+const conversationAlert = text => page.getByRole('log', { name: 'Conversation', exact: true }).getByRole('alert').filter({ hasText: text });
+const composerAlerts = () => page.locator('form.chat-composer p.chat-composer-error').count();
 async function waitFor(predicate, attempts = 100) { for (let i = 0; i < attempts; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
@@ -177,8 +180,11 @@ try {
   assert.equal(await input.isEditable(), true);
   assert.equal(await input.evaluate(element => document.activeElement === element), true, 'Enter submission also restores focus while its stream remains open.');
   await page.keyboard.type('Keep this next draft');
+  const snapshotsBeforeInvalid = reads.snapshot;
   streams[2].write('invalid stream event\n');
-  await page.getByRole('alert').waitFor();
+  await waitFor(() => reads.snapshot > snapshotsBeforeInvalid);
+  await settle();
+  assert.equal(await page.getByRole('alert').count(), 0, 'A failed observation is silent: the snapshot read carries on.');
   assert.equal(await input.isEditable(), true, 'An observation error does not undo accepted delivery.');
   assert.equal(await input.inputValue(), 'Keep this next draft');
   assert.equal(await page.getByRole('button', { name: 'Retry message', exact: true }).count(), 0);
@@ -274,11 +280,17 @@ try {
     if (terminal === 'turn.completed') await evidence(page, 'chief-own-turn-active.png');
     await consumed(fixture, event(terminal, terminal.startsWith('session.') ? undefined : 'own-turn'));
     await assertOwnMark(false, `${terminal} ends only Chief's own activity.`);
+    const failedTurn = page.getByRole('log', { name: 'Conversation', exact: true }).locator('p.failed-turn[role="alert"]');
+    if (terminal.endsWith('.failed')) {
+      assert.equal(await failedTurn.filter({ hasText: 'Chief couldn’t complete this reply. Try again.' }).count(), 1, `${terminal} shows one failed-turn row in the conversation`);
+      assert.equal(await composerAlerts(), 0, `${terminal} puts nothing in the composer's error slot`);
+    } else assert.equal(await failedTurn.count(), 0, `${terminal} shows no failed-turn row`);
     assert.equal(fixture.streams.at(-1).writableEnded, false, 'Terminal work is consumed before HTTP EOF.');
     if (terminal === 'turn.completed') await evidence(page, 'chief-own-turn-ended.png');
     if (terminal.startsWith('session.')) await consumed(fixture, event('session.started', undefined, { sessionId: `replacement-${terminal}` }));
     await consumed(fixture, event('turn.started', 'new-valid-turn'));
     await assertOwnMark(true, 'A genuinely new turn may work after a terminal turn.');
+    assert.equal(await failedTurn.count(), 0, 'The next turn clears the failed-turn row');
   }
 
   for (const source of ['stream', 'snapshot']) for (const status of [401, 403, 404]) {
@@ -289,7 +301,8 @@ try {
     fixture.status[source] = status;
     if (source === 'snapshot') fixture.hold.stream = true;
     fixture.streams.at(-1).end();
-    await page.getByRole('alert').filter({ hasText: fixture.error }).waitFor();
+    await conversationAlert(fixture.error).waitFor();
+    assert.equal(await composerAlerts(), 0, 'The refusal is not in the composer’s error slot.');
     await settle();
     assert.ok(fixture.contacts[source] > 0, `The actual conversation observation hits ${source} ${status}.`);
     await assertOwnMark(false, 'Access refusal clears confirmed activity.');
@@ -344,7 +357,7 @@ try {
   noSession.status.stream = 404;
   noSession.error = 'You no longer have access to this conversation.';
   noSession.streams.at(-1).end('{"$eve":"stream.lease-ended","version":1}\n');
-  await page.getByRole('alert').filter({ hasText: noSession.error }).waitFor();
+  await conversationAlert(noSession.error).waitFor();
   await assertOwnMark(false, 'The actual stream 404 clears its own activity.');
   noSession.agentSessionId = null;
   noSession.events = [oldActive, event('message.completed', 'removed-session-turn', { message: 'Authoritative no-session snapshot consumed' })];
@@ -403,7 +416,8 @@ try {
   restoredAccess.status.stream = 403;
   restoredAccess.error = 'You no longer have access to this conversation.';
   restoredAccess.streams.at(-1).end('{"$eve":"stream.lease-ended","version":1}\n');
-  await page.getByRole('alert').filter({ hasText: restoredAccess.error }).waitFor();
+  await conversationAlert(restoredAccess.error).waitFor();
+  assert.equal(await composerAlerts(), 0);
   await assertOwnMark(false);
   restoredAccess.status.stream = 0;
   restoredAccess.hold.stream = true;

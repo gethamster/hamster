@@ -2,6 +2,7 @@ import { TeamWorkSummary } from "./TeamWorkSummary";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { canStop } from "./work-summary-text.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { startImagePlacements } from "./start-image.mjs";
@@ -13,7 +14,8 @@ import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
 import { pendingBubbles, reservationName } from "./message-outbox.mjs";
-import { sendOutcome, threadMessages } from "./thread-message-send";
+import { threadMessages } from "./thread-message-send";
+import { runAction } from "./run-action";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { toast } from "./components/ui/sonner";
 import { LifecycleQuestions } from "./LifecyclePanel";
@@ -144,7 +146,7 @@ export function Detail({
   togglePin: () => void;
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,error:agentError}=useAgentConversation(agentId ?? undefined);
+  const {messages:agentMessages,failedTurn}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -204,13 +206,15 @@ export function Detail({
     () => threadMessages.snapshot(outboxScope),
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
-  // A refused message's text and files go back to the field, also when it was refused while elsewhere.
+  // A refused message's text and files go back to the field with the server's reason, also when it
+  // was refused while elsewhere.
   useMountEffect(() => {
     const restore = () => {
       const returned = threadMessages.takeReturned(outboxScope);
       if (!returned) return;
       setDraft(current => joinDrafts(returned.text, current));
       files.restore(returned.attachments);
+      setComposerError({ message: returned.reason, conversationId: conversation.id });
     };
     restore();
     return threadMessages.subscribe(outboxScope, restore);
@@ -242,9 +246,13 @@ export function Detail({
   }, [navigationKey]);
   const actor = currentUserId;
   const [pending,setPending] = useState(false);
-  const [sessionExpired,setSessionExpired] = useState(false);
+  // The composer's own error: a refused message's reason, an expired session, or a mention that
+  // does not fit. A refusal and an expired session last until the next Send; the mention error
+  // also ends at the next edit, since the input it rejected was the choice, not the text. It
+  // belongs to the conversation it was raised in, and shows only there.
+  const [composerError,setComposerError] = useState<{ message: string; conversationId: string; untilEdit?: boolean } | null>(null);
+  const shownComposerError = composerError?.conversationId === conversation.id ? composerError : null;
   useEffect(() => {
-    setSessionExpired(false);
     const kept = takeExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id);
     if (kept) setDraft(kept);
   }, [conversation.id]);
@@ -274,7 +282,7 @@ export function Detail({
     if (!query) return;
     const next = insertMention(draft, query, matches[index].name.trim().replace(/\s+/g, " "));
     if (next.text.length > 4000) {
-      setError("The message is too long to add this mention. Shorten the message.");
+      setComposerError({ message: "The message is too long to add this mention. Shorten the message.", conversationId: conversation.id, untilEdit: true });
       return;
     }
     setDraft(next.text);
@@ -329,25 +337,34 @@ export function Detail({
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
   }
+  /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
+   * which the next good Retry dismisses; an uncertain one adds nothing, since its Retry row stays;
+   * an expired session says so in the composer. */
   async function retry(message: UndeliveredMessage) {
     if(pending)return;
     setPending(true);
-    try { await onRetryMessage(message); setError(""); }
-    catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError(userMessage(error)); }
-    finally{ setPending(false); }
+    await runAction(() => onRetryMessage(message), {
+      toastId: "thread:retry-delivery",
+      onUncertain: () => {},
+      describe: failure => {
+        if (!isSessionExpired(failure)) return userMessage(failure);
+        setComposerError({ message: SESSION_EXPIRED_MESSAGE, conversationId: conversation.id });
+        return null;
+      },
+    });
+    setPending(false);
   }
   // The field as typed now, for a failure that arrives after the person typed again.
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  /** A failed send or resend: an expired session keeps the message for after sign-in and says so
+   * in the composer. A refusal comes back to the field through the outbox with its reason, a
+   * stored message shows its notice under its bubble, and an unconfirmed one its Retry row. */
   function failed(error: unknown, sentText: string) {
-    if (isSessionExpired(error)) {
-      // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
-      keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
-      setSessionExpired(true);
-      setError("");
-    }
-    // A message the server did not confirm says so once, inline under it, with Retry.
-    else if (sendOutcome(error) !== "unconfirmed") setError(userMessage(error));
+    if (!isSessionExpired(error)) return;
+    // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
+    keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
+    setComposerError({ message: SESSION_EXPIRED_MESSAGE, conversationId: conversation.id });
   }
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
@@ -357,17 +374,15 @@ export function Detail({
     flushSync(() => {
       setDraft("");
       files.clear();
-      setSessionExpired(false);
+      setComposerError(null);
     });
     const scroller = scrollRef.current;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
-    // An earlier error clears when a send succeeds, not at the click: sonner dismisses on the
-    // next frame, so a dismissal at the click could hide a fast refusal's toast.
-    sent.then(() => setError(""), error => failed(error, text.trim()));
+    sent.catch(error => failed(error, text.trim()));
   }
   function resend() {
     const sentText = outbox.reserved?.value.payload.text ?? "";
-    onResend()?.then(() => setError(""), error => failed(error, sentText));
+    onResend()?.catch(error => failed(error, sentText));
   }
   // A pending message reads as its stored copy will: the author's name, mentions marked.
   const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
@@ -570,14 +585,16 @@ export function Detail({
                   {message.state === "unconfirmed" && (
                     <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
                   )}
+                  {/* Stored but not delivered: the answer's sentence until the read's own Retry row takes over. */}
+                  {message.notice && <p className="message-undelivered" role="status">{message.notice}</p>}
                 </Fragment>
               ))}
+              <FailedTurn message={failedTurn} />
               <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
-            {agentError && <p role="alert">{agentError}</p>}
             <ThreadActivityIndicator {...activity} surface="conversation" />
             <ChatComposer
               onFiles={files.attach}
@@ -604,7 +621,7 @@ export function Detail({
                 },
               ]}
               value={draft}
-              error={sessionExpired ? SESSION_EXPIRED_MESSAGE : undefined}
+              error={shownComposerError?.message}
               label="Message the thread"
               textareaRef={composer}
               onSubmit={send}
@@ -626,6 +643,7 @@ export function Detail({
                 maxLength: 4000,
                 onChange: (event) => {
                   setDraft(event.target.value);
+                  if (shownComposerError?.untilEdit) setComposerError(null);
                   setCursor(event.target.selectionStart);
                   setMentionIndex(0);
                   const nextQuery = mentionQuery(

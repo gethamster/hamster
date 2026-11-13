@@ -2,17 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { request, consumeNdjson } from "./api";
 import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, type AgentStreamCursor, type AgentMessage } from "./agent-events";
 import { singleFlight } from "./single-flight.mjs";
-import { userMessage } from "./api-errors.mjs";
 
+/** The thread's agent conversation. `failedTurn` is the sentence of a turn that failed on the live
+ * stream, until the next turn starts. A failed read or stream shows nothing: the 3 s read retries,
+ * and the messages already shown stay. */
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
- const [error,setError]=useState("");
+ const [failedTurn,setFailedTurn]=useState("");
  // Cursor of the older stored page, when Studio's history holds more than one page.
  const [before,setBefore]=useState("");
  const cursor=useRef("");cursor.current=before;
  const loadOlder=useRef<()=>Promise<void>>(async()=>{});
  useEffect(()=>{
-  setMessages([]);setError("");setBefore("");if(!id)return;
+  setMessages([]);setFailedTurn("");setBefore("");if(!id)return;
   let disposed=false;let streaming=false;let events:any[]=[];let older:any[]=[];
   const controller=new AbortController();
   let streamCursor:AgentStreamCursor|null=null;
@@ -42,13 +44,14 @@ export function useAgentConversation(id?:string){
       nextIndex++;
       if(!streamCursor||streamCursor.sessionId!==sessionId||nextIndex>streamCursor.nextIndex)streamCursor={sessionId,nextIndex};
       const next=appendAgentEvent(events,event);if(next!==events){events=next;publish();}
-      if(["turn.failed","session.failed"].includes(event.type))setError(event.data?.message||"The agent stopped before it finished. Send your message again.");
-     },controller.signal).catch(cause=>{if(!disposed&&cause.name!=="AbortError")setError(userMessage(cause));}).finally(()=>{streaming=false;});
+      if(["turn.failed","session.failed"].includes(event.type))setFailedTurn(event.data?.message||"The agent stopped before it finished. Send your message again.");
+      else if(event.type==="turn.started")setFailedTurn("");
+     },controller.signal).catch(()=>{}).finally(()=>{streaming=false;});
     }
-   }catch(cause){if(!disposed)setError(userMessage(cause));}
+   }catch{}
   });
   void load();const timer=window.setInterval(()=>void load(),3000);
   return()=>{disposed=true;controller.abort();window.clearInterval(timer);};
  },[id]);
- return {messages,error,hasOlder:before!=="",loadOlder:()=>loadOlder.current().catch(cause=>setError(userMessage(cause)))};
+ return {messages,failedTurn,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
 }

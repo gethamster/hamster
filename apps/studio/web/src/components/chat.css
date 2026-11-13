@@ -103,6 +103,15 @@
 .conversation[data-empty] > .messages {
   flex: none;
 }
+/* While a docked composer is on screen, toasts sit above its one-line bar instead of on its field
+   and Send button: the page's bottom inset (8 px margin, 1 px border and 32 px padding; 8 px
+   padding where panes stack under 700 px) plus the 50 px bar and an 8 px gap. A draft taller than
+   about three lines grows the bar past that line. A hidden page (Chief while Threads shows)
+   does not count. */
+body:has(.conversation:not([data-empty]) > .conversation-composer:not([hidden] *)) {
+  --toast-offset-bottom: 99px;
+  --toast-mobile-offset-bottom: 75px;
+}
 .conversation-empty {
   margin: 0;
   color: var(--text-muted);
@@ -191,6 +200,13 @@
   gap: var(--space-2);
   margin: 0 0 var(--space-3);
   color: var(--destructive);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+/* A turn that failed after it was accepted: a muted line after the last message, not an alert box. */
+.failed-turn {
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--muted-foreground);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
