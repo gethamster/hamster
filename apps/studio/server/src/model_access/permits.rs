@@ -238,18 +238,13 @@ async fn reserve_owned(
         max_tokens
     };
     let max_tokens = max_tokens.min(64_000);
-    // Only `reserve_selected` passes an `openrouter.chat` provider here: the other callers
-    // pass no selection, and `route` refuses that provider for them.
-    let output = if provider == "openrouter.chat" {
-        // OpenRouter can include reasoning metadata in each SSE event, and the broker
-        // meters that framing too, so this call may reserve 1024 bytes per token up to a
-        // third of the window. Where the Vertex rule is larger than that third, the call
-        // gets exactly the Vertex allowance, which can cut off a reasoning stream before
-        // the model sends an answer or usage receipt.
-        reserve_framed_output(output, window, max_tokens, OPENROUTER_BYTES_PER_TOKEN)
+    let bytes_per_token = output_bytes_per_token(provider);
+    let output = if bytes_per_token == ROUTER_BYTES_PER_TOKEN {
+        reserve_framed_output(output, window, max_tokens, bytes_per_token)
     } else {
         reserve_output(output, max_tokens)
     };
+    let max_tokens = fitted_tokens(output, window, max_tokens, bytes_per_token);
     let permit = random()?;
     // A native permit is claimed at once and never replaced, so it keeps the 60 s it had.
     let lifetime = if native_deadline.is_some() {
@@ -295,12 +290,56 @@ const _: () = assert!(
 const FRAMING_BYTES: i64 = 16 * 1024;
 /// Observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
 const VERTEX_BYTES_PER_TOKEN: i64 = 64;
-/// An allowance for OpenRouter's per-event reasoning metadata, not a measured figure.
-const OPENROUTER_BYTES_PER_TOKEN: i64 = 1024;
-/// The OpenRouter share of a conversation's output window is a third of it. This sizes the
+/// An allowance for a chat-completions event per token, with OpenRouter's reasoning
+/// metadata, not a measured figure.
+const ROUTER_BYTES_PER_TOKEN: i64 = 1024;
+/// The router share of a conversation's output window is a third of it. This sizes the
 /// share; it does not limit admission, and three calls fit only when each reserves no more
 /// than the share.
 const CONCURRENT_CALLS: i64 = 3;
+/// The stream bytes a call to `provider` reserves per output token. Only `reserve_selected`
+/// passes a router provider: the other callers pass no selection, and `route` refuses
+/// those providers for them. OpenRouter and Tuara stream OpenAI chat completions, one event
+/// per token, and OpenRouter can add reasoning metadata to each. The broker meters that
+/// framing too, so such a call may reserve 1024 bytes per token up to a third of the
+/// window. Where the Vertex rule is larger than that third, the call gets exactly the
+/// Vertex allowance, which can cut off a reasoning stream before the model sends an answer
+/// or usage receipt.
+fn output_bytes_per_token(provider: &str) -> i64 {
+    if router_providers::PROVIDERS.contains(&provider) {
+        ROUTER_BYTES_PER_TOKEN
+    } else {
+        VERTEX_BYTES_PER_TOKEN
+    }
+}
+
+/// The fewest output tokens [`fitted_tokens`] lowers a call to. Fewer would not hold a
+/// short answer.
+const MIN_CALL_OUTPUT_TOKENS: i64 = 256;
+
+/// The output tokens a call may ask the provider for, so that its stream fits the bytes it
+/// reserved. A call that reserved what its token limit needs keeps that limit, and so does
+/// every call in a conversation window (`window`) too small for that need: its operator
+/// chose to admit short streams. A call whose budgets had less left asks for what fits at
+/// `bytes_per_token`, but not fewer than [`MIN_CALL_OUTPUT_TOKENS`] (or its own limit,
+/// when lower): the provider then ends the answer at that limit, with its usage receipt,
+/// where the broker would otherwise cut the stream at the reservation and the turn would
+/// stop with an unknown outcome. Admission does not change: such a call was admitted
+/// before, with the same reservation (#443).
+pub(crate) fn fitted_tokens(
+    reserved: i64,
+    window: i64,
+    max_tokens: i64,
+    bytes_per_token: i64,
+) -> i64 {
+    let need = framed(max_tokens, VERTEX_BYTES_PER_TOKEN);
+    if reserved >= need || window < need {
+        return max_tokens;
+    }
+    (reserved.saturating_sub(FRAMING_BYTES) / bytes_per_token)
+        .max(MIN_CALL_OUTPUT_TOKENS)
+        .min(max_tokens)
+}
 
 fn framed(max_tokens: i64, bytes_per_token: i64) -> i64 {
     FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(bytes_per_token))
@@ -794,7 +833,62 @@ fn validate_claim(row: &PgRow, args: &Value) -> AppResult<()> {
 
 #[cfg(test)]
 mod call_deadline_tests {
-    use super::{call_deadline, reserve_framed_output, reserve_output};
+    use super::{
+        call_deadline, fitted_tokens, output_bytes_per_token, reserve_framed_output, reserve_output,
+    };
+
+    /// Tuara streams the same chat completions as OpenRouter, one event per token, so it
+    /// reserves the same framing. It reserved the Vertex rule, and a long answer outgrew it.
+    #[test]
+    fn every_router_provider_reserves_chat_completions_framing() {
+        assert_eq!(output_bytes_per_token("openrouter.chat"), 1024);
+        assert_eq!(output_bytes_per_token("tuara.chat"), 1024);
+        for provider in [
+            "google.vertex.chat",
+            "anthropic.messages",
+            "openai.responses",
+        ] {
+            assert_eq!(output_bytes_per_token(provider), 64, "{provider}");
+        }
+    }
+
+    const WINDOW: i64 = 8_388_608;
+
+    #[test]
+    fn a_call_keeps_its_token_limit_when_its_reservation_holds_it() {
+        let full = reserve_output(WINDOW, 4096);
+        assert_eq!(fitted_tokens(full, WINDOW, 4096, 64), 4096);
+        // A router call capped at a third of its window still holds the Vertex rule.
+        let capped = reserve_framed_output(1_048_576, 1_048_576, 4096, 1024);
+        assert_eq!(fitted_tokens(capped, 1_048_576, 4096, 1024), 4096);
+        assert_eq!(
+            fitted_tokens(reserve_output(WINDOW, 100), WINDOW, 100, 64),
+            100
+        );
+        // A window too small for one full call admits short streams, as configured.
+        assert_eq!(fitted_tokens(4096, 4096, 1024, 64), 1024);
+    }
+
+    /// A conversation with little output left admitted a call whose stream the broker cut
+    /// at the reservation once the answer outgrew it: the turn stopped with an unknown
+    /// outcome, every time. The call now asks the provider for what fits.
+    #[test]
+    fn a_call_with_little_output_left_asks_for_what_fits() {
+        let left = 16 * 1024 + 1000 * 64;
+        assert_eq!(
+            fitted_tokens(reserve_output(left, 4096), WINDOW, 4096, 64),
+            1000
+        );
+        assert_eq!(
+            fitted_tokens(16 * 1024 + 300 * 1024, WINDOW, 8192, 1024),
+            300
+        );
+        // Never below 256 tokens, or the call's own limit when lower: admission and the
+        // reservation are as before.
+        assert_eq!(fitted_tokens(left, WINDOW, 4096, 1024), 256);
+        assert_eq!(fitted_tokens(10_000, WINDOW, 4096, 64), 256);
+        assert_eq!(fitted_tokens(10_000, WINDOW, 100, 64), 100);
+    }
 
     #[test]
     fn a_call_reserves_what_its_token_limit_can_produce() {
