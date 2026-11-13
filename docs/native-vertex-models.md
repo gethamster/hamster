@@ -92,9 +92,9 @@ organization: a password signup after the first is refused when hosted
 personal organization only when not hosted (`new_local_account`), and a federated
 sign-in is refused unless it names the configured `STUDIO_FEDERATION_ORGANIZATION_ID`
 (`auth/federation/handoff.rs`), which the tenant manager sets to the same id as
-`STUDIO_BOOTSTRAP_ORGANIZATION_ID`. The broker's list names only that organization's
-derived connection, so the broker would refuse a second organization on a hosted
-instance.
+`STUDIO_BOOTSTRAP_ORGANIZATION_ID`. The broker entry the platform job renders for the
+instance names only that organization's derived connection, so the broker would
+refuse a second organization on a hosted instance.
 
 ```text
 STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":"derived","binding":{…}}
@@ -165,9 +165,10 @@ The `STUDIO_MODEL_*` hosted mode in
 [Studio model admission](model-studio-admission.md#operator-configuration) is the
 mode production runs until the switch to this binding (oss-sre
 `model-broker/README.md`, "Install order", step 4); after the switch nothing sets
-it. The hosted broker's list holds only the derived Vertex connection, so an
-operator-enrolled OpenAI or Anthropic connection is not served through the hosted
-broker. No hosted tenant runs the mode with this binding: the two configurations
+it. For every instance the platform job renders, the broker's entry holds only that
+instance's derived Vertex connection, so an operator-enrolled OpenAI or Anthropic
+connection is not served through the hosted broker for it; an entry the job cannot
+render is kept as it was written. No hosted tenant runs the mode with this binding: the two configurations
 refuse to start together.
 
 The Agent uses these public target settings alongside the normal Studio profile:

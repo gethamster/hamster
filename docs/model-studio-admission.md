@@ -37,10 +37,11 @@ the tenant blueprint and manager code, not run.
 The `STUDIO_MODEL_*` hosted mode serves connections an operator enrolls through the
 broker. Production runs it until the switch to the derived Vertex binding (oss-sre
 `model-broker/README.md`, "Install order", step 4); after the switch nothing sets it.
-The hosted broker's list, written by oss-sre's tenant sync, holds only each
-instance's derived Vertex connection, so an operator-enrolled OpenAI or Anthropic
-connection is not served through the hosted broker, and after the switch the
-enroll route below has no hosted caller. The mode cannot run beside the Vertex
+For every instance the platform job (oss-sre's tenant sync) renders, the broker's
+entry holds only that instance's derived Vertex connection, so no operator-enrolled
+OpenAI or Anthropic connection is served through the hosted broker for it. An entry
+the job cannot render is kept as it was written. After the switch the enroll route
+below has no hosted caller. The mode cannot run beside the Vertex
 binding and requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
