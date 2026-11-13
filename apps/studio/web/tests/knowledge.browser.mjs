@@ -19,7 +19,7 @@ const rows=[
   ['Local development notes','Reference','reference','Start a local environment and verify the affected user journey.'],
   ['Project','term','reference','The shared meaning of a project and its identity.'],
 ].map(([title,type,standing,snippet],i)=>({id:id(i+1),title,type,standing,snippet,revision,path:`documents/${i+1}.md`}));
-const calls=[]; const errors=[]; let deny=false;
+const calls=[]; const errors=[]; let deny=false; let listStatus=200; let listFailures=0; let feedStatus=200; let actionStatus=200;
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'System'}],projects:[{id:project,orgId:'org-1',name:'System'}]}));
@@ -32,6 +32,7 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   }
   const row=rows.find(row=>url.pathname.endsWith('/'+row.id));
   if(row)return reply(route,{revision,head:revision,canEdit:row.standing==='reference',canDecide:true,document:{...row,content:`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',at:'2026-11-11T00:00:00Z'}],receipts:[]});
+  if(listStatus!==200){listFailures++;return reply(route,{},listStatus);}
   let found=rows.filter(row=>url.searchParams.get('includeSystem')==='true'||row.type!=='term');
   const types=url.searchParams.get('type')?.split(',');if(types)found=found.filter(row=>types.includes(row.type.toLowerCase()));
   const statuses=url.searchParams.get('standing')?.split(',');if(statuses)found=found.filter(row=>statuses.includes(row.standing));
@@ -41,6 +42,16 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   const slice=found.slice(offset,offset+4);
   return reply(route,{revision,types:['decision','proposal','reference','term'],total:found.length,nextOffset:offset+4<found.length?offset+4:null,[query?'results':'documents']:slice});
 });
+const change={id:id(90),termId:id(6),operation:'create',origin:'agent',summary:{preferred:'Project',definition:'The shared meaning of a project.'},evidenceCount:0,at:'2026-11-11T00:00:00Z',by:'System vocabulary'};
+await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname.includes('/vocabulary'),route=>{
+  const url=new URL(route.request().url());
+  if(route.request().method()==='POST')return actionStatus===200?reply(route,{}):reply(route,{error:'This term changed since you opened it. Refresh the page.'},actionStatus);
+  if(feedStatus!==200)return reply(route,feedStatus===403?{error:'You don’t have access to this. Ask an organization admin for access.'}:{},feedStatus);
+  if(url.pathname.endsWith('/changes'))return reply(route,{changes:[change],canEdit:true});
+  return reply(route,{paused:false,capture:true,lastRunAt:null,held:[],runs:[]});
+});
+const toastWith=text=>page.locator('[data-sonner-toast]').filter({hasText:text});
+const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/knowledge.html#knowledge&project=${project}`);
   await page.getByRole('table',{name:'Knowledge items'}).waitFor();
@@ -135,10 +146,55 @@ try{
   await page.getByText('No matching knowledge. Change or clear the filters.').waitFor();
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
   await page.getByText('5 documents',{exact:true}).waitFor();
+  await page.setViewportSize({width:1280,height:920});
+  // A focus refetch that fails while the list is on screen keeps the list and shows nothing.
+  listStatus=503;
+  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForFunction(()=>document.querySelector('.knowledge-result-count')?.textContent.includes('Updating'));
+  await page.getByText('5 documents',{exact:true}).waitFor();
+  assert.ok(listFailures>=2,'the refetch and its retry both failed');
+  assert.ok(await page.locator('.knowledge-card').count()>0,'a failed refetch keeps the list on screen');
+  assert.equal(await page.getByRole('alert').count(),0,'a failed refetch with the list on screen shows nothing');
+  listStatus=200;
+  const feed=page.locator('section.vocabulary-changes');
+  const feedItem=feed.getByRole('button',{name:'System vocabulary learned Project',exact:true});
+  const notATerm=feed.getByRole('button',{name:'Not a term',exact:true});
+  // A first load that fails shows the reason in place of the feed.
+  feedStatus=503;
+  await page.getByRole('button',{name:'Vocabulary changed',exact:true}).click();
+  await feed.getByRole('alert').filter({hasText:'Studio is temporarily unavailable (503). Try again in a few minutes.'}).waitFor();
+  assert.equal(await feedItem.count(),0);
+  feedStatus=200;
+  await page.getByRole('button',{name:'Close vocabulary changes',exact:true}).click();
+  await page.getByRole('button',{name:'Vocabulary changed',exact:true}).click();
+  await feedItem.waitFor();
+  // An action that fails toasts and leaves no inline alert.
+  actionStatus=409;
+  await notATerm.click();
+  await toastWith('This term changed since you opened it. Refresh the page.').waitFor();
+  assert.equal(await page.getByRole('alert').count(),0,'an action failure is a toast only');
+  actionStatus=200;
+  // A reload after an action that fails while the feed is on screen keeps the feed and shows nothing.
+  feedStatus=503;
+  const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
+  await notATerm.click();
+  await failedReload;await painted();
+  assert.ok(await feedItem.isVisible(),'a failed reload keeps the feed on screen');
+  assert.equal(await feed.getByRole('status').filter({hasText:'Learning is on.'}).count(),1);
+  assert.equal(await page.getByRole('alert').count(),0,'a failed reload with the feed on screen shows nothing');
+  assert.equal(await toastWith('Studio is temporarily unavailable').count(),0,'a reload never toasts');
+  // A reload that is refused drops the feed and shows the refusal in its place.
+  feedStatus=403;
+  await notATerm.click();
+  await feed.getByRole('alert').filter({hasText:'You don’t have access to this. Ask an organization admin for access.'}).waitFor();
+  assert.equal(await feedItem.count(),0,'a refusal drops the feed');
+  assert.equal(await feed.getByRole('status').count(),0,'a refusal drops the learning status');
+  feedStatus=200;
+  await page.getByRole('button',{name:'Close vocabulary changes',exact:true}).click();
   deny=true;
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('private');
   await page.getByRole('alert').waitFor();
   assert.equal(await page.locator('.knowledge-card').count(),0,'access errors hide stale content');
   assert.deepEqual(errors,[]);
-  console.log('Knowledge filtering, pagination, cache reuse, review invalidation, URL state, responsive icons and access errors passed.');
+  console.log('Knowledge filtering, pagination, cache reuse, review invalidation, URL state, responsive icons, failure placement and access errors passed.');
 }finally{await browser.close();await server.close();}

@@ -1,10 +1,11 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { useMemo, useEffect, useState, useRef } from "react";
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, apiSession, request, post, operationId, isTransientError } from "./api";
+import { apiSession, request, post, operationId, isTransientError } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
+import { toast } from "./components/ui/sonner";
 import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
@@ -17,7 +18,7 @@ import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import "./knowledge.css";
 
 type Props = { orgId?: string; active?: boolean };
@@ -59,13 +60,13 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const [layout, setLayout] = useListLayout("studio.knowledge-layout", "table");
   const [rationale, setRationale] = useState("");
   const [projectError, setProjectError] = useState("");
-  const [decisionError, setDecisionError] = useState("");
+  const [reasonError, setReasonError] = useState("");
   const [pending, setPending] = useState(false);
   const current = useRef({ active, route });
   current.current = { active, route };
   useEffect(() => () => { current.current = { ...current.current, active: false }; }, []);
   useEffect(() => { const timer = setTimeout(() => setSearch(filters.query.trim()), 250); return () => clearTimeout(timer); }, [filters.query]);
-  useEffect(() => { setRationale(""); setDecisionError(""); }, [route.project, route.doc, route.revision]);
+  useEffect(() => { setRationale(""); setReasonError(""); }, [route.project, route.doc, route.revision]);
   useEffect(() => {
     if (!active) return;
     const onHash = () => {
@@ -82,7 +83,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       .then(items => { if (!controller.signal.aborted) { setProjects(items); setProjectError(""); } })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setProjects([]); client.clear(); }
+        if (isAccessRefusal(failure)) { setProjects([]); client.clear(); }
         setProjectError(userMessage(failure, "Projects are unavailable. Refresh the page."));
       });
     return () => controller.abort();
@@ -108,13 +109,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}${revision ? `?revision=${revision}` : ""}`, { signal }),
   });
   const document = useQuery({ ...documentOptions(route.doc || "", route.revision), enabled: active && allowed && !!route.doc });
-  const view = allowed && !document.error ? document.data : undefined;
-  const results = allowed && !list.error ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
+  const documentFailed = !!document.error && (!document.data || isAccessRefusal(document.error));
+  const listFailed = !!list.error && (!list.data || isAccessRefusal(list.error));
+  const view = allowed && !documentFailed ? document.data : undefined;
+  const results = allowed && !listFailed ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
   const types = list.data?.pages[0]?.types ?? [];
-  const listError = projectError || (list.error ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
-  const docError = decisionError || (document.error ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "");
+  const listError = projectError || (listFailed ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
+  const docError = documentFailed ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "";
   useEffect(() => {
-    if ([list.error, document.error].some(error => error instanceof ApiError && [401, 403].includes(error.status))) {
+    if ([list.error, document.error].some(isAccessRefusal)) {
       // Discard inactive protected content too; an error must not reveal a stale cached document.
       client.removeQueries({ type: "inactive" });
     }
@@ -131,14 +134,14 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const refresh = () => client.invalidateQueries({ queryKey: scope });
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;
-    if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
-    setPending(true); setDecisionError("");
+    if (!withinTextLimit(rationale)) { setReasonError("Keep the reason to 4,000 bytes or fewer."); return; }
+    setPending(true); setReasonError("");
     try {
       await post(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
       if (current.current.active && current.current.route === route) open(view.document.id);
       await refresh();
-    } catch (failure) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
+    } catch (failure) { toast.error(userMessage(failure, "The decision was not recorded. Refresh the page."), { id: "knowledge:decide" }); }
     finally { setPending(false); }
   }
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
@@ -175,10 +178,9 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={480}>
       {creating && allowed && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { void refresh(); open(id); }} />
-        : view && view.document.id === route.doc && route.project ? <><KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
+        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
           onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
-          rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
-          {docError && <p role="alert">{docError}</p>}</>
+          rationale={rationale} setRationale={setRationale} reasonError={reasonError} pending={pending} open={open} decide={decide} />
         : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
           {docError || projectError ? <p role="alert">{docError || projectError}</p> : !allowed ? <p role="alert">This project is unavailable. Select another project.</p> : <LoadingPulse label="Loading…" />}</> : null}
     </Panel>

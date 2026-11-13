@@ -50,7 +50,7 @@ const nothing = () => {};
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
-    rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
+    rationale="" setRationale={nothing} reasonError="" pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
   /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */

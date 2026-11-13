@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { ApiError, request, post } from "./api";
+import { request, post } from "./api";
+import { toast } from "./components/ui/sonner";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { describeChange, changeDetail, canUndo, names } from "./vocabulary-feed.mjs";
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 
 type Change = { id: string; termId: string; operation: string; origin: string; summary: Record<string, any>; evidenceCount: number; at: string; by: string; undoneAt?: string | null; undoneBy?: string | null };
 type Status = { paused: boolean; capture: boolean; lastRunAt?: string | null; nextDueAt?: string | null; held: { name: string; reason: string }[]; runs: { runId: string; mode: string; state: string; createdAt: string; summary?: any }[] };
@@ -28,15 +29,15 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
     ]).then(([loaded, current]) => { if (controller.signal.aborted) return; setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setChanges(null); setStatus(null); setCanEdit(false); }
+        if (isAccessRefusal(failure)) { setChanges(null); setStatus(null); setCanEdit(false); }
         setError(userMessage(failure, "The vocabulary feed is unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [projectId, reload, active]);
   async function act(key: string, path: string, body: unknown = {}) {
-    setPending(key); setError("");
+    setPending(key);
     try { await post(path, body); setCorrecting(null); setReload(v => v + 1); }
-    catch (failure) { setError(userMessage(failure, "The change was not saved. Refresh the page.")); }
+    catch (failure) { toast.error(userMessage(failure, "The change was not saved. Refresh the page."), { id: "vocabulary:action" }); }
     finally { setPending(""); }
   }
   return <section className="vocabulary-changes" aria-label="Vocabulary changed">
@@ -45,9 +46,9 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
       {status.paused ? "Learning is paused for this project." : `Learning is on${status.lastRunAt ? `; last run ${new Date(status.lastRunAt).toLocaleString()}` : ""}.`}
       {status.held.length > 0 && ` Waiting for shared use: ${status.held.map(h => h.name).join(", ")}.`}
     </p>}
-    {error && <p role="alert">{error}</p>}
+    {!changes && error && <p role="alert">{error}</p>}
     {!changes && !error && <LoadingPulse label="Loading…" />}
-    {changes?.length === 0 && !error && <p className="muted-note">No vocabulary changes yet.</p>}
+    {changes?.length === 0 && <p className="muted-note">No vocabulary changes yet.</p>}
     <ol role="list" className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
       <div>
         <button type="button" className="link-button" onClick={() => onOpenTerm(change.termId)}>{describeChange(change)}</button>
