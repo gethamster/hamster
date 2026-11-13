@@ -155,13 +155,31 @@ try {
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
+  // A wake requests a fresh summary at once and changes nothing else: the reference keeps its mark.
+  fixture.holdList();
+  const beforeFocus = fixture.reads.list;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await until(() => fixture.reads.list > beforeFocus, 'Wake requests a fresh organization summary');
+  await page.waitForTimeout(150);
+  await expectActivity(true, activeLabel);
+  fixture.releaseList();
+  await expectActivity(true, activeLabel);
+  // A return after longer than the limit is out of date by its age until the summary answers.
   fixture.holdList();
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expectActivity(false, activeLabel + staleSuffix);
+  await page.waitForTimeout(15500);
   const beforeWake = fixture.reads.list;
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -169,7 +187,7 @@ try {
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('focus'));
   });
-  await until(() => fixture.reads.list > beforeWake, 'Wake requests a fresh organization summary');
+  await until(() => fixture.reads.list > beforeWake, 'A long-absent wake requests a fresh organization summary');
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -288,7 +306,9 @@ try {
   await page.evaluate(() => { window.location.hash = 'system'; });
   await consumed(retry);
   const detailReadsAfterNavigation = fixture.reads.detail;
-  await expectActivity(false, 'Execution failed' + staleSuffix);
+  // The reference keeps the list's own recent observation of the failed execution: navigation does
+  // not make it out of date, and the detail-only retry does not animate it.
+  await expectActivity(false, 'Execution failed');
   const oldFailed = { ...failed, version: ++version, title: `Consumed failed response ${version}` };
   fixture.setList([oldFailed]);
   fixture.releaseList();

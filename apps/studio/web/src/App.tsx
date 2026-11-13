@@ -193,10 +193,9 @@ function WorkspaceApp() {
     if(!orgId||(!summariesActive&&loadedRef.current))return;
     return pollActivity({
       live:summariesActive,
-      invalidate:threadActivity.invalidateList,
       generation:signal=>{
-        // Captured once per generation, after the invalidation above.
-        const observationBoundary=threadActivity.listReadBoundary();
+        // A response belongs to the organization it was read for.
+        const scope=orgId;
         return async()=>{
           try {
             const issued=createdRef.current.length;
@@ -207,12 +206,12 @@ function WorkspaceApp() {
             if(!signal.aborted){
               const previous=itemsRef.current, beyond=previous.length>limit;
               const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
-              observeList(acceptedThreadObservations(previous,polled),observationBoundary,polled);
+              observeList(acceptedThreadObservations(previous,polled),scope,polled);
               itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
               if(!beyond)setNextCursor(cursor);
               loadedRef.current=true;setLoading(false);setLoaded(true);
             }
-          } catch(error){if(!signal.aborted){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));setLoading(false);}}
+          } catch(error){if(!signal.aborted){threadActivity.failList(error,scope);setNotice(userMessage(error));setLoading(false);}}
         };
       },
       // Inactive summaries still populate the list once, even from a hidden tab.
@@ -223,15 +222,15 @@ function WorkspaceApp() {
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
     setLoadingMore(true);
-    const observationBoundary=threadActivity.listReadBoundary();
+    const scope=orgId;
     try{
       const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
       if(generation!==organizationGeneration.current)return;
       const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
-      observeList(accepted,observationBoundary,response.threads);
+      observeList(accepted,scope,response.threads);
       itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
-    }catch(error){if(generation===organizationGeneration.current){threadActivity.failList(error,observationBoundary);setNotice(userMessage(error));}}
+    }catch(error){if(generation===organizationGeneration.current){threadActivity.failList(error,scope);setNotice(userMessage(error));}}
     finally{setLoadingMore(false);}
   }
   useEffect(()=>{
@@ -274,14 +273,14 @@ function WorkspaceApp() {
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
   const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
-  const threadActivity = useThreadActivityStatus(activityRoute, thread, `${orgId}:${threadsActive}:${chiefActive}`);
+  const threadActivity = useThreadActivityStatus(thread, orgId);
   function activityRootPresentations(graph:ConversationNode[],rows:ThreadSummary[]){
     return conversationRows(graph,rows,session.user.id)
       .filter(row=>row.id===row.ownerId&&row.parentId===null)
       .map(row=>({row,node:graph.find(node=>node.id===row.id)!,owner:rows.find(owner=>owner.id===row.ownerId)!}));
   }
-  function observeList(rows:ThreadSummary[],observedBoundary:object,returnedRawRows:ThreadSummary[]){
-    threadActivity.observeList(activityRootPresentations(reconcileConversations([],rows),rows),observedBoundary,returnedRawRows);
+  function observeList(rows:ThreadSummary[],scope:string,returnedRawRows:ThreadSummary[]){
+    threadActivity.observeList(activityRootPresentations(reconcileConversations([],rows),rows),scope,returnedRawRows);
   }
   const activityPresentations=useMemo(()=>activityRootPresentations(conversations,items),[conversations,items,session.user.id]);
   function getThreadActivity(id:string){
@@ -527,7 +526,6 @@ function WorkspaceApp() {
           {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
             onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
             onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
-            onBoundary={threadActivity.invalidate}
           />}
             {creating ? (
               <NewThreadPage

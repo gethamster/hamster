@@ -9,7 +9,7 @@ import type { ThreadCommand } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import type { KnowledgeProposal } from "./thread-shapes";
 
-/** Where stop is offered: the composer while the work moves and the draft is empty, the header menu while stoppable work is still. */
+/** Where stop is offered: the thread's own composer while the work moves and the draft is empty, otherwise the header menu. */
 export type StopSurface = "composer" | "header";
 
 export type TeamWorkActions = {
@@ -18,6 +18,8 @@ export type TeamWorkActions = {
   error: string;
   /** A stop's failure, shown in its confirmation. */
   stopError: string;
+  /** Where stop is shown: where an open confirmation was opened, otherwise where it is offered. */
+  stopSurface: StopSurface | null;
   confirmingStop: boolean;
   requestStop: () => void;
   cancelStop: () => void;
@@ -25,14 +27,21 @@ export type TeamWorkActions = {
   decide: (proposal: KnowledgeProposal, action: "accept" | "reject") => Promise<void>;
 };
 
-export function useTeamWorkActions(command: ThreadCommand, stopSurface: StopSurface | null): TeamWorkActions {
+/**
+ * `offered` is where stop is offered now; `stoppable` is whether the viewer may still stop the work.
+ * An open confirmation keeps its stop where it was opened (so its anchor stays mounted) while the
+ * work is stoppable, even if the work stops moving or its status goes out of date; it closes when
+ * the person closes it, when the stop succeeds, or when the work can no longer be stopped.
+ */
+export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface | null, stoppable: boolean): TeamWorkActions {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [stopError, setStopError] = useState("");
   const [confirmingOn, setConfirmingOn] = useState<StopSurface | null>(null);
   const inFlight = useRef(false);
-  // A confirmation belongs to the stop it was opened from: when that stop goes away, so does it.
-  if (confirmingOn && confirmingOn !== stopSurface && !inFlight.current) setConfirmingOn(null);
+  if (confirmingOn && !stoppable && !inFlight.current) setConfirmingOn(null);
+  const open = stoppable ? confirmingOn : null;
+  const stopSurface = open ?? (stoppable ? offered : null);
   async function run(action: () => Promise<unknown>, report: (message: string) => void, fallback: string) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -45,7 +54,8 @@ export function useTeamWorkActions(command: ThreadCommand, stopSurface: StopSurf
     pending,
     error,
     stopError,
-    confirmingStop: confirmingOn !== null && confirmingOn === stopSurface,
+    stopSurface,
+    confirmingStop: open !== null,
     requestStop: () => { if (!inFlight.current && stopSurface) setConfirmingOn(stopSurface); },
     cancelStop: () => { if (!inFlight.current) setConfirmingOn(null); },
     stop: () => run(async () => {
@@ -71,7 +81,7 @@ export function WorkStopConfirmation({ actions }: { actions: TeamWorkActions }) 
 
 /**
  * The thread header's overflow menu, for rare actions on the whole thread: today only stopping
- * work that is not moving. Its trigger is Hamster Studio's row-overflow trigger (see
+ * work where the composer offers no stop. Its trigger is Hamster Studio's row-overflow trigger (see
  * docs/implementation.md); the stop confirmation opens from it.
  */
 export function ThreadActionsMenu({ actions }: { actions: TeamWorkActions }) {

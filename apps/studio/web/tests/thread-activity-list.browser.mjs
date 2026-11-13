@@ -232,13 +232,31 @@ try {
     await expectActivity(true, activeLabel);
     console.log('PASS session cache hydration: no movement before the first fresh list response.');
 
+    // A wake starts a list read at once and changes nothing else.
+    fixture.holdList();
+    const beforeFocus = fixture.reads.list;
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await until(() => fixture.reads.list > beforeFocus, 'A wake causes a real list request at once');
+    await page.waitForTimeout(150);
+    await expectActivity(true, activeLabel);
+    fixture.releaseList();
+    await expectActivity(true, activeLabel);
+    // A return after longer than the limit is out of date by its age until the read it starts answers.
     fixture.holdList();
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    await expectActivity(false, activeLabel + staleSuffix);
+    await page.waitForTimeout(15500);
     const beforeWake = fixture.reads.list;
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -248,12 +266,10 @@ try {
     });
     await until(() => fixture.reads.list > beforeWake, 'Wake causes a real fresh list request');
     await expectActivity(false, activeLabel + staleSuffix);
-    await page.waitForTimeout(150);
-    await expectActivity(false, activeLabel + staleSuffix);
     fixture.releaseList();
     await expectActivity(true, activeLabel);
     await page.evaluate(() => { delete document.visibilityState; delete document.hidden; });
-    console.log('PASS wake: old observations cannot reanimate before a successful post-wake poll.');
+    console.log('PASS wake: list rows keep fresh observations across a wake; a long absence is out of date until the poll answers.');
 
     fixture.holdList();
     await page.waitForTimeout(15500);
@@ -376,22 +392,15 @@ try {
     });
     await until(() => fixture.pendingListSearches.some(search => !new URLSearchParams(search).has('cursor')),
       'The post-wake poll is independently held');
+    // Rows a loadMore returns are observed when it answers: fresh by their own age, whatever the wake.
     fixture.releaseList({ cursor: '50', keepHeld: true });
     await consumed(wakeRows[50]);
-    await expectActivity(false, activeLabel + staleSuffix, 'Wake paged thread 50');
-    await expectActivity(false, activeLabel + staleSuffix, 'Wake paged thread 0');
-    await page.waitForTimeout(150);
-    await expectActivity(false, activeLabel + staleSuffix, 'Wake paged thread 50');
-    fixture.releaseList({ cursor: null, keepHeld: true });
+    await expectActivity(true, activeLabel, 'Wake paged thread 50');
     await expectActivity(true, activeLabel, 'Wake paged thread 0');
-    await expectActivity(false, activeLabel + staleSuffix, 'Wake paged thread 50');
-    // The held post-wake request covered only the original 50 rows; the next poll authorizes the added rows.
-    await until(() => fixture.pendingListSearches.some(search => new URLSearchParams(search).get('limit') === '100'),
-      'An expanded post-wake poll covers the newly returned rows');
     fixture.releaseList();
     await expectActivity(true, activeLabel, 'Wake paged thread 50');
     await page.evaluate(() => { delete document.visibilityState; delete document.hidden; });
-    console.log('PASS loadMore crossing wake cannot animate returned rows before an authorized post-wake observation.');
+    console.log('PASS loadMore crossing a wake: returned rows are fresh by their own observation.');
 
     // The poll is capped at 500; a loaded 501st row survives merges but is never returned again.
     generation++;

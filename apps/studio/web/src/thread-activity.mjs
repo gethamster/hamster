@@ -56,22 +56,23 @@ function activityLabel(activity, work, presentation) {
 }
 
 /**
- * Pass the returned state back for this thread only. Keep it across wake, but advance freshSince
- * on mount/wake before rendering cached data. response describes the latest refresh attempt;
- * receivedAt is the browser time of its successful response, or null before the first success.
- * A pending refresh keeps the preceding response. Failure sets failed (including network errors).
- * Re-read with a new now on freshness expiry even if no response arrives.
+ * Pass the returned state back for this thread only. response describes the latest refresh
+ * attempt; receivedAt is the wall-clock time (Date.now(), which advances across sleep) of its
+ * successful response in this page, or null before the first success. A pending refresh keeps the
+ * preceding response. Failure sets failed (including network errors).
+ * Staleness is decided by the observation, never by an event: it is out of date when its response
+ * is older than THREAD_ACTIVITY_FRESHNESS_MS by now, when the latest refresh failed, or when a newer
+ * observation contradicts it. A wake only starts a read; re-read with a new now on expiry or wake.
  * No activity to report (no delegated work, a viewer without source access, or nothing ever read)
  * returns an empty label: there is nothing to show, so nothing can be out of date. A thread whose
  * activity was read before and is now missing (for example, gone from the list) keeps its last label
  * as out of date.
  */
-export function readThreadActivity({ activity, work, presentation, response, freshSince, now }, previous) {
+export function readThreadActivity({ activity, work, presentation, response, now }, previous) {
   let state = previous ?? { lastKnown: null, terminalByExecution: {} };
   if (activity?.kind === 'none' || activity?.kind === 'restricted' || (!activity && !state.lastKnown)) return { animate: false, label: '', state };
   const successful = !response.failed && !(response.status >= 400) && response.receivedAt != null;
-  const freshResponse = successful && response.receivedAt >= freshSince
-    && response.receivedAt <= now && now - response.receivedAt < THREAD_ACTIVITY_FRESHNESS_MS;
+  const freshResponse = successful && response.receivedAt <= now && now - response.receivedAt < THREAD_ACTIVITY_FRESHNESS_MS;
 
   const observedAt = Date.parse(activity?.observedAt);
   const key = executionKey(activity?.execution);
