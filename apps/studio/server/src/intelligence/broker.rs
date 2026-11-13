@@ -618,6 +618,12 @@ async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
         ));
     }
     let (owner, legacy) = super::runtime_affinity::selection(args)?;
+    // The policy revision only goes up, so no runtime can lease an envelope stamped with an
+    // older one again. Once no lease is live, withdraw it as migration 0055 withdrew unconfirmed
+    // email: `deliveryConfirmed` false, with its attempts and any earlier receipt kept, because
+    // an earlier lease can have sent it.
+    let stale = super::runtime_affinity::conversation_selector("ac", 3, 4);
+    sqlx::query(&format!("UPDATE intelligence_events e SET state='suppressed',lease_id=NULL,lease_owner=NULL,lease_until=NULL,receipt=COALESCE(e.receipt,'{{}}'::jsonb)||jsonb_build_object('suppressedReason','policy-revision-changed','deliveryConfirmed',false),updated_at=now() FROM agent_conversations ac, organizations o WHERE ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id AND o.id=e.org_id AND {stale} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.context->'policyRevision'<>to_jsonb(o.auth_revision)")).bind(connection.organization_id).bind(connection.connection_id).bind(&owner).bind(&legacy).execute(&state.pool).await?;
     let filter = super::runtime_affinity::conversation_selector("ac", 4, 5);
     let recoverable = recoverable();
     let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id JOIN organizations o ON o.id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 AND e.context->'policyRevision'=to_jsonb(o.auth_revision) AND {recoverable} ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).bind(&connection.provider_workspace).bind(&connection.provider).bind(connection.resource_id).fetch_all(&state.pool).await?;
