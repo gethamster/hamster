@@ -65,8 +65,18 @@ at most 2 MiB. The broker measures the provider wire body, which adds provider
 defaults and can be larger. Then the claim tops the reservation up to the wire size
 when both windows have room for the difference, and otherwise refuses the claim. A
 reservation for the same request (the same request hash) from the same session
-replaces that session's earlier unclaimed reservation for it. So the agent's retries
-while Studio or the broker is unavailable hold one reservation and count one call. A
+replaces that session's earlier unclaimed reservation for it when that reservation has
+more than 60 seconds left, and takes over its expiry, so retrying never extends a hold;
+otherwise the earlier reservation keeps its call and stops holding bytes, and the new
+one gets a fresh 110 seconds. Every permit, first or retry, can therefore be claimed
+for at least 60 seconds after it is issued (the time the broker contract promises), and
+the agent's retries while Studio or the broker is unavailable, which start within 45
+seconds of the first, hold one reservation and count one call, unless one reaches Studio
+more than 50 seconds after the first reservation. The cost: a caller that
+keeps re-sending a request it never sends pays one call per 110 seconds or less of hold, and a
+reservation left behind by a wait-out that gave up holds its bytes for up to 110
+seconds. `permits.rs` asserts at compile time that the floor is at least 60 seconds
+and that the lifetime exceeds the agent's wait-out plus the floor. A
 claimed reservation is never replaced. A native call claims its reservation at once
 with its own size, so it is neither topped up nor replaced; it is also refused above
 the current policy's `max_input_bytes`. Two identical requests running at once in one
@@ -241,7 +251,7 @@ to its operator-owned target. Browser/runtime requests cannot supply that target
 The native signed `budget.reserve` capability with `hostedBroker:true` obtains a
 finite reservation and a random one-use call permit. PostgreSQL stores only its
 SHA256. The permit binds tenant, organization, actor, conversation, session,
-call, provider/model, selected connection revision, limits and deadline. Its unclaimed lifetime is at most 60 seconds.
+call, provider/model, selected connection revision, limits and deadline. Its unclaimed lifetime is at most 110 seconds from the first reservation of its request, and at least 60 seconds from its own issue.
 
 Broker-only `POST /internal/models/claim` consumes it atomically, binds the actual
 provider wire SHA256 and wire byte count and returns a unique lease. The native
