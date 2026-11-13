@@ -169,7 +169,7 @@ const HOST_REDIRECTS: [(&str, &[Callback]); 3] = [
     ("cursor", &[Callback::Exact(CURSOR_WEB_REDIRECT_URI)]),
 ];
 
-/// The agent host an OAuth client is: `openai`, `claude`, `cursor`, `grok` or `other`.
+/// The agent host an OAuth client is: `openai`, `claude`, `codex`, `cursor`, `grok` or `other`.
 /// `pinned` when its redirects are that host's own, so the kind is not just a chosen name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Host {
@@ -227,7 +227,10 @@ fn registered_kind(name: &str) -> &'static str {
     };
     if has("grok") || has("xai") {
         "grok"
-    } else if has("chatgpt") || has("openai") || has("codex") {
+    } else if has("codex") {
+        // OpenAI's, but not ChatGPT: Codex has no Work chat or dot to subscribe to events from.
+        "codex"
+    } else if has("chatgpt") || has("openai") {
         "openai"
     } else if has("claude") || has("anthropic") {
         "claude"
@@ -465,6 +468,48 @@ mod tests {
             ("Grokky Tools", "other"),
             ("Cursor", "cursor"),
             ("", "other"),
+        ] {
+            assert_eq!(registered_kind(name), kind, "{name}");
+        }
+    }
+
+    /// The names each client was seen registering with: ChatGPT and Claude by their own
+    /// callbacks, Codex by its client metadata document (`client_name` "Codex", loopback
+    /// callbacks), grok.com's connector as "Grok", and Grok Bot as "Cursor" with Cursor's
+    /// callbacks. Codex is not ChatGPT: it has no ChatGPT Work chat or dot to subscribe from.
+    #[test]
+    fn each_client_seen_registering_gets_its_own_kind() {
+        let client = |name: &str, redirect_uris: &[&str]| {
+            classify(&Client {
+                client_id: "dcr_x".into(),
+                name: name.into(),
+                redirect_uris: redirect_uris.iter().map(|uri| (*uri).into()).collect(),
+                verified: false,
+                provider: None,
+                publisher: None,
+            })
+            .kind
+        };
+        let loopback = ["http://127.0.0.1/callback", "http://localhost/callback"];
+        assert_eq!(client("ChatGPT", &[CHATGPT_REDIRECT_URI]), "openai");
+        assert_eq!(client("Claude", &[CLAUDE_REDIRECT_URI]), "claude");
+        assert_eq!(client("Codex", &loopback), "codex");
+        assert_eq!(client("Grok", &["https://grok.com/oauth/callback"]), "grok");
+        assert_eq!(
+            client(
+                "Cursor",
+                &[CURSOR_WEB_REDIRECT_URI, "http://localhost:8787/callback"]
+            ),
+            "cursor"
+        );
+        for (name, kind) in [
+            ("ChatGPT", "openai"),
+            ("OpenAI", "openai"),
+            ("Codex", "codex"),
+            ("Codex CLI", "codex"),
+            ("Claude", "claude"),
+            ("Grok", "grok"),
+            ("Cursor", "cursor"),
         ] {
             assert_eq!(registered_kind(name), kind, "{name}");
         }
