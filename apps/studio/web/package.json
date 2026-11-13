@@ -35,6 +35,7 @@
     "test:thread-activity:list": "node tests/thread-activity-list.browser.mjs",
     "test:thread-activity:chief": "node tests/thread-activity-chief.browser.mjs",
     "test:thread-composer-stop": "node tests/thread-composer-stop.browser.mjs",
+    "test:thread-composer-send": "node tests/thread-composer-send.browser.mjs",
     "test:project-switcher": "node tests/project-switcher.browser.mjs",
     "test:team-work-summary": "node tests/team-work-summary.browser.mjs",
     "test:dev-components": "node tests/dev-components.browser.mjs && node tests/dev-components.browser.mjs --preview",

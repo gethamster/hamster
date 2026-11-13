@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -30,7 +31,6 @@ await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => accessOptions(route));
 const open = async name => page.goto(`${server.resolvedUrls.local[0]}tests/organization-admin.html?page=${name}`);
 const tryAgain = () => page.getByRole('button', { name: 'Try again' });
-const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const unreachable = "Studio can't reach the server right now.";
 
 try {

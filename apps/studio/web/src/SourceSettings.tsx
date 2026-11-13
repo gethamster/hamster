@@ -1,4 +1,4 @@
-import { Field, formClass } from './admin/AdminControls';
+import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import {useEffect,useRef,useState} from 'react';
 import {request} from './api';
 import {GitHubProject} from './GitHubSettings';
@@ -13,7 +13,7 @@ import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -22,8 +22,6 @@ type Source = {provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable
 type Available = {repositories:{fullName:string}[]};
 const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Our Git'};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
-/** The reload after a change that took effect failed. */
-const reloadWarning=()=>toast.warning('Changes saved, but the latest source settings could not be loaded. Refresh the page.',{id:'source:reload'});
 
 export function SourceSettings(props:ProjectSettingsProps) {
  return <ProjectSettings {...props} title="Source" empty="No project available">
@@ -46,7 +44,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
   <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
   {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async()=>{if(await github)reloadWarning()})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
+  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async()=>{if(await github)reloadWarning('source settings','source:reload')})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
  </div>;
 }
 
@@ -62,12 +60,11 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  useEffect(()=>{if(!enrollment)return;const control=new AbortController();
   request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError(userMessage(e))});
   return()=>control.abort()},[org,project,enrollment]);
- // Without an `id`, a failure is said above the forms; a button's action passes its own `id`: its failure is toasted under it and dismissed when it next succeeds.
- async function act(run:()=>Promise<void>,id?:string){setBusy(true);setError('');setNotice('');try{await run();if(id)toast.dismiss(id)}catch(e){if(id)toast.error(userMessage(e),{id});else setError(userMessage(e))}finally{setBusy(false)}}
+ async function act(run:()=>Promise<void>,id?:string){setBusy(true);setError('');setNotice('');try{await runAction(run,{toastId:id,onFormError:setError})}finally{setBusy(false)}}
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryId})});
-  await refresh(reloadWarning);
+  await refresh(()=>reloadWarning('source settings','source:reload'));
   setNotice('Repository connected.');
  }
  async function enroll(fullName:string,baseBranch:string,installation:boolean,operationId:string){
@@ -89,7 +86,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
    }
   }
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryIds})});
-  await refresh(reloadWarning);
+  await refresh(()=>reloadWarning('source settings','source:reload'));
   setEditing(false);
  }
  async function connect(){await choose(await enroll(name,branch,installationAccess,operation));setToken('');setForm(null);setOperation(crypto.randomUUID());}

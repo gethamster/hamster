@@ -7,6 +7,7 @@ import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 import { toast } from "../components/ui/sonner";
+import { reloadWarning } from "../admin/AdminControls";
 
 type Connection = { id: string; label: string; credentialOwnerId: string; state: string; verified: boolean; challengeUrl: string };
 function owningChallenge(value: Connection): string | undefined {
@@ -39,7 +40,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
         revoked.current = false;
         const outcome = failedReadOutcome(cause, { shown: shown.current, started: followsRevoke });
         if (outcome === "refused") { shown.current = false; setConnections([]); setError(userMessage(cause)); }
-        else if (outcome === "toast") toast.warning("Changes saved, but the latest connection requests could not be loaded. Refresh the page.", { id: "outbound:reload" });
+        else if (outcome === "toast") reloadWarning("connection requests", "outbound:reload");
         else if (outcome === "in-place" && !isTransientError(cause)) setError(current => current || userMessage(cause));
       }
     }

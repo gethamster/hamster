@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 // Hosted Claude sign-in: the member pastes the code from Claude's page back into Studio.
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
@@ -13,7 +14,6 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const method = { id: 'subscription', name: 'Subscription', instruction: '', fields: [], flow: 'oauth' };
 const library = [
   { id: 'claude-code', name: 'Claude', category: 'Subscription', slot: 'claude-code', methods: [method] },

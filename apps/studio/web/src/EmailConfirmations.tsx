@@ -11,7 +11,7 @@ import { DividedList } from './components/DividedList';
 import { EmptyList } from './components/EmptyList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
-import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
 
@@ -38,10 +38,8 @@ export function EmailConfirmations() {
     const current = generation.current;
     setBusy({ id: email.id, decision });
     try {
-      await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
-      toast.dismiss(`email-confirmations:${decision}`); if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
-    } catch (cause) { toast.error(userMessage(cause), { id: `email-confirmations:${decision}` }); }
-    finally { if (current === generation.current) setBusy(null); }
+      if (await runAction(() => post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision }), { toastId: `email-confirmations:${decision}` }) && current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
+    } finally { if (current === generation.current) setBusy(null); }
   }
   return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">
     <PanelContentHeader title="Email requests" actions={<><Button variant="outline" disabled={!!busy || loading} onClick={() => setRefresh(value => value + 1)}>Refresh</Button><Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button></>} />

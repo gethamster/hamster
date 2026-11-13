@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/api';
 import { toast } from '@/components/ui/sonner';
+import { runAction } from '../run-action';
+import { ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
@@ -26,8 +28,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
-    // `admin:reload`, as OrganizationAdmin's: People reloads both after one change, and the change shows one warning.
-    if (outcome === 'toast') toast.warning('Changes saved, but the latest identity settings could not be loaded. Refresh the page.', { id: 'admin:reload' });
+    if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST);
     else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
   }, []);
   useEffect(() => {
@@ -41,16 +42,11 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     if (operating.current) return;
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
-      let saved: string | void;
-      try { saved = await work(); }
-      catch (e) {
-        if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return; }
-        const message = userMessage(e, 'The change could not be completed. Refresh the page.');
-        if (toastId) toast.error(message, { id: toastId });
-        else if (alive.current) setError(message);
-        return;
-      }
-      if (toastId) toast.dismiss(toastId);
+      let saved: string | void = '';
+      if (!await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
+        if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return null; }
+        return userMessage(e, 'The change could not be completed. Refresh the page.');
+      } })) return;
       const loaded = await refresh().then(() => true, e => { readFailed(e, true, true); return false; });
       if (await onChanged?.() !== false && loaded && saved) toast.success(saved, { id: 'identity:saved' });
     } finally { operating.current = false; if (alive.current) setBusy(false); }

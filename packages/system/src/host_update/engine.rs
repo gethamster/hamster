@@ -41,9 +41,10 @@ pub trait Host {
         );
         self.apply(catalog, services)
     }
-    /// A user-facing reason this installation cannot take the signed catalog yet.
-    /// Checked before anything is downloaded or stopped.
-    fn hold(&self, _catalog: &Value) -> Result<Option<String>> {
+    /// Why this installation cannot take the signed catalog yet, if anything.
+    /// Checked before anything is downloaded or stopped; `services` are the ones the
+    /// update would restart.
+    fn hold(&self, _catalog: &Value, _services: &[String]) -> Result<Option<Hold>> {
         Ok(None)
     }
     fn quiesce(&self) -> Result<()>;
@@ -56,6 +57,22 @@ pub trait Host {
         anyhow::bail!("host does not support independent reader installation")
     }
 }
+/// A user-facing reason an update cannot proceed now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Clears on its own; the update proceeds on a later attempt.
+    Wait(String),
+    /// Needs action before the update can proceed.
+    Block(String),
+}
+impl std::fmt::Display for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Wait(reason) | Self::Block(reason) => f.write_str(reason),
+        }
+    }
+}
+impl std::error::Error for Hold {}
 pub struct NativeHost {
     pub config_path: PathBuf,
 }

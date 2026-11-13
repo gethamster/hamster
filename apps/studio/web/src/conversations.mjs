@@ -76,7 +76,7 @@ export function decodeConversations(raw) {
           throw Error("Invalid message");
         /** @type {ConversationMessage} */
         const result = { author: message.author, text: message.text };
-        for (const key of /** @type {const} */ (["id", "authorId", "at", "sourceId", "destinationId", "deliveryId"])) {
+        for (const key of /** @type {const} */ (["id", "authorId", "at", "operationId", "sourceId", "destinationId", "deliveryId"])) {
           if (message[key] !== undefined) {
             if (!identifier(message[key])) throw Error("Invalid message field");
             result[key] = message[key];
@@ -180,16 +180,18 @@ function resourceSpecs(item) {
   );
 }
 /** A server thread message keeps its identity, author id and time (for keys,
- * alignment and order), its forwarding address (for the "From …" link) and its files.
+ * alignment and order), the operation ID that stored it (for its sender's pending copy),
+ * its forwarding address (for the "From …" link) and its files.
  * @param {ConversationMessage} message
  * @returns {ConversationMessage} */
-function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId, attachments, undelivered }) {
+function workflowMessage({ id, authorId, author, text, at, operationId, sourceId, destinationId, deliveryId, attachments, undelivered }) {
   return {
     ...(id ? { id } : {}),
     ...(authorId ? { authorId } : {}),
     author,
     text,
     ...(at ? { at } : {}),
+    ...(operationId ? { operationId } : {}),
     ...(sourceId && destinationId && deliveryId ? { sourceId, destinationId, deliveryId } : {}),
     ...(attachments?.length ? { attachments } : {}),
     ...(undelivered ? { undelivered } : {}),
