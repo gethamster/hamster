@@ -565,9 +565,14 @@ test("every primary call resolves fields validated against stored source excerpt
 
 test("root, repository and subscription projections omit fields belonging to other source branches", () => {
   const root = deriveCallPayload(atlas.payloadSchemas, "instance:read /", { result: "success" });
-  for (const name of ["source", "suggestion", "pendingMessages"]) {
-    assert.equal(atlas.payloadSchemas.operations["instance:read /"].resultVariants.success.fields.find(field => field.name === name).conditional, true);
+  const fields = atlas.payloadSchemas.operations["instance:read /"].resultVariants.success.fields;
+  for (const name of ["source", "suggestion", "messageDeliveryNextStep"]) {
+    assert.equal(fields.find(field => field.name === name).conditional, true);
     assert.equal(root.outputFields.includes(name), false);
+  }
+  for (const name of ["pendingMessages", "messageDelivery"]) {
+    assert.equal(fields.find(field => field.name === name).conditional, undefined);
+    assert.ok(root.outputFields.includes(name));
   }
   for (const operation of ["instance:read source/repositories", "instance:update source/repositories"]) {
     const schema = atlas.payloadSchemas.operations[operation].resultVariants.success;

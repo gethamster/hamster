@@ -23,6 +23,10 @@
     {
       "server": "account",
       "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1"
+    },
+    {
+      "server": "instance",
+      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5"
     }
   ],
   "operations": [
@@ -12682,6 +12686,18 @@
                 "name": "pendingMessages",
                 "witnessRefs": [
                   "operations:instance:read /"
+                ]
+              },
+              {
+                "name": "messageDelivery",
+                "witnessRefs": [
+                  "operations:instance:read /"
+                ]
+              },
+              {
+                "name": "messageDeliveryNextStep",
+                "witnessRefs": [
+                  "operations:instance:read /"
                 ],
                 "conditional": true
               }
@@ -12692,7 +12708,9 @@
               "knowledgeTypes",
               "source",
               "suggestion",
-              "pendingMessages"
+              "pendingMessages",
+              "messageDelivery",
+              "messageDeliveryNextStep"
             ],
             "witnessRefs": [
               "operations:instance:read /"
@@ -12710,7 +12728,11 @@
             "type",
             "documents"
           ],
-          "source": "Same readiness object as instance:read source"
+          "source": "Same readiness object as instance:read source",
+          "messageDelivery": [
+            "connection",
+            "member"
+          ]
         },
         "witnessRefs": [
           "operations:instance:read /"
@@ -12722,7 +12744,9 @@
           "w69",
           "w70",
           "root-conditional-suggestion",
-          "root-conditional-messages",
+          "root-pending-messages",
+          "root-message-delivery",
+          "root-conditional-message-delivery-next-step",
           "root-conditional-source"
         ]
       },
@@ -15276,17 +15300,31 @@
       },
       "root-conditional-suggestion": {
         "server": "instance",
-        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
         "path": "apps/studio/server/src/system_mcp/tools.rs",
-        "lines": "1019-1022",
-        "excerpt": "pub fn with_suggestion(result: &mut Value, suggestion: &Value, setup_missing: bool) {\n    if suggestion.is_null() {\n        return;\n    }"
+        "lines": "1151-1154",
+        "excerpt": "pub fn with_suggestion(result: &mut Value, suggestion: &Value) {\n    if suggestion.is_null() {\n        return;\n    }"
       },
-      "root-conditional-messages": {
+      "root-pending-messages": {
         "server": "instance",
-        "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
         "path": "apps/studio/server/src/system_mcp/tools.rs",
-        "lines": "1043-1046",
-        "excerpt": "pub fn with_messages(result: &mut Value, pending: i64) {\n    if pending <= 0 {\n        return;\n    }"
+        "lines": "1215-1220",
+        "excerpt": "pub fn with_messages(result: &mut Value, pending: &crate::team_messages::PendingMessages) {\n    let count = pending.count;\n    result[\"structuredContent\"][\"pendingMessages\"] = json!(count);\n    if count <= 0 {\n        return;\n    }"
+      },
+      "root-message-delivery": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1172-1174",
+        "excerpt": "pub fn with_message_delivery(result: &mut Value, help: &Value) {\n    let delivery = &help[\"messageDelivery\"];\n    result[\"structuredContent\"][\"messageDelivery\"] = delivery.clone();"
+      },
+      "root-conditional-message-delivery-next-step": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1194-1196",
+        "excerpt": "        _ => return,\n    };\n    result[\"structuredContent\"][\"messageDeliveryNextStep\"] = json!({"
       },
       "root-conditional-source": {
         "server": "instance",
