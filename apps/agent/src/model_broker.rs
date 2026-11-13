@@ -454,7 +454,8 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
 }
 
 /// The broker's own unknown upstream outcome, or the sandbox owner's relay failing after
-/// the broker may have received the request. Such a call is never sent again.
+/// the broker may have received the request. Neither Adam nor the broker sends such a call
+/// again; [`resumable`] does, as a new reservation, while no part of its answer arrived.
 pub(crate) use system_model_federation::OUTCOME_UNKNOWN;
 
 /// A 503 means nothing reached the provider: the broker answers it only when Studio could
@@ -465,8 +466,9 @@ pub(crate) use system_model_federation::OUTCOME_UNKNOWN;
 /// after the connection was made, becomes [`outcome_unknown_error`]: the broker may have
 /// the call. That is without a status in a conversation, so Adam's harness, which retries
 /// a 5xx or a network error, does not send it again, and with 425 in a task run, so
-/// Adam's durable step retry does not either. Any other status passes through as the
-/// broker gave it: a 502 for a provider error (a 429, an overload) stays retryable.
+/// Adam's durable step retry does not either; [`open_again`] sends it again a bounded number
+/// of times. Any other status passes through as the broker gave it: a 502 for a provider
+/// error (a 429, an overload) stays retryable.
 fn broker_error(error: ModelError, mode: RunMode, connected: bool) -> Attempt {
     let outcome_unknown = match &error {
         ModelError::ApiCall {
@@ -512,11 +514,23 @@ fn not_sent_again(message: &str, mode: RunMode) -> ModelError {
     }
 }
 
+const INTERRUPTED: &str = "A model call was interrupted before it finished and was not repeated, so this turn stopped. The work done before it stands. Send a message to continue.";
+
 fn outcome_unknown_error(mode: RunMode) -> ModelError {
-    not_sent_again(
-        "A model call was interrupted before it finished and was not repeated, so this turn stopped. The work done before it stands. Send a message to continue.",
-        mode,
-    )
+    not_sent_again(INTERRUPTED, mode)
+}
+
+/// An [`outcome_unknown_error`], in either run mode.
+fn interrupted(error: &ModelError) -> bool {
+    match error {
+        ModelError::Other(message)
+        | ModelError::ApiCall {
+            message,
+            status: 425,
+            ..
+        } => message == INTERRUPTED,
+        _ => false,
+    }
 }
 
 /// Google ended the call with `CONTINUATION` (long decode): the provider finished and
@@ -597,11 +611,162 @@ pub(crate) async fn stream(
         .get()
         .and_then(Option::as_ref)
         .ok_or_else(broker_unavailable)?;
+    let context = adam::context::load_context().ok();
     let abort = request.abort.clone();
-    wait_out_unavailability(abort.as_ref(), || {
-        reserve_and_send(config, &model, &request, &scope, &bytes)
-    })
-    .await
+    let request = Arc::new(request);
+    let (scope, bytes) = (Arc::new(scope), Arc::new(bytes));
+    let open: Open = Arc::new(move || {
+        let (model, request, scope, bytes) =
+            (model.clone(), request.clone(), scope.clone(), bytes.clone());
+        let context = context.clone();
+        Box::pin(async move {
+            let opening = wait_out_unavailability(request.abort.as_ref(), || {
+                reserve_and_send(config, &model, &request, &scope, &bytes)
+            });
+            // A reservation from a sandbox reads its session scope from the step's
+            // context, and a stream may be read, and so sent again, outside the step.
+            match context {
+                Some(context) => adam::context::scoped(context, opening).await,
+                None => opening.await,
+            }
+        })
+    });
+    let mut retries = INTERRUPTED_RETRIES.iter();
+    let first = open_again(&open, abort.as_ref(), &mut retries).await?;
+    Ok(resumable(open, abort, first, retries))
+}
+
+/// The pause before each send again of a call interrupted before its answer started. Each
+/// send is a new reservation: a fresh call ID and permit, so the broker's single admission
+/// and Studio's accounting hold, and the interrupted call settles on its own.
+const INTERRUPTED_RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+
+/// One reservation and send of a call, waited out while Studio or the broker is unavailable.
+type Open = Arc<dyn Fn() -> BoxFuture<'static, ModelResult<ModelStream>> + Send + Sync>;
+type Retries = std::slice::Iter<'static, Duration>;
+
+/// Opens the call, and opens it again after the next of `retries` while it is
+/// [`interrupted`] before headers.
+async fn open_again(
+    open: &Open,
+    abort: Option<&CancelToken>,
+    retries: &mut Retries,
+) -> ModelResult<ModelStream> {
+    loop {
+        match open().await {
+            Err(error) if interrupted(&error) => pause(abort, retries, error).await?,
+            opened => return opened,
+        }
+    }
+}
+
+/// Waits before an interrupted call is sent again, or gives back `error` when no retry is
+/// left or the call was aborted.
+async fn pause(
+    abort: Option<&CancelToken>,
+    retries: &mut Retries,
+    error: ModelError,
+) -> ModelResult<()> {
+    let Some(delay) = retries.next() else {
+        return Err(error);
+    };
+    tracing::warn!(
+        retry_in_ms = delay.as_millis() as u64,
+        "hosted model call interrupted before its answer started; sending it again"
+    );
+    match abort {
+        Some(abort) => tokio::select! {
+            biased;
+            _ = abort.cancelled() => Err(ModelError::Aborted),
+            _ = tokio::time::sleep(*delay) => Ok(()),
+        },
+        None => {
+            tokio::time::sleep(*delay).await;
+            Ok(())
+        }
+    }
+}
+
+/// Parts that carry nothing of the answer. They are held back until the answer starts.
+fn before_answer(part: &ModelStreamPart) -> bool {
+    matches!(
+        part,
+        ModelStreamPart::StreamStart { .. }
+            | ModelStreamPart::ResponseMetadata(_)
+            | ModelStreamPart::Custom { .. }
+    )
+}
+
+/// The call's stream, sent again when it is [`interrupted`] before any part of the answer
+/// reached the caller. Nothing then ran on the call's output and nothing was shown, so a
+/// second send repeats no effect; only the provider may bill the broken call. Once the
+/// answer started, an interruption stays final: the caller already has part of it.
+fn resumable(
+    open: Open,
+    abort: Option<CancelToken>,
+    first: ModelStream,
+    retries: Retries,
+) -> ModelStream {
+    use futures::StreamExt;
+    struct State {
+        open: Open,
+        abort: Option<CancelToken>,
+        current: ModelStream,
+        retries: Retries,
+        held: Vec<ModelStreamPart>,
+        ready: std::collections::VecDeque<ModelResult<ModelStreamPart>>,
+        answered: bool,
+        ended: bool,
+    }
+    let state = State {
+        open,
+        abort,
+        current: first,
+        retries,
+        held: Vec::new(),
+        ready: Default::default(),
+        answered: false,
+        ended: false,
+    };
+    Box::pin(futures::stream::unfold(state, |mut s| async move {
+        loop {
+            if let Some(item) = s.ready.pop_front() {
+                return Some((item, s));
+            }
+            if s.ended {
+                return None;
+            }
+            match s.current.next().await {
+                Some(Ok(part)) if !s.answered && before_answer(&part) => s.held.push(part),
+                Some(Err(error)) if !s.answered && interrupted(&error) => {
+                    let reopened = match pause(s.abort.as_ref(), &mut s.retries, error).await {
+                        Ok(()) => open_again(&s.open, s.abort.as_ref(), &mut s.retries).await,
+                        Err(error) => Err(error),
+                    };
+                    match reopened {
+                        Ok(stream) => {
+                            s.held.clear();
+                            s.current = stream;
+                        }
+                        Err(error) => {
+                            s.ready.extend(s.held.drain(..).map(Ok));
+                            s.ready.push_back(Err(error));
+                            s.ended = true;
+                        }
+                    }
+                }
+                Some(item) => {
+                    s.answered = true;
+                    s.ready.extend(s.held.drain(..).map(Ok));
+                    s.ready.push_back(item);
+                }
+                None => {
+                    s.ready.extend(s.held.drain(..).map(Ok));
+                    s.ended = true;
+                }
+            }
+        }
+    }))
 }
 
 async fn reserve_and_send(
@@ -704,8 +869,8 @@ async fn reserve_and_send(
 /// connection drops, or the broker interrupts it: an unknown upstream outcome, a
 /// revocation, the deadline, an output overrun) leaves its outcome unknown here. Adam
 /// reads a broken body as a retryable network error; the stream makes it final, like
-/// the marked 502 in [`broker_error`], so the harness does not send the call again. A
-/// failure the provider reported itself arrives as its own event (the broker forwards
+/// the marked 502 in [`broker_error`], so the harness does not send the call again (only
+/// [`resumable`] does, before the answer starts). A failure the provider reported itself arrives as its own event (the broker forwards
 /// it and ends the body cleanly) and keeps the provider's classification. A Google
 /// continuation Adam could not send is final too ([`continuation_error`]), and so, in a
 /// task run, is any other failure after headers that Adam would retry as a durable step
@@ -1904,6 +2069,159 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 validate_receipt(&serde_json::from_value(value).unwrap(), "call", 128).is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod resumable_tests {
+    use super::*;
+    use futures::StreamExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    type Parts = Vec<ModelResult<ModelStreamPart>>;
+
+    fn start() -> ModelResult<ModelStreamPart> {
+        Ok(ModelStreamPart::StreamStart {
+            warnings: Vec::new(),
+        })
+    }
+    fn text(delta: &str) -> ModelResult<ModelStreamPart> {
+        Ok(ModelStreamPart::TextDelta {
+            id: "t".into(),
+            delta: delta.into(),
+        })
+    }
+    fn broke(mode: RunMode) -> ModelResult<ModelStreamPart> {
+        Err(outcome_unknown_error(mode))
+    }
+
+    /// An `Open` whose `n`th attempt is `attempt(n)`, and the number of attempts it made.
+    fn opener(
+        attempt: impl Fn(usize) -> ModelResult<Parts> + Send + Sync + 'static,
+    ) -> (Open, Arc<AtomicUsize>) {
+        let opened = Arc::new(AtomicUsize::new(0));
+        let open: Open = Arc::new({
+            let opened = opened.clone();
+            move || {
+                let stream = attempt(opened.fetch_add(1, Ordering::SeqCst))
+                    .map(|parts| Box::pin(futures::stream::iter(parts)) as ModelStream);
+                Box::pin(async move { stream })
+            }
+        });
+        (open, opened)
+    }
+
+    /// What the caller reads from the call, as the text of each part.
+    async fn read(open: &Open, abort: Option<CancelToken>) -> Vec<String> {
+        let mut retries = INTERRUPTED_RETRIES.iter();
+        let first = match open_again(open, abort.as_ref(), &mut retries).await {
+            Ok(first) => first,
+            Err(error) => return vec![format!("error: {error}")],
+        };
+        resumable(open.clone(), abort, first, retries)
+            .map(|part| match part {
+                Ok(ModelStreamPart::StreamStart { .. }) => "start".to_owned(),
+                Ok(ModelStreamPart::TextDelta { delta, .. }) => delta,
+                Ok(part) => format!("{part:?}"),
+                Err(error) => format!("error: {error}"),
+            })
+            .collect()
+            .await
+    }
+
+    /// A body that broke off before any part of the answer leaves nothing the caller saw
+    /// or acted on, so the call is reserved and sent again, in both run modes, and the
+    /// caller reads one whole answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_interrupted_before_its_answer_is_sent_again() {
+        for mode in [RunMode::Conversation, RunMode::Task] {
+            let (open, opened) = opener(move |n| {
+                Ok(match n {
+                    0 => vec![start(), broke(mode)],
+                    _ => vec![start(), text("whole answer")],
+                })
+            });
+            let started = tokio::time::Instant::now();
+            assert_eq!(
+                read(&open, None).await,
+                ["start", "whole answer"],
+                "{mode:?}"
+            );
+            assert_eq!(opened.load(Ordering::SeqCst), 2, "{mode:?}");
+            assert_eq!(started.elapsed(), INTERRUPTED_RETRIES[0], "{mode:?}");
+        }
+    }
+
+    /// The owner's relay or the broker answering an unknown outcome before headers is
+    /// sent again the same way, at most twice, and then fails as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_interrupted_before_headers_is_sent_again_at_most_twice() {
+        let (open, opened) = opener(|n| match n {
+            0 | 1 => Err(outcome_unknown_error(RunMode::Conversation)),
+            _ => Ok(vec![text("answer")]),
+        });
+        assert_eq!(read(&open, None).await, ["answer"]);
+        assert_eq!(opened.load(Ordering::SeqCst), 3);
+
+        let (open, opened) = opener(|_| Ok(vec![start(), broke(RunMode::Conversation)]));
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            read(&open, None).await,
+            ["start", &format!("error: {INTERRUPTED}")]
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 1 + INTERRUPTED_RETRIES.len());
+        assert_eq!(
+            started.elapsed(),
+            INTERRUPTED_RETRIES.iter().sum::<Duration>()
+        );
+    }
+
+    /// Once part of the answer reached the caller it may have been shown or acted on, so
+    /// an interruption then stays final and the call is sent once.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_interrupted_after_its_answer_started_is_not_sent_again() {
+        let (open, opened) = opener(|_| Ok(vec![start(), text("partial"), broke(RunMode::Task)]));
+        assert_eq!(
+            read(&open, None).await,
+            [
+                "start".to_owned(),
+                "partial".to_owned(),
+                format!("error: {}", outcome_unknown_error(RunMode::Task))
+            ]
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+    }
+
+    /// Any other failure keeps its own handling: Adam classifies and retries it as before.
+    #[tokio::test(start_paused = true)]
+    async fn other_failures_are_not_sent_again_here() {
+        let (open, opened) = opener(|_| Ok(vec![start(), Err(budgets::error("Overloaded"))]));
+        assert_eq!(read(&open, None).await, ["start", "error: Overloaded"]);
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        let (open, opened) = opener(|_| Err(budgets::error(RESERVATION_UNAVAILABLE)));
+        assert_eq!(
+            read(&open, None).await,
+            [format!("error: {RESERVATION_UNAVAILABLE}")]
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+    }
+
+    /// A call the caller aborts while it waits to be sent again ends at once.
+    #[tokio::test(start_paused = true)]
+    async fn an_abort_ends_the_wait_before_a_call_is_sent_again() {
+        let (open, opened) = opener(|_| Ok(vec![broke(RunMode::Conversation)]));
+        let abort = CancelToken::new();
+        let reading = tokio::spawn({
+            let (open, abort) = (open.clone(), abort.clone());
+            async move { read(&open, Some(abort)).await }
+        });
+        tokio::time::sleep(INTERRUPTED_RETRIES[0] / 2).await;
+        abort.cancel();
+        assert_eq!(
+            reading.await.unwrap(),
+            [format!("error: {}", ModelError::Aborted)]
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
     }
 }
 
