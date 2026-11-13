@@ -3,6 +3,7 @@
 // answers. This module holds only what the reservation does not: which reservation has a
 // request in flight, accepted messages whose copy the list has not shown yet, and the one
 // refused message that goes back to the field.
+import { isSessionExpired } from './session-expiry.mjs';
 
 /** The reservation name of a conversation's message; one message per conversation at a time. */
 export const reservationName = (threadId, conversationId) => `thread-message:${threadId}:${conversationId}`;
@@ -87,7 +88,7 @@ export function createMessageOutbox() {
     finish(scope, message, error) {
       const result = outcome(error);
       const accepted = result === 'accepted' || result === 'stored';
-      const returned = result === 'refused' && error.status !== 401;
+      const returned = result === 'refused' && !isSessionExpired(error);
       write(scope, {
         sending: null,
         ...(accepted ? { accepted: [...snapshot(scope).accepted, message] } : {}),
