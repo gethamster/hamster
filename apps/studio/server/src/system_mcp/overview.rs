@@ -170,7 +170,10 @@ async fn waiting_proposals(
 /// `decision.requested` asks. Also whether the listing was full, so more may wait than counted.
 async fn proposals_in(state: &AppState, grant: &Grant) -> AppResult<(usize, bool)> {
     let scoped = super::events::scoped(state, grant);
-    if acceptance::member_approval(&scoped, grant).await?.is_none() {
+    if acceptance::member_may(&scoped, grant, "approve")
+        .await?
+        .is_none()
+    {
         return Ok((0, false));
     }
     let listed = knowledge_files::execute(

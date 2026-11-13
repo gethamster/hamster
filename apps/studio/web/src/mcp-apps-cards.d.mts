@@ -38,6 +38,8 @@ export type CaptureCard = {
   activity: string;
   pollAfterMs: number;
   studioUrl: string;
+  /** Documents the completed turn published; empty when it published none; null when the result does not say. */
+  proposed: { documentId: string; studioUrl: string }[] | null;
 };
 export type MessageState = "pending" | "replied" | "acknowledged";
 export type MessagePerson = { memberId: string; name: string };
@@ -113,7 +115,8 @@ export type GuidanceCard = {
   complete: boolean;
   studioUrl: string;
 };
-export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string };
+/** `title` is set only for a card whose tool starts a Chief ask (capture), whose outcome a cancelled call can't tell. */
+export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string; title?: string };
 export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | MessageCard | ThreadCard | ThreadsCard | GuidanceCard;
 
 export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
@@ -229,7 +232,9 @@ export const POLL_LIMIT_MS: number;
 export function nextPollDelay(previous: number | null | undefined, pollAfterMs?: number): number;
 export function keepPolling(elapsedMs: number): boolean;
 export function fence(value: unknown): string;
+export const CAPTURE_WORDS: { savedTitle: string; saved: string; savedThenFailed: string; savedNothing: string; savedNothingSilent: string };
 export function captureContext(card: CaptureCard): string;
+export function cancelledCaptureContext(card: CancelledCard): string;
 export function captureStoppedContext(card: CaptureCard, refusalCode?: string): string;
 export function decisionContext(document: DecisionCard["document"]): string;
 export function elapsed(since: string, now?: number): string;

@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { CARD_WORDS, captureContext, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
+import { CARD_WORDS, cancelledCaptureContext, captureContext, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
 import { bridge } from "./bridge";
 import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
@@ -44,7 +44,8 @@ export function View() {
     : cardModel(kind, state.toolResult, state.toolInput ?? undefined);
   const status = state.toolResult ? "ready" : card.kind === "error" ? "failed" : "loading";
   const studioUrl = mainStudioUrl(card);
-  const context = card.kind === "capture" ? captureContext(card) : null;
+  const context = card.kind === "capture" ? captureContext(card)
+    : card.kind === "cancelled" && card.title !== undefined ? cancelledCaptureContext(card) : null;
 
   useEffect(() => { document.body.dataset.status = status; }, [status]);
   useEffect(() => { bridge.setOpenInAppUrl(studioUrl); }, [studioUrl]);
