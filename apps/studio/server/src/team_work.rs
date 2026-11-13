@@ -868,10 +868,23 @@ async fn wake_for_follow_up(
                 .bind(thread)
                 .fetch_optional(&mut **tx)
                 .await?;
+        // Blocked work has a delivery to retry only when a delivery was blocked or spent its
+        // budget; a lapsed owner grant or an exhausted stall sweep blocks the work alone.
+        let retryable: bool = lifecycle.as_deref() == Some("blocked")
+            && sqlx::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND {RETRYABLE})"
+            ))
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
         let (message, recovery) = match lifecycle.as_deref() {
-            Some("blocked") => (
+            Some("blocked") if retryable => (
                 "This thread is blocked, so it takes no new messages.",
                 "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+            ),
+            Some("blocked") => (
+                "This thread is blocked, so it takes no new messages.",
+                "Read threads/<threadId> for its current state.",
             ),
             Some("failed") => (
                 "This thread has failed, so it takes no new messages.",
