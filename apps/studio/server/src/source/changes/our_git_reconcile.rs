@@ -102,7 +102,8 @@ pub(in crate::source::changes) async fn merge(
         .ok_or_else(unreadable)?;
     let date = DateTime::from_timestamp(seconds, 0).ok_or_else(unreadable)?;
     let message = format!(
-        "Merge {base_branch} into threads/{thread}\n\nStudio brought this thread up to date with {base_branch} at {base}.\n"
+        "{}\n\nStudio brought this thread up to date with {base_branch} at {base}.\n",
+        merge_subject(base_branch, thread)
     );
     let commit = checkout
         .run(
@@ -282,12 +283,7 @@ async fn bring_up_to_date_in(
             && !known_conflict(&binding.repository_id, thread, &base, &head)
         {
             remember_conflict(&binding.repository_id, thread, &base, &head);
-            // A conflict is Git's news, not team work's: mark the thread changed so the
-            // events sweep reads it again and tells its subscribers.
-            sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
-                .bind(thread)
-                .execute(&state.pool)
-                .await?;
+            announce(state, thread).await;
         }
         return Ok(outcome);
     };
@@ -324,5 +320,31 @@ async fn bring_up_to_date_in(
     }
     tx.commit().await?;
     tracing::info!(%thread, repository = %binding.repository_id, %commit, "Brought a delivery thread up to date with its base");
+    // The thread's own work is current for the first time, so its change may now be ready
+    // to submit. A later merge of the base onto Studio's own merge is no news.
+    let merged_before = checkout
+        .run(&["show", "-s", "--format=%s", &head], None, None)
+        .await
+        .is_ok_and(|subject| subject == merge_subject(&binding.base_branch, thread));
+    if !merged_before {
+        announce(state, thread).await;
+    }
     Ok(outcome)
+}
+
+/// The first line of the commit Studio makes when it merges the base into a thread.
+fn merge_subject(base_branch: &str, thread: Uuid) -> String {
+    format!("Merge {base_branch} into threads/{thread}")
+}
+
+/// Mark the thread changed so the events sweep reads it again and tells its subscribers:
+/// a conflict, or a change that became current, is Git's news and moves no team work.
+async fn announce(state: &AppState, thread: Uuid) {
+    if let Err(error) = sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&state.pool)
+        .await
+    {
+        tracing::warn!(%thread, %error, "A thread's change could not be marked for its subscribers");
+    }
 }

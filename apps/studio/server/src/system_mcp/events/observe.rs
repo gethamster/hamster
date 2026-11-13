@@ -471,7 +471,7 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
-        for key in ["canReview", "heldReason"] {
+        for key in ["canReview", "heldReason", "baseBranch"] {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
@@ -481,6 +481,10 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if titled {
             push_untrusted(&mut data, "sourceChange");
         }
+    }
+    // The change exists but could not be read this time: the notice says so, not nothing.
+    if status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        data[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
     }
     if cut {
         data["progressTruncated"] = json!(true);
@@ -866,6 +870,14 @@ fn calls(
                     )
                 }),
         ),
+        // Open work can be asked to merge its base and resolve the conflict.
+        "held" if conflicted(data) && !finished(data) => (
+            read,
+            Some((
+                "messageWith",
+                call("message", format!("threads/{thread}?key=<key>")),
+            )),
+        ),
         // Approval is the person's own, on the card or in Studio: no call acts on a change.
         _ => (read, None),
     }
@@ -1189,6 +1201,21 @@ fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
     }
 }
 
+/// Whether the thread's live change conflicts with its base branch.
+fn conflicted(data: &Value) -> bool {
+    data["sourceChange"]["heldReason"] == "conflict"
+}
+
+/// Whether the thread's work has finished or was stopped: it takes no more messages.
+fn finished(data: &Value) -> bool {
+    matches!(data["state"].as_str(), Some("completed" | "stopped"))
+}
+
+/// The base branch by name, or as "its base branch" when the payload does not name it.
+fn base_branch(data: &Value) -> String {
+    words(&data["sourceChange"]["baseBranch"]).unwrap_or_else(|| "its base branch".into())
+}
+
 fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
     let rest = delivered_change(data);
     let titles = result_titles(data);
@@ -1216,6 +1243,9 @@ fn delivered_change(data: &Value) -> String {
     if data["pullRequest"].is_string() {
         return " readWith returns its pull request.".into();
     }
+    if data[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        return " Studio could not read its change just now. readWith returns it.".into();
+    }
     let change = &data["sourceChange"];
     let live = change["id"]
         .as_str()
@@ -1236,6 +1266,11 @@ fn delivered_change(data: &Value) -> String {
                 )
             }
         }
+        // The held event that follows says what to do about the conflict.
+        Some("held") if live && conflicted(data) => {
+            " Its change conflicts with its base branch.".into()
+        }
+        Some("held") if live => " Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands.".into(),
         _ => String::new(),
     }
 }
@@ -1244,7 +1279,15 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
     let change_title = words(&data["sourceChange"]["title"]);
     let size = change_size(&data["sourceChange"]);
     let yours = data["sourceChange"]["canApprove"] == true;
-    let conflict = data["sourceChange"]["heldReason"] == "conflict";
+    let conflict = conflicted(data);
+    let base = base_branch(data);
+    let resolve = if finished(data) {
+        format!(
+            "conflicts with {base}, and its thread has finished and takes no more messages. Reject the change and start the work again in a new thread"
+        )
+    } else {
+        format!("conflicts with {base}. Ask the thread to merge {base} and resolve the conflicts")
+    };
     let (fallback, body) = match change {
         "available" if data["sourceChange"]["canReview"] == true => (
             "A delivery thread's change is ready to submit for review.",
@@ -1267,9 +1310,13 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
             "was approved and is merging",
         ),
         "merged" => ("A delivery thread's change was merged.", "was merged"),
+        "held" if conflict && finished(data) => (
+            "A delivery thread's change conflicts with its base branch, and the thread has finished. Reject the change and start the work again in a new thread.",
+            resolve.as_str(),
+        ),
         "held" if conflict => (
             "A delivery thread's change conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts.",
-            "conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts",
+            resolve.as_str(),
         ),
         "held" => (
             "A delivery thread's change needs attention before it can merge.",
@@ -2040,9 +2087,37 @@ mod tests {
             said("available", &live("available", true, None)),
             "On “Saved carts”, “Fix login” is ready to submit for review: 3 files, +30 -1."
         );
+        // Finished work takes no more messages, so a conflict there is rejected and redone;
+        // open work is asked to resolve it, with the call that sends the message.
+        let mut conflict = live("held", false, Some("conflict"));
+        conflict["sourceChange"]["baseBranch"] = json!("main");
         assert_eq!(
-            said("held", &live("held", false, Some("conflict"))),
-            "On “Saved carts”, “Fix login” conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts."
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main, and its thread has finished and takes no more messages. Reject the change and start the work again in a new thread."
+        );
+        assert_eq!(
+            said("completed", &conflict),
+            "“Saved carts” finished, including “Delivery result”. Its change conflicts with its base branch."
+        );
+        conflict["state"] = json!("ready");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main. Ask the thread to merge main and resolve the conflicts."
+        );
+        let mut data = thread_payload("held", &conflict);
+        describe(super::super::THREAD_UPDATED, "held", &mut data, me);
+        assert_eq!(data["messageWith"]["tool"], "message", "{data}");
+        // A change Studio has yet to bring up to date, or could not read, is said so.
+        assert_eq!(
+            said("completed", &live("held", false, Some("unavailable"))),
+            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands."
+        );
+        let mut unread = delivered(None);
+        unread["title"] = json!("Saved carts");
+        unread[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
+        assert_eq!(
+            said("completed", &unread),
+            "“Saved carts” finished, including “Delivery result”. Studio could not read its change just now. readWith returns it."
         );
     }
 

@@ -519,8 +519,22 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         listed["errors"].as_array().unwrap().is_empty(),
         "a held thread lists without errors"
     );
+    let settled: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
     let read = detail(format!("thread:{thread}")).await?.0;
     assert_eq!(read.state, "available");
+    let announced: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        announced > settled,
+        "the thread is marked changed so its subscribers hear the change is ready"
+    );
     assert!(read.blockers.is_empty() && read.held_reason.is_none());
     let current = git(&repo, &["rev-parse", &branch])?;
     assert_eq!(read.head_sha, current);

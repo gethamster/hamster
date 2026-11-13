@@ -216,7 +216,14 @@ async fn release(
             Hold::Released(commit)
         }
         Ok(reconcile::Update::Tried(reconcile::Merge::Conflict(paths))) => {
-            Hold::Kept(Some(("conflict", conflict_blocker(base, &paths))))
+            // Finished work takes no more messages, so only open work can be asked to merge.
+            let finished =
+                sqlx::query_scalar::<_, String>("SELECT state FROM team_work WHERE thread_id=$1")
+                    .bind(thread)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .is_ok_and(|work| matches!(work.as_deref(), Some("completed" | "stopped")));
+            Hold::Kept(Some(("conflict", conflict_blocker(base, &paths, finished))))
         }
         Ok(reconcile::Update::Working) => Hold::Kept(Some((
             "working",
@@ -415,7 +422,7 @@ async fn read_thread(
 }
 
 /// A held thread that can't be brought up to date: where it conflicts and what to do next.
-fn conflict_blocker(base_branch: &str, paths: &[String]) -> String {
+fn conflict_blocker(base_branch: &str, paths: &[String], finished: bool) -> String {
     let listed = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
     let more = paths.len().saturating_sub(5);
     let where_ = match (listed.is_empty(), more) {
@@ -423,6 +430,11 @@ fn conflict_blocker(base_branch: &str, paths: &[String]) -> String {
         (false, 0) => format!(" in {listed}"),
         (false, more) => format!(" in {listed} and {more} more"),
     };
+    if finished {
+        return format!(
+            "This thread conflicts with the current {base_branch}{where_}. The thread has finished and takes no more messages. Reject the change and start the work again in a new thread."
+        );
+    }
     format!(
         "This thread conflicts with the current {base_branch}{where_}. Ask the thread to merge {base_branch}, resolve the conflicts and push again, or reject the change."
     )
@@ -540,6 +552,22 @@ mod integration_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Finished work takes no more messages, so its conflict is not something to ask it about.
+    #[test]
+    fn a_conflict_names_a_step_the_thread_can_still_take() {
+        let paths = ["owner.rs".to_owned()];
+        let open = conflict_blocker("main", &paths, false);
+        assert!(
+            open.contains("in owner.rs. Ask the thread to merge main"),
+            "{open}"
+        );
+        let finished = conflict_blocker("main", &paths, true);
+        assert!(
+            finished.contains("takes no more messages. Reject the change and start the work again"),
+            "{finished}"
+        );
+    }
+
     #[test]
     fn file_stats_keep_spaces_and_binary_files() {
         let files = parse_stats("4\t2\tfile with spaces.rs\0-\t-\timage.png\0");
