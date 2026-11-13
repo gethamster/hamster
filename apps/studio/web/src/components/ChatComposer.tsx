@@ -29,7 +29,9 @@ type ChatComposerProps = {
   submitDisabled?: boolean;
   /**
    * Turns the send button into a stop button whose `confirmation` opens in a popover above it.
-   * The caller offers it for an empty draft and keeps it while its confirmation is open, whatever the draft then holds.
+   * The caller offers it for an empty draft and keeps it while its confirmation is open. A person's
+   * edit (typing, paste, drop, a file added) closes the confirmation, so a field they write in sits
+   * beside Send; text the caller puts back (a refused message) leaves it open.
    * Enter never sends or stops while it is present.
    */
   stopAction?: {
@@ -188,6 +190,8 @@ export function ChatComposer({
     </Menu.Root>
   );
   const hasFiles = (transfer: DataTransfer | null) => !!transfer && Array.from(transfer.types).includes("Files");
+  /** A person's edit while the stop confirmation is open closes it; nothing is sent or stopped. */
+  const edited = () => { if (stopAction?.confirming) stopAction.onConfirmingChange(false); };
   return (
     <form
       className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
@@ -205,6 +209,7 @@ export function ChatComposer({
         const files = Array.from(event.clipboardData.files);
         if (!files.length || disabled) return;
         event.preventDefault();
+        edited();
         onFiles(files);
       })}
       onDragOver={onFiles && ((event) => {
@@ -219,6 +224,7 @@ export function ChatComposer({
         setDragging(false);
         if (!hasFiles(event.dataTransfer) || disabled) return;
         event.preventDefault();
+        edited();
         onFiles(Array.from(event.dataTransfer.files));
       })}
     >
@@ -233,7 +239,7 @@ export function ChatComposer({
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            if (files.length) onFiles(files);
+            if (files.length) { edited(); onFiles(files); }
           }}
         />
       )}
@@ -265,6 +271,10 @@ export function ChatComposer({
               .filter(Boolean)
               .join(" ") || undefined
           }
+          onChange={(event) => {
+            edited();
+            textareaProps?.onChange?.(event);
+          }}
           onKeyDown={(event) => {
             textareaProps?.onKeyDown?.(event);
             if (
@@ -283,9 +293,10 @@ export function ChatComposer({
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             } else if (stopAction && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-              // Stop shows for an empty draft with no attachment, or while its confirmation is open, whatever the draft holds.
-              // A different path from the submit guard: with an empty draft, plain Enter would add a blank line; it does nothing.
-              // With a typed draft, Enter reaches the branch above, and the form's submit guard stops the submission.
+              // Stop shows for an empty draft with no attachment, or while its confirmation is open: a person's edit
+              // closes it, but text a refused message puts back does not. A different path from the submit guard: with an
+              // empty draft, plain Enter would add a blank line; it does nothing. With text in the field, Enter reaches the
+              // branch above, and the form's submit guard stops the submission.
               event.preventDefault();
             }
           }}

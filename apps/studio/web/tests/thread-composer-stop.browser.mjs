@@ -212,38 +212,87 @@ try {
   });
   assert.equal(await input.inputValue(), '', 'Escape and outside click preserve draft');
 
-  // Stop keeps showing while its confirmation is open, even after the person moves back into the draft and types:
-  // no key there sends the message or stops the work, and the confirmation stays open.
-  await stop.click();
-  await expectConfirmationAboveComposer();
-  for (let presses = 0; presses < 6 && !await input.evaluate(field => field === document.activeElement); presses += 1) await page.keyboard.press('Shift+Tab');
-  assert.equal(await input.evaluate(field => field === document.activeElement), true, 'Shift+Tab from the confirmation reaches the draft');
-  await page.keyboard.type('Keep this draft');
-  assert.equal(await confirmation.count(), 1, 'Typing in the draft keeps the confirmation open');
-  assert.equal(await stop.count(), 1, 'Stop keeps showing while its confirmation is open, even with a typed draft');
-  await capture('confirmation-typed-draft');
-  for (const key of ['Enter', 'Shift+Enter', 'Meta+Enter', 'Control+Enter']) {
-    await noCommandsDuring(() => page.keyboard.press(key));
-    assert.equal(await confirmation.count(), 1, `${key} in the draft keeps the confirmation open`);
-    if (key === 'Shift+Enter') {
-      assert.equal(await input.inputValue(), 'Keep this draft\n', 'Shift+Enter adds a line to the draft');
-      await page.keyboard.press('Backspace');
-    }
-    assert.equal(await input.inputValue(), 'Keep this draft', `${key} leaves the draft as typed`);
+  // A person's edit closes an open confirmation: from the first typed character the button is Send,
+  // focus stays in the draft, and nothing is sent or stopped by the closing. Enter then sends once.
+  async function intoDraftFromConfirmation() {
+    await stop.click();
+    await expectConfirmationAboveComposer();
+    for (let presses = 0; presses < 6 && !await input.evaluate(field => field === document.activeElement); presses += 1) await page.keyboard.press('Shift+Tab');
+    assert.equal(await input.evaluate(field => field === document.activeElement), true, 'Shift+Tab from the confirmation reaches the draft');
   }
-  await noCommandsDuring(() => cancel.click());
-  // Closing the confirmation lets the typed draft turn the same button back into Send.
-  await confirmation.waitFor({ state: 'detached' });
+  await intoDraftFromConfirmation();
+  await noCommandsDuring(() => page.keyboard.type('K'));
+  await confirmation.waitFor({ state: 'detached' }); // The first typed character closes the confirmation
   await send.waitFor();
-  assert.equal(await stop.count(), 0, 'With its confirmation closed, a typed draft shows Send, not Stop');
-  assert.equal(await input.inputValue(), 'Keep this draft', 'Cancel keeps the typed draft, and Send shows');
+  assert.equal(await stop.count(), 0, 'With the confirmation closed by typing, the button is Send');
+  assert.equal(await input.evaluate(field => field === document.activeElement), true, 'Focus stays in the draft');
+  await capture('confirmation-closed-by-typing');
+  await page.keyboard.type('eep this draft');
+  assert.equal(await input.inputValue(), 'Keep this draft');
   fixture.command(snapshot());
   const beforeTypedSend = fixture.commands.length;
   await input.press('Enter');
-  await until(() => fixture.commands.length === beforeTypedSend + 1, 'Enter then sends the typed draft');
+  await until(() => fixture.commands.length === beforeTypedSend + 1, 'Enter sends the typed draft');
   assert.equal(fixture.commands.at(-1).action, 'message');
   assert.deepEqual(fixture.commands.at(-1).payload, { text: 'Keep this draft' });
+  await settle();
+  assert.equal(fixture.commands.length, beforeTypedSend + 1, 'The text is sent once');
+  assert.equal(fixture.commands.filter(command => command.action === 'stop').length, 0, 'No stop was sent');
   await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
+  await expectStop();
+
+  // Emptying the draft again does not reopen the confirmation: Stop is simply offered, as for any empty draft.
+  await intoDraftFromConfirmation();
+  await page.keyboard.type('x');
+  await confirmation.waitFor({ state: 'detached' }); // Typing closes it
+  await noCommandsDuring(() => page.keyboard.press('Backspace'));
+  await expectStop();
+  assert.equal(await confirmation.count(), 0, 'Emptying the draft does not reopen the confirmation');
+
+  // A file added is an edit too.
+  await intoDraftFromConfirmation();
+  await page.route('**/api/v1/attachments?**', route => route.fulfill({ json: { id: 'closing-upload', name: 'notes.md', mediaType: 'text/markdown', size: 5 } }));
+  await form.locator('input[type="file"]').setInputFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('notes') });
+  await confirmation.waitFor({ state: 'detached' }); // Adding a file closes the confirmation
+  await send.waitFor();
+  await form.getByRole('button', { name: /^Remove notes\.md/ }).click();
+  await page.unroute('**/api/v1/attachments?**');
+  await expectStop();
+
+  // With a message already in flight: typing closes the confirmation and the button reads
+  // Sending…; Enter does nothing until the message is answered, then sends.
+  fixture.command(snapshot(), { hold: true });
+  await input.fill('Already on its way');
+  await input.press('Enter');
+  const inFlight = fixture.commands.length;
+  await expectStop();
+  await intoDraftFromConfirmation();
+  await page.keyboard.type('A second thought');
+  await confirmation.waitFor({ state: 'detached' }); // Typing closes the confirmation while a message is in flight
+  await form.getByRole('button', { name: 'Sending…', exact: true }).waitFor();
+  await noCommandsDuring(() => input.press('Enter'));
+  assert.equal(await input.inputValue(), 'A second thought', 'Enter waits while the message is on its way');
+  fixture.releaseCommands();
+  await send.waitFor();
+  fixture.command(snapshot());
+  await input.press('Enter');
+  await until(() => fixture.commands.length === inFlight + 1, 'Once answered, Enter sends the second message');
+  assert.equal(fixture.commands.filter(command => command.action === 'stop').length, 0, 'No stop was sent');
+  await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
+
+  // The confirmation closes between pointer down and pointer up: a press that began on Stop sends
+  // nothing, and the closing itself stops nothing.
+  await intoDraftFromConfirmation();
+  const stopBox = await stop.boundingBox();
+  await page.mouse.move(stopBox.x + stopBox.width / 2, stopBox.y + stopBox.height / 2);
+  await page.mouse.down();
+  await page.keyboard.type('Typed while Stop was held');
+  await confirmation.waitFor({ state: 'detached' }); // Typing closes it while the pointer is down
+  await send.waitFor();
+  await noCommandsDuring(() => page.mouse.up());
+  assert.equal(await input.inputValue(), 'Typed while Stop was held', 'The press that began on Stop sent nothing');
+  assert.equal(await confirmation.count(), 0);
+  await input.fill('');
   await expectStop();
 
   // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in the header menu.

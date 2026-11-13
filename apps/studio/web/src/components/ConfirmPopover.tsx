@@ -7,8 +7,9 @@ import "./overlay.css";
  * A destructive confirmation (a `ConfirmInline`) in the app's popover surface, opened by a
  * button that is not a `Popover.Trigger`: the button keeps its own identity (the
  * composer's send button turns into stop and back). Escape and an outside press close it, focus
- * returns to the button, and the confirmation focuses its own safe choice. Give the button
- * `confirmButtonProps`.
+ * returns to the button unless the person had already moved it elsewhere (typing in the draft
+ * closes the composer's confirmation and keeps focus there), and the confirmation focuses its own
+ * safe choice. Give the button `confirmButtonProps`.
  */
 export function ConfirmPopover({ button, anchor, open, onOpenChange, label, side, align, children }: {
   button: RefObject<HTMLButtonElement | null>;
@@ -28,7 +29,10 @@ export function ConfirmPopover({ button, anchor, open, onOpenChange, label, side
   }}>
     <Popover.Portal>
       <Popover.Positioner anchor={anchor ?? button} side={side} align={align} {...overlayPositioning} className="action-menu-positioner">
-        <Popover.Popup className="overlay-surface confirm-popover" aria-label={label} initialFocus={false} finalFocus={button}>
+        <Popover.Popup className="overlay-surface confirm-popover" aria-label={label} initialFocus={false} finalFocus={() => {
+          const active = document.activeElement;
+          return !active || active === document.body || active.closest(".confirm-popover") ? button.current : false;
+        }}>
           {children}
         </Popover.Popup>
       </Popover.Positioner>
