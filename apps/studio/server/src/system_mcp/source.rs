@@ -323,6 +323,7 @@ async fn readiness_as(
         )
         .await?;
     }
+    let mut advices = Vec::new();
     if result["provider"] == "github" {
         let answer = crate::github::repositories::selected(
             &state.pool,
@@ -353,10 +354,8 @@ async fn readiness_as(
                 &result,
                 admin,
             );
-            missing.push(json!(format!(
-                "{} waits: {}",
-                row.full_name, recovery.advice
-            )));
+            missing.push(json!(waiting_line(&row.full_name, why)));
+            advices.push(recovery.advice);
             waiting.push(json!({
                 "fullName": row.full_name, "reason": why.code(), "nextStep": recovery.step,
             }));
@@ -364,8 +363,7 @@ async fn readiness_as(
         if answer.unavailable {
             result["githubUnavailable"] = json!(true);
             missing.push(json!(format!(
-                "GitHub source availability could not be checked. {}",
-                crate::source::readiness::github_pending_step(&result, admin, "member_not_authorized").advice
+                "GitHub source availability could not be checked."
             )));
         }
         if !missing.is_empty() {
@@ -377,7 +375,39 @@ async fn readiness_as(
         }
     }
     crate::source::readiness::for_member(&mut result, admin);
+    append_recovery(&mut result, &advices);
     Ok(result)
+}
+
+/// What a waiting repository lacks, in one sentence. The how-to lives once, in `nextStep`.
+fn waiting_line(full_name: &str, why: crate::github::repositories::Waiting) -> String {
+    use crate::github::repositories::Waiting;
+    let reason = match why {
+        Waiting::InstallationNotConnected => "this GitHub installation is not connected.",
+        Waiting::InstallationGone => "GitHub no longer has the App installed on this account.",
+        Waiting::BinderGone => "the member who chose it is no longer in Supabuild.",
+        Waiting::BinderNotLinked => "the member who chose it has not linked GitHub.",
+        Waiting::BinderMustReconnect => {
+            "the member who chose it is not authorized where the GitHub key is held."
+        }
+    };
+    format!("{full_name} waits: {reason}")
+}
+
+/// Adds each waiting repository's recovery steps to `nextStep` unless it already carries them.
+fn append_recovery(result: &mut Value, advices: &[String]) {
+    let Some(mut next) = result["nextStep"].as_str().map(str::to_owned) else {
+        return;
+    };
+    for advice in advices {
+        // The first sentence only says why; the steps after it are what must not repeat.
+        let steps = advice.split_once(". ").map_or(advice.as_str(), |(_, rest)| rest);
+        if !next.contains(steps) {
+            next.push(' ');
+            next.push_str(advice);
+        }
+    }
+    result["nextStep"] = json!(next);
 }
 
 /// The repositories the member may choose in the organization's connected
@@ -615,6 +645,32 @@ mod tests {
             matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "This member has not authorized GitHub."),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn installation_gone_instruction_is_in_next_step_once_and_not_in_source_missing() {
+        use crate::github::repositories::Waiting;
+        let instruction = "Call update github/installations to start a new authorization.";
+        for (authorized, connected) in [(true, true), (true, false), (false, false)] {
+            let mut result = json!({
+                "ready": true, "sourceReady": false, "provider": "github",
+                "githubConnected": connected, "githubMemberAuthorized": authorized,
+                "appConfigured": true, "codingSubscription": true,
+                "repositories": [], "studioUrl": "https://studio.test/#settings/projects/p/source",
+                "sourceMissing": [waiting_line("acme/web", Waiting::InstallationGone)],
+            });
+            let advice = crate::source::readiness::github_repository_recovery(
+                Waiting::InstallationGone, None, uuid::Uuid::new_v4(), &result, true,
+            )
+            .advice;
+            crate::source::readiness::for_member(&mut result, true);
+            append_recovery(&mut result, &[advice]);
+            let next = result["nextStep"].as_str().unwrap();
+            let missing = result["sourceMissing"][0].as_str().unwrap();
+            assert_eq!(next.matches(instruction).count(), 1, "{next}");
+            assert!(!missing.contains(instruction), "{missing}");
+            assert!(missing.starts_with("acme/web waits: GitHub no longer has the App"), "{missing}");
+        }
     }
 
     #[test]
