@@ -23,7 +23,7 @@ use std::{
 };
 
 /// The local model profile for Chief and the environment images it compiles.
-pub(super) const MODEL: &str = "gemini-4-argon";
+pub(super) const MODEL: &str = "gemini-4-hydrogen";
 
 /// A child environment holding only what the process needs, never the
 /// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).

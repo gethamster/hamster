@@ -42,8 +42,9 @@ real model execution, or tool-signature replay; qualify those against the exact
 published Adam dependency and assembled application before activation.
 
 Studio's OpenShell deployment uses `--sandbox-backend openshell
---execution-profile studio --model-provider vertex`, which freezes
-`gemini-4-argon` and the native Google Vertex transport. Runtime startup requires
+--execution-profile studio --model-provider vertex`, which defaults to
+`gemini-4-hydrogen` and the native Google Vertex transport. An explicit
+`--model-id` also accepts `gemini-4-carbon` and `gemini-4-argon`. Runtime startup requires
 `SYSTEM_AGENT_NATIVE_BUDGETS=1` and the public operator settings
 `SYSTEM_AGENT_VERTEX_PROJECT`, `SYSTEM_AGENT_VERTEX_LOCATION`, and
 `SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT`. The operator supplies the project and

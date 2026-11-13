@@ -186,6 +186,10 @@ async fn routed(
 }
 
 fn start_failed(class: Option<&str>, retry_at: Option<chrono::DateTime<chrono::Utc>>) -> AppError {
+    // A scheduled replacement keeps accepted messages queued while the owner retries.
+    if retry_at.is_some() || class.is_none() {
+        return AppError::Unavailable(RECOVERING.into());
+    }
     let reason = match class {
         Some("capacity") => "Workspace capacity is unavailable.",
         Some("access_denied") => "The workspace service refused access.",
@@ -193,21 +197,14 @@ fn start_failed(class: Option<&str>, retry_at: Option<chrono::DateTime<chrono::U
         Some("unavailable") => "The workspace service is unavailable.",
         _ => "The workspace did not become ready.",
     };
-    let next = match retry_at {
-        Some(at) => format!("The next automatic attempt is at {}.", at.to_rfc3339()),
-        None if class.is_none() => {
-            "Automatic recovery is pending. The next attempt time is not available.".into()
-        }
-        None => "An operator must restore the workspace before another attempt.".into(),
-    };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} {next}"
+        "Chief's workspace could not start. {reason} Ask your instance operator to restore it."
     ))
 }
 
 /// Request the project's team workspace under its stable Discovery principal.
 /// Idempotent; the lifecycle owner provisions a `requested` workspace.
-async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
+pub(crate) async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
     let org: Uuid =
         sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1 AND archived_at IS NULL")
             .bind(project)
