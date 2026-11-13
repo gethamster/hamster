@@ -1,6 +1,7 @@
 import base64
 import copy
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -182,7 +183,9 @@ class SetupTests(unittest.TestCase):
         self.context['identity']['operation_id']=operation
         setup.validate(self.config,self.context,[],self.expires)
 
-    def test_broker_registration_preserves_other_tenant_and_retries_without_restart(self):
+    def broker_cohort(self, **answer):
+        """An owned cohort broker whose /readyz, read through a fake port-forward, reports `answer`
+        over the default: the Secret's current config.json loaded in full."""
         cluster = setup.kube.Cluster(self.context, self.directory)
         namespace = 'release-' + self.release[:12] + '-services'
         namespace_uid = str(uuid.uuid4())
@@ -216,20 +219,64 @@ class SetupTests(unittest.TestCase):
                 value['tenants'].append(dict(tenant_id=self.tenant,connections=[]))
             return {**existing,'config.json':json.dumps(value).encode(),self.tenant+'.authority':b'existing-authority'}
         materializer=SimpleNamespace(initial=lambda existing:json.loads(existing['config.json']),build=build)
-        with mock.patch.object(setup,'load_materializer',return_value=materializer):
-            result=REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
-            parsed=json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
-            self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
-            self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],setup.model_connection_id(self.context))
-            self.assertEqual(result['revision'],1)
-            self.calls=[]
-            REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
-            self.assertFalse(any('patch' in c for c in self.calls))
-            parsed['tenants'][1]['connections'][0]['id']='foreign'
-            self.objects['secret','model-broker-runtime']['data']['config.json']=encode(json.dumps(parsed).encode())
-            with self.assertRaisesRegex(ValueError,'connection differs'):
-                REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
-            self.assertFalse(any('patch' in c for c in self.calls))
+        self.forwards=[]
+        def forward(command, **kwargs):
+            self.forwards.append(command)
+            return SimpleNamespace(stdout=io.BytesIO(b'Forwarding from 127.0.0.1:43123 -> 8080\n'))
+        def ready(url, timeout):
+            self.assertEqual(url,'http://127.0.0.1:43123/readyz')
+            loaded=base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json'])
+            return io.BytesIO(json.dumps({'configuration_sha256':hashlib.sha256(loaded).hexdigest(),'tenants_skipped':0,
+                                          'rejected_sha256':None,**answer}).encode())
+        for target,name,fake in ((setup,'load_materializer',mock.Mock(return_value=materializer)),
+                                 (setup.subprocess,'Popen',forward),(setup.transport,'stop',mock.Mock()),
+                                 (setup.urllib.request,'build_opener',lambda *handlers:SimpleNamespace(open=ready))):
+            patcher=mock.patch.object(target,name,fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return cluster, namespace
+
+    def enroll(self, cluster):
+        return REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+
+    def test_broker_registration_preserves_other_tenant_and_retries_without_restart(self):
+        cluster, _ = self.broker_cohort()
+        prior = json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
+        encode=lambda b:base64.b64encode(b).decode()
+        result=self.enroll(cluster)
+        parsed=json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
+        self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
+        self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],setup.model_connection_id(self.context))
+        self.assertEqual(result['revision'],1)
+        self.calls=[]
+        self.enroll(cluster)
+        self.assertFalse(any('patch' in c for c in self.calls))
+        parsed['tenants'][1]['connections'][0]['id']='foreign'
+        self.objects['secret','model-broker-runtime']['data']['config.json']=encode(json.dumps(parsed).encode())
+        with self.assertRaisesRegex(ValueError,'connection differs'):
+            self.enroll(cluster)
+        self.assertFalse(any('patch' in c for c in self.calls))
+
+    def test_broker_readyz_reporting_the_written_configuration_in_full_passes(self):
+        cluster, namespace = self.broker_cohort()
+        result = self.enroll(cluster)
+        written = base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json'])
+        self.assertEqual(result['config_sha256'], hashlib.sha256(written).hexdigest())
+        self.assertEqual(self.forwards, [['kubectl', '--namespace=' + namespace, 'port-forward', '--address=127.0.0.1',
+                                          'deployment/cohort-model-broker', ':8080']])
+        setup.transport.stop.assert_called_once()
+
+    def test_broker_readyz_with_a_skipped_entry_fails(self):
+        cluster, _ = self.broker_cohort(tenants_skipped=1)
+        with self.assertRaisesRegex(ValueError, 'Model broker skipped 1 tenant entries of the configuration written; '
+                                    'their tenant_skipped lines are in the broker log'):
+            self.enroll(cluster)
+        setup.transport.stop.assert_called_once()
+
+    def test_broker_readyz_with_a_stale_configuration_fails(self):
+        cluster, _ = self.broker_cohort(configuration_sha256='0' * 64)
+        with self.assertRaisesRegex(ValueError, r'Model broker loaded configuration 0{64} instead of the one written \([a-f0-9]{64}\)'):
+            self.enroll(cluster)
 
 
 class StageOrderingTests(unittest.TestCase):

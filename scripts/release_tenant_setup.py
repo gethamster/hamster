@@ -8,8 +8,10 @@ from pathlib import Path
 import re
 import tempfile
 import sys
+import subprocess
 import time
 import uuid
+import urllib.request
 
 import release_fixture_kubernetes as kube
 import release_fixture_transport as transport
@@ -319,6 +321,18 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
                 and status.get('readyReplicas') == status.get('updatedReplicas') == status.get('availableReplicas') == expected.get('replicas', 1)):
             break
         time.sleep(2)
+    # The broker binds loopback and its Service admits only tenant namespaces, so read /readyz through a port-forward.
+    forward = subprocess.Popen(cohort.prefix + ['--namespace=' + cohort.namespace, 'port-forward', '--address=127.0.0.1',
+        'deployment/cohort-model-broker', ':8080'], env=cohort.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        port = re.match(rb'Forwarding from 127\.0\.0\.1:(\d+) ', forward.stdout.readline())
+        require(port, 'Model broker port-forward did not start')
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:' + port[1].decode() + '/readyz', timeout=10) as response:
+            ready = json.loads(response.read(4097))
+    finally:
+        transport.stop(forward)
+    require(ready.get('configuration_sha256') == digest, f"Model broker loaded configuration {ready.get('configuration_sha256')} instead of the one written ({digest})")
+    require(ready.get('tenants_skipped') == 0, f"Model broker skipped {ready.get('tenants_skipped')} tenant entries of the configuration written; their tenant_skipped lines are in the broker log")
     return dict(namespace_uid=row['uid'], deployment_uid=deployment['metadata']['uid'],
                 config_sha256=digest, connection_id=connection['id'], revision=1)
 
