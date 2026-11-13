@@ -893,7 +893,7 @@ async fn wake_for_follow_up(
             ),
             Some("blocked") => (
                 "This thread is blocked, so it takes no new messages.",
-                "Read threads/<threadId> for its current state.",
+                "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body.",
             ),
             Some("failed") => (
                 "This thread has failed, so it takes no new messages.",
