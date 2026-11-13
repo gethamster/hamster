@@ -1,0 +1,84 @@
+   StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "grpc_required",
+        ));
+    }
+    let token = bearer(headers)?.to_owned();
+    let presented = app
+        .identity
+        .authenticate_token(&app.store, &token)
+        .await
+        .map_err(|refusal| refusal.report(IdentityContext::Forward).error)?;
+    let (principal, token_expires) = (presented.principal, presented.expires);
+    let (binding, caller) = app
+        .store
+        .caller(&principal)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+    let app = app.for_tenant(&binding.tenant_id)?;
+    // Serialize starts with the durable stop gate, including in-flight admission.
+    let compute_guard =
+        if ["CreateSandbox", "StartSandbox", "ResumeSandbox"].contains(&method.as_str()) {
+            let guard = app.store.mutation.lock().await;
+            if app
+                .store
+                .compute_suspended(&binding.tenant_id)
+                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+            {
+                return Err(ApiError(StatusCode::PAYMENT_REQUIRED, "compute_suspended"));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+    let (window, limit) = crate::limits::budget(&binding.tenant_id, &method, caller);
+    let permit = app
+        .limits
+        .admit_as(&window, limit, &crate::limits::spender(caller, &method))
+        .await?;
+    let context = ContextClaims::parse(headers)?;
+    let expected_id = match headers.get("x-openshell-sandbox-id") {
+        Some(value) => {
+            crate::identity::ensure_single(headers, "x-openshell-sandbox-id")?;
+            Some(
+                value
+                    .to_str()
+                    .ok()
+                    .filter(|v| {
+                        !v.is_empty()
+                            && v.len() <= 128
+                            && v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    })
+                    .ok_or(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_sandbox_identity",
+                    ))?
+                    .to_owned(),
+            )
+        }
+        None => None,
+    };
+    let requested_runtime = headers
+        .get("x-openshell-runtime")
+        .map(|value| {
+            crate::identity::ensure_single(headers, "x-openshell-runtime")?;
+            value
+                .to_str()
+                .ok()
+                .and_then(crate::runtime::Runtime::parse)
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_runtime"))
+        })
+        .transpose()?;
+    let provider_write = caller == crate::store::Caller::Studio;
+    if provider_write && expected_id.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "invalid_sandbox_identity",
+        ));
+    }
+    if !provider_write
+        && !["CreateSandbox", "GetSandbox"].contains(&method.as_str())
+        && expected_id.is_none()
+    {
+        return Err(ApiError(
+            StatusCode::B
