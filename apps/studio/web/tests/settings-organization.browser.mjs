@@ -249,7 +249,7 @@ try {
   await page.getByRole('alert').getByText('Identity service unavailable.').waitFor();
   assert.equal(await toastWith(page, 'Identity service unavailable.').count(), 0, 'A first-load failure stays in place, not in a toast');
   identityUnavailable = false;
-  // While Try again runs, the failure and its button give way to the loading state, as on main.
+  // While Try again runs, the failure and its button give way to the loading state.
   let release;
   identityHold = new Promise(resolve => { release = resolve; });
   await page.getByRole('button', { name: 'Try again', exact: true }).click();

@@ -1,0 +1,366 @@
+//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with its
+//! reason and a continuation a member retries once access returns, as dispatch blocks a
+//! delivery that lost its authority. A connection that ended for good names no retry.
+use super::*;
+use sqlx::PgPool;
+
+/// One running thread whose owner's connection started it, with its first message delivered.
+struct Fixture {
+    state: AppState,
+    pool: PgPool,
+    org: Uuid,
+    admin: Uuid,
+    owner: Uuid,
+    grant: Uuid,
+    thread: Uuid,
+}
+
+const RUNNING: &str = "Wiring the shared Button into the settings page.";
+
+impl Fixture {
+    async fn new(pool: &PgPool) -> anyhow::Result<Self> {
+        let state = super::browser_message_tests::contract_state(pool, "test-only".into()).await?;
+        let (admin, owner) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        for (user, name) in [(admin, "Admin"), (owner, "Owner")] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(user)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, admin).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(org)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_invited_member_in_tx(&mut tx, org, owner)
+            .await?;
+        // The owner's coding subscription is connected, so attention is the work's own.
+        sqlx::query(
+            "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery',$1::text)")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(admin).execute(&mut *tx).await?;
+        let grant = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
+            .bind(grant).bind(owner).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
+            .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress,updated_at) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running',$7,now()-interval '1 minute')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant).bind(RUNNING).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,attempts) VALUES($1,$2,'Use the shared Button.','delivered',1)")
+            .bind(Uuid::new_v4()).bind(thread).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Self {
+            state,
+            pool: pool.clone(),
+            org,
+            admin,
+            owner,
+            grant,
+            thread,
+        })
+    }
+
+    /// The owner's membership: off is a lapse a member can undo.
+    async fn member(&self, active: bool) -> sqlx::Result<()> {
+        sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+            .bind(self.org)
+            .bind(self.owner)
+            .bind(active)
+            .execute(&self.pool)
+            .await
+            .map(drop)
+    }
+
+    async fn work(&self) -> sqlx::Result<(String, String, chrono::DateTime<chrono::Utc>)> {
+        sqlx::query_as("SELECT state,progress,updated_at FROM team_work WHERE thread_id=$1")
+            .bind(self.thread)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Every delivery after the first: (id, state, failure code, text).
+    async fn continuations(&self) -> sqlx::Result<Vec<(Uuid, String, Option<String>, String)>> {
+        sqlx::query_as("SELECT id,state,failure_code,text FROM team_deliveries WHERE thread_id=$1 AND text<>'Use the shared Button.' ORDER BY sequence")
+            .bind(self.thread)
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    /// The owner's own connection, read while their access is live.
+    async fn owner_grant(&self) -> AppResult<agent_access::Grant> {
+        agent_access::home_grant(&self.state, self.grant).await
+    }
+
+    async fn call(
+        &self,
+        grant: &agent_access::Grant,
+        operation: &str,
+        args: Value,
+    ) -> AppResult<Value> {
+        external(&self.state, grant, operation, &args).await
+    }
+
+    /// Makes running work look settled long enough for the reconcile pass to read it.
+    async fn running(&self) -> sqlx::Result<()> {
+        sqlx::query("UPDATE team_work SET state='running',updated_at=now()-interval '1 minute' WHERE thread_id=$1")
+            .bind(self.thread)
+            .execute(&self.pool)
+            .await
+            .map(drop)
+    }
+}
+
+/// Runs `exercise` on a fresh schema and drops it whatever the outcome.
+async fn probe<F, Fut>(prefix: &str, exercise: F) -> anyhow::Result<()>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    let schema = studio_db::test_util::TestSchema::create(prefix, 8).await?;
+    let result = exercise(schema.pool()).await;
+    schema.drop().await?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_lapsed_owner_blocks_with_its_reason_and_a_retry() -> anyhow::Result<()> {
+    probe("team_owner_lapse", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let owner = f.owner_grant().await?;
+        f.member(false).await?;
+        assert!(reconcile_one(&f.state).await?);
+        let (work, progress, blocked_at) = f.work().await?;
+        assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
+        let continuations = f.continuations().await?;
+        let [(delivery, state, failure, text)] = continuations.as_slice() else {
+            panic!("one continuation: {continuations:?}");
+        };
+        assert_eq!(
+            (state.as_str(), failure.as_deref(), text.as_str()),
+            ("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)
+        );
+        // The thread shows the reason and names the delivery a member retries.
+        let status = status(&f.state, f.admin, f.org, f.thread).await?;
+        let waiting = &status["attention"]["waitingFor"];
+        assert_eq!(
+            (&waiting["kind"], &waiting["message"], &waiting["deliveryId"], &waiting["failureCode"]),
+            (
+                &json!("blocked"),
+                &json!(AUTHORITY_BLOCKED),
+                &json!(delivery),
+                &json!("authority_or_session")
+            ),
+            "{waiting}"
+        );
+        // The event names that retry, so it is blocked on a delivery that needs one.
+        let mut event = crate::system_mcp::events::observe::thread_payload("blocked", &status);
+        crate::system_mcp::events::observe::describe(
+            crate::system_mcp::events::THREAD_UPDATED,
+            "blocked",
+            &mut event,
+            f.admin,
+        );
+        assert_eq!(
+            event["retryWith"],
+            json!({"tool":"create","arguments":{"path":format!("threads/{}/deliveries/{delivery}/retries?key=<key>", f.thread)}}),
+            "{event}"
+        );
+        // Later passes add nothing: blocked work is not read again.
+        assert!(!reconcile_one(&f.state).await?);
+        assert!(!reconcile_one(&f.state).await?);
+        assert_eq!(f.continuations().await?.len(), 1);
+        assert_eq!(f.work().await?.2, blocked_at);
+
+        // While access is still lapsed the retry is refused and changes nothing.
+        let retry = json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"retry-1"});
+        assert!(matches!(
+            f.call(&owner, "team.retry", retry.clone()).await,
+            Err(AppError::Forbidden)
+        ));
+        assert_eq!(f.continuations().await?, continuations);
+
+        // Once access returns, a message names that retry, and the retry is taken.
+        f.member(true).await?;
+        match f
+            .call(&owner, "team.message", json!({"threadId":f.thread,"operationId":"m-1","message":"Carry on."}))
+            .await
+        {
+            Err(AppError::ConflictWithRecovery { recovery, .. }) => assert_eq!(
+                recovery,
+                "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>."
+            ),
+            other => panic!("{other:?}"),
+        }
+        f.call(&owner, "team.retry", retry).await?;
+        assert_eq!(f.continuations().await?[0].1, "queued");
+        assert_eq!(f.work().await?.0, "queued");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_each_lapse_gets_its_own_continuation() -> anyhow::Result<()> {
+    probe("team_owner_relapse", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let owner = f.owner_grant().await?;
+        f.member(false).await?;
+        reconcile_one(&f.state).await?;
+        let first = f.continuations().await?[0].0;
+        f.member(true).await?;
+        f.call(
+            &owner,
+            "team.retry",
+            json!({"threadId":f.thread,"deliveryId":first,"operationId":"retry-1"}),
+        )
+        .await?;
+        // Access lapses again before the retried continuation is sent: delivery re-checks
+        // it and blocks the same continuation, with the same reason.
+        f.member(false).await?;
+        // The failed send is the delivery's outcome, not this pass's error.
+        let dispatched = dispatch_one(&f.state).await;
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED),
+            "{dispatched:?}"
+        );
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(id, state, failure, _)| (*id, state.as_str(), failure.as_deref()))
+                .collect::<Vec<_>>(),
+            [(first, "blocked", Some("authority_or_session"))]
+        );
+        // Retried and delivered, the work runs; a new lapse writes a second continuation.
+        f.member(true).await?;
+        f.call(
+            &owner,
+            "team.retry",
+            json!({"threadId":f.thread,"deliveryId":first,"operationId":"retry-2"}),
+        )
+        .await?;
+        sqlx::query("UPDATE team_deliveries SET state='delivered',failure_code=NULL WHERE id=$1")
+            .bind(first)
+            .execute(&pool)
+            .await?;
+        f.running().await?;
+        f.member(false).await?;
+        reconcile_one(&f.state).await?;
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(id, state, failure, _)| (*id == first, state.as_str(), failure.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (true, "delivered", None),
+                (false, "blocked", Some("authority_or_session"))
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_lapse_seen_while_suspending_blocks_alike() -> anyhow::Result<()> {
+    probe("team_owner_lapse_quiet", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let suspend = || {
+            sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,'lapse-1','tm-lapse',now()-interval '1 minute') ON CONFLICT(thread_id) DO UPDATE SET phase='suspend_requested',updated_at=now()-interval '1 minute'")
+                .bind(f.thread)
+        };
+        suspend().execute(&pool).await?;
+        f.member(false).await?;
+        assert!(minion::reconcile_one(&f.state).await?);
+        let phase: String =
+            sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(phase, "quiesced");
+        let (work, progress, _) = f.work().await?;
+        assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(_, state, failure, text)| (state.as_str(), failure.as_deref(), text.as_str()))
+                .collect::<Vec<_>>(),
+            [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)]
+        );
+        // Observing quiescence again changes only running work, so it adds nothing.
+        suspend().execute(&pool).await?;
+        assert!(minion::reconcile_one(&f.state).await?);
+        assert_eq!(f.continuations().await?, continuations);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()> {
+    probe("team_owner_ended", |pool| async move {
+        // A connection that cannot come back under its id: no continuation, the reason alone,
+        // and part A's new work. Refused messages stop at the owner's ended connection.
+        for ended in [
+            "UPDATE agent_connections SET revoked_at=now() WHERE id=$1",
+            "UPDATE agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1",
+            "UPDATE projects SET archived_at=now() WHERE id=(SELECT project_id FROM agent_connections WHERE id=$1)",
+        ] {
+            let f = Fixture::new(&pool).await?;
+            let owner = f.owner_grant().await?;
+            sqlx::query(ended).bind(f.grant).execute(&pool).await?;
+            reconcile_one(&f.state).await?;
+            let (work, progress, _) = f.work().await?;
+            assert_eq!((work.as_str(), progress.as_str()), ("blocked", CONNECTION_ENDED), "{ended}");
+            assert!(f.continuations().await?.is_empty(), "{ended}");
+            // Each fixture's own owner reads it: later fixtures may share the first organization.
+            let waiting = status(&f.state, f.owner, f.org, f.thread).await?["attention"]["waitingFor"].clone();
+            assert_eq!(
+                (&waiting["message"], &waiting["deliveryId"]),
+                (&json!(CONNECTION_ENDED), &Value::Null),
+                "{ended}: {waiting}"
+            );
+            let refused = f
+                .call(&owner, "team.message", json!({"threadId":f.thread,"operationId":"m-1","message":"Carry on."}))
+                .await;
+            assert!(matches!(refused, Err(AppError::Unauthorized)), "{ended}: {refused:?}");
+        }
+        // An inactive user is refused like an ended connection, yet comes back: it is retried.
+        let f = Fixture::new(&pool).await?;
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        reconcile_one(&f.state).await?;
+        assert_eq!(f.work().await?.1, AUTHORITY_BLOCKED);
+        assert_eq!(f.continuations().await?.len(), 1);
+        Ok(())
+    })
+    .await
+}
