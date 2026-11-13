@@ -212,6 +212,40 @@ try {
   });
   assert.equal(await input.inputValue(), '', 'Escape and outside click preserve draft');
 
+  // Stop keeps showing while its confirmation is open, even after the person moves back into the draft and types:
+  // no key there sends the message or stops the work, and the confirmation stays open.
+  await stop.click();
+  await expectConfirmationAboveComposer();
+  for (let presses = 0; presses < 6 && !await input.evaluate(field => field === document.activeElement); presses += 1) await page.keyboard.press('Shift+Tab');
+  assert.equal(await input.evaluate(field => field === document.activeElement), true, 'Shift+Tab from the confirmation reaches the draft');
+  await page.keyboard.type('Keep this draft');
+  assert.equal(await confirmation.count(), 1, 'Typing in the draft keeps the confirmation open');
+  assert.equal(await stop.count(), 1, 'Stop keeps showing while its confirmation is open, even with a typed draft');
+  await capture('confirmation-typed-draft');
+  for (const key of ['Enter', 'Shift+Enter', 'Meta+Enter', 'Control+Enter']) {
+    await noCommandsDuring(() => page.keyboard.press(key));
+    assert.equal(await confirmation.count(), 1, `${key} in the draft keeps the confirmation open`);
+    if (key === 'Shift+Enter') {
+      assert.equal(await input.inputValue(), 'Keep this draft\n', 'Shift+Enter adds a line to the draft');
+      await page.keyboard.press('Backspace');
+    }
+    assert.equal(await input.inputValue(), 'Keep this draft', `${key} leaves the draft as typed`);
+  }
+  await noCommandsDuring(() => cancel.click());
+  // Closing the confirmation lets the typed draft turn the same button back into Send.
+  await confirmation.waitFor({ state: 'detached' });
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'With its confirmation closed, a typed draft shows Send, not Stop');
+  assert.equal(await input.inputValue(), 'Keep this draft', 'Cancel keeps the typed draft, and Send shows');
+  fixture.command(snapshot());
+  const beforeTypedSend = fixture.commands.length;
+  await input.press('Enter');
+  await until(() => fixture.commands.length === beforeTypedSend + 1, 'Enter then sends the typed draft');
+  assert.equal(fixture.commands.at(-1).action, 'message');
+  assert.deepEqual(fixture.commands.at(-1).payload, { text: 'Keep this draft' });
+  await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
+  await expectStop();
+
   // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in the header menu.
   fixture.fail(503);
   await page.getByText(new RegExp(staleSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).first().waitFor();
