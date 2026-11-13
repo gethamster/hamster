@@ -707,9 +707,11 @@ async fn readiness_reports_what_the_watcher_loaded_skipped_and_refused() {
     assert_eq!(readiness(&broker).await, expected);
 }
 
+/// A configuration replaced by rename while the broker reads it loads as the old file or
+/// the new one, never anything else: a read opens one file or the other. A file rewritten
+/// in place is not supported (the contract says so): a read can join two versions.
 #[tokio::test]
-async fn a_file_rewritten_while_it_is_read_loads_whole_or_not_at_all() {
-    use std::io::Write;
+async fn a_file_replaced_while_it_is_read_loads_whole_or_not_at_all() {
     let directory = tempfile::tempdir().unwrap();
     let path = write_config(
         directory.path(),
@@ -739,22 +741,14 @@ async fn a_file_rewritten_while_it_is_read_loads_whole_or_not_at_all() {
     write_private(&path, &new[..new.len() / 2]);
     watcher.tick();
     assert_eq!(loaded(&broker), 0);
-    // A writer rewrites the file in place, in two parts, while the broker reads it.
+    // A writer replaces the file by rename, again and again, while the broker reads it.
     let writer = std::thread::spawn({
         let path = path.clone();
         let (old, new) = (old.clone(), new.clone());
         move || {
             for _ in 0..200 {
                 for bytes in [&old, &new] {
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .truncate(true)
-                        .open(&path)
-                        .unwrap();
-                    let (head, tail) = bytes.split_at(bytes.len() / 2);
-                    file.write_all(head).unwrap();
-                    std::thread::yield_now();
-                    file.write_all(tail).unwrap();
+                    write_private(&path, bytes);
                 }
             }
         }
