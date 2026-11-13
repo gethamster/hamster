@@ -713,10 +713,11 @@ async fn direct_after_free_failures(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What `permits::claim` writes for a broker's claim of `wire` bytes within the window's
-/// room. These tests cannot run the real claim of a personal provider's call: it exports
-/// that provider's credential through the operator's credential service, which a test has
-/// none of.
+/// Writes the columns `permits::claim` writes for a broker's claim of `wire` bytes, without
+/// the claim's validation, room check or per-call ceiling, so it proves nothing about
+/// OpenRouter top-ups. These tests cannot run the real claim of a personal provider's call:
+/// it exports that provider's credential through the operator's credential service, which
+/// a test has none of.
 async fn broker_claim(pool: &sqlx::PgPool, call: Uuid, wire: i64) -> anyhow::Result<Uuid> {
     let lease = Uuid::new_v4();
     sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=$3,input_reserved=GREATEST(input_reserved,$3) WHERE call_id=$1")

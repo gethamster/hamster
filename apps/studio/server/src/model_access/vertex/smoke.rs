@@ -1364,9 +1364,9 @@ async fn postgres_native_reservations_are_neither_replaced_nor_topped_up() -> an
 
 /// On the native path the agent reports its own usage. A report that breaks a limit is
 /// settled `failed` whatever byte count it names, so a native `failed` receipt with zero
-/// output bytes still charges the call, its input and its whole output reservation, as
-/// before. A native request above the current policy's input limit is refused even inside
-/// a window opened under a larger policy.
+/// output bytes still charges the call, its input and its whole output reservation until
+/// the deadline and no output after it, as before. A native request above the current
+/// policy's input limit is refused even inside a window opened under a larger policy.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_native_receipts_and_limits_charge_as_before() -> anyhow::Result<()> {
@@ -1392,6 +1392,14 @@ async fn postgres_native_receipts_and_limits_charge_as_before() -> anyhow::Resul
         assert_eq!(
             super::super::smoke::window_usage(&pool, &scope).await?,
             (1, 500, reserved)
+        );
+        sqlx::query("UPDATE model_call_permits SET deadline=now() WHERE call_id=$1")
+            .bind(id(&receipt, "callId")?)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            super::super::smoke::window_usage(&pool, &scope).await?,
+            (1, 500, 0)
         );
 
         let mut wider = config();

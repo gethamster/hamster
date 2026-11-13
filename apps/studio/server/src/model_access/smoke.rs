@@ -1200,12 +1200,22 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0], (ended, 0));
     assert_eq!(windows[1].1, 1);
+    // The pending reservations hold the whole aggregate output window, so the next
+    // conversation's call is refused although input is left.
+    let aggregate: Uuid = sqlx::query_scalar(
+        "SELECT id FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture' AND deadline>now()",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let usage = permits::budget_usage(&mut *pool.acquire().await?, aggregate, true).await?;
+    assert_eq!(usage.get::<i64, _>("output"), 8192);
+    assert!(usage.get::<i64, _>("input") < 16_384);
     let scope3 = conversation(&state, actor, org).await?;
     assert!(
         permits::reserve(&state, &cfg, &reserve(&scope3))
             .await
             .is_err()
-    ); // Aggregate exhausted by pending full input reservations.
+    );
     // A second organization in this same trusted tenant cannot reset aggregate spend.
     let org2 = Uuid::new_v4();
     let role = Uuid::new_v4();
@@ -1476,8 +1486,9 @@ async fn postgres_a_claim_tops_up_to_the_wire_size_only_when_there_is_room() -> 
 
 /// What each receipt charges the conversation, as (calls, input, output). A `failed`
 /// receipt with no output byte counts nothing; one with output charges it; `completed`
-/// charges its output; `unknown` and `cancelled` keep the whole output reservation; an
-/// expired unclaimed permit counts its call only.
+/// charges its output; `unknown` and `cancelled` keep the whole output reservation until
+/// the deadline and then charge their measured output; an expired unclaimed permit counts
+/// its call only.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
 async fn postgres_settled_receipts_charge_their_measured_output() -> anyhow::Result<()> {
@@ -1501,28 +1512,33 @@ async fn postgres_settled_receipts_charge_their_measured_output() -> anyhow::Res
         assert_eq!(window_usage(&pool, &scope).await?, (1, 1000, 500));
         settle(&state, &cfg, &call("2").await?, "completed", 700).await?;
         assert_eq!(window_usage(&pool, &scope).await?, (2, 2000, 1200));
-        let held = call("3").await?;
-        let reserved = held["max_output_bytes"].as_i64().unwrap();
-        settle(&state, &cfg, &held, "unknown", 0).await?;
+        let unknown = call("3").await?;
+        let reserved = unknown["max_output_bytes"].as_i64().unwrap();
+        settle(&state, &cfg, &unknown, "unknown", 400).await?;
         assert_eq!(
             window_usage(&pool, &scope).await?,
             (3, 3000, 1200 + reserved)
         );
-        let held = call("4").await?;
-        settle(&state, &cfg, &held, "cancelled", 300).await?;
+        let cancelled = call("4").await?;
+        settle(&state, &cfg, &cancelled, "cancelled", 300).await?;
         assert_eq!(
             window_usage(&pool, &scope).await?,
             (4, 4000, 1200 + 2 * reserved)
         );
+        // After the deadline, each charges the output bytes the broker measured.
+        for held in [&unknown, &cancelled] {
+            sqlx::query("UPDATE model_call_permits SET deadline=now() WHERE call_id=$1")
+                .bind(id(held, "call_id")?)
+                .execute(&pool)
+                .await?;
+        }
+        assert_eq!(window_usage(&pool, &scope).await?, (4, 4000, 1200 + 700));
         let unclaimed = permits::reserve(&state, &cfg, &request(&scope, "5", 900)).await?;
         sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE call_id=$1")
             .bind(id(&unclaimed, "callId")?)
             .execute(&pool)
             .await?;
-        assert_eq!(
-            window_usage(&pool, &scope).await?,
-            (5, 4000, 1200 + 2 * reserved)
-        );
+        assert_eq!(window_usage(&pool, &scope).await?, (5, 4000, 1900));
         anyhow::Ok(())
     }
     .await;
@@ -1743,6 +1759,78 @@ async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> 
                 "round {round}"
             );
         }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The broker reads permit P1 (call X, conversation A) to claim it. Before its claim takes
+/// a lock, a retry in A replaces P1, and a reservation in conversation B reuses call id X.
+/// The claim is refused: it can only ever claim the permit its token names. Conversation
+/// B stays within its window.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_stale_claim_never_takes_a_reused_call_id() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_stale_claim", 8).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        customer_connection(&state, &app, &cookie, &session, "openai.responses").await?;
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let cfg = policy(8192, 67_108_864);
+        let (a, b) = (
+            conversation(&state, actor, org).await?,
+            conversation(&state, actor, org).await?,
+        );
+        let p1 = permits::reserve(&state, &cfg, &request(&a, "a", 4000)).await?;
+        permits::reserve(&state, &cfg, &request(&b, "b", 8000)).await?;
+        let mut reused = request(&b, "c", 100);
+        reused["callId"] = p1["callId"].clone();
+        // Every path takes the organization row first, so holding it queues the three in
+        // the order they start.
+        let mut holder = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(org)
+            .execute(&mut *holder)
+            .await?;
+        let steps: [std::pin::Pin<Box<dyn Future<Output = AppResult<()>> + Send>>; 3] = [
+            Box::pin({
+                let (state, cfg, args) = (state.clone(), cfg.clone(), request(&a, "a", 4000));
+                async move { permits::reserve(&state, &cfg, &args).await.map(|_| ()) }
+            }),
+            Box::pin({
+                let (state, cfg) = (state.clone(), cfg.clone());
+                async move { permits::reserve(&state, &cfg, &reused).await.map(|_| ()) }
+            }),
+            Box::pin({
+                let (state, cfg, p1) = (state.clone(), cfg.clone(), p1.clone());
+                async move { claimed(&state, &cfg, &p1, 4000).await.map(|_| ()) }
+            }),
+        ];
+        let mut queued = Vec::new();
+        for step in steps {
+            queued.push(tokio::spawn(step));
+            while sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND datname=current_database()",
+            )
+            .fetch_one(&pool)
+            .await?
+                < queued.len() as i64
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        holder.commit().await?;
+        let claim = queued.pop().unwrap().await?;
+        for reserve in queued {
+            reserve.await??;
+        }
+        assert!(matches!(claim, Err(AppError::Forbidden)), "{claim:?}");
+        let (_, input, _) = window_usage(&pool, &b).await?;
+        assert_eq!(input, 8100);
         anyhow::Ok(())
     }
     .await;
