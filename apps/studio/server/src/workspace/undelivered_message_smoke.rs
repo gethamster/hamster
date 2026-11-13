@@ -1,5 +1,7 @@
 //! A thread message sent while the project's Chief workspace is being replaced: real
-//! browser command, projection and Pg; the workspace's agent route is a local mock.
+//! browser command, projection and Pg; the workspace's agent route is a local mock. It also
+//! checks that a message, a forward and a thread's opening message each project their
+//! operation ID.
 use crate::AppState;
 use axum::{
     Json, Router,
@@ -205,6 +207,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(messages.len(), 1, "a retry must not add a second message");
     assert!(messages[0].get("undelivered").is_none());
     assert_eq!(messages[0]["operationId"], operation);
+
+    // A forwarded message carries the forward's operation ID, as a composer message does.
+    let discussion = json!({"operationId":Uuid::new_v4().to_string(),"action":"create_discussion","payload":{"title":"Export format"}});
+    let (status, view) = call(&app, "POST", &commands, &token, Some(&discussion)).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let source = view["discussions"][0]["id"].clone();
+    let forward_operation = Uuid::new_v4().to_string();
+    let forward = json!({"operationId":forward_operation,"action":"forward_message","payload":{"sourceId":source,"destinationId":thread,"text":"CSV is enough."}});
+    let (status, forwarded) = call(&app, "POST", &commands, &token, Some(&forward)).await?;
+    assert_eq!(status, StatusCode::OK, "{forwarded}");
+    let last = forwarded["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["text"], "CSV is enough.");
+    assert_eq!(last["sourceId"], source);
+    assert_eq!(last["operationId"], forward_operation);
+
+    // A thread's opening message carries the operation ID that created the thread.
+    let create_operation = Uuid::new_v4().to_string();
+    let create = json!({"orgId":org,"projectId":project,"idea":"Add a print button","threadKind":"work","operationId":create_operation});
+    let (status, created) = call(&app, "POST", "/api/v1/threads", &token, Some(&create)).await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["messages"][0]["text"], "Add a print button");
+    assert_eq!(created["messages"][0]["operationId"], create_operation);
     agent_task.abort();
     Ok(())
 }
