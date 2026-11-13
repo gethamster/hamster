@@ -1,0 +1,89 @@
+oute(&binding.tenant_id, &operation.sandbox_ref)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable"))?;
+    let runtime = if let Some(existing) = existing {
+        if requested.is_some_and(|value| value != existing.runtime) {
+            return Err(ApiError(StatusCode::CONFLICT, "runtime_changed"));
+        }
+        existing.runtime
+    } else if operation.method == "CreateSandbox" {
+        requested.unwrap_or(app.config.default_runtime())
+    } else {
+        // Stored sessions predating routing belong to the original Docker gateway.
+        requested.unwrap_or(Runtime::Docker)
+    };
+    app.config
+        .gateway_for(runtime)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+    Ok(runtime)
+}
+
+fn select_runtime(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    requested: Option<crate::runtime::Runtime>,
+    operation_id: uuid::Uuid,
+) -> Result<crate::runtime::Runtime, ApiError> {
+    use crate::runtime::Route;
+    let runtime = resolve_runtime(app, binding, operation, requested)?;
+    if operation.method == "CreateSandbox" {
+        let creation_operation = operation
+            .request_id
+            .clone()
+            .unwrap_or_else(|| operation_id.to_string());
+        app.store
+            .pin_route(
+                &binding.tenant_id,
+                &operation.sandbox_ref,
+                &Route {
+                    runtime,
+                    creation_operation,
+                },
+            )
+            .map_err(|_| ApiError(StatusCode::CONFLICT, "creation_intent_changed"))?;
+    }
+    Ok(runtime)
+}
+
+async fn receive_upstream_headers<F, T, E>(
+    method: &str,
+    cancellation: &tokio_util::sync::CancellationToken,
+    response: F,
+) -> Result<T, ApiError>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    // A real VM launch can outlast an ordinary RPC. Keep this longer window
+    // limited to lifecycle methods; the independent authority watcher still
+    // cancels this wait immediately when its bounded recheck fails.
+    let deadline = match method {
+        "CreateSandbox" | "StartSandbox" | "StopSandbox" | "DeleteSandbox" => {
+            Duration::from_secs(720)
+        }
+        _ => Duration::from_secs(30),
+    };
+    tokio::select! {
+        biased;
+        _=cancellation.cancelled()=>Err(ApiError(StatusCode::FORBIDDEN,"authorization_revoked")),
+        response=tokio::time::timeout(deadline,response)=>response
+            .map_err(|_|ApiError(StatusCode::GATEWAY_TIMEOUT,"upstream_timeout"))?
+            .map_err(|_|ApiError(StatusCode::BAD_GATEWAY,"upstream_unavailable")),
+    }
+}
+
+async fn verify_sandbox_id(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    expected: &str,
+    token: &str,
+    runtime: crate::runtime::Runtime,
+) -> Result<(), LookupRefusal> {
+    use crate::proto::openshell::v1::GetSandboxRequest;
+    let mut request = tonic::Request::new(GetSandboxRequest {
+        name: operation.sandbox_ref.clone(),
+        workspace_scope: crate::provision::scope(&binding.workspace_id),
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {tok

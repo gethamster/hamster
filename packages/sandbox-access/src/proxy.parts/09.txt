@@ -1,0 +1,83 @@
+en}")
+            .parse()
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?,
+    );
+    let mut client =
+        tonic::client::Grpc::new(crate::provision::channel_waiting_for(app, runtime).await?)
+            .max_decoding_message_size(4 * 1024 * 1024);
+    client
+        .ready()
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    let response: tonic::Response<PreflightResponse> = client
+        .unary(
+            request,
+            http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/GetSandbox"),
+            tonic_prost::ProstCodec::default(),
+        )
+        .await
+        .map_err(|status| {
+            tracing::warn!(
+                site = "gateway_identity_lookup",
+                reason = lookup_reason(status.code()),
+                tenant = %binding.tenant_id,
+                workspace = %binding.workspace_id,
+                sandbox = %operation.sandbox_ref,
+                request_id = ?operation.request_id,
+                upstream_status = status.code() as i32,
+                "sandbox_identity_refused"
+            );
+            lookup_refusal(&status)
+        })?;
+    let sandbox = response.into_inner().sandbox.ok_or(ApiError(
+        StatusCode::BAD_GATEWAY,
+        "invalid_sandbox_identity",
+    ))?;
+    if sandbox
+        .metadata
+        .as_ref()
+        .is_none_or(|metadata| metadata.id != expected)
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "sandbox_identity_changed").into());
+    }
+    if let Some(requested) = &operation.update_profile {
+        let baseline = sandbox.spec.and_then(|spec| spec.policy).ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "initial_network_policy_unavailable",
+        ))?;
+        crate::policy::verify_runtime_network_subset(
+            &baseline,
+            requested,
+            app.config.network_profile.as_ref(),
+            runtime,
+        )
+        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "network_update_denied"))?;
+    }
+    Ok(())
+}
+
+/// Why the sandbox identity lookup before a call did not confirm the sandbox.
+#[derive(Debug)]
+enum LookupRefusal {
+    /// Access's own answer about the sandbox or the request.
+    Access(ApiError),
+    /// The gateway declined the lookup for its own reasons; the caller gets that
+    /// status as it would from the gateway.
+    Gateway(tonic::Status),
+}
+
+impl From<ApiError> for LookupRefusal {
+    fn from(error: ApiError) -> Self {
+        Self::Access(error)
+    }
+}
+
+/// How a failed identity lookup is reported. Access looks the sandbox up at the
+/// gateway before every call that names one, so the lookup meets the gateway's rate
+/// limit and its restarts like any other call. Those say nothing about the sandbox:
+/// the caller must see them as the gateway's refusal (`ResourceExhausted`, which a
+/// direct call would get too) or as an unavailable gateway (502), which it retries
+/// without holding them against the sandbox. Only an answer about the sandbox itself
+/// (absent, or not this caller's) is `sandbox_identity_unavailable`.
+fn lookup_refusal(status: &tonic::Status) -> LookupRefusal {
+    use tonic::Code
