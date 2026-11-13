@@ -56,7 +56,7 @@ try {
     await dialog.getByRole('button', { name: 'Appearance', exact: true }).click();
     await dialog.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
-    await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'No projects available', exact: true }).waitFor();
   }
   for (const eligibility of [
     { usable: undefined },
