@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -183,9 +184,10 @@ class SetupTests(unittest.TestCase):
         self.context['identity']['operation_id']=operation
         setup.validate(self.config,self.context,[],self.expires)
 
-    def broker_cohort(self, **answer):
+    def broker_cohort(self, stdout=None, readyz=None, **answer):
         """An owned cohort broker whose /readyz, read through a fake port-forward, reports `answer`
-        over the default: the Secret's current config.json loaded in full."""
+        over the default: the Secret's current config.json loaded in full. `stdout` replaces the
+        port-forward's output and `readyz` the /readyz request."""
         cluster = setup.kube.Cluster(self.context, self.directory)
         namespace = 'release-' + self.release[:12] + '-services'
         namespace_uid = str(uuid.uuid4())
@@ -222,7 +224,7 @@ class SetupTests(unittest.TestCase):
         self.forwards=[]
         def forward(command, **kwargs):
             self.forwards.append(command)
-            return SimpleNamespace(stdout=io.BytesIO(b'Forwarding from 127.0.0.1:43123 -> 8080\n'))
+            return SimpleNamespace(stdout=stdout or io.BytesIO(b'Forwarding from 127.0.0.1:43123 -> 8080\n'))
         def ready(url, timeout):
             self.assertEqual(url,'http://127.0.0.1:43123/readyz')
             loaded=base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json'])
@@ -230,7 +232,7 @@ class SetupTests(unittest.TestCase):
                                           'rejected_sha256':None,**answer}).encode())
         for target,name,fake in ((setup,'load_materializer',mock.Mock(return_value=materializer)),
                                  (setup.subprocess,'Popen',forward),(setup.transport,'stop',mock.Mock()),
-                                 (setup.urllib.request,'build_opener',lambda *handlers:SimpleNamespace(open=ready))):
+                                 (setup.urllib.request,'build_opener',lambda *handlers:SimpleNamespace(open=readyz or ready))):
             patcher=mock.patch.object(target,name,fake)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -277,6 +279,29 @@ class SetupTests(unittest.TestCase):
         cluster, _ = self.broker_cohort(configuration_sha256='0' * 64)
         with self.assertRaisesRegex(ValueError, r'Model broker loaded configuration 0{64} instead of the one written \([a-f0-9]{64}\)'):
             self.enroll(cluster)
+
+    def test_broker_port_forward_that_never_prints_fails_in_time(self):
+        printed = threading.Event()
+        self.addCleanup(printed.set)
+        silent = SimpleNamespace(readline=lambda: (printed.wait(), b'')[1])
+        cluster, _ = self.broker_cohort(stdout=silent)
+        with mock.patch.object(setup, 'BROKER_READYZ_SECONDS', 0.2):
+            with self.assertRaisesRegex(ValueError, 'Model broker did not answer /readyz within 0.2 seconds: '
+                                        'its port-forward did not start'):
+                self.enroll(cluster)
+        setup.transport.stop.assert_called_once()
+
+    def test_broker_image_older_than_the_script_fails_with_its_own_message(self):
+        def empty(url, timeout):  # main's broker: 200 with an empty body
+            return io.BytesIO(b'')
+        def unenrolled(url, timeout):  # main's broker before a connection is enrolled: 503
+            raise setup.urllib.request.HTTPError(url, 503, 'Service Unavailable', {}, io.BytesIO(b''))
+        for readyz in (empty, unenrolled):
+            with self.subTest(readyz.__name__):
+                cluster, _ = self.broker_cohort(readyz=readyz)
+                with self.assertRaisesRegex(ValueError, 'Model broker image is older than this script expects: '
+                                            'its /readyz has no configuration_sha256 or tenants_skipped'):
+                    self.enroll(cluster)
 
 
 class StageOrderingTests(unittest.TestCase):
