@@ -594,10 +594,11 @@ pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) 
     Ok(())
 }
 
-/// A thread message as people read it: its identity, author, text and time, with its
-/// provenance (a forward's source, destination and delivery) as fields of its own.
+/// A thread message as people read it: its identity, author, text and time, the operation ID of
+/// the command that stored it, with its provenance (a forward's source, destination and
+/// delivery) as fields of its own.
 pub(super) fn message(row: &sqlx::postgres::PgRow) -> Value {
-    let mut item = json!({"id":row.get::<Uuid,_>("id"),"authorId":row.get::<Uuid,_>("author_id"),"author":row.get::<String,_>("name"),"text":row.get::<String,_>("text"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+    let mut item = json!({"id":row.get::<Uuid,_>("id"),"authorId":row.get::<Uuid,_>("author_id"),"author":row.get::<String,_>("name"),"text":row.get::<String,_>("text"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"operationId":row.get::<String,_>("operation_id")});
     if let Some(provenance) = row.get::<Value, _>("provenance").as_object() {
         for (key, value) in provenance {
             item[key] = value.clone();

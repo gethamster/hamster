@@ -4,6 +4,7 @@ import { pollActivity } from "./activity-poll.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { readThreadActivity, THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 import type { ThreadActivityReaderInput, ThreadActivityReaderState } from "./thread-activity.mjs";
+import { trackThreadRequest } from "./thread-requests.mjs";
 import type { ThreadDetail, ThreadSummary } from "./thread-shapes";
 
 type Observation = {
@@ -153,7 +154,7 @@ export function ThreadActivityRead({ id, onRead, onFailure }: {
     live: true,
     generation: signal => async () => {
       try {
-        const next = await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal });
+        const next = await trackThreadRequest(id, request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal }));
         if (!signal.aborted) callbacks.current.onRead(next);
       } catch (error) {
         if (!signal.aborted) callbacks.current.onFailure(id, error);
