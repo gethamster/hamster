@@ -192,6 +192,7 @@ export function ChatComposer({
       className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
+        // The one place that decides it: while Stop shows, nothing submits (Enter included), so Enter never stops work.
         if (!stopAction && !disabled && !submitDisabled && !recoveryAction && ready) {
           focusAfterSubmit.current = true;
           if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
@@ -276,12 +277,12 @@ export function ChatComposer({
                 },
                 // Files alone are a message too: Enter sends them with empty text.
                 canSubmitEmpty ? "files" : value,
-                !!stopAction,
               )
             ) {
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             } else if (stopAction && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+              // A different path: Stop shows only for an empty draft, where plain Enter would add a blank line. It does nothing.
               event.preventDefault();
             }
           }}
