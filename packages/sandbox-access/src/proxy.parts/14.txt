@@ -1,0 +1,82 @@
+kio::test(start_paused = true)]
+    async fn lifecycle_header_wait_still_has_a_hard_deadline() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("CreateSandbox", &CancellationToken::new(), receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(719)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "lifecycle deadline must cover bounded driver provisioning"
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let error = waiting
+            .await
+            .expect("lifecycle waiter joins")
+            .expect_err("hung lifecycle is bounded");
+        assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+        assert!(sender.is_closed(), "timed-out upstream future is dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_rpc_header_wait_keeps_its_short_deadline() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("GetSandbox", &CancellationToken::new(), receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            waiting
+                .await
+                .expect("read waiter joins")
+                .expect_err("hung read is bounded")
+                .0,
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert!(sender.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revocation_interrupts_the_long_header_wait_and_drops_the_request() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+        let cancellation = CancellationToken::new();
+        let watch = cancellation.clone();
+        let waiting = tokio::spawn(async move {
+            receive_upstream_headers("CreateSandbox", &watch, receiver).await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(35)).await;
+        cancellation.cancel();
+        assert_eq!(
+            waiting
+                .await
+                .expect("revoked waiter joins")
+                .expect_err("revoked lifecycle must close")
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            sender.is_closed(),
+            "revocation drops pending upstream request"
+        );
+    }
+}
+
+#[cfg(test)]
+mod authorize_body_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preview_authorization_names_only_the_forwarded_port() {
+        let fixture = crate::test_fixture::fixture().await;
+        let config = fixture.app.config.as_ref().clone();
+        let binding = Binding::for_tenant("tenant-a").expect("valid test fixture");
+        let context = ContextClaims {
+            actor_id: uuid::Uuid::new_v4(),
+            organization_id: uuid::Uuid::new_v

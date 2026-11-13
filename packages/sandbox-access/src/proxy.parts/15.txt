@@ -1,0 +1,83 @@
+4(),
+            conversation_id: uuid::Uuid::new_v4(),
+            operation_id: uuid::Uuid::new_v4(),
+            project_id: Some("backend-label".into()),
+            external_grant_id: None,
+        };
+        let operation = |action, template: Option<&str>| Operation {
+            action,
+            sandbox_ref: "tm-0123456789ab".into(),
+            method: "CreateSandbox".into(),
+            request_id: None,
+            update_profile: None,
+            our_git_profile_config: None,
+            providers: Vec::new(),
+            workload_template: template.map(str::to_owned),
+            forward_port: None,
+        };
+        // A forward names the port it opens, so Studio can hold a member who did not
+        // start the thread to the ports its agent declared.
+        let mut forward = operation("execute", None);
+        forward.method = "ForwardTcp".into();
+        forward.forward_port = Some(3000);
+        let body =
+            authorize_body(&config, &binding, &context, &forward).expect("authorization body");
+        assert_eq!(body["forward_port"], 3000);
+        assert!(
+            authorize_body(&config, &binding, &context, &operation("execute", None))
+                .expect("authorization body")
+                .get("forward_port")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_older_studio_is_asked_again_without_the_preview_fields() {
+        let refused = |field: &str| {
+            rejected_fields(
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "Failed to deserialize the JSON body: unknown field `{field}`, expected one of"
+                )
+                .as_bytes(),
+            )
+        };
+        for field in ["method", "forward_port"] {
+            assert_eq!(
+                refused(field),
+                Some(&["method", "forward_port"][..]),
+                "{field}"
+            );
+        }
+        assert_eq!(refused("runtime"), None);
+        assert_eq!(refused("tenant_id"), None);
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use crate::runtime::{Runtime, StandardRuntime};
+
+    #[tokio::test]
+    async fn a_refused_create_does_not_hold_its_sandbox_name() {
+        let fixture = crate::test_fixture::fixture().await;
+        let app = fixture.app.clone();
+        let binding = app.store.prepare("tenant-a").expect("fixture binding");
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let create = |id: uuid::Uuid| Operation {
+            action: "create",
+            sandbox_ref: "tw-0123456789ab-158".into(),
+            method: "CreateSandbox".into(),
+            request_id: Some(id.to_string()),
+            update_profile: None,
+            our_git_profile_config: None,
+            providers: Vec::new(),
+            workload_template: None,
+            forward_port: None,
+        };
+        // The first create pinned its intent and the gateway refused it.
+        select_runtime(&app, &binding, &create(first), None, first).expect("first intent");
+        assert!(select_runtime(&app, &binding, &create(second), None, second).is_err());
+        release_abandoned_create(&app, &bi
