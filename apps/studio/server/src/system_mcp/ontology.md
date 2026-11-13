@@ -117,9 +117,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   into the base branch: `update changes/<changeId>/approval` needs no card and no trip to
   Supabuild, and nothing stops you approving a change your own work produced. Read the change
   first and pass the exact `headSha` you read. A merge cannot be undone here.
-- **Do not route around a missing edit right.** Changing knowledge needs the person's own edit permission, whether
-  published directly or asked of Chief, which acts as the person. Without it, do not ask Chief: tell them they cannot
-  edit knowledge here, and that an Editor or a Content steward can.
+- **Do not route around a missing edit right.** Chief changes knowledge as the person, so without their edit
+  permission do not ask Chief: say they cannot edit knowledge here; an Editor or a Content steward can.
 - **Offer a way to get missing access.** Approval uses the person's own live permissions, not a separate bot scope.
   A card's `canDecide: false` can mean its host cannot show trusted buttons; it is not proof of missing rights.
   Check `read decisions`, a Source change's `access.approve`, or the action's `forbidden` result.
