@@ -158,7 +158,14 @@ and the process instance. None of them proves a real product flow. Both listener
 share their port (`SO_REUSEPORT`), so a release can start the next instance before it
 stops this one; sessions are held in memory, so a preview opened on the old instance
 signs in again on the new one. On SIGTERM open requests finish for
-`SYSTEM_SHUTDOWN_GRACE_SECONDS` (25 by default).
+`SYSTEM_SHUTDOWN_GRACE_SECONDS` (25 by default). When
+`SYSTEM_SHUTDOWN_HANDOVER_SECONDS` is set (at most 60), the service first accepts
+and serves on both listeners exactly as before for that time, and only then stops.
+Set it where a rollout starts the next instance beside this one and still sends
+this one connections after the SIGTERM (a Kubernetes rolling update), and give the
+stop more than the handover time plus the grace (`terminationGracePeriodSeconds`).
+Do not set it on Standalone: its handoff already serves when this instance is asked
+to stop, so the time would only delay the update.
 `system-sandbox-preview check-config` validates files without opening listeners.
 
 ## User flow and APIs

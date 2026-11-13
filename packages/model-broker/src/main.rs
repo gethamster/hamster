@@ -42,7 +42,10 @@ async fn main() -> anyhow::Result<()> {
         option_env!("GIT_SHA"),
     )));
     // A release starts the next broker on this port before it stops this one, and stops
-    // this one with SIGTERM: calls in progress finish, inside the grace period.
+    // this one with SIGTERM: calls in progress finish, inside the grace period. Where
+    // the platform still sends this broker connections after the SIGTERM (a Kubernetes
+    // rolling update), `SYSTEM_SHUTDOWN_HANDOVER_SECONDS` keeps it serving for that long
+    // first.
     let shutdown = Shutdown::on_signal()?;
     let listener = listener::bind_shared(SocketAddr::new(address, port))?;
     let served = shutdown

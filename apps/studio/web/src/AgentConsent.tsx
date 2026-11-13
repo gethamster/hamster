@@ -9,6 +9,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 export type ConsentView = {
   client: {
@@ -55,7 +56,6 @@ export function AgentConsent() {
 
   async function decide(approve: boolean, projectId: string, alsoProjectIds: string[]) {
     if (busy || !view) return;
-    if (approve && !projectId) { setError('Choose a project.'); return; }
     setBusy(true); setError('');
     try {
       const response = await fetch('/oauth/authorize', {
@@ -67,7 +67,8 @@ export function AgentConsent() {
       if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
       window.location.assign(result.redirectUrl);
     } catch (failure) {
-      setError(userMessage(failure, 'Studio couldn’t connect the agent. Try again.')); setBusy(false);
+      const message = userMessage(failure, 'Studio couldn’t connect the agent. Try again.');
+      if (approve) setError(message); else toast.error(message, { id: 'agent-consent:cancel' }); setBusy(false);
     }
   }
   // An organization admin with no project creates the one this agent connects to.

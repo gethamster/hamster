@@ -58,7 +58,10 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     // SIGTERM is how systemd and Kubernetes stop the service: open previews finish
-    // their requests, inside the grace period.
+    // their requests, inside the grace period. Where the platform still sends this
+    // instance connections after the SIGTERM (a Kubernetes rolling update),
+    // `SYSTEM_SHUTDOWN_HANDOVER_SECONDS` keeps both listeners serving for that long
+    // first.
     let shutdown = Shutdown::on_signal()?;
     let control_router = control_router(app.clone()).merge(version::route(version::Version::of(
         "sandbox-preview",
