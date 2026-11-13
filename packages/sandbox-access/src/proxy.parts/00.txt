@@ -1,4 +1,4 @@
-//! Authenticated HTTP/2 proxy that validates protobuf targets and revokes live streams.
+// Authenticated HTTP/2 proxy that validates protobuf targets and revokes live streams.
 use crate::{
     ApiError, App,
     identity::{ContextClaims, IdentityContext, bearer},
@@ -88,4 +88,3 @@ pub async fn forward(
         .is_none_or(|v| !v.starts_with("application/grpc"))
     {
         return Err(ApiError(
-         
