@@ -10,7 +10,6 @@ import { DividedList } from './components/DividedList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
-import { toast } from './components/ui/sonner';
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -29,7 +28,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  async function refresh(started:boolean,signal?:AbortSignal) {
   if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;
   try {const value=await request<Overview>('/api/v1/system/releases',{signal});if(current===generation.current&&!signal?.aborted){setData(value);setError('');refreshedAt.current=Date.now()}}
-  catch(failure){if(current===generation.current&&!signal?.aborted){const outcome=failedReadOutcome(failure,{shown:!!shown.current,started});if(outcome==='refused'){setData(null);setError(userMessage(failure))}else if(outcome==='in-place')setError(userMessage(failure));else if(outcome==='toast')toast.error(userMessage(failure),{id:'tracks:load'})}}
+  catch(failure){if(current===generation.current&&!signal?.aborted){const outcome=failedReadOutcome(failure,{shown:!!shown.current,started});if(outcome==='refused'){setData(null);setError(userMessage(failure))}else if(outcome==='in-place')setError(userMessage(failure))}}
   finally{if(current===generation.current){pending.current=false;setBusy(false)}}
  }
  useEffect(() => {

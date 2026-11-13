@@ -56,6 +56,7 @@ await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname
   return reply(route,{paused:false,capture:true,lastRunAt:null,held:[],runs:[]});
 });
 const toastWith=text=>page.locator('[data-sonner-toast]').filter({hasText:text});
+const liveToastWith=text=>page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:text});
 const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/knowledge.html#knowledge&project=${project}`);
@@ -167,6 +168,20 @@ try{
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
   listStatus=200;
+  // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.
+  await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
+  listStatus=503;docStatus=500;
+  await page.getByRole('button',{name:'Guidance',exact:true}).click();
+  const failedDocumentReload=page.waitForResponse(response=>response.url().endsWith(id(3))&&response.status()===500);
+  const failedListReload=page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
+  await page.getByRole('button',{name:'Stop using as guidance',exact:true}).click();
+  await failedDocumentReload;await failedListReload;
+  await knowledgeReload.waitFor();
+  await painted();
+  assert.equal(await page.locator('[data-sonner-toast][data-removed="false"]').count(),1,'a decision whose reloads fail shows one toast');
+  assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.').count(),1,'the one toast is the reload warning');
+  assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Documents are being reindexed. Try again in a minute.');
+  listStatus=200;docStatus=200;
   await page.getByRole('button',{name:'Knowledge',exact:true}).click();
   assert.equal(await page.getByRole('textbox',{name:'Search knowledge'}).inputValue(),'handoffs');
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
@@ -180,7 +195,7 @@ try{
   const failedOpen=page.waitForResponse(response=>response.url().endsWith(id(1))&&response.status()===500);
   await page.locator('.knowledge-card').filter({hasText:'Keep internal services private'}).click();
   await failedOpen;
-  await toastWith('Documents are being reindexed. Try again in a minute.').waitFor();
+  await page.locator('[data-sonner-toast][data-type="error"]').filter({hasText:'Documents are being reindexed. Try again in a minute.'}).waitFor();
   assert.ok(await page.getByRole('group',{name:'Knowledge document views'}).isVisible(),'a failed refetch keeps the opened document');
   assert.equal(await page.getByRole('alert').count(),0,'a failed refetch of a shown document replaces nothing');
   docStatus=200;
@@ -236,7 +251,17 @@ try{
   await correctAlert.waitFor();
   assert.equal(await feed.locator('form.vocabulary-correct').getAttribute('aria-describedby'),await correctAlert.getAttribute('id'));
   await feed.getByRole('button',{name:'Cancel',exact:true}).click();
+  // A successful action dismisses the earlier action failure.
+  await notATerm.click();
+  const actionFailure=liveToastWith('This term changed since you opened it. Refresh the page.');
+  await actionFailure.waitFor();
   actionStatus=200;
+  const succeededAction=page.waitForResponse(response=>response.url().endsWith('/not-a-term')&&response.status()===200);
+  const reloadedFeed=page.waitForResponse(response=>response.url().endsWith('/vocabulary/changes')&&response.status()===200);
+  await notATerm.click();
+  await succeededAction;await reloadedFeed;
+  // Dismissal must land well before the toast's own 4-second timer would remove it.
+  await actionFailure.waitFor({state:'detached',timeout:2000});
   // A reload that fails after a successful action keeps the feed exactly as it was,
   // and a toast says the feed may be out of date.
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));

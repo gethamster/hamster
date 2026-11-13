@@ -243,15 +243,18 @@ try {
   assert.equal(await investigateToast.getByRole("button").count(), 0, "a failed investigation toast offers no action; the page’s Investigate button is the retry");
   failInvestigate = false;
   failSuggestions = 500;
+  const investigated = page.waitForResponse(response => response.url().endsWith(`${base}/investigate`) && response.status() === 200);
   const firstSuggestions = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
   await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await investigated;
+  // Dismissal must land well before the toast's own 4-second timer would remove it.
+  await page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "The investigation could not start." }).waitFor({ state: "detached", timeout: 2000 });
   await firstSuggestions;
   await detailPanel.getByRole("alert").filter({ hasText: "Suggestions could not load." }).waitFor();
   assert.equal(await detailPanel.getByRole("button", { name: "Start Thread", exact: true }).count(), 1, "a failed first suggestions read keeps the suggestion just created and its Start Thread");
   failSuggestions = 0;
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
-  await investigateToast.waitFor({ state: "detached" });
 
   failSuggestions = 500;
   await page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
@@ -283,7 +286,6 @@ try {
   assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed timeline Retry keeps the timeline");
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed timeline Retry with the timeline on screen toasts instead of an inline alert");
   failWork = false;
-  workUnavailable = false;
 
   await page.getByRole("button", { name: "Close incident", exact: true }).click();
   const closureReason = page.getByRole("textbox", { name: "Closure reason" });
@@ -313,7 +315,16 @@ try {
   assert.equal(await detailPanel.getByRole("button", { name: "Close incident", exact: true }).count(), 0, "a close whose reload failed does not offer Close incident again");
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a reload after a close that fails with the incident on screen toasts instead of an inline alert");
   assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed reload after a close keeps the timeline");
+  const failedPersonRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
+  await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
+  await failedPersonRetry;
+  const retryFailure = toastWith("Incidents could not reload.").filter({ hasNotText: "Incident closed, but" });
+  await retryFailure.waitFor();
+  await painted();
+  assert.equal(await retryFailure.getAttribute("data-type"), "error", "a failed Retry after a close errors");
+  assert.equal(await closedReload.count(), 1, "a failed Retry does not replace the warning from the close");
   failReloads = false;
+  workUnavailable = false;
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   const inactiveReads = telemetryReads;
   await page.waitForTimeout(10500);

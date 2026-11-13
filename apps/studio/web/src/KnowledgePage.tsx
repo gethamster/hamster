@@ -132,9 +132,13 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     // Read the route from the address: a document opened just before has not reached `route` until its hashchange.
     window.history.replaceState(null, "", `#${knowledgeHash({ ...knowledgeRoute(window.location.hash), filters: next })}`);
   }
-  const open = (doc: string, revision?: string) => {
-    if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return;
+  const show = (doc: string, revision?: string) => {
+    if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return false;
     setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, revision, filters });
+    return true;
+  };
+  const open = (doc: string, revision?: string) => {
+    if (!show(doc, revision)) return;
     // Opening is the person's read: a stale cached document shows at once while this refetch runs.
     const options = documentOptions(doc, revision);
     void client.fetchQuery(options).catch(failure => {
@@ -158,7 +162,8 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       const revision = decided.revision ?? view.revision;
       // The action is the decision the server just confirmed, so this standing is the one it accepted.
       client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
-      if (current.current.active && current.current.route === route) open(view.document.id);
+      // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
+      show(view.document.id);
       await refresh();
     } catch (failure) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
     finally { setPending(false); }

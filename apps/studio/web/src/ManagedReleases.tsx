@@ -116,7 +116,6 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         else if (outcome === 'toast') {
           const after = startedRead.current;
           if (typeof after === 'string') toast.warning(reloadAfter[after], { id: 'releases:changes', description: userMessage(failure) });
-          else toast.error(userMessage(failure), { id: 'releases:changes' });
         }
       }
     }
@@ -182,6 +181,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     setBusy(true); setUncertain('');
     try {
       const value = await changeAction(orgId, projectId, detail, action);
+      toast.dismiss('releases:review');
       if (!alive.current) return;
       if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);

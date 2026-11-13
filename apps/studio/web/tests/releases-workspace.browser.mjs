@@ -308,6 +308,17 @@ try {
  await page.getByRole('button',{name:'Approve and merge',exact:true}).waitFor();
  assert.equal(preparedHead,advanced);
  assert.match(page.url(),/change=submission%3Aprepared/);
+ approveMode='stale';
+ await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ const staleToast=page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:'The pull request head changed. Review the current revision.'});
+ await staleToast.waitFor();
+ approveMode='complete';
+ const approved=page.waitForResponse(response=>response.url().endsWith('/approve')&&response.status()===200);
+ await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ await approved;
+ await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ // Dismissal must land well before the toast's own 4-second timer would remove it.
+ await staleToast.waitFor({state:'detached',timeout:2000});
  await page.getByRole('button',{name:'Close review',exact:true}).click();
 
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();

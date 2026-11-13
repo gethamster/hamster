@@ -29,7 +29,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
         if (controller.signal.aborted) return;
         const outcome = failedReadOutcome(cause, { shown: !!shown.current, started: !!started });
         if (outcome === "toast") {
-          if (typeof started === "string") toast.warning(started, { id: "signals:refresh", description: userMessage(cause) });
+          if (typeof started === "string") toast.warning(started, { id: "signals:reload", description: userMessage(cause) });
           else toast.error(userMessage(cause), { id: "signals:refresh" });
         } else if (outcome !== "silent") setResult({ url: path, data: null, error: userMessage(cause), refused: outcome === "refused" });
       } finally {

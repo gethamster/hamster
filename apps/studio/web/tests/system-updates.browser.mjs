@@ -60,6 +60,8 @@ try {
     await page.getByRole('option', { name: label, exact: true }).click();
   };
   const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
+  // Sonner marks a toast removed on dismiss and also when its 4000ms lifetime ends; a deadline under that lifetime tells the two apart.
+  const dismissed = text => page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: text }).waitFor({ state: 'detached', timeout: 2000 });
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const save = async name => Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'),
@@ -104,8 +106,13 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).isVisible(), true, 'A failed details read keeps the report and its button');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed details read toasts and leaves no inline alert');
   detailsFailure = undefined;
-  await page.getByRole('button', { name: 'Show release details' }).click();
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/v1/system/release-details') && response.status() === 200),
+    page.getByRole('button', { name: 'Show release details' }).click(),
+  ]);
   await page.getByText('b'.repeat(64), { exact: true }).waitFor();
+  await painted();
+  await dismissed('Release details are unavailable.');
   assert.equal(detailReads, 2);
   if (process.env.SYSTEM_UPDATES_SCREENSHOT) {
     await page.screenshot({ path: process.env.SYSTEM_UPDATES_SCREENSHOT, fullPage: true });
@@ -147,6 +154,12 @@ try {
   await page.getByRole('button', { name: 'Check for updates' }).click();
   await toastWith(actionFailure).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed update action toasts and leaves no inline alert');
+  actionFailure = '';
+  await save('Check for updates');
+  await painted();
+  await dismissed('The updater refused the request.');
+  assert.deepEqual(submitted, { action: 'check' });
+  actionFailure = 'The updater refused the request.';
   await choose(track, 'Developer preview');
   await save('Save track');
   const trackError = page.locator('#update-track-error');

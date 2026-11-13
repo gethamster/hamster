@@ -48,6 +48,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
     try {
       await post(path, draft ?? {});
       setCorrecting(null);
+      if (operation !== "correct") toast.dismiss("vocabulary:action");
       afterAction.current = true;
       setReload(v => v + 1);
     } catch (failure) {

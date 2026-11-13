@@ -154,6 +154,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     setBusy(true);
     try {
       const suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input);
+      toast.dismiss("signals:investigate");
       setQueued(suggestion);
       if (current.current.route === route) openSuggestions();
     } catch (cause) {

@@ -109,6 +109,7 @@ export function SystemUpdates() {
       setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
       if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
       if (action.action === 'track') setTrackRequest(accepted.requestId);
+      if (!form) toast.dismiss('updates:action');
     } catch (e) {
       const message = userMessage(e, 'The update request could not be saved. Refresh the page.');
       if (form) setFormError({ form, message });
@@ -130,7 +131,7 @@ export function SystemUpdates() {
   }, [report, trackRequest]);
   async function loadDetails() {
     setLoadingDetails(true); setDetailsError('');
-    try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); }
+    try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); toast.dismiss('updates:details'); }
     catch (cause) {
       const message = userMessage(cause, 'Release details are unavailable. Refresh the page.');
       if (isAccessRefusal(cause)) setDetailsError(message);

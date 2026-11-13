@@ -72,6 +72,7 @@ function Suggestion({ item, base, project, onChanged }: {
     setBusy(true);
     try {
       const next = await signalMutation<SignalSuggestion>(`${base}/suggestions/${encodeURIComponent(item.id)}/start`, {});
+      toast.dismiss("signals:start-thread");
       setStarted(next);
       onChanged();
     } catch (cause) {
