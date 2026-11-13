@@ -51,8 +51,10 @@ class SetupTests(unittest.TestCase):
                 spec=dict(replicas=1, template=dict(metadata=dict(labels={'app':name}), spec=dict(containers=[dict(name=container, image='image@sha256:'+'c'*64, env=env)]))),
                 status=dict(observedGeneration=1, updatedReplicas=1, readyReplicas=1, availableReplicas=1,
                             currentRevision='same', updateRevision='same'))
+        self.organization = '6f1c2a3e-8b4d-4e5f-9a6b-7c8d9e0f1a2b'
         self.objects['secret', 'studio-env'] = dict(metadata=dict(name='studio-env', namespace=self.namespace, uid=str(uuid.uuid4()), resourceVersion='1'),
-            data={'EXISTING': base64.b64encode(b'preserved').decode()})
+            data={'EXISTING': base64.b64encode(b'preserved').decode(),
+                  'STUDIO_BOOTSTRAP_ORGANIZATION_ID': base64.b64encode(self.organization.upper().encode()).decode()})
         self.objects['secret', 'model-broker-authority'] = dict(data={'authority':base64.b64encode(b'existing').decode()})
         self.objects['configmap','platform-ca'] = dict(data={'ca.crt':self.ca})
         self.calls = []
@@ -165,13 +167,26 @@ class SetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'model selection'):self.prepare()
         self.assertFalse(any('patch' in c for c in self.calls))
 
-    def test_model_uuid_normalizes_only_connection_not_lifecycle_identity(self):
-        context=copy.deepcopy(self.context)
-        context['identity']['operation_id']='00f3294c-fd92-f973-dab0-000000000001'
-        value=setup.model_connection_id(context)
-        self.assertEqual(value,'00f3294c-fd92-4973-9ab0-000000000001')
-        self.assertEqual(context['identity']['operation_id'],'00f3294c-fd92-f973-dab0-000000000001')
-        self.assertEqual(uuid.UUID(value).version,4)
+    def test_model_connection_id_matches_the_published_vectors(self):
+        # The same vectors as Studio's `derived_connection_id_matches_the_published_vectors`.
+        for tenant, organization, expected in (
+                ('pcbdc1bcb6d8d4f2803', '6f1c2a3e-8b4d-4e5f-9a6b-7c8d9e0f1a2b', '1d44a810-eca8-5ae4-93f5-419815c3d5bd'),
+                ('tenant-fixture', '00000000-0000-4000-8000-000000000001', 'f7c55f9f-b954-5a78-b546-d8bd324b5fc1'),
+                ('p52d0a1b2c3d4e5f6a7', 'd3b07384-d9a0-4c9b-8f6e-1a2b3c4d5e6f', '5f7c2146-5599-5e9d-a706-bf9d5d5a70b8'),
+                ('A-Mixed-Case-Tenant', 'FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFFFF', 'c5d53560-956a-5c09-855e-103fcf343007'),
+                ('release-0123456789ab', '12345678-1234-4123-8123-123456789abc', 'a2628150-b3f6-5cf7-8675-9995c765ff28')):
+            with self.subTest(tenant=tenant):
+                self.assertEqual(setup.model_connection_id(tenant, organization), expected)
+
+    def test_missing_configured_organization_never_mutates(self):
+        for value in (None, base64.b64encode(b'not-a-uuid').decode()):
+            with self.subTest(value=value):
+                data = self.objects['secret','studio-env']['data']
+                data.pop('STUDIO_BOOTSTRAP_ORGANIZATION_ID', None)
+                if value is not None:
+                    data['STUDIO_BOOTSTRAP_ORGANIZATION_ID'] = value
+                with self.assertRaisesRegex(ValueError,'configured organization'):self.prepare()
+                self.assertFalse(any('patch' in c for c in self.calls))
 
     def test_early_uses_same_setup_and_optional_configuration_is_noop(self):
         self.assertIsNone(setup.prepare({},None,{},[],0,self.directory))
@@ -217,18 +232,20 @@ class SetupTests(unittest.TestCase):
             return {**existing,'config.json':json.dumps(value).encode(),self.tenant+'.authority':b'existing-authority'}
         materializer=SimpleNamespace(initial=lambda existing:json.loads(existing['config.json']),build=build)
         with mock.patch.object(setup,'load_materializer',return_value=materializer):
-            result=REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+            result=REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'),self.organization)
             parsed=json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
             self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
-            self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],setup.model_connection_id(self.context))
-            self.assertEqual(result['revision'],1)
+            derived=setup.model_connection_id(self.tenant,self.organization)
+            self.assertEqual(uuid.UUID(derived).version,5)
+            self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],derived)
+            self.assertEqual((result['organization_id'],result['connection_id'],result['revision']),(self.organization,derived,1))
             self.calls=[]
-            REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+            REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'),self.organization)
             self.assertFalse(any('patch' in c for c in self.calls))
             parsed['tenants'][1]['connections'][0]['id']='foreign'
             self.objects['secret','model-broker-runtime']['data']['config.json']=encode(json.dumps(parsed).encode())
             with self.assertRaisesRegex(ValueError,'connection differs'):
-                REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+                REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'),self.organization)
             self.assertFalse(any('patch' in c for c in self.calls))
 
 
@@ -253,15 +270,18 @@ class StageOrderingTests(unittest.TestCase):
         def ready(*args):
             events.append('ready')
             return dict(installation_id='same',instance_id='same',target=setup.kube.TARGET)
-        def prepare(*args,**kwargs):
+        organization='6f1c2a3e-8b4d-4e5f-9a6b-7c8d9e0f1a2b'
+        def prepare(context,*args,**kwargs):
             events.append('setup')
-            return {'configured':True}
+            tenant=context['identity']['tenant_id']
+            return {'broker':{'organization_id':organization,'connection_id':setup.model_connection_id(tenant,organization)}}
         def browser(directory,context,mode,state,*args):
             events.append(mode)
             if mode=='seed':state.write_text('{}')
-            return dict(connection_id=setup.model_connection_id(context),revision=1)
-        def fixture(*args,**kwargs):
+        contexts=[]
+        def fixture(directory,context,*args,**kwargs):
             events.append('fixture')
+            contexts.append(context)
             raise RuntimeError('stop after preparation')
         with tempfile.TemporaryDirectory() as root, \
              mock.patch.object(production,'stable_selection',return_value={}), \
@@ -274,7 +294,10 @@ class StageOrderingTests(unittest.TestCase):
              mock.patch.object(production,'prepare_fixture',side_effect=fixture):
             with self.assertRaisesRegex(RuntimeError,'stop after preparation'):
                 production.run_stage(record,'early-release',rollout,storage,None,Path(root),config,manager)
-        self.assertEqual(events,['ready','setup','ready','seed','prepare-model','fixture'])
+        self.assertEqual(events,['ready','setup','ready','seed','fixture'])
+        tenant=contexts[0]['identity']['tenant_id']
+        self.assertEqual(contexts[0]['model_connection'],
+            {'organization_id':organization,'connection_id':setup.model_connection_id(tenant,organization)})
 
 
 if __name__ == '__main__':
