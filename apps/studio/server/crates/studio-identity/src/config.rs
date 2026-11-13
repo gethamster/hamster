@@ -127,8 +127,9 @@ impl Config {
         crate::agent_access::validate_config(&config)?;
         studio_core::model_access_config::from_env()
             .map_err(|_| anyhow::anyhow!("Invalid hosted model configuration"))?;
+        // The messages are fixed text naming the setting at fault, never a configured value.
         studio_core::model_access_vertex_config::from_env()
-            .map_err(|_| anyhow::anyhow!("Invalid native Vertex configuration"))?;
+            .map_err(|error| anyhow::anyhow!("Invalid native Vertex configuration: {error}"))?;
         Ok(config)
     }
 }

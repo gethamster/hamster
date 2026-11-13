@@ -552,8 +552,6 @@ def browser(directory, context, mode, state, capture=None):
         raise
     if mode == 'seed':
         return json.loads(state.read_bytes())
-    if mode == 'prepare-model':
-        return json.loads((output / 'model-connection.json').read_bytes())
     return json.loads((output / 'browser-receipt.json').read_bytes()), output / 'browser-evidence.json'
 
 
@@ -1006,12 +1004,9 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                     lambda evidence: immutable_json(storage, rollout, directory, prefix + '/seed-diagnostics', evidence))
             storage.immutable(state, state_uri)
         if setup is not None and setup.get('vertex'):
-            connection_id = release_tenant_setup.model_connection_id(context)
-            context['model_connection'] = {'operation_id': connection_id,
-                'label': 'Google Agent Platform', 'binding': setup['vertex']['binding']}
-            connection = browser(directory, context, 'prepare-model', state)
-            require(connection['connection_id'] == connection_id and connection['revision'] == 1,
-                    'Prepared model connection differs from the enrolled operation')
+            # Studio adds this connection itself at the first model call; qualification
+            # checks that the call used it.
+            context['model_connection'] = {key: receipt['broker'][key] for key in ('organization_id', 'connection_id')}
         context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
         contexts.append((context, state))
     record = retry_mutation(rollout, rollout.update_tests, record['digest'], {'stage': stage,

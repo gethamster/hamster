@@ -14,7 +14,29 @@ provider, hosted, or Vertex admission configuration is present. An operator can
 override the local limits with that variable; provider and model selection stays
 in Settings → Models.
 
-Hosted mode requires all three values:
+Hosted production tenants, release-test tenants and the self-hosted profile use the
+brokered Vertex binding (`STUDIO_VERTEX_BINDING_JSON` with
+`STUDIO_VERTEX_TRANSPORT=broker`, see [Native Vertex model access](native-vertex-models.md#hosted-and-self-hosted-installations)).
+Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below. Studio adds the
+platform connection from that configuration with a derived id; that page says
+which id each profile's broker entry names.
+
+The binding's optional `platform_connection` field has one value, `"derived"`, and
+one meaning: the broker serving this installation lists only the derived platform
+connection. The hosted blueprint and release setup set it; the standalone runtime
+never does, because its host scripts and Studio image update at different
+moments. With the field set, Studio refuses a call whose selected Vertex connection
+is not the derived one, and refuses to create or enroll a Vertex connection
+([details](native-vertex-models.md#platform_connection-in-the-binding)). A Studio
+from before the field refuses to start with it, so every hosted release track must
+carry the newer Studio before a blueprint emits it. An older Studio that receives
+it does not start its new pod; the previous pod keeps serving, and the instance
+heals when its track carries the newer Studio. Those last two facts are read from
+the tenant blueprint and manager code, not run.
+
+The `STUDIO_MODEL_*` hosted mode remains for operator-enrolled OpenAI and
+Anthropic connections through the broker. It cannot run beside the Vertex binding
+and requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
 - `STUDIO_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
@@ -130,6 +152,38 @@ a record stores only a label/provider and returns its setup reference; it cannot
 activate an identity or accept cloud/provider account IDs as authority. An
 OpenShell connection does not itself attest hosted exchange or inference.
 
+`authorized_by` is the person who authorized a connection, when a person did: the
+administrator who created or selected it. A platform-owned connection is
+authorized by the installation's operator, who configured or enrolled it, so its
+use never depends on a person: the connection Studio adds from a Vertex binding
+records none, and a recorded administrator who is later demoted does not stop it.
+A customer-owned connection spends the organization's own provider account, so it
+is usable only while its recorded administrator still administers the
+organization, and never without one.
+
+These rules hold in every profile, self-hosted included:
+
+- **Rows added at the first call.** With a Vertex binding, the connection Studio
+  adds at an organization's first model call has the derived version 5 id and no
+  `authorized_by`. It is added even when the organization has no administrator.
+- **Platform rows.** Use never rechecks a recorded administrator, whether Studio
+  added the row, an operator enrolled it or an administrator created or selected
+  it. Customer rows still require their recorded administrator, and a refused use
+  logs `check="connection has no authorizer"` when none is recorded.
+- **New ids.** The create route refuses an `operationId` that is not a random
+  (version 4) UUID with HTTP 400: "The operation ID must be a random (version 4)
+  UUID. Generate a new one and send the request again." Enroll refuses a new
+  connection whose id is not version 4. Existing rows of any version keep working
+  for listing, selection, revocation, reservation, an exact enroll replay and the
+  self-hosted broker sync.
+- **The enroll route in the brokered Vertex mode.** It answers with the Vertex
+  broker authority. With `platform_connection: "derived"` it refuses any Vertex
+  enrollment; other providers are unaffected.
+- **An occupied derived id.** If another row holds the derived id or the
+  organization's selected Vertex connection, Studio logs one error line and
+  refuses with HTTP 409: "Studio can’t add this organization’s AI model
+  connection. Ask your instance operator."
+
 A separate broker-authenticated `POST /internal/models/connections/enroll`
 attests a broker-owned verified connection binding:
 
@@ -140,8 +194,12 @@ attests a broker-owned verified connection binding:
 The broker/operator must actually verify exchange and inference first. The route
 requires independent broker authority, recent verification timestamps and the
 existing admin-created customer record. It trusts that authority's attestation;
-local fixtures do not verify a real provider. A platform alias can be enrolled by
-that operator authority directly and then selected by an administrator. An exact
+local fixtures do not verify a real provider. In the `STUDIO_MODEL_*` mode a
+platform alias can be enrolled by that operator authority directly and then
+selected by an administrator; until a Vertex connection is enrolled, a hosted
+reserve for it is refused with HTTP 409, code `hosted_model_not_enrolled` and
+`retryable: false`. An installation with a Vertex binding adds its platform
+connection itself and does not enroll it. An exact
 authenticated replay of an active enrollment returns its current connection
 without changing selection, authorization, revision or timestamps, even when its
 stored verification is older than 24 hours. Timestamp identity is evaluated at
