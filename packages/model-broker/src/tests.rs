@@ -87,6 +87,7 @@ impl Fixture {
         Self {
             broker: Broker {
                 telemetry: Default::default(),
+                candidate: Default::default(),
                 table: Arc::new(std::sync::RwLock::new(Arc::new(super::config::Table {
                     sha256: String::new(),
                     tenants: vec![Arc::new(tenant)],
@@ -768,18 +769,17 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
     );
 }
 
+/// Readiness says the process loaded a configuration and serves, not that any tenant is
+/// enrolled: an empty broker is ready and refuses every call.
 #[tokio::test]
-async fn pending_platform_starts_dark_and_readiness_never_advertises_activation() {
+async fn a_broker_with_no_tenants_is_ready_and_refuses_every_call() {
     let directory = tempfile::tempdir().unwrap();
     let path = write_config(directory.path(), &tenants_config(directory.path(), &[]));
     let broker = Broker::load(&path).unwrap();
-    // Not ready, and the body still names the configuration that is loaded.
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
     assert_eq!(
-        readiness(&broker).await,
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"configuration_sha256": digest(&path)})
-        )
+        status(&broker, request_as("one")).await,
+        StatusCode::UNAUTHORIZED
     );
     let response = broker
         .router()
@@ -787,16 +787,6 @@ async fn pending_platform_starts_dark_and_readiness_never_advertises_activation(
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let f = Fixture::new().await;
-    assert_eq!(
-        f.broker
-            .router()
-            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
 }
 
 #[test]
@@ -1457,6 +1447,38 @@ async fn readiness(broker: &Broker) -> (StatusCode, serde_json::Value) {
     (status, serde_json::from_slice(&body).unwrap())
 }
 
+/// The readiness answer of a broker that loaded the file with digest `loaded`.
+fn ready(
+    loaded: &str,
+    candidate: Option<&str>,
+    accepted: Option<bool>,
+) -> (StatusCode, serde_json::Value) {
+    (
+        StatusCode::OK,
+        json!({"configuration_sha256": loaded, "candidate_sha256": candidate, "candidate_accepted": accepted}),
+    )
+}
+
+/// Gives every tenant of `config` billing, so the tenant has a billing and a completion
+/// outbox in `directory`, each with a receipt worker once the tenant is loaded.
+fn with_billing(directory: &std::path::Path, config: &mut serde_json::Value) {
+    for tenant in config["tenants"].as_array_mut().unwrap() {
+        let id = tenant["tenant_id"].as_str().unwrap().to_owned();
+        let authority = directory.join(format!("{id}.billing"));
+        write_private(
+            &authority,
+            format!("{id}-billing-authority-{}", "y".repeat(32)).as_bytes(),
+        );
+        tenant["billing"] = json!({"url":format!("https://{REFUSED}/"),"ca_pem":TEST_CA,"authority_file":authority,"outbox_dir":directory.join(format!("{id}-billing"))});
+    }
+}
+
+fn alive_tasks() -> usize {
+    tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks()
+}
+
 const DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
 
 /// Admits a call from the fixture's tenant "one", loads a file of `tenants` while the
@@ -1612,10 +1634,7 @@ async fn a_rejected_file_keeps_the_running_table_and_is_logged_once_per_file() {
     for _ in 0..3 {
         broker.reload(&path, &mut seen);
     }
-    assert_eq!(
-        readiness(&broker).await,
-        (StatusCode::OK, json!({"configuration_sha256": loaded}))
-    );
+    assert_eq!(readiness(&broker).await, ready(&loaded, None, None));
     assert_eq!(
         status(&broker, request_as("one")).await,
         StatusCode::SERVICE_UNAVAILABLE
@@ -1687,35 +1706,27 @@ async fn readiness_reports_the_file_loaded_at_start_and_by_a_reload() {
     );
     let broker = Broker::load(&path).unwrap();
     broker.watch(path.clone());
-    assert_eq!(
-        readiness(&broker).await,
-        (
-            StatusCode::OK,
-            json!({"configuration_sha256": digest(&path)})
-        )
-    );
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
     write_config(
         directory.path(),
         &tenants_config(directory.path(), &["one", "two"]),
     );
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    assert_eq!(
-        readiness(&broker).await,
-        (
-            StatusCode::OK,
-            json!({"configuration_sha256": digest(&path)})
-        )
-    );
-    // A file with no tenants is valid: it is loaded, the broker is not ready, and the body
-    // names that file.
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
+    // A file with no tenants is valid: it is loaded and the broker stays ready.
     write_config(directory.path(), &tenants_config(directory.path(), &[]));
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
+    // The same tick judges a candidate beside the configuration file.
+    let candidate = directory.path().join("candidate.json");
+    write_private(
+        &candidate,
+        &serde_json::to_vec(&tenants_config(directory.path(), &["two"])).unwrap(),
+    );
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!(
         readiness(&broker).await,
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"configuration_sha256": digest(&path)})
-        )
+        ready(&digest(&path), Some(&digest(&candidate)), Some(true))
     );
 }
 
@@ -1725,31 +1736,18 @@ async fn readiness_reports_the_file_loaded_at_start_and_by_a_reload() {
 async fn a_reload_ends_the_receipt_workers_of_the_table_it_replaces() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = tenants_config(directory.path(), &["one", "two"]);
-    for tenant in config["tenants"].as_array_mut().unwrap() {
-        let id = tenant["tenant_id"].as_str().unwrap().to_owned();
-        let authority = directory.path().join(format!("{id}.billing"));
-        write_private(
-            &authority,
-            format!("{id}-billing-authority-{}", "y".repeat(32)).as_bytes(),
-        );
-        tenant["billing"] = json!({"url":format!("https://{REFUSED}/"),"ca_pem":TEST_CA,"authority_file":authority,"outbox_dir":directory.path().join(format!("{id}-billing"))});
-    }
-    let alive = || {
-        tokio::runtime::Handle::current()
-            .metrics()
-            .num_alive_tasks()
-    };
-    let idle = alive();
+    with_billing(directory.path(), &mut config);
+    let idle = alive_tasks();
     let path = write_config(directory.path(), &config);
     let broker = Broker::load(&path).unwrap();
     // A completion and a billing worker for each tenant.
-    assert_eq!(alive(), idle + 4);
+    assert_eq!(alive_tasks(), idle + 4);
     config["tenants"].as_array_mut().unwrap().remove(0);
     write_config(directory.path(), &config);
     broker.reload(&path, &mut String::new());
     assert_eq!(broker.table().sha256, digest(&path));
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    assert_eq!(alive(), idle + 2);
+    assert_eq!(alive_tasks(), idle + 2);
 }
 
 #[tokio::test]
@@ -1807,4 +1805,129 @@ async fn a_file_rewritten_while_it_is_read_loads_whole_or_not_at_all() {
     writer.join().unwrap();
     broker.reload(&path, &mut seen);
     assert_eq!(loaded(&broker), 1);
+}
+
+#[tokio::test]
+async fn a_candidate_is_judged_without_being_served_and_loads_once_promoted() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let loaded = digest(&path);
+    let broker = Broker::load(&path).unwrap();
+    let mut seen = loaded.clone();
+    let candidate = directory.path().join("candidate.json");
+    let mut config = tenants_config(directory.path(), &["one", "two"]);
+    with_billing(directory.path(), &mut config);
+    let bytes = serde_json::to_vec(&config).unwrap();
+    write_private(&candidate, &bytes);
+    let idle = alive_tasks();
+    broker.judge(&candidate);
+    assert_eq!(
+        readiness(&broker).await,
+        ready(&loaded, Some(&digest(&candidate)), Some(true))
+    );
+    // Accepted is not served: no receipt worker started, and its new tenant is unknown.
+    assert_eq!(alive_tasks(), idle);
+    assert_eq!(
+        status(&broker, request_as("two")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Promotion writes the same bytes as the configuration file, which a reload loads.
+    write_private(&path, &bytes);
+    broker.reload(&path, &mut seen);
+    broker.judge(&candidate);
+    assert_eq!(
+        readiness(&broker).await,
+        ready(&digest(&candidate), Some(&digest(&candidate)), Some(true))
+    );
+    assert_eq!(
+        status(&broker, request_as("two")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    std::fs::remove_file(&candidate).unwrap();
+    broker.judge(&candidate);
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
+}
+
+#[tokio::test]
+async fn a_refused_candidate_changes_nothing_and_is_logged_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let loaded = digest(&path);
+    let broker = Broker::load(&path).unwrap();
+    let logs = Logs::capture();
+    // The candidate adds tenant "two" but names tenant "one" twice.
+    let candidate = directory.path().join("candidate.json");
+    let mut config = tenants_config(directory.path(), &["one", "two"]);
+    let one = config["tenants"][0].clone();
+    config["tenants"].as_array_mut().unwrap().push(one);
+    write_private(&candidate, &serde_json::to_vec(&config).unwrap());
+    let refused = digest(&candidate);
+    for _ in 0..3 {
+        broker.judge(&candidate);
+    }
+    assert_eq!(
+        readiness(&broker).await,
+        ready(&loaded, Some(&refused), Some(false))
+    );
+    assert_eq!(
+        status(&broker, request_as("one")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        status(&broker, request_as("two")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let rejected = logs.lines("candidate_rejected");
+    assert_eq!(rejected.len(), 1, "{rejected:#?}");
+    assert!(rejected[0].contains(&refused) && rejected[0].contains("duplicate tenant"));
+    // A candidate that replaces it is judged again.
+    write_private(
+        &candidate,
+        &serde_json::to_vec(&tenants_config(directory.path(), &["one", "two"])).unwrap(),
+    );
+    broker.judge(&candidate);
+    assert_eq!(
+        readiness(&broker).await,
+        ready(&loaded, Some(&digest(&candidate)), Some(true))
+    );
+    assert_eq!(logs.lines("candidate_rejected").len(), 1);
+    let all = logs.lines("");
+    assert!(
+        all.iter()
+            .all(|line| !line.contains("studio-authority") && !line.contains(&ingress("one"))),
+        "{all:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_candidate_is_read_with_the_private_bounded_rules() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let loaded = digest(&path);
+    let broker = Broker::load(&path).unwrap();
+    let candidate = directory.path().join("candidate.json");
+    let bytes = serde_json::to_vec(&tenants_config(directory.path(), &["one", "two"])).unwrap();
+    write_private(&candidate, &bytes);
+    std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644)).unwrap();
+    broker.judge(&candidate);
+    assert_eq!(readiness(&broker).await, ready(&loaded, None, Some(false)));
+    write_private(&candidate, &vec![b' '; 1024 * 1024 + 1]);
+    broker.judge(&candidate);
+    assert_eq!(readiness(&broker).await, ready(&loaded, None, Some(false)));
+    write_private(&candidate, &bytes);
+    broker.judge(&candidate);
+    assert_eq!(
+        readiness(&broker).await,
+        ready(&loaded, Some(&digest(&candidate)), Some(true))
+    );
 }

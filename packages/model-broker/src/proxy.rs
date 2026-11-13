@@ -32,8 +32,22 @@ const RELOAD: Duration = Duration::from_secs(5);
 pub struct Broker {
     /// The loaded table. A reload swaps it whole; a request reads it once, at admission.
     pub(crate) table: Arc<RwLock<Arc<Table>>>,
+    /// The verdict on the last candidate configuration judged.
+    pub(crate) candidate: Arc<RwLock<Candidate>>,
     pub(crate) client: reqwest::Client,
     pub(crate) telemetry: crate::telemetry::Telemetry,
+}
+/// What the broker last found in `candidate.json`, beside its configuration file.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) enum Candidate {
+    #[default]
+    Absent,
+    /// The file breaks the private, bounded read rules, so it has no digest.
+    Unreadable(String),
+    Judged {
+        sha256: String,
+        accepted: bool,
+    },
 }
 impl Broker {
     /// Loads the private configuration file at `path`. A file that fails validation
@@ -45,19 +59,22 @@ impl Broker {
         deliver_pending(&table);
         Ok(Self {
             table: Arc::new(RwLock::new(table)),
+            candidate: Default::default(),
             client: config::client()?,
             telemetry: crate::telemetry::Telemetry::from_env(),
         })
     }
-    /// Reads the configuration file at `path` again every 5 seconds for the life of the
-    /// process, and loads it when it changed.
+    /// Every 5 seconds for the life of the process, loads the configuration file at
+    /// `path` when it changed and judges `candidate.json` beside it.
     pub fn watch(&self, path: PathBuf) {
         let broker = self.clone();
         let mut seen = broker.table().sha256.clone();
+        let candidate = path.with_file_name("candidate.json");
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(RELOAD).await;
                 broker.reload(&path, &mut seen);
+                broker.judge(&candidate);
             }
         });
     }
@@ -86,7 +103,7 @@ impl Broker {
         if current.sha256 == sha256 {
             return;
         }
-        match Config::parse(&raw).and_then(|config| config.build(&current.tenants)) {
+        match validate(&raw, &current) {
             Ok(tenants) => {
                 let table = Arc::new(Table { sha256, tenants });
                 *self.table.write().unwrap_or_else(PoisonError::into_inner) = table.clone();
@@ -104,11 +121,59 @@ impl Broker {
             ),
         }
     }
+    /// Judges the candidate configuration at `path` when its digest is new: the same read
+    /// and validation as a reload, whose table is then dropped. A candidate is never
+    /// served and starts no worker. A refusal is logged once per candidate.
+    pub(crate) fn judge(&self, path: &FilePath) {
+        let verdict = match config::read(path) {
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Candidate::Absent
+            }
+            Err(error) => Candidate::Unreadable(format!("{error:#}")),
+            Ok((sha256, raw)) => {
+                if matches!(&*self.candidate(), Candidate::Judged { sha256: judged, .. } if *judged == sha256)
+                {
+                    return;
+                }
+                let accepted = match validate(&raw, &self.table()) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::warn!(
+                            candidate_sha256 = %sha256,
+                            reason = %format!("{error:#}"),
+                            "candidate_rejected"
+                        );
+                        false
+                    }
+                };
+                Candidate::Judged { sha256, accepted }
+            }
+        };
+        let mut candidate = self
+            .candidate
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Candidate::Unreadable(reason) = &verdict
+            && *candidate != verdict
+        {
+            tracing::warn!(%reason, "candidate_rejected");
+        }
+        *candidate = verdict;
+    }
     pub(crate) fn table(&self) -> Arc<Table> {
         self.table
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+    fn candidate(&self) -> std::sync::RwLockReadGuard<'_, Candidate> {
+        self.candidate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
     /// Fixed inference routes; unsupported provider capabilities have no handler.
     pub fn router(self) -> Router {
@@ -149,20 +214,24 @@ where
         }
     });
 }
-/// The status says whether any verified connection is enrolled; the body names the
-/// configuration file that is loaded.
-async fn ready(State(broker): State<Broker>) -> Response {
-    let table = broker.table();
-    let status = if table.tenants.iter().any(|t| !t.connections.is_empty()) {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
+/// The one validation of a configuration, at reload and for a candidate: parse it and
+/// build its tenants, carrying the runtime state of `current`'s tenants.
+fn validate(raw: &str, current: &Table) -> anyhow::Result<Vec<Arc<Tenant>>> {
+    Config::parse(raw).and_then(|config| config.build(&current.tenants))
+}
+/// A broker that answers has loaded a configuration, with zero tenants too, so it is
+/// ready. The body names the loaded configuration and the last candidate judged.
+async fn ready(State(broker): State<Broker>) -> axum::Json<Value> {
+    let (candidate_sha256, candidate_accepted) = match &*broker.candidate() {
+        Candidate::Absent => (None, None),
+        Candidate::Unreadable(_) => (None, Some(false)),
+        Candidate::Judged { sha256, accepted } => (Some(sha256.clone()), Some(*accepted)),
     };
-    (
-        status,
-        axum::Json(serde_json::json!({"configuration_sha256": table.sha256})),
-    )
-        .into_response()
+    axum::Json(serde_json::json!({
+        "configuration_sha256": broker.table().sha256,
+        "candidate_sha256": candidate_sha256,
+        "candidate_accepted": candidate_accepted,
+    }))
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
