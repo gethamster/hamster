@@ -64,7 +64,17 @@ try {
     await page.close();
   }
   {
-    // A passkey added before the list reload fails reads saved in one warning; the list stays.
+    // A return whose provider list cannot load still says the account connected; the read's reason stays in place.
+    const page = await open('#settings/security');
+    await page.route('**/api/v1/identity/me/providers', route => reply(route, { error: 'Providers are unavailable.' }, 500));
+    await page.goto(`${origin}?identityConnected=1#settings/security`);
+    await toastWith(page, 'Account connected.').waitFor();
+    assert.equal(await toastWith(page, 'Account connected.').getAttribute('data-type'), 'success', 'The return reads as a success.');
+    await inlineAlert(page, 'Connected accounts are unavailable. Try reopening Security.').waitFor();
+    await page.close();
+  }
+  {
+    // A rejected passkey registration shows inline without a toast; one added before the list reload fails reads saved in one warning, and the list stays.
     let added = false;
     const warning = 'Changes saved, but the latest passkeys could not be loaded. Refresh the page.';
     const page = await open('#settings/security', {
@@ -78,8 +88,15 @@ try {
         return added ? reply(route, { error: 'The passkey list is temporarily unavailable.' }, 500) : reply(route, { passkeys: [{ id: 'passkey-1', name: 'Laptop' }] });
       },
     });
+    let rejected = true;
+    await page.route('**/api/v1/identity/me/passkeys/passkey-2', route => rejected ? reply(route, { error: 'This passkey is already registered.' }, 400) : reply(route, {}));
     await page.getByRole('tab', { name: 'Passkeys', exact: true }).click();
     await page.getByText('Laptop', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Add a passkey', exact: true }).click();
+    await inlineAlert(page, 'This passkey is already registered.').waitFor();
+    await settle(page);
+    assert.equal(await toastWith(page, 'This passkey is already registered.').count(), 0, 'The rejection does not toast as well.');
+    rejected = false;
     await page.getByRole('button', { name: 'Add a passkey', exact: true }).click();
     await toastWith(page, warning).waitFor();
     assert.equal(await toastWith(page, warning).getAttribute('data-type'), 'warning', 'The reload failure is a warning, not an error.');

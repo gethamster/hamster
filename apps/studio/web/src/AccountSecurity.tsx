@@ -111,8 +111,7 @@ export function AccountSecurity() {
       const message = expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'The change could not be completed.');
       if (inline) { if (alive.current) setError(message); }
       // A reauthentication refusal of a button is shown by <Reauthenticate> in place, so it does not toast as well.
-      // Leaving Security aborts a pending passkey prompt (cleanup clears `alive`, then aborts); leaving caused it, so it is not reported.
-      else if (!reauthenticate && (alive.current || !(e instanceof DOMException && e.name === 'AbortError'))) toast.error(message, { id: 'security:action' });
+      else if (!reauthenticate) toast.error(message, { id: 'security:action' });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   async function connectProvider(provider: {id: string; name: string}) {
@@ -146,7 +145,7 @@ export function AccountSecurity() {
       if (alive.current) setPasskeyName('');
       // The refreshed list or the saved-but-stale warning confirms the new passkey; the toast is only for when neither shows.
       if (!alive.current || !await refreshPasskeys(true)) toast.success('Passkey registered.', { id: 'security:passkey' });
-    });
+    }, true);
     passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
   }
   function changePassword(event: FormEvent) {
