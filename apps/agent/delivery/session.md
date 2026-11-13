@@ -97,6 +97,10 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   ],
   "checks": [
     { "directory": "/sandbox/repos/<repository>", "argv": ["npm", "test"] }
+  ],
+  "screenshots": [
+    { "path": "/sandbox/.coding/screenshots/before.png", "caption": "What the page showed before", "side": "before" },
+    { "path": "/sandbox/.coding/screenshots/after.png", "caption": "What it shows now", "side": "after" }
   ]
 }
 ```
@@ -110,6 +114,18 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 - `repositories` lists only the repositories you changed. Leave a repository you
   did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.
+- `screenshots` only when the task asks for screenshots; take none it does not
+  ask for. When you capture a screenshot, save it as a PNG of at most 1 MiB
+  in `/sandbox/.coding/screenshots` and list it in the report's `screenshots`:
+  its absolute `path`, a `caption` of what it shows, and `side` (`before` or
+  `after`) when it is half of a pair. A caption is one line of plain text of at
+  most 200 characters. List at most 8, in the order to show them. System
+  attaches them to the thread, whether or not the repository has pull requests;
+  on GitHub System also adds them to the pull request. A file outside that
+  directory, a screenshot after the 8th, or one that breaks these rules stays off
+  the thread, and System names it and why in the summary. Never leave a screenshot you
+  captured out of the report because there is no pull request, and do not attach
+  them to anything yourself.
 - When you cannot deliver (the scope is unclear or contradicts itself, access is
   missing, a host is unreachable, a decision is the member's to make), write
   `{"status":"blocked","blocked":"<what is missing and the question to ask, in one or two sentences>"}`

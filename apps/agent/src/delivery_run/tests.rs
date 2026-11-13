@@ -20,6 +20,16 @@ struct Fake {
     unrunnable: Mutex<VecDeque<&'static str>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
+    /// What Studio answers `team.delivery_screenshot` with, instead of storing the image: a
+    /// refusal with this status and message, as `client::capability_error` reads Studio's.
+    screenshot_refusal: Option<(reqwest::StatusCode, &'static str)>,
+    /// The summary of each `team.complete`, in order.
+    summaries: Mutex<Vec<String>>,
+    /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
+    screenshots: Option<PathBuf>,
+    /// What Studio stored, in order: (operationId, index, data). Studio replays an
+    /// operationId it stored and stores nothing new (`team_work/screenshot.rs`, `replay`).
+    stored: Mutex<Vec<(String, u64, String)>>,
     /// Steers the session takes and System does not record, answered before `sessions`.
     unrecorded: Mutex<u32>,
     /// What the supervisor answers every steer after `unrecorded` with instead of taking it.
@@ -167,6 +177,12 @@ impl Effects for Fake {
 
     fn clear_report(&self) {}
 
+    fn screenshots(&self) -> PathBuf {
+        self.screenshots
+            .clone()
+            .unwrap_or_else(|| "/sandbox/.coding/screenshots".into())
+    }
+
     async fn validate(&self, run: Run) -> anyhow::Result<Value> {
         self.log(format!(
             "validate:{}:{}",
@@ -190,11 +206,46 @@ impl Effects for Fake {
         }
     }
 
+    async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.log(format!(
+            "attach:{}:{}:{}:{}:{}",
+            arguments["operationId"].as_str().unwrap(),
+            arguments["index"],
+            arguments["caption"].as_str().unwrap_or("-"),
+            arguments["side"].as_str().unwrap_or("-"),
+            arguments["data"].as_str().unwrap()
+        ));
+        if let Some((status, message)) = self.screenshot_refusal {
+            return Err(crate::client::CapabilityError {
+                capability: "team.delivery_screenshot".into(),
+                status,
+                message: message.into(),
+                code: None,
+                retryable: None,
+            }
+            .into());
+        }
+        let operation = arguments["operationId"].as_str().unwrap();
+        let mut stored = self.stored.lock().unwrap();
+        if !stored.iter().any(|(stored, ..)| stored == operation) {
+            stored.push((
+                operation.to_owned(),
+                arguments["index"].as_u64().unwrap(),
+                arguments["data"].as_str().unwrap().to_owned(),
+            ));
+        }
+        Ok(json!({"screenshot":{"index":arguments["index"]}}))
+    }
+
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
         self.log(format!(
             "complete:{}:{}",
             arguments["operationId"], arguments["validationRuns"]
         ));
+        self.summaries
+            .lock()
+            .unwrap()
+            .push(arguments["summary"].as_str().unwrap().to_owned());
         match self.refusal {
             Some(refusal) => anyhow::bail!(refusal),
             None => Ok(json!({"published":true})),
@@ -1210,6 +1261,614 @@ fn the_guide_is_written_where_the_task_names_it() {
     ] {
         assert!(GUIDE.contains(needle), "{needle}");
     }
+}
+
+/// A delivered report listing a Before / After pair the session saved in `dir`, for a
+/// repository with `pull_request` (none on Studio's own Git).
+fn with_screenshots(dir: &Path, pull_request: Option<&str>) -> Result<Report, String> {
+    for (name, fill) in [("before.png", 1u8), ("after.png", 2)] {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(64, fill);
+        std::fs::write(dir.join(name), png).unwrap();
+    }
+    Report::parse(
+        &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":pull_request}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":[
+                {"path":dir.join("before.png"),"caption":"Install on GitHub reads as plain text","side":"before"},
+                {"path":dir.join("after.png"),"caption":"Both actions are buttons","side":"after"}]})
+        .to_string(),
+    )
+}
+
+fn png_data(fill: u8) -> String {
+    use base64::Engine;
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(64, fill);
+    base64::engine::general_purpose::STANDARD.encode(png)
+}
+
+#[tokio::test]
+async fn the_sessions_screenshots_reach_the_thread_without_a_pull_request() {
+    // Foundry, 12 November 2026, thread 78749e9f: a repository on Studio's own Git has no
+    // pull request, and the Before / After screenshots the session captured were lost.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(dir.path(), None)])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls: Vec<String> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("attach:") || call.starts_with("complete:"))
+        .collect();
+    assert_eq!(
+        calls[..2],
+        [
+            format!(
+                "attach:round-1:screenshot:1:0:0:Install on GitHub reads as plain text:before:{}",
+                png_data(1)
+            ),
+            format!(
+                "attach:round-1:screenshot:1:1:1:Both actions are buttons:after:{}",
+                png_data(2)
+            ),
+        ],
+        "both images, in order, with their captions and sides"
+    );
+    assert!(
+        calls[2].starts_with("complete:"),
+        "attached before completion: {calls:?}"
+    );
+    let summary = result["summary"].as_str().unwrap();
+    assert!(!summary.contains("not attached"), "{summary}");
+}
+
+#[tokio::test]
+async fn the_same_screenshots_reach_the_thread_of_a_github_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(
+        dir.path(),
+        Some("https://github.com/gethamster/oss-system/pull/7"),
+    )])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:"),
+        2,
+        "{:?}",
+        fake.calls()
+    );
+    // The summary names the pull request, which Studio adds the thread's screenshots to.
+    assert!(
+        result["summary"]
+            .as_str()
+            .unwrap()
+            .contains("pull request https://github.com/gethamster/oss-system/pull/7")
+    );
+}
+
+#[tokio::test]
+async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = with_screenshots(dir.path(), None);
+    std::fs::remove_file(dir.path().join("after.png")).unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        // Studio's answer to a caption it refuses (`arguments` in team_work/screenshot.rs).
+        screenshot_refusal: Some((
+            reqwest::StatusCode::BAD_REQUEST,
+            "Caption the item with one line of plain text, at most 200 characters.",
+        )),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![report])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    // A screenshot is not validation: the delivery still completes, and says what is missing.
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("complete:"), 1);
+    let summary = result["summary"].as_str().unwrap();
+    let before = dir.path().join("before.png");
+    let after = dir.path().join("after.png");
+    for needle in [
+        "Screenshots that were not attached to the thread (the files stay in the sandbox):"
+            .to_owned(),
+        format!(
+            "- {}: Caption the item with one line of plain text, at most 200 characters.\n",
+            before.display()
+        ),
+        format!("- {}: could not read {}", after.display(), after.display()),
+    ] {
+        assert!(summary.contains(&needle), "{needle}\n{summary}");
+    }
+    // The client's words for a caller never reach a member.
+    assert!(
+        !summary.contains("Preserve the original operation ID"),
+        "{summary}"
+    );
+    assert!(!summary.contains("400 Bad Request"), "{summary}");
+    assert!(
+        result["next"]
+            .as_str()
+            .unwrap()
+            .contains("which screenshots were not attached, why, and where the files are"),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_studio_without_the_delivery_operation_is_named_in_plain_words() {
+    // A Studio from before `team.delivery_screenshot` refuses it in `minion_permits` (403).
+    let refused = anyhow::Error::from(crate::client::CapabilityError {
+        capability: "team.delivery_screenshot".into(),
+        status: reqwest::StatusCode::FORBIDDEN,
+        message: "Forbidden".into(),
+        code: None,
+        retryable: None,
+    });
+    assert_eq!(
+        unattached_reason(&refused),
+        "this Studio version does not take screenshots from delivery yet"
+    );
+}
+
+#[tokio::test]
+async fn a_screenshot_entry_of_any_shape_is_named_and_never_rejects_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shot.png");
+    let mut saved = b"\x89PNG\r\n\x1a\n".to_vec();
+    saved.resize(64, 1);
+    std::fs::write(&path, &saved).unwrap();
+    let report = |screenshots: Value| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+                "screenshots":screenshots})
+            .to_string(),
+        )
+    };
+    let delivered = |screenshots: Value| {
+        let report = report(screenshots);
+        let dir = dir.path().to_owned();
+        async move {
+            let fake = Fake {
+                offered: one_repository(),
+                screenshots: Some(dir),
+                ..Fake::default()
+            }
+            .with_sessions(&["idle"])
+            .with_reports(vec![report])
+            .with_checks(&[true]);
+            let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+                .await
+                .unwrap();
+            assert_eq!(result["state"], "completed", "{result}");
+            let attached: Vec<String> = fake
+                .calls()
+                .into_iter()
+                .filter_map(|call| {
+                    call.strip_prefix("attach:round-1:screenshot:1:")
+                        .map(|rest| rest.split(':').next().unwrap().to_owned())
+                })
+                .collect();
+            (attached, result["summary"].as_str().unwrap().to_owned())
+        }
+    };
+
+    let shot = json!({"path":path,"caption":"Both actions are buttons","side":"after"});
+    let mut screenshots = vec![
+        json!("/sandbox/.coding/screenshots/after.png"),
+        json!({"path":null,"caption":"After"}),
+        // Studio owns the caption rule: the agent sends it as written.
+        json!({"path":path,"caption":null}),
+    ];
+    screenshots.extend(std::iter::repeat_n(shot, 6));
+    let (attached, summary) = delivered(json!(screenshots)).await;
+    assert_eq!(attached, ["2", "3", "4", "5", "6", "7"], "{summary}");
+    for line in [
+        "- screenshot 1: it is not an object with a path and a caption".to_owned(),
+        "- screenshot 2: it names no file path".to_owned(),
+        format!(
+            "- {}: the thread shows at most 8 screenshots",
+            path.display()
+        ),
+    ] {
+        assert!(summary.contains(&line), "{line}\n{summary}");
+    }
+
+    let (attached, summary) = delivered(Value::Null).await;
+    assert!(
+        attached.is_empty() && !summary.contains("Screenshots"),
+        "{summary}"
+    );
+    let (attached, summary) = delivered(json!({"path":path})).await;
+    assert!(attached.is_empty(), "{summary}");
+    assert!(
+        summary.contains("- The report's screenshots are not a list, so none were attached."),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_completion_whose_answer_was_lost_is_retried_with_the_same_summary() {
+    // Studio compares the summary when it replays `team.complete` (`deliveryRequestSha256`
+    // in team_work/completion.rs): a retry whose uploads went otherwise must not change it.
+    let dir = tempfile::tempdir().unwrap();
+    let first = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        refusal: Some("Studio answered 503"),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(dir.path(), None)])
+    .with_checks(&[true]);
+    let lost = run(&first, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(lost["state"], "failed", "{lost}");
+    let again = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        screenshot_refusal: Some((reqwest::StatusCode::BAD_REQUEST, "Send a PNG image.")),
+        progress: Mutex::new(first.load()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(dir.path(), None)])
+    .with_checks(&[true]);
+    let result = run(&again, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(again.count("attach:"), 0, "{:?}", again.calls());
+    assert_eq!(
+        *again.summaries.lock().unwrap(),
+        *first.summaries.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_screenshot_retaken_in_a_later_turn_of_the_round_is_stored() {
+    // Studio replays a screenshot operationId it stored. After a refused completion the same
+    // call again found the work unpublished, the session's next turn retook the image, and an
+    // operationId without the turn would have kept the first one on the thread.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("after.png");
+    let take = |fill: u8| {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(64, fill);
+        std::fs::write(&path, png).unwrap();
+    };
+    take(1);
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":[{"path":path,"caption":"Both actions are buttons","side":"after"}]})
+        .to_string(),
+    );
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        refusal: Some("Provide bounded summary."),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle", "idle"])
+    .with_reports(vec![report.clone(), report.clone(), report])
+    .with_checks(&[true, true, true]);
+    let shown = || {
+        let stored = fake.stored.lock().unwrap();
+        stored
+            .iter()
+            .rfind(|(_, index, _)| *index == 0)
+            .map(|(_, _, data)| data.clone())
+    };
+    let first = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(first["state"], "failed", "{first}");
+    assert_eq!(shown(), Some(png_data(1)));
+
+    take(2);
+    fake.unpublished
+        .lock()
+        .unwrap()
+        .push_back("threads/0c69d7a4 is not pushed");
+    let again = run(&fake, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(again["state"], "failed", "{again}");
+    assert_eq!(fake.count("steer:round-1:turn:2:"), 1, "{:?}", fake.calls());
+    assert_eq!(shown(), Some(png_data(2)), "{:?}", fake.calls());
+}
+
+#[test]
+fn a_screenshot_is_read_only_from_a_regular_file_in_the_screenshot_directory() {
+    // The report is the session's text: a path to a device or a pipe would fill memory or
+    // hold the call, and a file anywhere else is not a screenshot the session saved.
+    use std::os::unix::ffi::OsStrExt;
+    let sandbox = tempfile::tempdir().unwrap();
+    let dir = sandbox.path().join("screenshots");
+    std::fs::create_dir(&dir).unwrap();
+    let mut saved = b"\x89PNG\r\n\x1a\n".to_vec();
+    saved.resize(64, 1);
+    std::fs::write(dir.join("after.png"), &saved).unwrap();
+    assert_eq!(png(&dir, &dir.join("after.png")).unwrap(), saved);
+    let elsewhere = sandbox.path().join("elsewhere.png");
+    std::fs::write(&elsewhere, &saved).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join("link.png")).unwrap();
+    let pipe = dir.join("pipe.png");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let large = dir.join("large.png");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(SCREENSHOT_BYTES + 1)
+        .unwrap();
+    for (path, reason) in [
+        (elsewhere, "it is not in"),
+        (dir.join("../elsewhere.png"), "it is not in"),
+        (dir.join("link.png"), "it is not in"),
+        (pipe, "it is not a regular file"),
+        (large, "it is larger than 1 MiB"),
+    ] {
+        let error = format!("{:#}", png(&dir, &path).unwrap_err());
+        assert!(error.starts_with(reason), "{}: {error}", path.display());
+    }
+}
+
+#[test]
+fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
+    // Studio refuses a team.complete summary over 4000 bytes (`text(args, "summary", 4000)`
+    // in apps/studio/server/src/team_work/completion.rs; `text` in team_work.rs measures
+    // `len()`), and takes the last pull request URL in it as the thread's
+    // (`completion::pull_request`). Where the work is comes last and whole, after unattached
+    // lines whose paths the session wrote.
+    const STUDIO: usize = 4000;
+    let report = |words: &str| {
+        Report::parse(
+            &json!({"status":"delivered","summary":words,
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":"149fbd3f1d61d3a722f6",
+                    "pullRequest":"https://github.com/gethamster/oss-system/pull/7"}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61, \
+                 pull request https://github.com/gethamster/oss-system/pull/7";
+    let unattached: Vec<String> = (0..8)
+        .map(|index| {
+            format!(
+                "- /sandbox/.coding/screenshots/github.com/gethamster/oss-system/pull/9{index}.png: {}",
+                "refused ".repeat(40)
+            )
+        })
+        .collect();
+
+    let roomy = summary(&report("Done."), &unattached);
+    assert!(roomy.starts_with("Done.\n\nScreenshots"), "{roomy}");
+    assert!(
+        roomy.ends_with(&format!("\n{}{place}", unattached[7])),
+        "every line fits, then where the work is: {roomy}"
+    );
+
+    let words = "w".repeat(STUDIO - 1200);
+    let some = summary(&report(&words), &unattached);
+    assert!(some.len() <= STUDIO, "{}", some.len());
+    assert!(some.starts_with(&words), "{some}");
+    let shown = unattached
+        .iter()
+        .filter(|line| some.contains(line.as_str()))
+        .count();
+    assert!((1..8).contains(&shown), "{some}");
+    assert!(
+        some.ends_with(&format!("\n- and {} more{place}", 8 - shown)),
+        "{some}"
+    );
+
+    // Words that fill the limit alone, in characters of three bytes: they give way, and
+    // the pull request stays whole and last.
+    let full = summary(&report(&"日".repeat(STUDIO)), &unattached);
+    assert!(full.len() <= STUDIO, "{}", full.len());
+    assert!(full.ends_with(&format!("\n- and 8 more{place}")), "{full}");
+}
+
+#[test]
+fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them() {
+    // Check, 13 November 2026: repository lines of exactly 4,000 bytes and one unattached
+    // screenshot made a summary of 4,096 bytes, which Studio refuses (`text(args, "summary",
+    // 4000)`, team_work/completion.rs).
+    const STUDIO: usize = 4000;
+    let unattached = ["- /sandbox/.coding/screenshots/after.png: Send a PNG image.".to_owned()];
+    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61".len();
+    let report = |places: usize| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"Done.",
+                "repositories":[{"path":"/sandbox/repos/oss-system",
+                    "branch":"b".repeat(places - base),"commit":"149fbd3f1d61d3a722f6"}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let lines = UNATTACHED.len() + "\n- and 1 more".len();
+    let count = "\n\nScreenshots not attached to the thread: 1.";
+    for edge in [STUDIO - lines, STUDIO - count.len(), STUDIO] {
+        for places in [edge - 1, edge, edge + 1] {
+            let alone = summary(&report(places), &[]);
+            let with = summary(&report(places), &unattached);
+            let header = with.contains(UNATTACHED.trim_start());
+            let counted = with.contains(count);
+            if places <= STUDIO - lines {
+                // The block: the line itself when it fits, otherwise "- and 1 more".
+                assert!(
+                    header && (with.contains(&unattached[0]) || with.contains("\n- and 1 more")),
+                    "{places}: {with}"
+                );
+            } else if places <= STUDIO - count.len() {
+                assert!(counted && !header, "{places}: {with}");
+            } else {
+                assert_eq!(with, alone, "{places}: no room for the block");
+            }
+            if alone.len() <= STUDIO {
+                assert!(with.len() <= STUDIO, "{places}: {}", with.len());
+            }
+            let branch = "b".repeat(places - base);
+            assert!(
+                with.ends_with(&format!("{branch} at 149fbd3f1d61")),
+                "{places}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_unattached_line_can_pass_for_a_pull_request() {
+    // Studio takes the last match of this expression in the completion summary as the
+    // thread's pull request and publishes the screenshots there (`pull_requests` in
+    // apps/studio/server/src/team_work/completion.rs, used by `pull_request`).
+    let studio = regex::Regex::new(
+        r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})\b",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hostile = [
+        "/sandbox/.coding/screenshots/https://github.com/acme/shop/pull/9.png".to_owned(),
+        "/sandbox/.coding/screenshots/before https://github.com/acme/shop/pull/42 .png".to_owned(),
+        format!(
+            "{}/https://github.com/acme/shop/pull/9",
+            dir.path().display()
+        ),
+        "https://github.com/acme/shop/pull/9".to_owned(),
+    ];
+    for name in &hostile {
+        assert!(
+            studio.is_match(name),
+            "the expression finds {name} as written"
+        );
+    }
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![Report::parse(
+        &json!({"status":"delivered","summary":"Done.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":hostile.iter().map(|path| json!({"path":path,"caption":"x"})).collect::<Vec<_>>()})
+        .to_string(),
+    )])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    let summary = result["summary"].as_str().unwrap();
+    assert_eq!(
+        summary.matches("\n- ").count(),
+        hostile.len() + 1,
+        "each one is named: {summary}"
+    );
+    assert!(!studio.is_match(summary), "{summary}");
+    for line in result["unattachedScreenshots"].as_array().unwrap() {
+        assert!(!studio.is_match(line.as_str().unwrap()), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn no_screenshot_is_sent_for_a_turn_whose_check_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        with_screenshots(dir.path(), None),
+        with_screenshots(dir.path(), None),
+    ])
+    .with_checks(&[false, true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:1:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:2:"),
+        2,
+        "{:?}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn no_screenshot_is_sent_for_a_turn_whose_work_is_unpublished() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        with_screenshots(dir.path(), None),
+        with_screenshots(dir.path(), None),
+    ])
+    .with_checks(&[true, true]);
+    fake.unpublished
+        .lock()
+        .unwrap()
+        .push_back("threads/0c69d7a4 is not pushed");
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:1:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:2:"),
+        2,
+        "{:?}",
+        fake.calls()
+    );
 }
 
 fn steered(unrecorded: u32) -> Fake {
