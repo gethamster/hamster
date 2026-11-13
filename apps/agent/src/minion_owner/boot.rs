@@ -579,9 +579,6 @@ cat "$current/stopped" 2>/dev/null || true"#;
 pub struct AgentStopped(String);
 
 impl AgentStopped {
-    /// Studio keeps at most 200 bytes of a loss reason.
-    const REASON_BYTES: usize = 200;
-
     pub fn from_report(report: &str) -> Self {
         let cause = report
             .lines()
@@ -595,15 +592,7 @@ impl AgentStopped {
 
 impl std::fmt::Display for AgentStopped {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut reason = format!("the agent stopped before it served: {}", self.0);
-        if reason.len() > Self::REASON_BYTES {
-            let mut end = Self::REASON_BYTES;
-            while !reason.is_char_boundary(end) {
-                end -= 1;
-            }
-            reason.truncate(end);
-        }
-        formatter.write_str(&reason)
+        write!(formatter, "the agent stopped before it served: {}", self.0)
     }
 }
 

@@ -2797,6 +2797,7 @@ impl Owner {
         }
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
+        let reason = &loss_reason(reason);
         let (event, body) = match key.strip_prefix("workspace:") {
             Some(project) => (
                 "workspace_lost",
@@ -2990,4 +2991,25 @@ mod thread_provider_tests {
             ["vertex-local", "openrouter-0123456789ab"]
         );
     }
+}
+
+/// Studio records at most this many bytes of a loss reason, and refuses a longer one
+/// (`team_work.rs` `text(input, "reason", 200)`). A refused report leaves the loss
+/// unrecorded, and the next report fails the same way.
+const LOSS_REASON_BYTES: usize = 200;
+
+/// A loss reason Studio accepts: the cause it names first, its tail cut at a character
+/// boundary and ended with "…" to fit LOSS_REASON_BYTES. NUL, which Studio refuses, is
+/// replaced.
+fn loss_reason(reason: &str) -> String {
+    let reason = reason.replace('\0', " ");
+    if reason.len() <= LOSS_REASON_BYTES {
+        return reason;
+    }
+    const MORE: &str = "…";
+    let mut end = LOSS_REASON_BYTES - MORE.len();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MORE}", &reason[..end])
 }

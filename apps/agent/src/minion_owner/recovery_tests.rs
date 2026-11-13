@@ -3596,6 +3596,24 @@ async fn an_agent_that_stopped_is_reported_lost_with_its_cause_at_once() {
 }
 
 #[tokio::test]
+async fn a_long_loss_reason_is_cut_to_what_studio_accepts() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    let record = h.owner.store.get(THREAD).unwrap().clone();
+    h.owner.exec_failing_since.insert(
+        THREAD.into(),
+        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+    );
+    // 300 characters of three bytes each; exec_failed keeps 200 of them.
+    let error = anyhow::anyhow!("€".repeat(300));
+    assert!(h.owner.exec_failed(THREAD, &record, 4, &error).await);
+    let lost = h.sent("lost").await;
+    let reason = lost[0]["reason"].as_str().unwrap();
+    assert!(reason.len() <= 200, "{} bytes", reason.len());
+    assert!(reason.starts_with("sandbox commands failed beyond the startup window: €"));
+    assert!(reason.ends_with('…'));
+}
+
+#[tokio::test]
 async fn a_changed_desired_state_ends_the_readiness_wait() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     h.owner.await_ready(THREAD, free_port(), booted(THREAD));
