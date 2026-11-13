@@ -1280,6 +1280,111 @@ async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyho
     outcome
 }
 
+/// With the hosted binding, an administrator's revoke of the derived platform connection is
+/// refused before anything changes: the connection stays active and selected, and model
+/// calls still get permits for it. A customer-owned connection of the same organization is
+/// revoked as before. Without the field, a Vertex connection an administrator created is
+/// revoked as before. A derived connection revoked before this change answers as before.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_refuses_revoking_the_platform_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hosted_revoke", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let app = |cfg: Config| {
+            Router::new()
+                .merge(crate::auth::router())
+                .merge(super::super::routes::router_with_configs(
+                    Some(cfg.admission.clone()),
+                    Some(cfg),
+                ))
+                .with_state(state.clone())
+        };
+        let (hosted_app, standalone_app) = (app(hosted()), app(brokered()));
+        let cfg = hosted();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let revoke = |app: &Router, connection: Uuid, revision: i64| {
+            let (app, path) = (
+                app.clone(),
+                format!("/api/v1/organizations/{org}/model-connections/{connection}"),
+            );
+            let (cookie, csrf) = (cookie.clone(), csrf.to_owned());
+            async move {
+                post(
+                    &app,
+                    &path,
+                    json!({"action":"revoke","revision":revision}),
+                    None,
+                    &cookie,
+                    &csrf,
+                )
+                .await
+            }
+        };
+        let row = |connection: Uuid| {
+            sqlx::query_as::<_, (String, bool, i64)>(
+                "SELECT state,is_default,revision FROM model_connections WHERE id=$1",
+            )
+            .bind(connection)
+            .fetch_one(&pool)
+        };
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        lapse_unclaimed_permits(&pool).await?;
+
+        let response = revoke(&hosted_app, derived, 1).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            body(response).await["error"],
+            "This AI model connection belongs to the platform, so an administrator can’t revoke it."
+        );
+        assert_eq!(row(derived).await?, ("active".to_owned(), true, 1));
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        lapse_unclaimed_permits(&pool).await?;
+
+        // A customer-owned connection of the same organization is the organization's own.
+        let customer = Uuid::new_v4();
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,authorized_by,is_default,enrollment_id,google_subject,exchange_verified_at,inference_verified_at) VALUES($1,$2,$3,'openai.responses','customer','Team OpenAI','active',$4,true,'customer-enrollment','1234567890',now(),now())")
+            .bind(customer).bind(org).bind(&cfg.admission.tenant).bind(actor).execute(&pool).await?;
+        assert_eq!(revoke(&hosted_app, customer, 1).await.status(), StatusCode::OK);
+        assert_eq!(row(customer).await?, ("revoked".to_owned(), false, 2));
+
+        // Without the field, a Vertex connection an administrator created is theirs to revoke.
+        let created = post(
+            &standalone_app,
+            &format!("/api/v1/organizations/{org}/model-connections"),
+            json!({"operationId":Uuid::new_v4(),"provider":PROVIDER,"label":"Studio Vertex"}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let created = id(&body(created).await, "id")?;
+        assert_eq!(revoke(&standalone_app, created, 1).await.status(), StatusCode::OK);
+        assert_eq!(row(created).await?.0, "revoked");
+
+        // A derived connection revoked before this change stays revoked and answers as before.
+        sqlx::query(
+            "UPDATE model_connections SET state='revoked',is_default=false,revision=2 WHERE id=$1",
+        )
+        .bind(derived)
+        .execute(&pool)
+        .await?;
+        assert_eq!(revoke(&hosted_app, derived, 2).await.status(), StatusCode::OK);
+        assert_eq!(row(derived).await?, ("revoked".to_owned(), false, 2));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
 /// A Vertex row an operator enrolled by hand through the enroll route has no binding. With
 /// the hosted binding it gets the operator sentence and the log line naming both ids, not
 /// the generic binding refusal; without the field it is refused as before.
