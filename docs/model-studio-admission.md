@@ -158,26 +158,27 @@ remain in the separate `unusable` list.
 
 Hosted transport supports OpenRouter, Tuara, OpenAI, and Anthropic connections.
 Other model-compatible libraries report
-`provider_not_supported_on_hosted_transport`. A supported library without
-`STUDIO_PROVIDER_CREDENTIALS_CONFIG` reports
-`hosted_provider_transport_not_configured`: “Your provider is connected, but this
-hosted instance is not configured to use personal API keys. Ask your instance
-operator to enable provider transport.” Standalone provider transport is unchanged.
-Saving an unusable model choice is rejected before persistence. Both save and
-runtime selection return HTTP 409 with the same stable reason code, explanatory
-`error`, and `retryable: false`. This refusal does not change conversation recovery
-or lifecycle behavior.
+`provider_not_supported_on_hosted_transport`. A supported library reports
+`hosted_provider_transport_not_configured` only when neither
+`STUDIO_PROVIDER_CREDENTIALS_CONFIG` nor Studio's existing sandbox-access
+configuration is present. Hosted pods already configure sandbox-access; Studio
+exports the one authorized API key through that path (operator certs stay in
+sandbox-access). The relay file remains the standalone path. Saving an unusable
+model choice is rejected before persistence. Both save and runtime selection
+return HTTP 409 with the same stable reason code, explanatory `error`, and
+`retryable: false`. This refusal does not change conversation recovery or
+lifecycle behavior.
 
 A creator-owned personal Chief conversation can use its owner's personal model
 choice. Shared, isolated, and external conversations use instance defaults. A
 selected hosted provider uses the existing finite reservation and one-use permit.
-For those calls, `STUDIO_PROVIDER_CREDENTIALS_CONFIG` points Studio at the existing
-private credential-relay configuration. Studio exports only the authorized
-connection's required API key through the operator-authenticated relay. Export
-has a three-second bound and occurs before claiming the lease. Studio rechecks
-current selection and resource authority after export and under the claim lock.
-The key is returned only on the authenticated host claim response and is never
-included in a native reservation, stored in the permit ledger, or sent to a guest.
+Standalone sets `STUDIO_PROVIDER_CREDENTIALS_CONFIG` to the private
+credential-relay configuration; hosted Studio uses sandbox-access instead.
+Studio exports only the authorized connection's required API key. Export has a
+three-second bound and occurs before claiming the lease. Studio rechecks current
+selection and resource authority after export and under the claim lock. The key
+is returned only on the authenticated host claim response and is never included
+in a native reservation, stored in the permit ledger, or sent to a guest.
 
 The Provider Library is scoped by `STUDIO_SANDBOX_ACCESS_TENANT`. Hosted permits
 and broker callbacks use `STUDIO_MODEL_TENANT_ID`, or the `tenant_id` in
@@ -273,7 +274,7 @@ these states (the only route is the hand-written
 |---|---|---|
 | `hosted_model_not_enrolled` | The provider's connection must be enrolled first | The people who run the installation |
 | `provider_not_supported_on_hosted_transport` | The hosted transport does not serve the selected provider | Whoever chooses the model: choose another provider |
-| `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | The people who run the installation |
+| `hosted_provider_transport_not_configured` | No relay config and no sandbox-access for a supported provider | The people who run the installation |
 | `hosted_model_not_turned_on` | The organization has no active selected connection for the provider (also a customer connection still pending enrollment) | The people who run the installation |
 | `platform_connection_not_added` | With `platform_connection: "derived"`: Studio can't add or use the organization's derived Vertex connection, or another Vertex connection is selected beside it | The people who run the installation |
 | `conversation_model_budget_used` | The conversation's window has no call, input or output left | Nobody: a later try works |

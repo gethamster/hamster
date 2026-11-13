@@ -368,3 +368,55 @@ fn studio_writes_fixed_profile_providers_but_never_reads_or_imports_their_profil
         assert!(import(json!({"id": id, "displayName": id})).is_err());
     }
 }
+
+#[test]
+fn library_api_key_export_accepts_only_the_four_keys() {
+    for key in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "TUARA_API_KEY",
+    ] {
+        let body = json!({
+            "name": connection_name(ID),
+            "credentialKeys": [key],
+            "minimumRemainingLifetime": {"seconds": 300, "nanos": 0},
+        });
+        let operation = request("GetProviderCredentials", body, Caller::Studio)
+            .expect("library API key export accepted");
+        assert_eq!(operation.action, "credential");
+        assert_eq!(operation.sandbox_ref, connection_name(ID));
+    }
+    let body = json!({
+        "name": connection_name(ID),
+        "credentialKeys": ["OPENAI_API_KEY"],
+    });
+    assert!(request("GetProviderCredentials", body, Caller::Studio).is_ok());
+
+    for keys in [
+        json!(["SYSTEM_CODEX_ACCESS_TOKEN"]),
+        json!(["CURSOR_AUTH_TOKEN"]),
+        json!(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]),
+        json!([]),
+        json!(["OTHER_API_KEY"]),
+    ] {
+        let body = json!({
+            "name": connection_name(ID),
+            "credentialKeys": keys,
+        });
+        assert!(request("GetProviderCredentials", body, Caller::Studio).is_err());
+    }
+    let body = json!({
+        "name": "claude-sub-0123456789ab",
+        "credentialKeys": ["OPENAI_API_KEY"],
+    });
+    assert!(request("GetProviderCredentials", body, Caller::Studio).is_err());
+    for seconds in [29, 3601] {
+        let body = json!({
+            "name": connection_name(ID),
+            "credentialKeys": ["OPENAI_API_KEY"],
+            "minimumRemainingLifetime": {"seconds": seconds, "nanos": 0},
+        });
+        assert!(request("GetProviderCredentials", body, Caller::Studio).is_err());
+    }
+}

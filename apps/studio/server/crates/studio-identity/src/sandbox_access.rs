@@ -110,6 +110,39 @@ pub struct OAuthRefresh<'a> {
 #[derive(Clone, PartialEq, Message)]
 struct Ignored {}
 
+/// google.protobuf.Duration wire shape (seconds + nanos).
+#[derive(Clone, PartialEq, Message)]
+struct ProtoDuration {
+    #[prost(int64, tag = "1")]
+    seconds: i64,
+    #[prost(int32, tag = "2")]
+    nanos: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct GetProviderCredentialsRequest {
+    #[prost(message, optional, tag = "1")]
+    workspace_scope: Option<WorkspaceSelector>,
+    #[prost(string, tag = "2")]
+    name: String,
+    #[prost(string, repeated, tag = "3")]
+    credential_keys: Vec<String>,
+    #[prost(message, optional, tag = "4")]
+    minimum_remaining_lifetime: Option<ProtoDuration>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ProviderCredentialValue {
+    #[prost(string, tag = "1")]
+    value: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct GetProviderCredentialsResponse {
+    #[prost(btree_map = "string, message", tag = "1")]
+    credentials: std::collections::BTreeMap<String, ProviderCredentialValue>,
+}
+
 /// The member subscription provider type and its single credential.
 const CLAUDE_TYPE: &str = "claude-subscription";
 const CLAUDE_CREDENTIAL: &str = "CLAUDE_CODE_OAUTH_TOKEN";
@@ -608,6 +641,98 @@ impl SandboxAccess {
             organization,
         )
         .await
+    }
+
+    /// Export one authorized library API key. Dual installations read the
+    /// primary (docker) gateway, which alone holds the secret.
+    pub async fn provider_credential(
+        &self,
+        provider: &str,
+        credential_key: &str,
+        lifetime_seconds: u64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<String, Error> {
+        let access = if self.dual && self.runtime.is_none() {
+            self.for_runtime("docker")
+        } else {
+            self.clone()
+        };
+        access
+            .provider_credential_one(
+                provider,
+                credential_key,
+                lifetime_seconds,
+                member,
+                organization,
+            )
+            .await
+    }
+
+    async fn provider_credential_one(
+        &self,
+        provider: &str,
+        credential_key: &str,
+        lifetime_seconds: u64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<String, Error> {
+        let identity = system_identity::ServiceClient::load(&self.identity_file)
+            .map_err(|_| Error::NotConfigured)?;
+        let operation = Uuid::new_v4();
+        let mut request = Request::new(GetProviderCredentialsRequest {
+            workspace_scope: self.scope(),
+            name: provider.into(),
+            credential_keys: vec![credential_key.into()],
+            minimum_remaining_lifetime: Some(ProtoDuration {
+                seconds: i64::try_from(lifetime_seconds).map_err(|_| Error::Unavailable)?,
+                nanos: 0,
+            }),
+        });
+        for (name, value) in [
+            (
+                "authorization",
+                format!(
+                    "Bearer {}",
+                    identity.bearer().await.map_err(|_| Error::Unavailable)?
+                ),
+            ),
+            ("x-studio-actor-id", member.to_string()),
+            ("x-studio-organization-id", organization.to_string()),
+            ("x-studio-conversation-id", organization.to_string()),
+            ("x-studio-operation-id", operation.to_string()),
+        ] {
+            let mut value: tonic::metadata::MetadataValue<_> =
+                value.parse().map_err(|_| Error::Unavailable)?;
+            value.set_sensitive(true);
+            request.metadata_mut().insert(name, value);
+        }
+        if let Some(runtime) = self.runtime {
+            request.metadata_mut().insert(
+                "x-openshell-runtime",
+                runtime.parse().map_err(|_| Error::NotConfigured)?,
+            );
+        }
+        let mut client = self.connected().await?;
+        let response = client
+            .unary(
+                request,
+                http::uri::PathAndQuery::from_static(
+                    "/openshell.v1.OpenShell/GetProviderCredentials",
+                ),
+                ProstCodec::<GetProviderCredentialsRequest, GetProviderCredentialsResponse>::default(
+                ),
+            )
+            .await
+            .map_err(|status| Error::Status(status.code()))?
+            .into_inner();
+        let value = response
+            .credentials
+            .get(credential_key)
+            .map(|entry| entry.value.clone())
+            .filter(|value| !value.is_empty())
+            .ok_or(Error::Unavailable)?;
+        Ok(value)
     }
 
     pub async fn delete(

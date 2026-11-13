@@ -299,6 +299,15 @@ pub async fn forward(
     {
         crate::source_credentials::rekey(&app, &binding, runtime, &operation.sandbox_ref).await?;
     }
+    // Library API-key export: Studio may not hold the operator cert. After Studio
+    // authorizes the credential read, sandbox-access calls the primary with its
+    // own admin client and returns only the one requested value.
+    if provider_write && method == "GetProviderCredentials" {
+        let _permit = permit;
+        let _fence = fence;
+        let _compute_guard = compute_guard;
+        return export_library_credentials(&app, &binding, &first).await;
+    }
     // A restart with a new operator image converges the
     // template before its next placement. Existing sandboxes keep their image.
     let mut start_image = None;
@@ -501,6 +510,71 @@ pub async fn forward(
         parts,
         Body::new(StreamBody::new(stream)),
     ))
+}
+
+
+/// Export one library API key through the primary gateway's operator client.
+/// The standard gateway holds only `openshell:shared-credential`; the secret is
+/// on docker/primary. Never log credential values.
+async fn export_library_credentials(
+    app: &App,
+    binding: &Binding,
+    first: &Bytes,
+) -> Result<Response<Body>, ApiError> {
+    use crate::proto::openshell::v1::{
+        GetProviderCredentialsRequest, GetProviderCredentialsResponse,
+    };
+    use prost::Message;
+    let request = GetProviderCredentialsRequest::decode(&first[5..])
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_message"))?;
+    let mut gateway =
+        crate::provision::admin_client_for(app, crate::runtime::Runtime::Docker).await?;
+    let response = match gateway
+        .get_provider_credentials(GetProviderCredentialsRequest {
+            name: request.name,
+            workspace_scope: crate::provision::scope(&binding.workspace_id),
+            credential_keys: request.credential_keys,
+            minimum_remaining_lifetime: request.minimum_remaining_lifetime,
+        })
+        .await
+    {
+        Ok(response) => response.into_inner(),
+        Err(status) => {
+            tracing::warn!(
+                status = ?status.code(),
+                "library provider credential export failed"
+            );
+            return Ok(status.into_http());
+        }
+    };
+    Ok(grpc_unary_message(response))
+}
+
+fn grpc_unary_message<M: prost::Message>(message: M) -> Response<Body> {
+    let payload = message.encode_to_vec();
+    let mut frame = BytesMut::with_capacity(5 + payload.len());
+    frame.extend_from_slice(&[0]);
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&payload);
+    let data = frame.freeze();
+    let stream = futures::stream::iter([
+        Ok::<_, std::convert::Infallible>(http_body_util::Frame::data(data)),
+        Ok(http_body_util::Frame::trailers({
+            let mut map = axum::http::HeaderMap::new();
+            map.insert(
+                "grpc-status",
+                axum::http::HeaderValue::from_static("0"),
+            );
+            map
+        })),
+    ]);
+    let mut response = Response::new(Body::new(StreamBody::new(stream)));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        "content-type",
+        axum::http::HeaderValue::from_static("application/grpc"),
+    );
+    response
 }
 
 fn policy_refusal(code: &'static str, error: &anyhow::Error) -> Response<Body> {

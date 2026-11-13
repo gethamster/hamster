@@ -76,15 +76,7 @@ impl OwnerRules {
             runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
             policies: config.owner_policies.clone(),
-            installation_providers: config
-                .owner_installation_providers
-                .iter()
-                .cloned()
-                .chain(
-                    (config.deployment_profile == crate::config::DeploymentProfile::Hosted)
-                        .then(|| "hosted-vertex".into()),
-                )
-                .collect(),
+            installation_providers: config.owner_installation_providers.clone(),
         }
     }
 }
@@ -130,6 +122,7 @@ const STUDIO_METHODS: &[&str] = &[
     "DeleteProviderRefresh",
     "RotateProviderCredential",
     "GetProviderRefreshStatus",
+    "GetProviderCredentials",
 ];
 /// The only member credential shape Studio may broker.
 const MEMBER_PROVIDER_PREFIX: &str = "claude-sub-";
@@ -1147,9 +1140,10 @@ mod tests {
                     .is_err()
             );
         }
-        for method in ["CreateSandbox", "ExecSandbox", "GetProviderCredentials"] {
+        for method in ["CreateSandbox", "ExecSandbox"] {
             assert!(studio(method).is_err(), "{method}");
         }
+        // Library API-key export is admitted for Studio; see library_tests.
     }
     #[test]
     fn no_empty_or_all_workspace_fallback() {

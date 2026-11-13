@@ -481,53 +481,132 @@ async fn hosted_save_conflict(library: &str, code: &str) -> anyhow::Result<()> {
 }
 
 #[test]
-#[ignore = "requires isolated process for provider transport environment"]
-fn hosted_provider_predicate_distinguishes_all_three_outcomes() -> anyhow::Result<()> {
+fn hosted_provider_predicate_distinguishes_relay_sandbox_and_missing() -> anyhow::Result<()> {
     use selection::HostedProviderUnusableReason::{
         HostedProviderTransportNotConfigured, ProviderNotSupportedOnHostedTransport,
     };
 
-    hosted_eligibility_env(false)?;
-    for library in ["openrouter", "tuara", "openai", "anthropic"] {
-        let reason = selection::hosted_provider_unusable_reason(library)?;
-        assert_eq!(reason, Some(HostedProviderTransportNotConfigured));
-        assert_eq!(reason.unwrap().code(), HOSTED_MISSING_TRANSPORT);
-        assert_eq!(
-            reason.unwrap().message(),
-            eligibility_message(HOSTED_MISSING_TRANSPORT)
-        );
-    }
-    for library in ["codex", "gcp"] {
-        let reason = selection::hosted_provider_unusable_reason(library)?;
-        assert_eq!(reason, Some(ProviderNotSupportedOnHostedTransport));
-        assert_eq!(reason.unwrap().code(), HOSTED_UNSUPPORTED_PROVIDER);
-        assert_eq!(
-            reason.unwrap().message(),
-            eligibility_message(HOSTED_UNSUPPORTED_PROVIDER)
-        );
-    }
+    let names = [
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "STUDIO_SANDBOX_ACCESS_URL",
+        "STUDIO_SANDBOX_ACCESS_CA_FILE",
+        "SYSTEM_SERVICE_IDENTITY_FILE",
+        "SYSTEM_SANDBOX_RUNTIME_MODE",
+        "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
+        "STUDIO_VERTEX_BINDING_JSON",
+        "STUDIO_VERTEX_POLICY_JSON",
+        "STUDIO_VERTEX_TRANSPORT",
+        "STUDIO_VERTEX_BROKER_AUTHORITY",
+        "STUDIO_MODEL_TENANT_ID",
+        "STUDIO_MODEL_BROKER_AUTHORITY",
+        "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+        "STUDIO_HARNESS_SERVICE_SECRET",
+    ];
+    let previous: Vec<(String, Option<String>)> = names
+        .iter()
+        .map(|name| ((*name).to_owned(), std::env::var(name).ok()))
+        .collect();
 
-    hosted_eligibility_env(true)?;
-    for library in ["openrouter", "tuara", "openai", "anthropic"] {
-        assert_eq!(selection::hosted_provider_unusable_reason(library)?, None);
-    }
-    for library in ["codex", "gcp"] {
-        assert_eq!(
-            selection::hosted_provider_unusable_reason(library)?,
-            Some(ProviderNotSupportedOnHostedTransport),
-        );
-    }
+    let result = (|| -> anyhow::Result<()> {
+        // Neither relay nor sandbox-access: supported libraries are not configured.
+        hosted_eligibility_env(false)?;
+        unsafe {
+            for name in [
+                "STUDIO_SANDBOX_ACCESS_URL",
+                "STUDIO_SANDBOX_ACCESS_CA_FILE",
+                "SYSTEM_SERVICE_IDENTITY_FILE",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+        for library in ["openrouter", "tuara", "openai", "anthropic"] {
+            let reason = selection::hosted_provider_unusable_reason(library)?;
+            assert_eq!(reason, Some(HostedProviderTransportNotConfigured));
+            assert_eq!(reason.unwrap().code(), HOSTED_MISSING_TRANSPORT);
+            assert_eq!(
+                reason.unwrap().message(),
+                eligibility_message(HOSTED_MISSING_TRANSPORT)
+            );
+        }
+        for library in ["codex", "gcp"] {
+            let reason = selection::hosted_provider_unusable_reason(library)?;
+            assert_eq!(reason, Some(ProviderNotSupportedOnHostedTransport));
+            assert_eq!(reason.unwrap().code(), HOSTED_UNSUPPORTED_PROVIDER);
+            assert_eq!(
+                reason.unwrap().message(),
+                eligibility_message(HOSTED_UNSUPPORTED_PROVIDER)
+            );
+        }
+
+        // Relay alone makes the four libraries usable.
+        hosted_eligibility_env(true)?;
+        unsafe {
+            for name in [
+                "STUDIO_SANDBOX_ACCESS_URL",
+                "STUDIO_SANDBOX_ACCESS_CA_FILE",
+                "SYSTEM_SERVICE_IDENTITY_FILE",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+        for library in ["openrouter", "tuara", "openai", "anthropic"] {
+            assert_eq!(selection::hosted_provider_unusable_reason(library)?, None);
+        }
+        for library in ["codex", "gcp"] {
+            assert_eq!(
+                selection::hosted_provider_unusable_reason(library)?,
+                Some(ProviderNotSupportedOnHostedTransport),
+            );
+        }
+
+        // Sandbox-access alone (no relay) is enough for the four libraries.
+        hosted_eligibility_env(false)?;
+        unsafe {
+            std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:9");
+            std::env::set_var(
+                "SYSTEM_SERVICE_IDENTITY_FILE",
+                "/tmp/studio-identity-not-used-by-predicate",
+            );
+            std::env::remove_var("STUDIO_SANDBOX_ACCESS_CA_FILE");
+        }
+        for library in ["openrouter", "tuara", "openai", "anthropic"] {
+            assert_eq!(selection::hosted_provider_unusable_reason(library)?, None);
+        }
+        for library in ["codex", "gcp"] {
+            assert_eq!(
+                selection::hosted_provider_unusable_reason(library)?,
+                Some(ProviderNotSupportedOnHostedTransport),
+            );
+        }
+
+        // Without hosted transport, every library is usable regardless of export path.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-native-eligibility-authority-not-a-production-secret",
+            );
+            std::env::set_var("STUDIO_VERTEX_TRANSPORT", "native");
+            std::env::remove_var("STUDIO_PROVIDER_CREDENTIALS_CONFIG");
+            for name in [
+                "STUDIO_SANDBOX_ACCESS_URL",
+                "SYSTEM_SERVICE_IDENTITY_FILE",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+        for library in ["openrouter", "tuara", "openai", "anthropic", "codex", "gcp"] {
+            assert_eq!(selection::hosted_provider_unusable_reason(library)?, None);
+        }
+        Ok(())
+    })();
 
     unsafe {
-        std::env::set_var(
-            "STUDIO_HARNESS_SERVICE_SECRET",
-            "isolated-native-eligibility-authority-not-a-production-secret",
-        );
-        std::env::set_var("STUDIO_VERTEX_TRANSPORT", "native");
-        std::env::remove_var("STUDIO_PROVIDER_CREDENTIALS_CONFIG");
+        for (name, value) in &previous {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
     }
-    for library in ["openrouter", "tuara", "openai", "anthropic", "codex", "gcp"] {
-        assert_eq!(selection::hosted_provider_unusable_reason(library)?, None);
-    }
-    Ok(())
+    result
 }

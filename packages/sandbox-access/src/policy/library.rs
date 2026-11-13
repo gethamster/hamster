@@ -199,6 +199,47 @@ impl Policy {
                 );
                 name
             }
+            "GetProviderCredentials" => {
+                closed(
+                    target,
+                    &[
+                        "name",
+                        "workspace_scope",
+                        "credential_keys",
+                        "minimum_remaining_lifetime",
+                    ],
+                )?;
+                let name = text(target, "name")?;
+                ensure!(connection_id(&name).is_some(), "only library providers");
+                let keys = strings(target, "credential_keys")?;
+                ensure!(keys.len() == 1, "one credential key required");
+                ensure!(
+                    [
+                        "OPENAI_API_KEY",
+                        "ANTHROPIC_API_KEY",
+                        "OPENROUTER_API_KEY",
+                        "TUARA_API_KEY",
+                    ]
+                    .contains(&keys[0].as_str()),
+                    "unsupported export credential"
+                );
+                if target.has_field_by_name("minimum_remaining_lifetime") {
+                    let lifetime = nested(target, "minimum_remaining_lifetime")?;
+                    let seconds = match lifetime.get_field_by_name("seconds").as_deref() {
+                        Some(Value::I64(value)) => *value,
+                        _ => 0,
+                    };
+                    let nanos = match lifetime.get_field_by_name("nanos").as_deref() {
+                        Some(Value::I32(value)) => *value,
+                        _ => 0,
+                    };
+                    ensure!(
+                        (30..=3600).contains(&seconds) && nanos == 0,
+                        "invalid credential lifetime"
+                    );
+                }
+                name
+            }
             "DeleteProvider" => {
                 let name = text(target, "name")?;
                 if connection_id(&name).is_none() {

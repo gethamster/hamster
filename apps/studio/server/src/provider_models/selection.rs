@@ -82,7 +82,9 @@ pub(super) fn hosted_provider_unusable_reason(
             HostedProviderUnusableReason::ProviderNotSupportedOnHostedTransport,
         ));
     }
-    if studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none() {
+    let relay = studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_some();
+    let sandbox = studio_identity::sandbox_access::SandboxAccess::from_env().is_some();
+    if !relay && !sandbox {
         return Ok(Some(
             HostedProviderUnusableReason::HostedProviderTransportNotConfigured,
         ));
