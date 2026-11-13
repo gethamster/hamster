@@ -4,12 +4,7 @@
 //! and the call's reservation stayed charged until its deadline. The receipt now goes
 //! through a durable outbox where the tenant has a directory for one, and is otherwise
 //! sent again for a bounded time. Studio accepts the same receipt more than once.
-use crate::{
-    authority::{Refused, Unavailable},
-    config::Tenant,
-    contract::Completion,
-    outbox::Outbox,
-};
+use crate::{authority::Unavailable, config::Tenant, contract::Completion, outbox::Outbox};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -96,11 +91,7 @@ async fn deliver(tenant: &Tenant, entry: &Value) -> anyhow::Result<()> {
         .await;
     match sent {
         Ok(_) => Ok(()),
-        Err(error)
-            if error
-                .downcast_ref::<Refused>()
-                .is_some_and(|refused| refused.0.is_client_error()) =>
-        {
+        Err(error) if crate::authority::is_refusal(&error) => {
             tracing::warn!(
                 call_id = %entry["receipt"]["call_id"],
                 %error,

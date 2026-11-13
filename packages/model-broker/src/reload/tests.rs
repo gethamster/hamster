@@ -401,11 +401,11 @@ fn billed(directory: &Path, tenants: &[(&str, &str)]) -> serde_json::Value {
 }
 
 /// A call in progress holds the tenant it was admitted with, and so its outboxes. A
-/// tenant that names its directory again gets the same outbox, so the call and the new
-/// table share one lock and send a receipt once.
+/// tenant that names its directory again, by its path or through a symlink to it, gets
+/// the same outbox, so the call and the new table share one lock and send a receipt once.
 #[tokio::test]
 async fn a_tenant_naming_its_directory_again_gets_the_same_outbox_and_one_delivery() {
-    let cases: [(&str, &[Step]); 2] = [
+    let cases: [(&str, &[Step]); 3] = [
         (
             "removed and added again",
             &[&[("one", "one-billing")], &[], &[("one", "one-billing")]],
@@ -414,9 +414,15 @@ async fn a_tenant_naming_its_directory_again_gets_the_same_outbox_and_one_delive
             "moved away and back",
             &[&[("one", "a")], &[("one", "b")], &[("one", "a")]],
         ),
+        (
+            "moved to a symlink of its directory",
+            &[&[("one", "a")], &[("one", "link-to-a")]],
+        ),
     ];
     for (case, steps) in cases {
         let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("a")).unwrap();
+        std::os::unix::fs::symlink("a", directory.path().join("link-to-a")).unwrap();
         let path = write_config(directory.path(), &billed(directory.path(), steps[0]));
         let broker = Broker::load(&path).unwrap();
         let mut watcher = broker.watcher(path.clone());
@@ -455,6 +461,46 @@ async fn a_tenant_naming_its_directory_again_gets_the_same_outbox_and_one_delive
                 held.completions.as_ref().unwrap(),
                 now.completions.as_ref().unwrap()
             ),
+            "{case}"
+        );
+    }
+}
+
+/// A directory reached through a symlink is the directory it resolves to: it has one
+/// owner whatever path names it, and a tenant naming it through another path is left out
+/// and counted, for a billing directory and for another tenant's completion directory.
+#[tokio::test]
+async fn a_directory_reached_through_a_symlink_belongs_to_its_first_owner() {
+    for (case, alias, target) in [
+        ("billing directory", "link-to-r", "r"),
+        (
+            "another tenant's completion directory",
+            "link-to-completions",
+            "r/completions",
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(directory.path().join(target)).unwrap();
+        std::os::unix::fs::symlink(directory.path().join(target), directory.path().join(alias))
+            .unwrap();
+        let path = write_config(
+            directory.path(),
+            &billed(directory.path(), &[("one", "r"), ("three", alias)]),
+        );
+        let broker = Broker::load(&path).unwrap();
+        assert_eq!(served(&broker), ["one"], "{case}");
+        let table = broker.table();
+        assert_eq!(table.skipped.len(), 1, "{case}");
+        assert_eq!(table.skipped[0].entry, "three", "{case}");
+        assert!(
+            table.skipped[0].rule.contains("belongs to another tenant"),
+            "{case}: {}",
+            table.skipped[0].rule
+        );
+        // Nothing that three could have written is sent by one: three never ran.
+        assert_eq!(
+            readiness(&broker).await,
+            ready(&digest(&path), 1, None),
             "{case}"
         );
     }
@@ -601,7 +647,23 @@ async fn a_broker_with_no_tenants_is_ready_and_refuses_every_call() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+/// The readiness answer of `broker` once it is `expected`, or the last one after two
+/// seconds of waiting for its watcher.
+async fn readiness_becomes(
+    broker: &Broker,
+    expected: (StatusCode, serde_json::Value),
+) -> (StatusCode, serde_json::Value) {
+    for _ in 0..80 {
+        let answer = readiness(broker).await;
+        if answer == expected {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    readiness(broker).await
+}
+
+#[tokio::test]
 async fn readiness_reports_what_the_watcher_loaded_skipped_and_refused() {
     let directory = tempfile::tempdir().unwrap();
     let path = write_config(
@@ -609,25 +671,40 @@ async fn readiness_reports_what_the_watcher_loaded_skipped_and_refused() {
         &tenants_config(directory.path(), &["one"]),
     );
     let broker = Broker::load(&path).unwrap();
-    broker.watch(path.clone());
+    broker
+        .watch_every(path.clone(), Duration::from_millis(20))
+        .unwrap();
     assert_eq!(readiness(&broker).await, ready(&digest(&path), 0, None));
     let mut config = tenants_config(directory.path(), &["one", "two"]);
     config["tenants"][1]["connections"][0]["models"] = json!([]);
     write_config(directory.path(), &config);
-    tokio::time::sleep(Duration::from_secs(6)).await;
     let partial = digest(&path);
-    assert_eq!(readiness(&broker).await, ready(&partial, 1, None));
+    let expected = ready(&partial, 1, None);
+    assert_eq!(readiness_becomes(&broker, expected.clone()).await, expected);
     // A file with no tenants is valid: it is loaded and the broker stays ready.
     write_config(directory.path(), &tenants_config(directory.path(), &[]));
-    tokio::time::sleep(Duration::from_secs(5)).await;
     let empty = digest(&path);
-    assert_eq!(readiness(&broker).await, ready(&empty, 0, None));
+    let expected = ready(&empty, 0, None);
+    assert_eq!(readiness_becomes(&broker, expected.clone()).await, expected);
     write_private(&path, b"[]");
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&empty, 0, Some(&digest(&path)))
-    );
+    let expected = ready(&empty, 0, Some(&digest(&path)));
+    assert_eq!(readiness_becomes(&broker, expected.clone()).await, expected);
+    // Bytes that are not UTF-8 are a malformed file, refused with its digest.
+    write_private(&path, b"{\"tenants\": \"\xff\xfe\"}");
+    let expected = ready(&empty, 0, Some(&digest(&path)));
+    assert_eq!(readiness_becomes(&broker, expected.clone()).await, expected);
+    // A file the broker may not read (others can read it) has no digest: the answer
+    // stays as it was.
+    let open = path.with_extension("open");
+    std::fs::write(
+        &open,
+        tenants_config(directory.path(), &["one"]).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    std::fs::rename(&open, &path).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(readiness(&broker).await, expected);
 }
 
 #[tokio::test]
@@ -714,7 +791,7 @@ fn served(broker: &Broker) -> Vec<String> {
 async fn an_entry_failing_its_own_rules_is_skipped_alone() {
     use std::os::unix::fs::PermissionsExt;
     type Patch = fn(&Path, &mut serde_json::Value);
-    let cases: [(&str, Patch); 14] = [
+    let cases: [(&str, Patch); 16] = [
         ("unknown field", |_, two| two["extra"] = json!(1)),
         ("ingress digest form", |_, two| {
             two["ingress_token_sha256"] = json!("not-a-digest")
@@ -760,6 +837,13 @@ async fn an_entry_failing_its_own_rules_is_skipped_alone() {
             bill(dir, two, "billing");
             two["billing"]["outbox_dir"] = json!("relative");
         }),
+        ("billing outbox not in normal form", |dir, two| {
+            bill(dir, two, "x/../billing")
+        }),
+        ("ingress digest in upper case", |_, two| {
+            two["ingress_token_sha256"] =
+                json!(two["ingress_token_sha256"].as_str().unwrap().to_uppercase())
+        }),
     ];
     for (case, patch) in cases {
         let directory = tempfile::tempdir().unwrap();
@@ -792,7 +876,7 @@ async fn an_entry_failing_its_own_rules_is_skipped_alone() {
 #[tokio::test]
 async fn entries_in_a_conflict_are_all_skipped() {
     type Patch = fn(&Path, &mut serde_json::Value);
-    let cases: [(&str, Patch); 8] = [
+    let cases: [(&str, Patch); 12] = [
         ("duplicate tenant id", |_, config| {
             config["tenants"][2]["tenant_id"] = json!("two")
         }),
@@ -800,6 +884,25 @@ async fn entries_in_a_conflict_are_all_skipped() {
             config["tenants"][2]["ingress_token_sha256"] =
                 config["tenants"][1]["ingress_token_sha256"].clone()
         }),
+        ("shared ingress credential in upper case", |_, config| {
+            config["tenants"][2]["ingress_token_sha256"] = json!(
+                config["tenants"][1]["ingress_token_sha256"]
+                    .as_str()
+                    .unwrap()
+                    .to_uppercase()
+            )
+        }),
+        (
+            "shared ingress credential with a trailing space",
+            |_, config| {
+                config["tenants"][2]["ingress_token_sha256"] = json!(format!(
+                    "{} ",
+                    config["tenants"][1]["ingress_token_sha256"]
+                        .as_str()
+                        .unwrap()
+                ))
+            },
+        ),
         (
             "authority equal to another entry's ingress credential",
             |dir, _| write_private(&dir.join("two.authority"), ingress("three").as_bytes()),
@@ -820,6 +923,17 @@ async fn entries_in_a_conflict_are_all_skipped() {
             bill(dir, &mut config["tenants"][1], "receipts");
             bill(dir, &mut config["tenants"][2], "receipts/completions");
         }),
+        ("one billing outbox spelled two ways", |dir, config| {
+            bill(dir, &mut config["tenants"][1], "receipts");
+            bill(dir, &mut config["tenants"][2], "x/../receipts");
+        }),
+        (
+            "one directory for two kinds of receipt, spelled two ways",
+            |dir, config| {
+                bill(dir, &mut config["tenants"][1], "receipts");
+                bill(dir, &mut config["tenants"][2], "receipts/z/../completions");
+            },
+        ),
         ("shared ingress, the partner also malformed", |_, config| {
             config["tenants"][2]["ingress_token_sha256"] =
                 config["tenants"][1]["ingress_token_sha256"].clone();
@@ -1010,4 +1124,88 @@ async fn a_tenant_that_cannot_start_is_skipped_until_an_input_changes() {
     watcher.tick();
     assert_eq!(served(&broker), ["one", "two"]);
     assert_eq!(readiness(&broker).await, ready(&digest(&path), 0, None));
+}
+
+/// Runs `work` on a thread of its own and returns what it returns, failing the test when
+/// it takes more than five seconds, so a read that blocks fails rather than hangs.
+fn within_seconds<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    result
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the load blocked")
+}
+
+/// An authority path that would block when opened (a FIFO) is an authority file that
+/// cannot be read: its entry is left out at start and at reload, the other entries load,
+/// and a later file loads as usual.
+#[tokio::test]
+async fn an_authority_path_that_blocks_is_unreadable_and_holds_no_load() {
+    let directory = tempfile::tempdir().unwrap();
+    let fifo = directory.path().join("two.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "a FIFO is made");
+    let mut blocked = tenants_config(directory.path(), &["one", "two"]);
+    blocked["tenants"][1]["studio_authority_file"] = json!(fifo);
+    let path = write_config(directory.path(), &blocked);
+    let broker = within_seconds({
+        let path = path.clone();
+        move || Broker::load(&path).unwrap()
+    });
+    assert_eq!(served(&broker), ["one"]);
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), 1, None));
+
+    let watcher = broker.watcher(path.clone());
+    blocked["tenants"][0]["connections"][0]["revision"] = json!(2);
+    write_config(directory.path(), &blocked);
+    let mut watcher = within_seconds(move || {
+        let mut watcher = watcher;
+        watcher.tick();
+        watcher
+    });
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), 1, None));
+    write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one", "two"]),
+    );
+    within_seconds(move || watcher.tick());
+    assert_eq!(served(&broker), ["one", "two"]);
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), 0, None));
+}
+
+/// A skipped entry's id is shown escaped and bounded, so an id with a line break cannot
+/// forge a log line, and a normal id reads as written.
+#[tokio::test]
+async fn a_skipped_id_is_shown_escaped_on_one_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = tenants_config(directory.path(), &["one", "two", "three"]);
+    let forged = "two\n2026-11-13T00:00:00Z  WARN configuration_loaded forged";
+    config["tenants"][1]["tenant_id"] = json!(forged);
+    config["tenants"][2]["tenant_id"] = json!("x".repeat(100));
+    let path = write_config(directory.path(), &config);
+    let logs = Logs::capture();
+    let broker = Broker::load(&path).unwrap();
+    let table = broker.table();
+    let labels: Vec<_> = table.skipped.iter().map(|s| s.entry.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            r"two\n2026-11-13T00:00:00Z  WARN configuration_loaded forged".to_owned(),
+            format!("{}…", "x".repeat(64)),
+        ]
+    );
+    let skipped = logs.lines("tenant_skipped");
+    assert_eq!(skipped.len(), 2, "{skipped:#?}");
+    assert_eq!(
+        logs.lines("").len(),
+        3,
+        "one loaded line and one per skipped entry"
+    );
+    assert!(skipped[0].contains(r"tenant=two\n2026"), "{skipped:#?}");
 }

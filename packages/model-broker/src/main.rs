@@ -37,7 +37,7 @@ async fn main() -> anyhow::Result<()> {
     // Once running, the broker loads a changed configuration without a restart, and its
     // reload and delivery tasks run until the process exits, through any handover time.
     let broker = Broker::load(&path)?;
-    broker.watch(path);
+    broker.watch(path)?;
     let app = broker.router().merge(version::route(version::Version::of(
         "model-broker",
         option_env!("GIT_SHA"),

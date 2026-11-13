@@ -35,8 +35,8 @@ impl Config {
     /// Checks this billing against the authority files already read; opens nothing.
     pub fn validate(self, authorities: &crate::config::Authorities) -> anyhow::Result<Binding> {
         ensure!(
-            self.outbox_dir.is_absolute(),
-            "billing outbox must be absolute"
+            crate::config::is_normal_directory(&self.outbox_dir),
+            "billing outbox must be an absolute path in normal form"
         );
         Ok(Binding {
             authority: authority::Binding::new(
@@ -137,7 +137,9 @@ mod tests {
                 base: server.uri(),
                 token: zeroize::Zeroizing::new("local-fixture".into()),
             },
-            outbox: Arc::new(Outbox::at(directory.path().to_path_buf(), Settled::Archive)),
+            outbox: Arc::new(
+                Outbox::open(directory.path().to_path_buf(), Settled::Archive).unwrap(),
+            ),
             tenant: "one".to_owned(),
         };
         let later = || Instant::now() + std::time::Duration::from_secs(60);

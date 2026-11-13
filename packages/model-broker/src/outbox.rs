@@ -4,7 +4,12 @@
 //! A delivery round and every later receipt deliver whatever is still pending.
 use anyhow::ensure;
 use serde_json::Value;
-use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::time::Instant;
 
 /// What happens to an entry once it is delivered.
@@ -22,23 +27,29 @@ pub(crate) struct Outbox {
     delivery: tokio::sync::Mutex<()>,
 }
 
-impl Outbox {
-    /// Opens `dir` as an outbox private to this user, creating it if needed.
-    pub fn open(dir: PathBuf, settled: Settled) -> anyhow::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        ensure!(dir.is_absolute(), "outbox directory must be absolute");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        Ok(Self::at(dir, settled))
-    }
+/// Creates `dir` if needed, private to this user, and returns the directory it resolves
+/// to: every symlink on the way followed, so two spellings of one directory are one path.
+fn resolve(dir: &Path) -> anyhow::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    ensure!(dir.is_absolute(), "outbox directory must be absolute");
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(std::fs::canonicalize(dir)?)
+}
 
-    /// An outbox in a directory that already exists.
-    pub fn at(dir: PathBuf, settled: Settled) -> Self {
+impl Outbox {
+    fn new(dir: PathBuf, settled: Settled) -> Self {
         Self {
             dir,
             settled,
             delivery: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// An outbox at `dir` outside any registry, as a test or a restarted process opens it.
+    #[cfg(test)]
+    pub fn open(dir: PathBuf, settled: Settled) -> anyhow::Result<Self> {
+        Ok(Self::new(resolve(&dir)?, settled))
     }
 
     #[cfg(test)]
@@ -78,10 +89,12 @@ impl Outbox {
     }
 
     /// Gives each pending entry that `owns` accepts to `deliver`, and settles the ones it
-    /// accepts. An entry `owns` refuses is left pending. Delivery stops at the first
-    /// entry `deliver` fails, which stays pending and is returned as the error, and takes
-    /// no further entry once `until` has passed; a delivery in flight is never cut short.
-    /// What is left goes out on the next flush.
+    /// accepts. An entry `owns` refuses is left pending. An entry the authority refuses
+    /// (a 4xx: its word on that receipt) is left pending too, and delivery goes on to the
+    /// next. Any other failure (no answer, a timeout, a 5xx) stops delivery there: the
+    /// authority is down. Delivery takes no further entry once `until` has passed; a
+    /// delivery in flight is never cut short. What is left goes out on the next flush.
+    /// The error is the first failure, when an entry of this owner stays pending.
     pub async fn flush<F, Fut>(
         &self,
         owns: impl Fn(&Value) -> bool,
@@ -93,6 +106,7 @@ impl Outbox {
         Fut: Future<Output = anyhow::Result<()>>,
     {
         let _delivery = self.delivery.lock().await;
+        let mut refused = None;
         // Archived entries must not consume the pending batch.
         for entry in std::fs::read_dir(&self.dir)?
             .filter(|entry| {
@@ -111,37 +125,41 @@ impl Outbox {
             if !owns(&receipt) {
                 continue;
             }
-            deliver(receipt).await?;
+            if let Err(error) = deliver(receipt).await {
+                if !crate::authority::is_refusal(&error) {
+                    return Err(error);
+                }
+                refused.get_or_insert(error);
+                continue;
+            }
             match self.settled {
                 Settled::Archive => std::fs::rename(&path, path.with_extension("settled"))?,
                 Settled::Remove => std::fs::remove_file(&path)?,
             }
             std::fs::File::open(&self.dir)?.sync_all()?;
         }
-        Ok(())
+        refused.map_or(Ok(()), Err)
     }
 }
 
-/// The broker's outboxes for the life of the process. A directory belongs to the tenant
-/// and the kind of receipt that first open it, and has one outbox, so one `delivery`
-/// lock serialises every writer and deliverer of it.
+/// The broker's outboxes for the life of the process, by the directory each resolves to.
+/// A directory belongs to the tenant and the kind of receipt that first open it, and has
+/// one outbox, so one `delivery` lock serialises every writer and deliverer of it,
+/// however the configuration spells its path.
 #[derive(Default)]
 pub(crate) struct Outboxes(std::sync::Mutex<HashMap<PathBuf, (String, Arc<Outbox>)>>);
 
 impl Outboxes {
     /// The outbox at `dir` for `tenant`'s `settled` receipts: opened the first time, the
-    /// same one after. A directory another tenant or the other kind opened is refused.
-    pub fn get(
-        &self,
-        dir: &std::path::Path,
-        tenant: &str,
-        settled: Settled,
-    ) -> anyhow::Result<Arc<Outbox>> {
+    /// same one after, for any path that resolves to the same directory. A directory
+    /// another tenant or the other kind opened is refused.
+    pub fn get(&self, dir: &Path, tenant: &str, settled: Settled) -> anyhow::Result<Arc<Outbox>> {
         let mut open = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((owner, outbox)) = open.get(dir) {
+        let dir = resolve(dir)?;
+        if let Some((owner, outbox)) = open.get(&dir) {
             ensure!(
                 owner == tenant,
                 "outbox directory belongs to another tenant in this process"
@@ -152,8 +170,8 @@ impl Outboxes {
             );
             return Ok(outbox.clone());
         }
-        let outbox = Arc::new(Outbox::open(dir.to_path_buf(), settled)?);
-        open.insert(dir.to_path_buf(), (tenant.to_owned(), outbox.clone()));
+        let outbox = Arc::new(Outbox::new(dir.clone(), settled));
+        open.insert(dir, (tenant.to_owned(), outbox.clone()));
         Ok(outbox)
     }
 }
@@ -206,7 +224,7 @@ mod tests {
 
         // A new process on the same directory delivers each entry once.
         let delivered = AtomicUsize::new(0);
-        let restarted = Outbox::at(directory.path().join("outbox"), Settled::Remove);
+        let restarted = Outbox::open(directory.path().join("outbox"), Settled::Remove).unwrap();
         for _ in 0..2 {
             restarted
                 .flush(
@@ -224,6 +242,64 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(delivered.load(Ordering::SeqCst), 2);
+    }
+
+    /// A receipt its authority refuses (a 4xx) stays pending at every flush without holding
+    /// back the receipts behind it. An authority that answers with its own failure (a 5xx)
+    /// stops the flush at the first receipt it tries.
+    #[tokio::test]
+    async fn a_refused_entry_stays_and_the_entries_behind_it_go_out() {
+        use crate::authority::Refused;
+        use reqwest::StatusCode;
+        let directory = tempfile::tempdir().unwrap();
+        let outbox = Outbox::open(directory.path().join("outbox"), Settled::Remove).unwrap();
+        for id in ["a", "b", "c", "d"] {
+            outbox.put(id, &json!({"id":id}), |_| true).await.unwrap();
+        }
+        let delivered = std::sync::Mutex::new(Vec::new());
+        for _ in 0..5 {
+            let flushed = outbox
+                .flush(
+                    |_| true,
+                    |entry| {
+                        let delivered = &delivered;
+                        async move {
+                            if entry["id"] == "a" {
+                                return Err(Refused(StatusCode::UNPROCESSABLE_ENTITY).into());
+                            }
+                            delivered.lock().unwrap().push(entry["id"].clone());
+                            Ok(())
+                        }
+                    },
+                    later(),
+                )
+                .await;
+            assert!(flushed.is_err(), "the refused entry is reported");
+        }
+        let mut sent = delivered.lock().unwrap().clone();
+        sent.sort_by_key(|id| id.to_string());
+        assert_eq!(sent, vec![json!("b"), json!("c"), json!("d")]);
+        assert!(directory.path().join("outbox/a.json").exists());
+
+        outbox.put("e", &json!({"id":"e"}), |_| true).await.unwrap();
+        let tried = AtomicUsize::new(0);
+        let down = outbox
+            .flush(
+                |_| true,
+                |_| {
+                    let tried = &tried;
+                    async move {
+                        tried.fetch_add(1, Ordering::SeqCst);
+                        Err::<(), _>(Refused(StatusCode::INTERNAL_SERVER_ERROR).into())
+                    }
+                },
+                later(),
+            )
+            .await;
+        assert!(down.is_err());
+        assert_eq!(tried.load(Ordering::SeqCst), 1);
+        assert!(directory.path().join("outbox/a.json").exists());
+        assert!(directory.path().join("outbox/e.json").exists());
     }
 
     /// Delivers `outbox`'s entries owned by "one", each taking 30 ms, within `budget` ms.

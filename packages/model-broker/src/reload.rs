@@ -82,7 +82,7 @@ impl Runtime {
                         Ok(tenant) => Arc::new(tenant),
                         Err(error) => {
                             table.skipped.push(Skipped {
-                                entry: id,
+                                entry: config::label(&id),
                                 rule: format!("{error:#}"),
                             });
                             continue;
@@ -105,7 +105,8 @@ struct Refused {
 /// Everything validation reads: the SHA-256 of the configuration's bytes and, for each
 /// authority file it names, the SHA-256 of that file's bytes or why it could not be read.
 /// The configuration is validated again only when this changes.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Inputs {
     pub sha256: String,
     authorities: Vec<(PathBuf, Result<String, String>)>,
@@ -119,7 +120,8 @@ struct Files {
 }
 impl Files {
     /// Reads the configuration at `path` with the private, bounded read. A file that
-    /// breaks the read rules has no digest: the error is why.
+    /// breaks the read rules has no digest: the error is why. A file read whole has its
+    /// digest, whatever its bytes are; bytes that are not JSON (or not UTF-8) refuse it.
     fn read(path: &Path) -> anyhow::Result<Self> {
         let raw = config::private_file(path, 1024 * 1024)?;
         let config = Config::parse(&raw);
@@ -129,14 +131,14 @@ impl Files {
                 .into_iter()
                 .map(|file| {
                     let read =
-                        config::private_file(&file, 256).map_err(|error| format!("{error:#}"));
+                        config::private_text(&file, 256).map_err(|error| format!("{error:#}"));
                     (file, read)
                 })
                 .collect(),
             Err(_) => Authorities::new(),
         };
         let inputs = Inputs {
-            sha256: hex::encode(Sha256::digest(raw.as_bytes())),
+            sha256: hex::encode(Sha256::digest(&*raw)),
             authorities: authorities
                 .iter()
                 .map(|(file, read)| {
@@ -217,14 +219,26 @@ impl Broker {
     }
     /// Every 5 seconds for the life of the process: loads the configuration file at
     /// `path` when what it reads changed, and runs a delivery round.
-    pub fn watch(&self, path: PathBuf) {
+    pub fn watch(&self, path: PathBuf) -> std::io::Result<()> {
+        self.watch_every(path, TICK)
+    }
+    /// As [`Self::watch`], reading the configuration every `every`. The reads, the
+    /// directories and the clients of a load run on a thread of their own, never on the
+    /// runtime that serves calls: a read that hangs (a dead mount) delays only the next
+    /// load. It holds no call, no delivery round and no stop request, and the process
+    /// ends without waiting for it.
+    pub(crate) fn watch_every(&self, path: PathBuf, every: Duration) -> std::io::Result<()> {
         let mut watcher = self.watcher(path);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(TICK).await;
-                watcher.tick();
-            }
-        });
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::Builder::new()
+            .name("configuration-watcher".to_owned())
+            .spawn(move || {
+                let _runtime = runtime.enter();
+                loop {
+                    std::thread::sleep(every);
+                    watcher.tick();
+                }
+            })?;
         let broker = self.clone();
         tokio::spawn(async move {
             loop {
@@ -232,6 +246,7 @@ impl Broker {
                 tokio::time::sleep(TICK).await;
             }
         });
+        Ok(())
     }
     pub(crate) fn watcher(&self, path: PathBuf) -> Watcher {
         Watcher {
@@ -305,9 +320,10 @@ impl Watcher {
 }
 
 /// One delivery round: each tenant of `table` sends what its outboxes hold, all at once.
-/// A tenant's share stops at its first failed delivery and takes no new receipt after
-/// `ROUND`, so one stalled authority cannot hold the round for long. A tenant a reload
-/// removed is not in it; its receipts stay in its directories.
+/// A tenant's share stops at the first delivery its authority does not answer, passes
+/// over a receipt the authority refuses, and takes no new receipt after `ROUND`, so one
+/// stalled authority cannot hold the round for long. A tenant a reload removed is not in
+/// it; its receipts stay in its directories.
 pub(crate) async fn deliver_pending(table: &Table) {
     let until = Instant::now() + ROUND;
     futures::future::join_all(table.tenants.iter().map(|tenant| async move {

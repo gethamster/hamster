@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -136,7 +136,8 @@ impl EntryKeys {
             federation.google_subject.as_deref()
         })
     }
-    /// The outbox directories the entry names, each with its kind of receipt.
+    /// The outbox directories the entry names, each with its kind of receipt, in their
+    /// lexical normal form, so that a path spelled another way still meets its partner.
     fn outboxes(&self, root: Option<&Path>) -> Vec<(PathBuf, Settled)> {
         let billing = self
             .billing
@@ -147,11 +148,50 @@ impl EntryKeys {
             .as_deref()
             .and_then(|id| crate::completions::directory(id, billing, root));
         billing
-            .map(|dir| (dir.to_path_buf(), Settled::Archive))
+            .map(|dir| (normal_form(dir), Settled::Archive))
             .into_iter()
-            .chain(completions.map(|dir| (dir, Settled::Remove)))
+            .chain(completions.map(|dir| (normal_form(&dir), Settled::Remove)))
             .collect()
     }
+}
+
+/// `path` without `.` components, repeated or trailing separators, and with each `..`
+/// taken against the component before it, as written: no symlink is read.
+fn normal_form(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            component => normal.push(component),
+        }
+    }
+    normal
+}
+
+/// An absolute path written in its normal form: the only form an outbox directory may
+/// take, so that one directory has one spelling in a configuration.
+pub(crate) fn is_normal_directory(path: &Path) -> bool {
+    path.is_absolute() && normal_form(path).as_os_str() == path.as_os_str()
+}
+
+/// The form an ingress digest is compared in between entries: a digest in another case
+/// or with surrounding space is the same credential, though only the lower-case form
+/// loads.
+fn ingress_key(digest: &str) -> String {
+    digest.trim().to_ascii_lowercase()
+}
+
+/// A tenant id as a log line or a reason may show it: escaped, so a line break or a quote
+/// in the configuration cannot forge a line, and at most 64 characters of it.
+pub(crate) fn label(id: &str) -> String {
+    let mut label: String = id.chars().take(64).flat_map(char::escape_debug).collect();
+    if id.chars().nth(64).is_some() {
+        label.push('…');
+    }
+    label
 }
 
 /// The tenant whose own Google identity a connection uses: set for a verified connection
@@ -212,9 +252,9 @@ pub(crate) enum SourceBinding {
 }
 
 /// An entry the loader left out, and the rule it failed. Never a value from the file
-/// besides the tenant id.
+/// besides the tenant id, as a [`label`].
 pub(crate) struct Skipped {
-    /// The tenant id, or `#<position>` when the entry has no readable id.
+    /// The tenant id's label, or `#<position>` when the entry has no readable id.
     pub entry: String,
     pub rule: String,
 }
@@ -226,10 +266,11 @@ pub(crate) struct Validated {
 }
 
 impl Config {
-    /// Parses a configuration. The error names the kind and the place of the fault, never
-    /// a value from the file: the reason is logged when the broker refuses the file.
-    pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
-        let mut config: Self = serde_json::from_str(raw).map_err(|error| {
+    /// Parses a configuration from its bytes; bytes that are not UTF-8 are malformed JSON.
+    /// The error names the kind and the place of the fault, never a value from the file:
+    /// the reason is logged when the broker refuses the file.
+    pub(crate) fn parse(raw: &[u8]) -> anyhow::Result<Self> {
+        let mut config: Self = serde_json::from_slice(raw).map_err(|error| {
             anyhow::anyhow!(
                 "invalid broker configuration: {:?} error at line {} column {}",
                 error.classify(),
@@ -295,8 +336,8 @@ impl Config {
                 Err(error) => validated.skipped.push(Skipped {
                     entry: keys
                         .tenant_id
-                        .clone()
-                        .unwrap_or_else(|| format!("#{index}")),
+                        .as_deref()
+                        .map_or_else(|| format!("#{index}"), label),
                     rule: format!("{error:#}"),
                 }),
             }
@@ -315,7 +356,7 @@ impl Config {
                 && tenant
                     .ingress_token_sha256
                     .bytes()
-                    .all(|c| c.is_ascii_hexdigit()),
+                    .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
             "invalid ingress digest"
         );
         ensure!(
@@ -418,8 +459,8 @@ impl Config {
             root,
         );
         ensure!(
-            completions.as_deref().is_none_or(Path::is_absolute),
-            "outbox directory must be absolute"
+            completions.as_deref().is_none_or(is_normal_directory),
+            "outbox directory must be an absolute path in normal form"
         );
         Ok(Binding {
             id: tenant.tenant_id,
@@ -450,7 +491,11 @@ fn conflicts(
         &mut marked,
         "shared ingress credential",
         entries().filter_map(|(index, keys)| {
-            Some((keys.ingress_token_sha256.as_deref()?, index, index))
+            Some((
+                ingress_key(keys.ingress_token_sha256.as_deref()?),
+                index,
+                index,
+            ))
         }),
     );
     let authority: Vec<_> = keys
@@ -467,10 +512,10 @@ fn conflicts(
     );
     // An authority whose hash is an entry's ingress digest: that entry's Studio would know
     // the other entry's ingress credential. Both are left out.
-    let mut ingress = BTreeMap::<&str, Vec<usize>>::new();
+    let mut ingress = BTreeMap::<String, Vec<usize>>::new();
     for (index, keys) in entries() {
         if let Some(digest) = keys.ingress_token_sha256.as_deref() {
-            ingress.entry(digest).or_default().push(index);
+            ingress.entry(ingress_key(digest)).or_default().push(index);
         }
     }
     for (index, hash) in authority.iter().enumerate() {
@@ -675,7 +720,10 @@ pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(3))
         .build()?)
 }
-pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Zeroizing<String>> {
+/// The bytes of the private file at `path`: an absolute path to a regular file, not a
+/// symlink, readable by this user only, of at most `max` bytes. It is opened without
+/// waiting, so a path that would block when opened (a FIFO) is refused, not waited on.
+pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     use std::{
         io::Read,
         os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -683,17 +731,28 @@ pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Zeroizing<St
     ensure!(path.is_absolute(), "private file path must be absolute");
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.permissions().mode() & 0o077 == 0 && meta.len() <= max,
         "unsafe private file"
     );
-    let mut value = Zeroizing::new(String::new());
-    file.take(max + 1).read_to_string(&mut value)?;
+    let mut value = Zeroizing::new(Vec::new());
+    file.take(max + 1).read_to_end(&mut value)?;
     ensure!(value.len() as u64 <= max, "private file too large");
     Ok(value)
+}
+/// The private file at `path` (see [`private_file`]) as text.
+pub(crate) fn private_text(path: &Path, max: u64) -> anyhow::Result<Zeroizing<String>> {
+    let mut bytes = private_file(path, max)?;
+    match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(error) => {
+            drop(Zeroizing::new(error.into_bytes()));
+            anyhow::bail!("private file is not text")
+        }
+    }
 }
 
 pub(crate) enum CredentialSource {
@@ -763,5 +822,33 @@ mod tests {
             keys.customer_subjects().collect::<Vec<_>>(),
             ["222222222222222222"]
         );
+    }
+
+    /// An outbox directory loads only in its normal form, and every other spelling of it
+    /// is compared in that form.
+    #[test]
+    fn an_outbox_directory_has_one_spelling() {
+        assert!(is_normal_directory(Path::new("/var/outbox")));
+        for other in [
+            "/var/outbox/",
+            "/var//outbox",
+            "/var/./outbox",
+            "/var/x/../outbox",
+            "var/outbox",
+        ] {
+            assert!(!is_normal_directory(Path::new(other)), "{other}");
+        }
+        for other in [
+            "/var/outbox/",
+            "/var//outbox",
+            "/var/./outbox",
+            "/var/x/../outbox",
+        ] {
+            assert_eq!(
+                normal_form(Path::new(other)),
+                Path::new("/var/outbox"),
+                "{other}"
+            );
+        }
     }
 }

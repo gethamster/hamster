@@ -397,10 +397,13 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
                 base,
                 token: zeroize::Zeroizing::new("billing-only".to_owned()),
             },
-            outbox: Arc::new(super::outbox::Outbox::at(
-                outbox.path().to_path_buf(),
-                super::outbox::Settled::Archive,
-            )),
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
+            ),
             tenant: "one".to_owned(),
         }));
         f.claim(f.lease()).await;
@@ -1089,7 +1092,7 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         let outbox = config.outbox_dir.clone();
         let authorities: super::config::Authorities = [(
             config.authority_file.clone(),
-            super::config::private_file(&config.authority_file, 256).map_err(|e| e.to_string()),
+            super::config::private_text(&config.authority_file, 256).map_err(|e| e.to_string()),
         )]
         .into();
         let binding = config.validate(&authorities).unwrap();
