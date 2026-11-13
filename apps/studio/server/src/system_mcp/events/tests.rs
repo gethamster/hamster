@@ -2340,6 +2340,7 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
             &json!({"grantors": action}),
         )
         .await?;
+        assert!(listed.get("guidance").is_none(), "{listed}");
         let entries = listed["teammates"].as_array().unwrap();
         assert_eq!(
             entries
@@ -2501,6 +2502,12 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(empty["teammates"], json!([]));
+    assert!(empty.get("you").is_none(), "{empty}");
+    assert_eq!(
+        empty["guidance"],
+        "Nobody reachable from Events can grant approve. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting.",
+        "{empty}"
+    );
     Ok(())
 }
 
@@ -2543,6 +2550,7 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
             )
             .await?;
             assert_eq!(read["you"]["grant"]["role"]["name"], role, "{read}");
+            assert!(read.get("guidance").is_none(), "{read}");
             let actions = read["you"]["grant"]["role"]["actions"].as_array().unwrap();
             assert!(actions.contains(&json!(action)), "{read}");
             assert_eq!(read["you"]["grant"]["resource"]["id"], json!(project));
@@ -2596,6 +2604,11 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(received["from"]["memberId"], json!(sender.actor_id));
+    // The message names the prefix that reads grantors in its own project from any connection.
+    assert_eq!(
+        received["sentIn"]["path"],
+        json!(format!("projects/{}/", sender.project_id))
+    );
     let trusted = crate::team_messages::execute(
         &scoped(&state, &admin),
         &admin,

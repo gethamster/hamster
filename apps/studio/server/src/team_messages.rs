@@ -137,7 +137,7 @@ async fn teammates(
          ORDER BY cardinality(actions),name,id",
     )
     .bind(grant.org_id)
-    .bind(action)
+    .bind(&action)
     .bind(&crate::authz::SEEDED_ROLE_NAMES[..])
     .fetch_all(&mut *conn)
     .await?;
@@ -226,6 +226,12 @@ async fn teammates(
         result["you"] = json!({"grant": {
             "role": {"id": id, "name": name, "actions": actions}, "resource": resource,
         }});
+    } else if teammates.is_empty() {
+        // The next step belongs where the bot reads that nobody can grant it, as a send's guidance does.
+        result["guidance"] = json!(format!(
+            "Nobody reachable from {} can grant {action}. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting.",
+            resource["name"].as_str().unwrap_or("this project")
+        ));
     }
     Ok(result)
 }
@@ -572,7 +578,9 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         "body": body(id, &row)?,
         "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
         "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
-        "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project")},
+        // `path` reaches the message's project from any connection, as `read projects` gives it.
+        "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
+                   "path": format!("projects/{}/", row.get::<Uuid, _>("project_id"))},
     });
     if let Some(yours) = yours {
         message["yourState"] = json!(yours.get::<String, _>("state"));
