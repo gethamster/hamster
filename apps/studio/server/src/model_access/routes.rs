@@ -165,6 +165,7 @@ fn available_providers(hosted: bool, native: bool, _direct: bool) -> Vec<&'stati
 }
 async fn change(
     State(state): State<AppState>,
+    Extension(native): Extension<Option<vertex::Config>>,
     user: CurrentUser,
     Path((org, id)): Path<(Uuid, Uuid)>,
     Json(args): Json<Value>,
@@ -193,6 +194,25 @@ async fn change(
             sqlx::query("UPDATE model_connections SET is_default=true,authorized_by=$2,updated_at=now() WHERE id=$1").bind(id).bind(user.user_id).execute(&mut *tx).await?;
         }
         "revoke" => {
+            // With `platform_connection: "derived"` the platform provides this connection,
+            // and an administrator can neither create nor enroll another, so revoking it
+            // would leave the organization with no hosted model until the operator repairs it.
+            if row.get::<String, _>("state") != "revoked"
+                && native.as_ref().is_some_and(|cfg| {
+                    cfg.derived_connection_only
+                        && id
+                            == connections::platform_connection_id(
+                                &cfg.admission.tenant,
+                                org,
+                                vertex::PROVIDER,
+                            )
+                })
+            {
+                return Err(AppError::Conflict(
+                    "This AI model connection belongs to the platform, so an administrator can’t revoke it."
+                        .into(),
+                ));
+            }
             sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+1,updated_at=now() WHERE id=$1 AND state<>'revoked'").bind(id).execute(&mut *tx).await?;
         }
         _ => return Err(AppError::Forbidden),
