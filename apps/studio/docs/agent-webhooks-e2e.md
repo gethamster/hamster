@@ -102,7 +102,9 @@ Each connected client should then report, in this order:
 | `thread.updated started` | The thread started | nothing |
 | `thread.updated question` | which thread, the question, and the Studio link | Answer in Grok or Dots. The client makes the event's `answerWith` call with your answer. |
 | `thread.updated started` / `progress` | Work continues; progress at most every 30 s | nothing |
-| `thread.updated completed` | The thread finished | Open `studioUrl` to review |
+| `thread.updated completed` | The thread finished, and whether its change is ready to submit for review | Open `studioUrl` to review |
+| `thread.updated available` | The change became ready to submit for review after the thread finished | Open the change's link to review and submit it |
+| `thread.updated held` | The change conflicts with its base branch, or its approved revision no longer applies | Ask the thread to merge the base branch, or open the change's link |
 
 Answer once from Grok and once from Dots (on a second thread) to check both clients.
 A question asked of a teammate names the thread and the question, and has no

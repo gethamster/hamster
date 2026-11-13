@@ -166,6 +166,27 @@ async fn evidence_from_an_earlier_revision_does_not_validate_the_final_code() {
 }
 
 #[tokio::test]
+async fn a_run_on_uncommitted_changes_does_not_validate_any_delivered_code() {
+    let s = Sandbox::new();
+    std::fs::write(s.workspace().join("README"), "v2").unwrap();
+    let dirty = s.run("uncommitted", &["sh", "-c", "exit 0"]).await.unwrap();
+    assert!(dirty.passed());
+    let refused = s.cite(&["uncommitted"]).unwrap_err().to_string();
+    assert!(refused.contains("uncommitted changes"), "{refused}");
+    assert!(refused.contains(&workspace_key(&s)), "{refused}");
+    // Different uncommitted bytes on the same commit: the run tested neither them
+    // nor the commit.
+    std::fs::write(s.workspace().join("README"), "v3").unwrap();
+    let refused = s.cite(&["uncommitted"]).unwrap_err().to_string();
+    assert!(refused.contains("uncommitted changes"), "{refused}");
+    s.commit();
+    let stale = s.cite(&["uncommitted"]).unwrap_err().to_string();
+    assert!(stale.contains("rerun validation"), "{stale}");
+    s.run("committed", &["sh", "-c", "exit 0"]).await.unwrap();
+    s.cite(&["committed"]).unwrap();
+}
+
+#[tokio::test]
 async fn an_operation_replays_its_record_and_never_names_another_command() {
     let s = Sandbox::new();
     let counter = s.dir.path().join("count");
