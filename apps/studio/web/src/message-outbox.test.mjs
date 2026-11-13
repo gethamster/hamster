@@ -101,6 +101,9 @@ test('a copy shown while the message is on its way settles it whatever answer fo
   assert.equal(store.size, 0, 'the copy after an unconfirmed answer releases it too');
 });
 
+/** A failed answer as `api.ts` throws it: the server's sentence, its status and `stored`. */
+const failure = (sentence, status, stored = false) => Object.assign(new Error(sentence), { status, stored });
+
 test('stored: a 409 with stored is handed to the stored copy, not returned to the field', () => {
   const { outbox, store } = outboxOver();
   outbox.reserve(scope, value());
@@ -112,16 +115,34 @@ test('stored: a 409 with stored is handed to the stored copy, not returned to th
   assert.deepEqual(states(outbox, [{ ...copy('op-1'), undelivered: { operationId: 'op-1' } }]), []);
 });
 
-test('refused: the reservation is released and the text and files come back exactly, once', () => {
+test('stored but not delivered: the accepted message keeps the server’s sentence as its notice', () => {
+  const { outbox } = outboxOver();
+  outbox.reserve(scope, value());
+  outbox.begin(scope);
+  outbox.finish(scope, failure('Chief’s workspace is starting. Retry your message in a minute.', 503, true));
+  const [bubble] = pendingBubbles(outbox.snapshot(scope), [], 'u1');
+  assert.equal(bubble.notice, 'Chief’s workspace is starting. Retry your message in a minute.');
+  assert.equal(bubble.state, 'accepted');
+  const plain = outboxOver().outbox;
+  plain.reserve(scope, value());
+  plain.begin(scope);
+  plain.finish(scope);
+  assert.equal(pendingBubbles(plain.snapshot(scope), [], 'u1')[0].notice, undefined, 'an accepted answer has no notice');
+});
+
+test('refused: the reservation is released, the text and files come back exactly, once, and the reason stays until the next message', () => {
   const { outbox, store } = outboxOver();
+  const reason = 'The message is longer than this thread accepts. Shorten it.';
   const reserved = outbox.reserve(scope, value());
   outbox.begin(scope);
-  outbox.finish(scope, { status: 409 });
+  outbox.finish(scope, failure(reason, 400));
   assert.equal(store.size, 0);
   assert.deepEqual(states(outbox), [], 'the bubble goes');
-  assert.deepEqual(outbox.takeReturned(scope), reservedMessage(reserved));
+  assert.deepEqual(outbox.takeReturned(scope), { ...reservedMessage(reserved), reason });
   assert.equal(outbox.takeReturned(scope), null);
-  assert.equal(outbox.snapshot(scope), createMessageOutbox({ get: () => null }, () => 0).snapshot(scope), 'nothing is left');
+  assert.equal(outbox.snapshot(scope).refusal, reason, 'the reason stays for later visits');
+  outbox.reserve(scope, value());
+  assert.equal(outbox.snapshot(scope).refusal, null, 'the next message ends it');
 });
 
 test('an expired session returns nothing to the field: the sign-in path keeps the text', () => {

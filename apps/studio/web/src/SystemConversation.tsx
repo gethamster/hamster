@@ -1,4 +1,4 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useEffect,useRef,useState } from "react";
@@ -20,8 +20,10 @@ import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import { FailedTurn } from "./components/FailedTurn";
+import { Button } from "./components/ui/button";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
@@ -50,7 +52,12 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [admissions,setAdmissions]=useState<Admission[]>([]);
   const [sessionEnded,setSessionEnded]=useState(false);
+  // `error` is the composer's own: a send's refusal or uncertain outcome, its size, an ended session.
+  // A refused read is `accessError`, a failed turn `turnError` or `deliveryError`, and an awaited
+  // reply whose reads stopped `stalled` (with the control that restarts them), all shown in the
+  // conversation; `loadError` and `catalogError` show there only when the conversation shows nothing else.
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
+  const [accessError,setAccessError]=useState("");const [turnError,setTurnError]=useState("");const [stalled,setStalled]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   const delivery=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
@@ -80,9 +87,30 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     ownContact.current={...ownContact.current,...change};refreshOwnPresentation();
   }
   function denyOwnResponse(cause:unknown):boolean {
-    if(!(cause instanceof ApiError)||![401,403,404].includes(cause.status))return false;
+    if(!isAccessRefusal(cause))return false;
     updateOwnContact({accessStatus:cause.status,down:true});setResponding(false);return true;
   }
+  /** A refused read of this conversation: the refusal replaces the wait, in the conversation. */
+  function refused(cause:unknown):boolean {
+    if(!denyOwnResponse(cause))return false;
+    setAccessError(userMessage(cause));return true;
+  }
+  /** A failed read of the conversation, by the house rule: a refusal replaces the content; a reply
+   * still awaited is never left on reads that stopped (`stoppedFollowing`); with nothing on screen
+   * the reason shows in place; over the conversation with nothing awaited, nothing more is said. */
+  function failedObservation(cause:unknown){
+    if(refused(cause))return;
+    if(ownResponseWaiting()){stoppedFollowing(cause);return;}
+    if(failedReadOutcome(cause,{shown:events.current.length>0||!!awaitingDelivery.current,started:false})==="in-place")setLoadError(userMessage(cause));
+  }
+  /** The reads that follow an awaited reply stopped (a failure that is not retried, or the
+   * give-up): say so in the conversation beside the control that restarts them, and release Send
+   * as a failed status read always has. */
+  function stoppedFollowing(cause:unknown){
+    setStalled(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
+  }
+  /** The window-focus and online recovery of the open conversation; the stalled line's control runs it too. */
+  const resumeReads=useRef(()=>{});
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now());
   function ownResponseWaiting():boolean {
     const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
@@ -102,6 +130,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     setOutbox(current=>current&&receivedPendingMessage(next,current)?null:current);
     setAdmissions(current=>current.filter(item=>!receivedPendingMessage(next,{...item,seen:[]})));
     if(runtimeEvent)ownResponse.current=observeChiefResponse([runtimeEvent],ownResponse.current);
+    if(runtimeEvent?.type==="turn.started")setTurnError("");
     refreshOwnPresentation();
     const waiting=ownResponseWaiting();
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
@@ -112,7 +141,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     const conversation=await request<Conversation>(`/api/v1/conversations/${id}`,{signal});
     if(signal.aborted||generation.current!==current)return;
     ownResponse.current=observeChiefResponse(conversation.events||[],ownResponse.current,conversation.agentSessionId??null);
-    updateOwnContact({receivedAt:Date.now(),accessStatus:null});
+    updateOwnContact({receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
     const cursor=conversation.streamCursor;
     if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
     const merged=mergeAgentHistory(events.current,conversation.events||[]);
@@ -142,12 +171,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           if(!isCurrent())return;
           if(!isTransientError(cause))throw cause;
           failures++;
-          if(failures>1)setError(userMessage(cause));
+          // Silent: "Reconnecting to Studio…" says it while the status read retries.
           await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(failures,5)*1000));
           continue;
         }
         if(!isCurrent())return;
-        setError("");
         if(status.state==="rejected"||status.result?.code==="workspace_start_failed"){
           setAdmissions(items=>items.map(item=>item.operationId===operationId?{...item,state:status.state,result:status.result}:item));
           setOutbox(null);awaitingDelivery.current=undefined;setResponding(false);
@@ -169,7 +197,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         }
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
-      denyOwnResponse(cause);setError(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
+      failedObservation(cause);awaitingDelivery.current=undefined;setResponding(false);
     }}
     finally{if(stream.current===controller){stream.current=null;controller.abort();}}
   }
@@ -177,6 +205,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
     let retries=0;
     let readinessAttempts=0;
+    let lastFailure:unknown;
     try{
       while(isCurrent()){
         let leaseEnded=false;
@@ -197,17 +226,17 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             if(sessionId)streamCursor.current={sessionId,nextIndex};
             const next=appendAgentEvent(events.current,event);
             if(next===events.current)return;
-            if(retries){retries=0;setError("");}
+            if(retries)retries=0;
             publish(next,event);
             if(event.type==="input.requested"||event.type==="input.resolved")intelligence.refresh();
             let authorization=event;
             while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
             if(authorization?.type==="authorization.required"||authorization?.type==="authorization.completed")refreshConnections();
-            if(event.error)setError(typeof event.error==="string"?event.error:"The agent stopped before it finished. Send your message again.");
+            if(event.error)setTurnError(typeof event.error==="string"?event.error:STOPPED_TURN);
           },controller.signal,()=>{
             if(!isCurrent())return;
             if(!opened){opened=true;ownResponse.current=observeChiefResponse([],ownResponse.current,sessionId);}
-            updateOwnContact({down:false,receivedAt:Date.now(),accessStatus:null});
+            updateOwnContact({down:false,receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
           });
         }catch(cause){
           if(!isCurrent())return;
@@ -217,14 +246,13 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             continue;
           }
           if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
-            setError("");
             readinessAttempts++;
             await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(readinessAttempts,5)*1000));
             continue;
           }
-          interrupted=isTransientError(cause)||cause instanceof TypeError;
-          if(!interrupted||retries>0)setError(userMessage(cause));
-          if(denyOwnResponse(cause))return;
+          interrupted=isTransientError(cause)||cause instanceof TypeError;lastFailure=cause;
+          // A failure that is not a refusal is silent: the snapshot below and "Reconnecting to Studio…" carry on.
+          if(refused(cause))return;
         }
         if(isCurrent())updateOwnContact({down:true});
         if(!isCurrent())return;
@@ -239,6 +267,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         if(events.current!==before)refreshPanels();
         const waiting=ownResponseWaiting();
         const nextSession=latest.agentSessionId;
+        // A reply still awaited after the last retry: the reads stop, and the screen says so.
+        if(retries>=3&&waiting){stoppedFollowing(lastFailure);return;}
         if(!nextSession||retries>=3)return;
         if(!waiting&&nextSession===sessionId&&(!interrupted||retries>0))return;
         sessionId=nextSession;
@@ -246,12 +276,12 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         await new Promise<void>(resolve=>window.setTimeout(resolve,1000*retries));
       }
     }catch(cause){
-      if(isCurrent()){denyOwnResponse(cause);setLoadError(userMessage(cause));}
+      if(isCurrent())failedObservation(cause);
     }finally{
       if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -299,7 +329,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           }
         }
       }catch(cause){
-        if(!abort.signal.aborted&&generation.current===current){denyOwnResponse(cause);setLoadError(userMessage(cause));}
+        if(!abort.signal.aborted&&generation.current===current)failedObservation(cause);
       }
     });
     const resume=()=>{
@@ -307,6 +337,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       refreshPanels();
       void load();
     };
+    resumeReads.current=resume;
     void load();
     window.addEventListener("focus",resume);
     window.addEventListener("online",resume);
@@ -326,7 +357,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   async function send(){
     if(pending||responding||sessionEnded||!draft.trim())return;
     if(!withinTextLimit(draft,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
-    setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");
+    setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setStalled("");
     const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
@@ -397,25 +428,29 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       ? catalog.length ? <p role="alert">{catalogError}</p> : <EmptyList role="alert" message={catalogError}/>
       : catalogLoaded&&!catalog.length&&<EmptyList message="No conversations." action={{label:"New conversation",disabled:pending,onClick:()=>startNew()}}/>}
   </ListPanel>;
+  const empty=messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length;
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
       <PageContent width="conversation" className="conversation-header">
         <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
-      <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length||undefined}>
+      <section className="conversation" aria-label="Chief conversation" data-empty={empty||undefined}>
         <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
-          {messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length&&<p className="conversation-empty">What’s on your mind?</p>}
+          {empty&&!accessError&&((loadError||catalogError)?<p role="alert">{loadError||catalogError}</p>:<p className="conversation-empty">What’s on your mind?</p>)}
           {threadReferences(orphanThreadAnchors.get(null))}
           {messages.map((message,index)=><Fragment key={message.id||index}><MessageBubble author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
+          <FailedTurn message={turnError||deliveryError}/>
+          {accessError&&<p role="alert">{accessError}</p>}
+          {stalled&&<div className="conversation-stalled"><p role="alert">Studio stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label} labelVisibility={ownStatus.label===AGENT_WORKING_LABEL?"sr-only":"visible"}/>}
-          {ownStatus.reconnecting&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
+          {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
-          {intelligence.error&&intelligence.error!==(error||catalogError||loadError)&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
-        <PageContent width="conversation" className="conversation-composer"><ChatComposer label="Message Chief" value={draft} error={error||catalogError||loadError||deliveryError} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/></PageContent>
+        <PageContent width="conversation" className="conversation-composer"><ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/></PageContent>
       </section>
     </Panel>
   </ReorderablePanels>;

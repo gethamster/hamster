@@ -3,7 +3,8 @@
 // server answers. The outbox owns that reservation for each conversation: its snapshot holds
 // it, whether its request is in flight, whether a read already showed its copy, accepted messages
 // that an answer still on its way may lack, and the one refused message that goes back to the
-// field. Every change notifies.
+// field with the server's reason. Every change notifies.
+import { userMessage } from './api-errors.mjs';
 import { isSessionExpired } from './session-expiry.mjs';
 
 /** The reservation name of a conversation's message; one message per conversation at a time. */
@@ -55,7 +56,7 @@ export function pendingBubbles(snapshot, messages, authorId) {
     .filter(message => !copied(message, messages, authorId));
 }
 
-const EMPTY = Object.freeze({ reserved: null, sending: false, shown: false, accepted: Object.freeze([]), returned: null });
+const EMPTY = Object.freeze({ reserved: null, sending: false, shown: false, accepted: Object.freeze([]), returned: null, refusal: null });
 
 /**
  * @param {{ get: (name: string) => any, reserve: (name: string, value: any) => any, clear: (name: string) => void }} reservations
@@ -74,7 +75,7 @@ export function createMessageOutbox(reservations, lastIssued) {
   };
   const write = (scope, change) => {
     const next = { ...snapshot(scope), ...change };
-    if (!next.reserved && !next.sending && !next.accepted.length && !next.returned) scopes.delete(scope);
+    if (!next.reserved && !next.sending && !next.accepted.length && !next.returned && !next.refusal) scopes.delete(scope);
     else scopes.set(scope, next);
     listeners.get(scope)?.forEach(listener => listener());
   };
@@ -84,10 +85,12 @@ export function createMessageOutbox(reservations, lastIssued) {
     write(scope, { reserved: null, sending: false, shown: false, ...settled });
   };
   /** The reserved message, now known to be stored, kept with the latest request issued: any
-   * request issued up to then may have been read before the message was stored. */
-  const accept = scope => {
+   * request issued up to then may have been read before the message was stored. `notice` is the
+   * server's sentence when it stored the message but could not deliver it. */
+  const accept = (scope, notice) => {
     const { reserved, accepted } = snapshot(scope);
-    release(scope, { accepted: [...accepted, { ...reservedMessage(reserved), issuedBefore: lastIssued() }] });
+    const message = { ...reservedMessage(reserved), issuedBefore: lastIssued() };
+    release(scope, { accepted: [...accepted, notice ? { ...message, notice } : message] });
   };
   return {
     snapshot,
@@ -100,11 +103,12 @@ export function createMessageOutbox(reservations, lastIssued) {
         if (!set.size) listeners.delete(scope);
       };
     },
-    /** Reserves the conversation's message; null while it already has one. */
+    /** Reserves the conversation's message; null while it already has one. A new message ends the
+     * last refusal's reason. */
     reserve(scope, value) {
       if (snapshot(scope).reserved) return null;
       const reserved = reservations.reserve(scope, value);
-      write(scope, { reserved });
+      write(scope, { reserved, refusal: null });
       return reserved;
     },
     /** The reserved message's request is in flight. */
@@ -113,16 +117,17 @@ export function createMessageOutbox(reservations, lastIssued) {
     },
     /** Records the server's answer to the request (none for a success). An unconfirmed message
      * keeps its reservation for Retry, unless a read already showed its copy, which proves it is
-     * stored; any other answer releases it. A refusal for an expired session returns nothing to
-     * the field: the sign-in path keeps the text. */
+     * stored; any other answer releases it. A stored message that failed keeps the answer's
+     * sentence as its notice; a refused message goes back to the field with it as its reason. A
+     * refusal for an expired session returns nothing to the field: the sign-in path keeps the text. */
     finish(scope, answer) {
       const result = outcome(answer);
       if (result === 'unconfirmed' && !snapshot(scope).shown) {
         write(scope, { sending: false });
         return;
       }
-      if (result !== 'refused') accept(scope);
-      else release(scope, isSessionExpired(answer) ? {} : { returned: reservedMessage(snapshot(scope).reserved) });
+      if (result !== 'refused') accept(scope, answer?.stored === true ? userMessage(answer) : undefined);
+      else release(scope, isSessionExpired(answer) ? {} : { returned: { ...reservedMessage(snapshot(scope).reserved), reason: userMessage(answer) } });
     },
     /** Any read of the conversation that holds the reserved message's stored copy proves it was
      * stored. An unconfirmed message is accepted at once; a message still on its way is marked
@@ -143,10 +148,11 @@ export function createMessageOutbox(reservations, lastIssued) {
       const kept = accepted.filter(message => !copied(message, messages, authorId) || !answeredThrough(message.issuedBefore));
       if (kept.length !== accepted.length) write(scope, { accepted: kept });
     },
-    /** The refused message's text and files, once. */
+    /** The refused message's text and files, once; its reason stays as `refusal`, for every visit
+     * to the conversation, until the next message is reserved. */
     takeReturned(scope) {
       const { returned } = snapshot(scope);
-      if (returned) write(scope, { returned: null });
+      if (returned) write(scope, { returned: null, refusal: returned.reason });
       return returned;
     },
   };

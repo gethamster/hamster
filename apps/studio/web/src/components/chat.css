@@ -108,6 +108,16 @@
   color: var(--text-muted);
   text-align: center;
 }
+/* An awaited reply whose reads stopped: the sentence, then the control that restarts them. */
+.conversation-stalled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.conversation-stalled p {
+  margin: 0;
+}
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);
   align-items: center;
@@ -165,7 +175,6 @@
 .chat-composer-suggestions .overlay-item[aria-selected="true"] {
   background: var(--hover);
 }
-.chat-composer-error { margin-top: var(--space-3); }
 /* Files dragged over the composer: the pill takes a dashed outline. */
 .chat-composer-dragging .chat-composer-bar {
   outline: 2px dashed var(--stroke-strong);
@@ -191,6 +200,13 @@
   gap: var(--space-2);
   margin: 0 0 var(--space-3);
   color: var(--destructive);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+/* A turn that failed after it was accepted: a muted line after the last message, not an alert box. */
+.failed-turn {
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--muted-foreground);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }

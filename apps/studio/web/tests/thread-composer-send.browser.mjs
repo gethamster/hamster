@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createActivityFixture, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { linkedAlertText, noToast, toastWith } from './toasts.mjs';
 
 // The thread composer sends optimistically: the message joins the list and the field empties at
 // the click, and the server's answer alone decides what happens next.
@@ -64,6 +65,8 @@ try {
   const rows = text => pane.locator('.chat-message').filter({ hasText: text });
   const unconfirmed = pane.getByRole('status').filter({ hasText: 'Studio has not confirmed this message.' });
   const undelivered = pane.getByRole('status').filter({ hasText: 'Chief has not received this message.' });
+  // The composer's error slot.
+  const composerError = form.locator('p.chat-composer-error[role="alert"]');
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const wake = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
   async function mount(next) {
@@ -81,25 +84,20 @@ try {
     await until(() => fixture.reads.detail > before, 'A new thread read was made');
     await pane.getByText(next.messages.find(message => message.id.startsWith('response-')).text, { exact: true }).waitFor();
   }
-  /** Waits for the shown (not dismissed) toast with `text` and hovers it, which pauses its timer. */
-  const holdToast = text => page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: text }).hover();
-  // A send that succeeds dismisses the earlier error toast; a new toast with the same id during the
-  // dismissal's exit (the `thread:action` toast, about 200 ms) is dismissed with it, so a test's
-  // next failure waits until the toast is gone (a real reply takes far longer than that exit).
-  const noToast = () => page.waitForFunction(() => !document.querySelector('[data-sonner-toast]'));
-  /** Light and dark screenshots; `toast` is hovered first, which holds it open for the capture. */
-  async function capture(state, toast) {
+  /** Light and dark screenshots of `target` (the main page or an ordered tab), back to light after. */
+  async function capture(state, target = page) {
     await mkdir(evidenceDirectory, { recursive: true });
-    if (toast) await holdToast(toast);
-    for (const theme of ['light', 'dark']) {
-      await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-      await settle();
+    const appearance = async theme => {
+      await target.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
+      await target.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       // The theme change fades colors; capture once its transitions end.
-      await page.waitForFunction(() => !document.getAnimations().some(animation => animation instanceof CSSTransition && animation.playState === 'running'));
-      await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`) });
+      await target.waitForFunction(() => !document.getAnimations().some(animation => animation instanceof CSSTransition && animation.playState === 'running'));
+    };
+    for (const theme of ['light', 'dark']) {
+      await appearance(theme);
+      await target.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`) });
     }
-    await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
-    await settle();
+    await appearance('light');
   }
   /** Counts the rows with `text` on every DOM change and frame, from now until `stop`. */
   async function watchRows(text) {
@@ -239,17 +237,19 @@ try {
   assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the upload finished');
 
   // Refused (below 500, no `stored`): the bubble goes, the text and the file come back, and the
-  // server's sentence shows where composer errors show.
+  // server's sentence shows in the composer's error slot, linked to the field, with no toast.
   const refusal = 'The message is longer than this thread accepts. Shorten it.';
   fixture.command(snapshot({}, settled), { status: 400, error: { error: refusal } });
   await input.press('Enter');
   await until(() => fixture.commands.length === 5, 'The refused message was sent');
   assert.deepEqual(fixture.commands[4].payload, { text: refused, attachmentIds: ['upload-notes.txt'] });
-  await holdToast(refusal);
+  await composerError.filter({ hasText: refusal }).waitFor();
+  assert.equal(await linkedAlertText(input), refusal, 'The field is described by the refusal');
+  await noToast(page, 'A refusal shows no toast');
   await page.waitForFunction(text => document.querySelector('.detail-pane form.chat-composer textarea')?.value === text, refused);
   await form.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'notes.txt' }).waitFor();
   assert.equal(await rows(refused).count(), 0, 'The refused message leaves the list');
-  await capture('refused', refusal);
+  await capture('refused');
   await form.getByRole('button', { name: /Remove notes\.txt/ }).click();
 
   // A version conflict is a refusal too: the thread is read again and the next send expects its version.
@@ -273,7 +273,7 @@ try {
 
   // Stored but not delivered: the bubble stays until a read brings the stored copy, which shows
   // the existing "not received" state and its Retry; the field stays empty.
-  await noToast();
+  await noToast(page);
   const undeliveredText = 'Ship the export behind a flag';
   const notReceived = 'Chief’s workspace is starting. Retry your message in a minute.';
   fixture.command(snapshot({}, settled), { hold: true, status: 503, error: { error: notReceived, stored: true } });
@@ -283,14 +283,19 @@ try {
   const undeliveredSent = fixture.commands[7];
   const stopWatchingUndelivered = await watchRows(undeliveredText);
   fixture.releaseCommands();
-  await holdToast(notReceived);
+  const notice = pane.locator('.message-undelivered').filter({ hasText: notReceived });
+  await notice.waitFor();
+  assert.equal(await notice.getAttribute('role'), 'status');
+  await noToast(page, 'A stored message shows no toast');
   assert.equal(await input.inputValue(), '', 'A stored message does not come back to the field');
   assert.equal(await rows(undeliveredText).count(), 1, 'The message stays shown');
+  await capture('stored-notice');
   const retryBody = { operationId: undeliveredSent.operationId, expectedVersion: undeliveredSent.expectedVersion, action: 'message', payload: undeliveredSent.payload };
   await read(snapshot({}, [...settled, copy(undeliveredSent, { undelivered: retryBody })]));
   await undelivered.waitFor();
+  assert.equal(await notice.count(), 0, 'The read’s Retry row takes over from the notice');
   assert.deepEqual(await stopWatchingUndelivered(), { min: 1, max: 1 }, 'The stored copy takes over without a second row');
-  await capture('stored-undelivered', notReceived);
+  await capture('stored-undelivered');
   fixture.command(snapshot({}, [...settled, copy(undeliveredSent)]));
   await undelivered.getByRole('button', { name: 'Retry', exact: true }).click();
   await until(() => fixture.commands.length === 9, 'The undelivered message was resent');
@@ -300,7 +305,7 @@ try {
 
   // Not confirmed (500 or more, no `stored`): the bubble stays with Retry, and says so once,
   // inline, with no toast; a reload in the same tab keeps it; Retry resends the same operation.
-  await noToast();
+  await noToast(page);
   const unconfirmedText = 'Keep the old export for a week';
   fixture.command(snapshot({}, settled), { status: 500, error: { error: 'Studio hit an unexpected error (500). Refresh the page.' } });
   await input.fill(unconfirmedText);
@@ -308,8 +313,7 @@ try {
   await until(() => fixture.commands.length === 10, 'The unconfirmed message was sent');
   const unconfirmedSent = fixture.commands[9];
   await unconfirmed.waitFor();
-  await settle();
-  assert.equal(await page.locator('[data-sonner-toast]').count(), 0, 'A message that is not confirmed shows no toast');
+  await noToast(page, 'A message that is not confirmed shows no toast');
   assert.equal(await rows(unconfirmedText).count(), 1);
   assert.equal(await input.inputValue(), '', 'An unconfirmed message does not come back to the field');
   await capture('unconfirmed');
@@ -394,7 +398,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.detail-pane .composer-attachment[data-status="ready"]').length === 2);
   const withFiles = 'Use these two files';
   await input.fill(withFiles);
-  await noToast();
+  await noToast(page);
   const beforeFiles = fixture.commands.length;
   fixture.command(snapshot({}, settled), { hold: true, status: 400, error: { error: 'The thread does not take this message. Change it and send it again.' } });
   await input.press('Enter');
@@ -420,8 +424,8 @@ try {
     return next;
   };
   const runningWork = { kind: 'active', reason: 'running', state: 'running', stage: 'Execution in progress', progress: 'Editing files' };
-  async function orderedTab(opening) {
-    const tab = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  async function orderedTab(opening, viewport = { width: 1440, height: 1100 }) {
+    const tab = await browser.newPage({ viewport });
     tab.setDefaultTimeout(12000);
     tab.on('pageerror', error => errors.push(error.message));
     await tab.addInitScript(() => {
@@ -443,7 +447,7 @@ try {
     first = null;
     const tabForm = tabPane.locator('form.chat-composer');
     return {
-      tab, commands,
+      tab, commands, form: tabForm,
       input: tab.getByRole('combobox', { name: 'Message the thread' }),
       send: tabForm.getByRole('button', { name: 'Send message', exact: true }),
       stop: tabForm.getByRole('button', { name: 'Stop work', exact: true }),
@@ -690,7 +694,262 @@ try {
       await t.tab.close();
     }
   }
+
+  // A refusal shows in the composer's error slot, never as a toast. The slot is cleared at the next
+  // Send click and set again by the next refusal (a new alert node, so it is announced again).
+  const refusedWith = route => route.fulfill({ status: 400, json: { error: refusal } });
+  const slot = t => t.form.locator('p.chat-composer-error[role="alert"]');
+  {
+    const t = await orderedTab(detailAt(at));
+    const text = 'Refused twice in a row';
+    await t.input.fill(text);
+    for (const attempt of [1, 2]) {
+      if (attempt === 2) await slot(t).evaluate(node => { node.dataset.earlier = 'true'; });
+      await t.input.press('Enter');
+      const message = await t.command();
+      assert.equal(await slot(t).count(), 0, `Refusal ${attempt}: the slot is cleared at the click`);
+      assert.equal(await t.rows(text).count(), 1, `Refusal ${attempt}: the bubble shows while the message is on its way`);
+      await refusedWith(message.route);
+      await slot(t).filter({ hasText: refusal }).waitFor();
+      assert.equal(await linkedAlertText(t.input), refusal, `Refusal ${attempt}: the field is described by it`);
+      assert.equal(await slot(t).getAttribute('data-earlier'), null, `Refusal ${attempt}: a new alert node`);
+      assert.equal(await t.input.inputValue(), text, `Refusal ${attempt}: the text is back in the field`);
+      assert.equal(await t.rows(text).count(), 0);
+      await noToast(t.tab);
+    }
+    await t.input.press('End');
+    await t.input.pressSequentially('!');
+    assert.equal(await slot(t).count(), 1, 'Editing keeps the refusal readable');
+    await t.tab.close();
+  }
+  // Refused while the person is in another thread: on return the text is in the field and the
+  // reason in the slot, before the read made on return answers; leaving and returning again keeps
+  // both, until the next Send.
+  {
+    const t = await orderedTab(detailAt(at));
+    const text = 'Refused while on the list';
+    await t.input.fill(text);
+    await t.input.press('Enter');
+    const message = await t.command();
+    await t.tab.evaluate(() => { window.location.hash = ''; });
+    await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+    await refusedWith(message.route);
+    await t.tab.waitForFunction(() => !Object.keys(sessionStorage).some(key => key.includes(':operation:thread-message:')));
+    const opening = await t.reopen();
+    await slot(t).filter({ hasText: refusal }).waitFor();
+    assert.equal(await t.input.inputValue(), text, 'The refused text is back in the field on return');
+    assert.equal(await linkedAlertText(t.input), refusal);
+    await noToast(t.tab);
+    await opening.fulfill({ json: detailAt(at) });
+    await t.tab.evaluate(() => { window.location.hash = ''; });
+    await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+    const again = await t.reopen();
+    await again.fulfill({ json: detailAt(at) });
+    await slot(t).filter({ hasText: refusal }).waitFor();
+    assert.equal(await t.input.inputValue(), text, 'The refused text is still in the field on the second return');
+    assert.equal(await linkedAlertText(t.input), refusal, 'The reason is still in the slot on the second return');
+    await t.tab.close();
+  }
+  // With the Stop confirmation open: a refusal puts the text and its reason back while the
+  // confirmation stays open (Stop stays while it is open); a stored answer shows its notice under
+  // the bubble. Neither toasts.
+  for (const answer of ['refused', 'stored']) {
+    const t = await orderedTab(detailAt(at, [], runningWork));
+    const text = `Answered ${answer} while Stop was being confirmed`;
+    await t.input.fill(text);
+    await t.input.press('Enter');
+    const message = await t.command();
+    await t.stop.click();
+    await t.confirmation.waitFor();
+    assert.equal(await t.rows(text).count(), 1, 'The bubble shows under the open confirmation');
+    if (answer === 'refused') {
+      await refusedWith(message.route);
+      await slot(t).filter({ hasText: refusal }).waitFor();
+      assert.equal(await t.input.inputValue(), text);
+      assert.equal(await linkedAlertText(t.input), refusal);
+    } else {
+      await message.route.fulfill({ status: 503, json: stored });
+      await t.tab.locator('.detail-pane .message-undelivered[role="status"]').filter({ hasText: stored.error }).waitFor();
+      assert.equal(await t.rows(text).count(), 1);
+      assert.equal(await slot(t).count(), 0, 'A stored message puts nothing in the slot');
+    }
+    assert.equal(await t.confirmation.count(), 1, 'The confirmation stays open');
+    // A refused message's text under the open confirmation: not the person's edit, so it stays open.
+    if (answer === 'refused') await capture('stop-confirmation-open-typed', t.tab);
+    assert.equal(await t.stop.count(), 1, 'Stop stays while its confirmation is open');
+    await noToast(t.tab);
+    await t.tab.close();
+  }
+  // A mention that would pass 4,000 characters: the sentence shows in the slot, linked to the
+  // field, and the next edit clears it.
+  {
+    const t = await orderedTab({ ...detailAt(at), members: [{ id: 'owner', name: 'Owner' }, { id: 'teammate', name: 'Teammate' }] });
+    await t.input.fill(`${'a'.repeat(3995)} @Te`);
+    await t.tab.getByRole('listbox', { name: 'Mention a person' }).waitFor();
+    await t.input.press('Enter');
+    const mentionError = 'The message is too long to add this mention. Shorten the message.';
+    await slot(t).filter({ hasText: mentionError }).waitFor();
+    assert.equal(await linkedAlertText(t.input), mentionError);
+    await noToast(t.tab);
+    await t.input.press('Backspace');
+    await slot(t).waitFor({ state: 'detached' });
+    await t.tab.close();
+  }
   fixture.setList(null);
+
+  // Retry of a stored message Chief did not receive: an uncertain failure (503) says so at its
+  // Retry row, with no toast, and the row and its Retry stay; the next Retry clears that sentence;
+  // a definite failure (400) toasts under `thread:retry-delivery`; the next good Retry dismisses
+  // that toast.
+  {
+    const waitingMessage = { operationId: 'stored-earlier', expectedVersion: at, payload: { text: 'Stored before Chief could take it' } };
+    const t = await orderedTab(detailAt(at, [undeliveredCopy(waitingMessage)]));
+    await t.undelivered.waitFor();
+    const retryButton = t.undelivered.getByRole('button', { name: 'Retry', exact: true });
+    const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
+    await retryButton.click();
+    await (await t.command()).route.fulfill({ status: 503, json: { error: unavailable } });
+    await t.undelivered.filter({ hasText: unavailable }).waitFor();
+    await noToast(t.tab, 'An uncertain Retry failure adds no toast');
+    await t.tab.waitForFunction(() => !document.querySelector('.detail-pane .message-undelivered button')?.disabled); // Retry stays, usable, beside the sentence
+    await capture('retry-uncertain', t.tab);
+    const refusedRetry = 'The thread does not take this message. Change it and send it again.';
+    await retryButton.click();
+    assert.equal(await t.undelivered.filter({ hasText: unavailable }).count(), 0, 'The next Retry clears the uncertain sentence');
+    await (await t.command()).route.fulfill({ status: 400, json: { error: refusedRetry } });
+    const failedRetry = toastWith(t.tab, refusedRetry);
+    await failedRetry.waitFor();
+    assert.equal(await failedRetry.getAttribute('data-type'), 'error');
+    await failedRetry.hover();
+    await retryButton.click();
+    await (await t.command()).route.fulfill({ json: detailAt(at + 1, [copy(waitingMessage)]) });
+    await t.undelivered.waitFor({ state: 'detached' });
+    await t.tab.waitForFunction(text => ![...document.querySelectorAll('li[data-sonner-toast][data-removed="false"]')].some(toast => toast.textContent.includes(text)), refusedRetry);
+    await t.tab.close();
+  }
+
+  // A turn of the thread's agent conversation that failed after it was accepted: one muted row in
+  // the conversation, with a message on its way, never above the composer; the next turn clears
+  // it. A failed read of that conversation shows nothing.
+  {
+    let streamed = [];
+    let conversationStatus = 200;
+    const t = await orderedTab({ ...detailAt(at), conversationId: 'thread-agent' });
+    await t.tab.route(url => url.pathname.startsWith('/api/v1/conversations/thread-agent'), route => {
+      if (route.request().url().includes('/stream')) return route.fulfill({ contentType: 'application/x-ndjson', body: streamed.map(event => JSON.stringify(event)).join('\n') + '\n' });
+      return conversationStatus === 200
+        ? route.fulfill({ json: { id: 'thread-agent', events: [], agentSessionId: 'thread-agent-session' } })
+        : route.fulfill({ status: conversationStatus, json: { error: 'Studio is temporarily unavailable (503). Try again in a few minutes.' } });
+    });
+    const text = 'Sent while the turn fails';
+    await t.input.fill(text);
+    await t.input.press('Enter');
+    const message = await t.command();
+    streamed = [
+      { type: 'turn.started', meta: { id: 'turn-1-start' }, data: { turnId: 'turn-1' } },
+      { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', message: 'Model request denied or unavailable.' } },
+    ];
+    const row = t.tab.locator('.detail-pane .messages p.failed-turn[role="alert"]').filter({ hasText: 'Model request denied or unavailable.' });
+    await row.waitFor();
+    assert.equal(await t.rows(text).count(), 1, 'The bubble is on screen with the failed turn');
+    assert.equal(await t.tab.locator('.detail-pane .conversation-composer [role="alert"]').count(), 0, 'Nothing above or in the composer');
+    await capture('failed-turn', t.tab);
+    conversationStatus = 503;
+    await t.tab.waitForTimeout(3500); // one 3 s read of the conversation fails
+    assert.equal(await t.tab.locator('.detail-pane [role="alert"]').filter({ hasText: 'temporarily unavailable' }).count(), 0, 'A failed read shows nothing');
+    conversationStatus = 200;
+    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-2-start' }, data: { turnId: 'turn-2' } }];
+    await row.waitFor({ state: 'detached' });
+    await message.route.fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
+    await t.tab.close();
+  }
+
+  // A refusal of the thread's agent conversation (403, the thread itself still readable) replaces
+  // that conversation's messages with the reason, outside the composer, and stops reading it.
+  {
+    const refusalText = 'You no longer have access to this conversation.';
+    const reply = 'Agent reply before the refusal';
+    let status = 200;
+    let reads = 0;
+    const t = await orderedTab({ ...detailAt(at), conversationId: 'thread-agent' });
+    await t.tab.route(url => url.pathname.startsWith('/api/v1/conversations/thread-agent'), route => {
+      reads++;
+      if (status !== 200) return route.fulfill({ status, json: { error: refusalText } });
+      if (route.request().url().includes('/stream')) return route.fulfill({ contentType: 'application/x-ndjson', body: JSON.stringify({ type: 'message.completed', meta: { id: 'agent-reply' }, data: { turnId: 'turn-1', message: reply } }) + '\n' });
+      return route.fulfill({ json: { id: 'thread-agent', events: [], agentSessionId: 'thread-agent-session' } });
+    });
+    await t.tab.locator('.detail-pane .messages').getByText(reply, { exact: true }).waitFor();
+    status = 403;
+    await t.tab.locator('.detail-pane .messages [role="alert"]').filter({ hasText: refusalText }).waitFor();
+    assert.equal(await t.tab.locator('.detail-pane .messages').getByText(reply, { exact: true }).count(), 0, 'The refused conversation’s messages are gone');
+    assert.equal(await t.tab.locator('.detail-pane .conversation-composer [role="alert"]').count(), 0, 'Nothing in the composer');
+    const readsAtRefusal = reads;
+    await t.tab.waitForTimeout(3500); // longer than one 3 s read
+    assert.equal(reads, readsAtRefusal, 'A refused conversation is not read again');
+    await t.tab.close();
+  }
+
+  // Toasts over the docked composer sit above it by its measured height. At five widths, with a
+  // one-line draft, a six-line draft, the error line from a real refusal, the attachment row, and
+  // the Stop confirmation open, the gap from the lowest toast to the composer's form (or to the
+  // open confirmation, the higher of the two) is never negative. A toast already showing moves with
+  // the composer as it grows and shrinks, as the same element. A page with no docked composer
+  // keeps sonner's own offsets: 24 px from the bottom, 16 px under 600 px.
+  const longToast = 'The thread does not take this message. Change it and send it again before Chief starts the next step.';
+  // The app's own `toast`, kept open so each state is measured under it.
+  const showToast = t => t.tab.evaluate(async text => (await import('/src/components/ui/sonner.tsx')).toast.error(text, { id: 'geometry', duration: Infinity }), longToast);
+  async function expectClear(t, state) {
+    await t.settle();
+    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster]')));
+    await t.settle();
+    const gap = await t.tab.evaluate(() => {
+      const toasts = [...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => toast.getBoundingClientRect().bottom);
+      const covered = [document.querySelector('.detail-pane form.chat-composer'), document.querySelector('.confirm-popover')].filter(Boolean).map(element => element.getBoundingClientRect().top);
+      return Math.min(...covered) - Math.max(...toasts);
+    });
+    assert.ok(gap >= 0, `${state}: the toast clears the composer (gap ${gap} px)`);
+  }
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
+    const at = `At ${viewport.width} px`;
+    const t = await orderedTab(detailAt(50), viewport);
+    await showToast(t);
+    const shown = toastWith(t.tab, longToast);
+    await shown.evaluate(toast => { toast.dataset.geometry = 'first'; });
+    await expectClear(t, `${at}, a one-line draft`);
+    if (viewport.width === 1440 || viewport.width === 390) await capture(`toast-over-composer-${viewport.width}`, t.tab);
+    await t.input.fill(['One', 'two', 'three', 'four', 'five', 'six'].join('\n'));
+    await expectClear(t, `${at}, a six-line draft typed under the toast`);
+    if (viewport.width === 390) await capture('toast-over-six-line-draft-390', t.tab);
+    await t.input.fill('');
+    await expectClear(t, `${at}, the draft emptied again`);
+    assert.equal(await t.tab.locator('li[data-sonner-toast][data-geometry="first"]').count(), 1, `${at} the toast that moved is the same element`);
+    await t.input.fill('Refused under the toast');
+    await t.input.press('Enter');
+    await refusedWith((await t.command()).route);
+    await t.form.locator('p.chat-composer-error').waitFor();
+    await expectClear(t, `${at}, the error line`);
+    if (viewport.width === 1440 || viewport.width === 390) await capture(`toast-over-error-line-${viewport.width}`, t.tab);
+    await t.form.locator('input[type="file"]').setInputFiles(filesNamed(['a.txt', 'b.txt', 'c.txt', 'd.txt']));
+    await t.form.locator('.composer-attachment[data-status="ready"]').nth(3).waitFor();
+    await expectClear(t, `${at}, the attachment row with the error line`);
+    if (viewport.width === 390) await capture('toast-over-attachments-390', t.tab);
+    if (viewport.width === 1440 || viewport.width === 390) {
+      await t.tab.evaluate(() => { window.location.hash = ''; });
+      await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+      await t.settle();
+      const fromBottom = await t.tab.evaluate(() => Math.max(...[...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => window.innerHeight - toast.getBoundingClientRect().bottom)));
+      assert.equal(Math.round(fromBottom), viewport.width < 600 ? 16 : 24, `${at} the thread list keeps sonner’s own offset`);
+    }
+    await t.tab.close();
+    const s = await orderedTab(detailAt(50, [], runningWork), viewport);
+    await s.stop.click();
+    await s.confirmation.waitFor();
+    await showToast(s);
+    await toastWith(s.tab, longToast).waitFor();
+    await expectClear(s, `${at}, the Stop confirmation open`);
+    if (viewport.width === 1440 || viewport.width === 390) await capture(`toast-over-stop-confirmation-${viewport.width}`, s.tab);
+    await s.tab.close();
+  }
 
   // A press does what the button was when it began. Down on Stop, a refusal returns the text and
   // the button becomes Send, up: nothing is sent. Down on Send, the field empties and the button

@@ -34,6 +34,7 @@ import type { AcceptedKnowledge, ThreadDetail } from "./thread-shapes";
 import type { DocumentView } from "./knowledge-types";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { userMessage } from "./api-errors.mjs";
+import { runAction } from "./run-action";
 type Props = {
   thread: ThreadDetail;
   command: ThreadCommand;
@@ -72,9 +73,10 @@ function PlatformIcon({ url }: { url: string }) {
     );
   return <Link2 size={18} aria-hidden="true" />;
 }
-export function ContextPanel({ thread, command, onError }: Props) {
+export function ContextPanel({ thread, command }: Omit<Props, "onError">) {
   const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
   const links = jobsFor(thread).context;
   return (
     <section className="work-panel-ui">
@@ -86,17 +88,17 @@ export function ContextPanel({ thread, command, onError }: Props) {
       {adding && (
         <SubmitField
           onSubmit={async () => {
-            try {
+            setError("");
+            const added = await runAction(() => {
               const address = new URL(url.trim());
               const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
-              await command("add_link",{label,url:url.trim()});
-              setUrl("");
-              setAdding(false);
-              onError("");
-            } catch (error) {
-              onError(userMessage(error));
-            }
+              return command("add_link",{label,url:url.trim()});
+            }, { onFormError: setError });
+            if (!added) return;
+            setUrl("");
+            setAdding(false);
           }}
+          error={error}
           type="url"
           label="Link URL"
           submitLabel="Add link"
@@ -208,10 +210,7 @@ function ArtifactDocument({
               draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
               name={memberName(thread.members, review.reviewerId, "Reviewer")}
               own={review.reviewerId === currentUserId} editable={!historical && canApprove}
-              onDecision={async (status,comment)=>{
-                try{await command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1});onError("");return true;}
-                catch(error){onError(userMessage(error));return false;}
-              }}
+              onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1})}
               onCancel={async ()=>{try{await command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId});}catch(error){onError(userMessage(error));}}}
             />
           ))}
@@ -297,9 +296,8 @@ export function ReleaseReview({
   thread,
   command,
   currentUserId,
-  onError,
   onFollowUp,
-}: Props & {
+}: Omit<Props, "onError"> & {
   toolbar: HTMLElement | null;
   onOpenArtifact: (id: string) => void;
   onFollowUp: (text: string) => void;
@@ -337,7 +335,7 @@ export function ReleaseReview({
             review={{reviewerId:member.id,status:review?.decision?.replaceAll("-","_") || "pending",comment:review?.comment}}
             editable={!["deploying","verifying","verified"].includes(lifecycle.release.status)} cancellable={false}
             onCancel={() => {}}
-            onDecision={async (status,comment)=>{try{await command(status === "pending"?"withdraw_review":"review",{decision:status,comment,revision:thread.revision});onError("");return true;}catch(error){onError(userMessage(error));return false;}}}/>
+            onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{decision:status,comment,revision:thread.revision})}/>
         })}</div>
         </div>, toolbar
       )}
@@ -347,7 +345,7 @@ export function ReleaseReview({
         {released && releasedDate && <div className="release-signal-meta"><time dateTime={releasedDate}>{releasedAt}</time></div>}
       </div>
       <LifecyclePanel thread={thread} command={command} currentUserId={currentUserId} context="release" />
-      {released && <ReleaseLifecycle thread={thread} command={command} currentUserId={currentUserId} onError={onError} onFollowUp={onFollowUp} />}
+      {released && <ReleaseLifecycle thread={thread} command={command} currentUserId={currentUserId} onFollowUp={onFollowUp} />}
       <section className="release-artifacts" aria-label="Release artifacts">
         <PanelContentHeader title="Artifacts" />
 

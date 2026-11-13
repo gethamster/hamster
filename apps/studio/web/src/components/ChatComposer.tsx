@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useId,
   useImperativeHandle,
   useLayoutEffect,
@@ -16,7 +17,8 @@ import { Plus, Upload } from "lucide-react";
 import { ConfirmPopover } from "./ConfirmPopover";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
-import { FieldShell, FieldSubmit } from "./FieldShell";
+import { FieldShell, FieldSubmit, useFieldError } from "./FieldShell";
+import { liftToastsAbove } from "./toast-lift";
 import "./chat.css";
 
 type ComposerAction = { label: string; icon?: ReactNode; onSelect: () => void };
@@ -29,7 +31,9 @@ type ChatComposerProps = {
   submitDisabled?: boolean;
   /**
    * Turns the send button into a stop button whose `confirmation` opens in a popover above it.
-   * The caller offers it for an empty draft and keeps it while its confirmation is open, whatever the draft then holds.
+   * The caller offers it for an empty draft and keeps it while its confirmation is open. A person's
+   * edit (typing, paste, drop, a file added) closes the confirmation, so a field they write in sits
+   * beside Send; text the caller puts back (a refused message) leaves it open.
    * Enter never sends or stops while it is present.
    */
   stopAction?: {
@@ -56,6 +60,9 @@ type ChatComposerProps = {
   attachments?: ReactNode;
   /** Lets a message of only attachments send with empty text. */
   canSubmitEmpty?: boolean;
+  /** Docked at the bottom of the page: toasts sit above the form and its open stop confirmation,
+   * following their height. */
+  liftToasts?: boolean;
 };
 
 export function ChatComposer({
@@ -77,6 +84,7 @@ export function ChatComposer({
   onFiles,
   attachments,
   canSubmitEmpty = false,
+  liftToasts = false,
 }: ChatComposerProps) {
   const filePicker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -85,8 +93,11 @@ export function ChatComposer({
   const focusAfterSubmit = useRef(false);
   const focusFrame = useRef<number | undefined>(undefined);
   const submitButton = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => (liftToasts ? liftToastsAbove(form.current!) : undefined), [liftToasts]);
+  const liftAboveConfirmation = useCallback((popup: HTMLDivElement | null) => (popup && liftToasts ? liftToastsAbove(popup) : undefined), [liftToasts]);
   const hintId = useId();
-  const errorId = useId();
+  const fieldError = useFieldError(error, "chat-composer-error");
   useImperativeHandle(textareaRef, () => input.current!, []);
   const restoreInputFocus = () => {
     const textarea = input.current;
@@ -188,8 +199,11 @@ export function ChatComposer({
     </Menu.Root>
   );
   const hasFiles = (transfer: DataTransfer | null) => !!transfer && Array.from(transfer.types).includes("Files");
+  /** A person's edit while the stop confirmation is open closes it; nothing is sent or stopped. */
+  const edited = () => { if (stopAction?.confirming) stopAction.onConfirmingChange(false); };
   return (
     <form
+      ref={form}
       className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
@@ -205,6 +219,7 @@ export function ChatComposer({
         const files = Array.from(event.clipboardData.files);
         if (!files.length || disabled) return;
         event.preventDefault();
+        edited();
         onFiles(files);
       })}
       onDragOver={onFiles && ((event) => {
@@ -219,6 +234,7 @@ export function ChatComposer({
         setDragging(false);
         if (!hasFiles(event.dataTransfer) || disabled) return;
         event.preventDefault();
+        edited();
         onFiles(Array.from(event.dataTransfer.files));
       })}
     >
@@ -233,7 +249,7 @@ export function ChatComposer({
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            if (files.length) onFiles(files);
+            if (files.length) { edited(); onFiles(files); }
           }}
         />
       )}
@@ -256,15 +272,11 @@ export function ChatComposer({
           ref={input}
           value={value}
           aria-label={label}
-          aria-describedby={
-            [
-              textareaProps?.["aria-describedby"],
-              hint ? hintId : null,
-              error ? errorId : null,
-            ]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
+          aria-describedby={fieldError.describedBy(textareaProps?.["aria-describedby"], hint ? hintId : null)}
+          onChange={(event) => {
+            edited();
+            textareaProps?.onChange?.(event);
+          }}
           onKeyDown={(event) => {
             textareaProps?.onKeyDown?.(event);
             if (
@@ -283,9 +295,10 @@ export function ChatComposer({
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             } else if (stopAction && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-              // Stop shows for an empty draft with no attachment, or while its confirmation is open, whatever the draft holds.
-              // A different path from the submit guard: with an empty draft, plain Enter would add a blank line; it does nothing.
-              // With a typed draft, Enter reaches the branch above, and the form's submit guard stops the submission.
+              // Stop shows for an empty draft with no attachment, or while its confirmation is open: a person's edit
+              // closes it, but text a refused message puts back does not. A different path from the submit guard: with an
+              // empty draft, plain Enter would add a blank line; it does nothing. With text in the field, Enter reaches the
+              // branch above, and the form's submit guard stops the submission.
               event.preventDefault();
             }
           }}
@@ -298,7 +311,7 @@ export function ChatComposer({
         />
         {stopAction && (
           // Placed against the whole bar, end-aligned at the stop button's corner, so the text field is never covered.
-          <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest(".field-shell") ?? null}
+          <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest(".field-shell") ?? null} popupRef={liftAboveConfirmation}
             open={stopAction.confirming} onOpenChange={stopAction.onConfirmingChange} label="Stop work" side="top" align="end">
             {stopAction.confirmation}
           </ConfirmPopover>
@@ -309,11 +322,7 @@ export function ChatComposer({
           {hint}
         </span>
       )}
-      {error && (
-        <p id={errorId} className="field-error chat-composer-error" role="alert">
-          {error}
-        </p>
-      )}
+      {fieldError.alert}
       {recoveryAction && (
         <Button type="button" variant="secondary" size="sm" className="mt-3" disabled={disabled} onClick={recoveryAction.onSelect}>
           {recoveryAction.label}

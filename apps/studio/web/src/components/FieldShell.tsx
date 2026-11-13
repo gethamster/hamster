@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type Ref } from "react";
+import { useId, useRef, type ReactNode, type Ref } from "react";
 import { ArrowUp, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { confirmButtonProps } from "./ConfirmPopover";
@@ -10,6 +10,16 @@ export function FieldShell({ children, compact = false, className = "" }: {
   className?: string;
 }) {
   return <div className={`field-shell${compact ? " field-shell-compact" : ""} ${className}`}>{children}</div>;
+}
+
+/** A field's own error: `describedBy` adds its id to the field's other descriptions, and `alert`
+ * is the `role="alert"` line under the field (`className` adds a caller's own hook). */
+export function useFieldError(error: string | undefined, className = "") {
+  const id = useId();
+  return {
+    describedBy: (...others: (string | false | null | undefined)[]) => [...others, error && id].filter(Boolean).join(" ") || undefined,
+    alert: error ? <p id={id} className={`field-error field-alert ${className}`.trim()} role="alert">{error}</p> : null,
+  };
 }
 
 /** The field's circular submit; with `stop` it becomes a stop button that opens a confirmation. */
