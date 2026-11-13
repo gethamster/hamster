@@ -454,7 +454,7 @@ async fn postgres_brokered_revoked_connection_stays_revoked() -> anyhow::Result<
         let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
             .await
             .unwrap_err();
-        assert!(matches!(refused, AppError::Conflict(_)), "{refused:?}");
+        super::super::smoke::assert_refused(refused, "hosted_model_not_turned_on").await;
         assert_eq!(
             connection_rows(&pool, org).await?,
             vec![(derived, "revoked".to_owned(), false, 2, None)]
@@ -960,10 +960,7 @@ async fn postgres_occupied_derived_id_is_a_clear_refusal() -> anyhow::Result<()>
         let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
             .await
             .unwrap_err();
-        assert!(
-            matches!(&refused, AppError::Conflict(message) if message == "Studio can’t add this organization’s AI model connection. Ask your instance operator."),
-            "{refused:?}"
-        );
+        super::super::smoke::assert_refused(refused, "platform_connection_not_added").await;
         let ours: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM model_connections WHERE org_id=$1 AND tenant_id=$2",
         )
@@ -1060,13 +1057,7 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
         let error = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
             .await
             .unwrap_err();
-        let AppError::Conflict(message) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(
-            message,
-            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-        );
+        super::super::smoke::assert_refused(error, "platform_connection_not_added").await;
         refused(&logs, hand);
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 0, "no permit for a connection the broker refuses");
@@ -1078,13 +1069,7 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
         let error = execute(&state, &cfg, "budget.policy", &json!({"scope": scope}))
             .await
             .unwrap_err();
-        let AppError::Conflict(message) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(
-            message,
-            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
-        );
+        super::super::smoke::assert_refused(error, "platform_connection_reselect").await;
         refused(&logs, hand);
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 0);
@@ -1284,13 +1269,7 @@ async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() ->
         )
         .await
         .unwrap_err();
-        let AppError::Conflict(message) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(
-            message,
-            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-        );
+        super::super::smoke::assert_refused(error, "platform_connection_not_added").await;
         let line = logs.take();
         assert!(
             line.contains("selected Vertex connection is not the derived platform connection")

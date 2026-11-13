@@ -180,6 +180,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let direct_request = json!({"scope":shared_scope,"hostedBroker":false,"callId":Uuid::new_v4(),
         "requestHash":"c".repeat(64),"provider":"openai.responses","modelId":"gpt-shared",
         "inputBytes":500,"requestedOutputTokens":100});
+    let mut oversized = direct_request.clone();
+    oversized["callId"] = json!(Uuid::new_v4());
+    oversized["inputBytes"] = json!(1_048_576);
+    let refused = budgets::try_execute(&state, "budget.reserve", &oversized)
+        .await
+        .unwrap_err();
+    crate::model_access::smoke::assert_refused(refused, "installation_model_budget_used").await;
     let direct = budgets::try_execute(&state, "budget.reserve", &direct_request)
         .await?
         .unwrap();

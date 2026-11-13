@@ -84,10 +84,7 @@ pub(super) async fn ensure_platform(
 /// Only an operator can repair this organization's platform connection: the documented
 /// replacement procedure in docs/native-vertex-models.md.
 pub(super) fn operator_refusal() -> AppError {
-    AppError::Conflict(
-        "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-            .into(),
-    )
+    AppError::PlatformConnectionNotAdded
 }
 pub(super) async fn admin(
     state: &AppState,

@@ -79,6 +79,31 @@ pub enum AppError {
         "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport."
     )]
     HostedProviderTransportNotConfigured,
+    #[error(
+        "This organization has no hosted model turned on. Ask an administrator to turn one on."
+    )]
+    HostedModelNotTurnedOn,
+    #[error(
+        "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+    )]
+    PlatformConnectionNotAdded,
+    #[error(
+        "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
+    )]
+    PlatformConnectionReselect,
+    #[error("This installation used its model budget. Ask an administrator to raise the budget.")]
+    InstallationModelBudgetUsed,
+    /// The conversation's own window: a new conversation opens a new one.
+    #[error(
+        "This conversation has used its model allowance for now. Start a new conversation to continue."
+    )]
+    ConversationModelBudgetUsed,
+    /// The instance's aggregate window, shared by every conversation. Its length is
+    /// configurable, so the sentence names none.
+    #[error(
+        "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it."
+    )]
+    InstanceModelBudgetUsed,
     /// A GitHub repository waits for its binder: work that can skip it does.
     #[error("{0}")]
     BinderWaiting(BinderWait),
@@ -113,6 +138,27 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// The code of a model refusal a person can act on. The agent turns exactly these
+    /// into a typed refusal, and the web shows each one's sentence (its `#[error]` text).
+    pub fn model_refusal_code(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::HostedModelNotEnrolled => "hosted_model_not_enrolled",
+            Self::ProviderNotSupportedOnHostedTransport => {
+                "provider_not_supported_on_hosted_transport"
+            }
+            Self::HostedProviderTransportNotConfigured => {
+                "hosted_provider_transport_not_configured"
+            }
+            Self::HostedModelNotTurnedOn => "hosted_model_not_turned_on",
+            Self::PlatformConnectionNotAdded => "platform_connection_not_added",
+            Self::PlatformConnectionReselect => "platform_connection_reselect",
+            Self::InstallationModelBudgetUsed => "installation_model_budget_used",
+            Self::ConversationModelBudgetUsed => "conversation_model_budget_used",
+            Self::InstanceModelBudgetUsed => "instance_model_budget_used",
+            _ => return None,
+        })
+    }
+
     /// The status and JSON body this error answers with.
     pub fn answer(&self) -> (StatusCode, serde_json::Value) {
         let (status, message) = match self {
@@ -131,9 +177,13 @@ impl AppError {
             }
             Self::HostedModelNotEnrolled
             | Self::ProviderNotSupportedOnHostedTransport
-            | Self::HostedProviderTransportNotConfigured => {
-                (StatusCode::CONFLICT, self.to_string())
-            }
+            | Self::HostedProviderTransportNotConfigured
+            | Self::HostedModelNotTurnedOn
+            | Self::PlatformConnectionNotAdded
+            | Self::PlatformConnectionReselect
+            | Self::InstallationModelBudgetUsed
+            | Self::ConversationModelBudgetUsed
+            | Self::InstanceModelBudgetUsed => (StatusCode::CONFLICT, self.to_string()),
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
@@ -154,16 +204,8 @@ impl AppError {
             }
         };
         let mut body = json!({"error":message});
-        if matches!(self, Self::HostedModelNotEnrolled) {
-            body["code"] = json!("hosted_model_not_enrolled");
-            body["retryable"] = json!(false);
-        }
-        if matches!(self, Self::ProviderNotSupportedOnHostedTransport) {
-            body["code"] = json!("provider_not_supported_on_hosted_transport");
-            body["retryable"] = json!(false);
-        }
-        if matches!(self, Self::HostedProviderTransportNotConfigured) {
-            body["code"] = json!("hosted_provider_transport_not_configured");
+        if let Some(code) = self.model_refusal_code() {
+            body["code"] = json!(code);
             body["retryable"] = json!(false);
         }
         if let Self::ConflictWithRecovery { recovery, .. } = self {

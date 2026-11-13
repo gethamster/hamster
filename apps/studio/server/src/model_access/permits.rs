@@ -121,17 +121,17 @@ async fn reserve_owned(
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?;
+            .ok_or(AppError::ConversationModelBudgetUsed)?;
         let output = row
             .get::<i64, _>("max_output_bytes")
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?;
+            .ok_or(AppError::ConversationModelBudgetUsed)?;
         if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
             || row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
             || number(args, "inputBytes")? > input
         {
-            return Err(exhausted());
+            return Err(AppError::ConversationModelBudgetUsed);
         }
         // The interactive window decides admission (checked above); an admitted
         // call is not cut short when the window ends.
@@ -146,24 +146,25 @@ async fn reserve_owned(
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
     let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
-        return Err(exhausted());
+        return Err(AppError::InstanceModelBudgetUsed);
     }
     let input = input.min(
         aggregate
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?,
+            .ok_or(AppError::InstanceModelBudgetUsed)?,
     );
     let output = output.min(
         aggregate
             .get::<i64, _>("max_output_bytes")
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?,
+            .ok_or(AppError::InstanceModelBudgetUsed)?,
     );
+    // The conversation's own input was checked above, so only the instance's can fall short.
     if number(args, "inputBytes")? > input {
-        return Err(exhausted());
+        return Err(AppError::InstanceModelBudgetUsed);
     }
     let input = input.min(2_097_152).min(if native_deadline.is_some() {
         cfg.policy.max_input_bytes
@@ -357,9 +358,6 @@ pub(crate) async fn budget_usage(
     Ok(sqlx::query(&query).bind(budget).fetch_one(conn).await?)
 }
 
-fn exhausted() -> AppError {
-    AppError::Conflict("The hosted model budget is exhausted.".into())
-}
 async fn context(state: &AppState, row: &PgRow) -> AppResult<(AppState, ExecutionContext)> {
     budgets::scoped(state, &row.get::<Value, _>("scope")).await
 }

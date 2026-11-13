@@ -16,9 +16,7 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .ok_or(AppError::Forbidden)
 }
 fn exhausted() -> AppError {
-    AppError::Conflict(
-        "This installation used its model budget. Ask an administrator to raise the budget.".into(),
-    )
+    AppError::InstallationModelBudgetUsed
 }
 fn config() -> AppResult<studio_core::model_access_config::Config> {
     if let Ok(policy) = studio_core::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON") {

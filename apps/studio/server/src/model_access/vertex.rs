@@ -115,10 +115,7 @@ async fn derived_selected(
     .fetch_one(&mut *conn)
     .await?;
     Err(if selectable {
-        AppError::Conflict(
-            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
-                .into(),
-        )
+        AppError::PlatformConnectionReselect
     } else {
         connections::operator_refusal()
     })

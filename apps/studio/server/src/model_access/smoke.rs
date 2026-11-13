@@ -32,6 +32,17 @@ pub(crate) fn config() -> config::Config {
 pub(crate) async fn body(r: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(r.into_body(), 1_048_576).await.unwrap()).unwrap()
 }
+/// A model refusal a person can act on: 409 with its code, not retryable, and its own
+/// sentence. `model_refusals_answer_their_code_and_sentence` pins each sentence.
+pub(crate) async fn assert_refused(error: AppError, code: &str) {
+    let sentence = error.to_string();
+    let response = axum::response::IntoResponse::into_response(error);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body(response).await,
+        json!({"error":sentence,"code":code,"retryable":false})
+    );
+}
 pub(crate) async fn http(
     app: &Router,
     path: &str,
@@ -168,29 +179,25 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
         let actor = id(&session["user"], "id")?;
         let org = id(&session["organizations"][0], "id")?;
         let scope = conversation(&state, actor, org).await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
-            .bind(org)
-            .fetch_one(&pool)
-            .await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
+                .bind(org)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(count, 0);
         let mut args = reserve(&scope);
         args["provider"] = json!(vertex::PROVIDER);
         args["modelId"] = json!(vertex::MODEL);
-        let error = permits::reserve(&state, &config(), &args).await.unwrap_err();
+        let error = permits::reserve(&state, &config(), &args)
+            .await
+            .unwrap_err();
         assert!(matches!(error, AppError::HostedModelNotEnrolled));
-        let response = axum::response::IntoResponse::into_response(error);
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let response = body(response).await;
-        assert_eq!(response["code"], "hosted_model_not_enrolled");
-        assert_eq!(response["retryable"], false);
-        assert_eq!(
-            response["error"],
-            "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
-        );
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
-            .bind(org)
-            .fetch_one(&pool)
-            .await?;
+        assert_refused(error, "hosted_model_not_enrolled").await;
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
+                .bind(org)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(count, 0);
         anyhow::Ok(())
     }
@@ -200,8 +207,28 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
 }
 
 #[tokio::test]
-async fn hosted_provider_transport_refusals_are_non_retryable_conflicts() {
+async fn model_refusals_answer_their_code_and_sentence() {
     for (error, code, message) in [
+        (
+            AppError::HostedModelNotEnrolled,
+            "hosted_model_not_enrolled",
+            "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
+        ),
+        (
+            AppError::HostedModelNotTurnedOn,
+            "hosted_model_not_turned_on",
+            "This organization has no hosted model turned on. Ask an administrator to turn one on.",
+        ),
+        (
+            AppError::PlatformConnectionNotAdded,
+            "platform_connection_not_added",
+            "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+        ),
+        (
+            AppError::PlatformConnectionReselect,
+            "platform_connection_reselect",
+            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
+        ),
         (
             AppError::ProviderNotSupportedOnHostedTransport,
             "provider_not_supported_on_hosted_transport",
@@ -212,9 +239,24 @@ async fn hosted_provider_transport_refusals_are_non_retryable_conflicts() {
             "hosted_provider_transport_not_configured",
             "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.",
         ),
+        (
+            AppError::InstallationModelBudgetUsed,
+            "installation_model_budget_used",
+            "This installation used its model budget. Ask an administrator to raise the budget.",
+        ),
+        (
+            AppError::ConversationModelBudgetUsed,
+            "conversation_model_budget_used",
+            "This conversation has used its model allowance for now. Start a new conversation to continue.",
+        ),
+        (
+            AppError::InstanceModelBudgetUsed,
+            "instance_model_budget_used",
+            "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.",
+        ),
     ] {
         let response = axum::response::IntoResponse::into_response(error);
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{code}");
         assert_eq!(
             body(response).await,
             json!({"error":message,"code":code,"retryable":false})
@@ -874,11 +916,10 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         StatusCode::FORBIDDEN
     );
     let scope = conversation(&state, actor, org).await?;
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope))
-            .await
-            .is_err()
-    );
+    let error = permits::reserve(&state, &cfg, &reserve(&scope))
+        .await
+        .unwrap_err();
+    assert_refused(error, "hosted_model_not_turned_on").await;
     let change = format!("{path}/{pending}");
     assert_eq!(
         http(
@@ -969,11 +1010,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .await?;
     assert_ne!(stored, permit["callPermit"].as_str().unwrap());
     assert_eq!(stored, hash(text(&permit, "callPermit", 43)?));
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope))
-            .await
-            .is_err()
-    ); // pending owns full remaining conversation output
+    // The pending permit owns the conversation's whole remaining output.
+    let error = permits::reserve(&state, &cfg, &reserve(&scope))
+        .await
+        .unwrap_err();
+    assert_refused(error, "conversation_model_budget_used").await;
     let request = claim(&permit);
     let mut wrong = request.clone();
     wrong["tenant_id"] = json!("another-tenant");
@@ -1185,11 +1226,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(windows[0], (ended, 0));
     assert_eq!(windows[1].1, 1);
     let scope3 = conversation(&state, actor, org).await?;
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope3))
-            .await
-            .is_err()
-    ); // Aggregate exhausted by pending full input reservations.
+    // Pending full input reservations used the instance's aggregate window.
+    let error = permits::reserve(&state, &cfg, &reserve(&scope3))
+        .await
+        .unwrap_err();
+    assert_refused(error, "instance_model_budget_used").await;
     // A second organization in this same trusted tenant cannot reset aggregate spend.
     let org2 = Uuid::new_v4();
     let role = Uuid::new_v4();
@@ -1220,11 +1261,10 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let scope4 = conversation(&state, actor, org2).await?;
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope4))
-            .await
-            .is_err()
-    );
+    let error = permits::reserve(&state, &cfg, &reserve(&scope4))
+        .await
+        .unwrap_err();
+    assert_refused(error, "instance_model_budget_used").await;
     let aggregate_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture'",
     )
