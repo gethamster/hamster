@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/sonner';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { PeopleSettings } from './PeopleSettings';
@@ -52,7 +53,6 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   }, [load]);
   async function mutate(path: string, body: unknown, method = 'POST') {
     setBusy(true);
-    setError('');
     try {
       await request(path, { method, body: JSON.stringify(body) });
       await refreshSession();
@@ -60,7 +60,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       await refresh();
       return mounted.current;
     } catch (failure) {
-      if (mounted.current) setError(userMessage(failure, 'The change could not be saved. Refresh the page.'));
+      toast.error(userMessage(failure, 'The change could not be saved. Refresh the page.'), { id: 'admin:save' });
       return false;
     } finally { if (mounted.current) setBusy(false); }
   }

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/sonner';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
@@ -55,7 +56,11 @@ export function useResourceAccess(base: string, resourceId: string) {
       const value = await request<Access>(`${base}/resources/${resourceId}/access`);
       if (version === generation.current && alive.current) { setAccess(value); setError(''); }
     } catch (failure) {
-      if (version === generation.current && alive.current) { setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
+      if (version !== generation.current || !alive.current) return;
+      const message = userMessage(failure, 'Access could not be loaded. Refresh the page.');
+      // The grants already on screen stay; only Try again after a failed first load keeps its failure in place.
+      if (access) toast.error(message, { id: 'access:reload' });
+      else { setError(message); setRetryable(isTransientError(failure)); }
     }
   }
   return { access, loading, error, retryable, reload };

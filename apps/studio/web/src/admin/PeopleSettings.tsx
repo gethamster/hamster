@@ -11,6 +11,7 @@ import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { LoadingPulse } from '@/components/LoadingPulse';
+import { toast } from '@/components/ui/sonner';
 import { UserRound } from 'lucide-react';
 import { Choice, Field, FormSection, formClass } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
@@ -19,7 +20,7 @@ import type { PageProps } from './admin-types';
 /** Membership remains available even when the optional identity service is unavailable. */
 export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged }: PageProps & { orgId: string; onChanged: () => Promise<void> }) {
   const { session } = useAuth();
-  const { base, data, error, notice, busy: identityBusy, reauthenticate, act, refresh, setNotice, alive } = useIdentitySettings(orgId, onChanged);
+  const { base, data, error, notice, busy: identityBusy, reauthenticate, act, refresh, setNotice, alive } = useIdentitySettings(orgId, 'people:action', onChanged);
   const busy = identityBusy || membershipBusy;
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
@@ -34,7 +35,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     setPrivateLink(null); void act(async () => {
       await request(`${base}/users`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), email: values.get('email'), password: values.get('password'), recovery: values.get('recovery') === 'on' }) });
-      form.reset(); if (alive.current) setNotice('Account created. The user can sign in with their initial password.');
+      form.reset(); toast.success('Account created. The user can sign in with their initial password.', { id: 'people:account-created' });
     });
   }
   function invite(event: FormEvent<HTMLFormElement>) {
@@ -46,7 +47,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   }
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="People" />
-    {error && (tab !== 'members' || data) && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {error && tab !== 'members' && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
@@ -97,7 +98,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
         <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}
           actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${invitation.subject}`} message={`Revoke the invitation for ${invitation.subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) { setConfirmRevoke(null); setNotice('Invitation revoked.'); } })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
+            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">

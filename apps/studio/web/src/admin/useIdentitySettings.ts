@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/api';
+import { toast } from '@/components/ui/sonner';
 import { userMessage } from "../api-errors.mjs";
 
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
@@ -10,8 +11,9 @@ export type IdentityData = {
   invitationPolicyError: string | null;
 };
 
-/** Existing identity API shared by People account actions and organization sign-in configuration. */
-export function useIdentitySettings(orgId: string, onChanged?: () => Promise<void>) {
+/** Existing identity API shared by People account actions and organization sign-in configuration.
+ * `error` is the first load's failure; a failed action toasts under `actionToastId`. */
+export function useIdentitySettings(orgId: string, actionToastId: string, onChanged?: () => Promise<void>) {
   const [data, setData] = useState<IdentityData | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const [reauthenticate, setReauthenticate] = useState(false);
@@ -33,7 +35,9 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<voi
     try { await work(); await refresh(); await onChanged?.(); }
     catch (e) {
       if (alive.current) {
-        setError(userMessage(e, 'The change could not be completed. Refresh the page.'));
+        // Try again after a failed first load also runs through `act`; its failure stays in place of the content.
+        if (data) toast.error(userMessage(e, 'The change could not be completed. Refresh the page.'), { id: actionToastId });
+        else setError(userMessage(e, 'The change could not be completed. Refresh the page.'));
         if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true);
       }
     } finally { operating.current = false; if (alive.current) setBusy(false); }
