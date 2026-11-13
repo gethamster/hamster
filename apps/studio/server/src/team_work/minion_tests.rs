@@ -56,6 +56,10 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
 {
     let url = std::env::var("TEST_DATABASE_URL")?;
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // The idle pause this test turns on must not outlive it.
+    let _idle = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_WORKSPACE_IDLE_SECONDS",
+    ]);
     let (runtime, server) = crate::integrations::conversations::fake_harness::Harness::default()
         .serve()
         .await?;

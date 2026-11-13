@@ -265,7 +265,7 @@ pub(super) async fn list_thread_page_in_tx(
         .copied()
         .filter(|id| readable.contains(id))
         .collect();
-    let latest = sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
+    let latest = sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.operation_id,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
         .bind(&ids).bind(&conversations).bind(&hidden_in).bind(&hidden).fetch_all(&mut *conn).await?;
     let review_rows = sqlx::query("SELECT id,document_id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=ANY($1) ORDER BY created_at,id")
         .bind(&documents).fetch_all(&mut *conn).await?;

@@ -1,6 +1,45 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+
+/**
+ * Where a person asked for screenshots: `--evidence-dir=<dir>` or `THREAD_ACTIVITY_EVIDENCE_DIR`.
+ * Without either, the suites take none, so a run writes nothing into the checkout.
+ */
+export const evidenceDirectory = (() => {
+  const flag = process.argv.find(argument => argument.startsWith('--evidence-dir='))?.slice('--evidence-dir='.length);
+  const directory = flag || process.env.THREAD_ACTIVITY_EVIDENCE_DIR;
+  return directory ? resolve(directory) : null;
+})();
+
+/** A full-page screenshot named `name`, only when evidence was asked for. */
+export async function evidence(page, name) {
+  if (!evidenceDirectory) return;
+  await mkdir(evidenceDirectory, { recursive: true });
+  await page.screenshot({ path: resolve(evidenceDirectory, name), fullPage: true });
+}
+
+/** Two animation frames: every render a just-dispatched event caused has painted. */
+export const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+/**
+ * Lets `ms` of browser time pass on the page's installed clock (`page.clock.install()`), without
+ * waiting that long. With `answeredPath`, it goes one 3-second poll at a time and waits for each
+ * poll of that path to be answered, as real time would; without it, timers due in the span fire
+ * in order and nothing waits for the network (for a hidden tab or a held read).
+ */
+export async function elapse(page, ms, answeredPath) {
+  if (!answeredPath) return page.clock.runFor(ms);
+  for (let left = ms; left > 0; left -= 3000) {
+    const answered = page.waitForResponse(response => new URL(response.url()).pathname === answeredPath);
+    await page.clock.runFor(Math.min(3000, left));
+    if (left >= 3000) await answered;
+    else answered.catch(() => {});
+    await settle(page);
+  }
+}
 
 const at = '2026-11-12T12:00:00.000Z';
 export const threadId = 'activity-thread';
@@ -56,7 +95,10 @@ export async function createActivityFixture({ chief = false } = {}) {
   let commandSnapshot = null;
   let commandHeld = false;
   let commandStatus = 200;
+  let commandError = null;
   const pendingCommands = new Set();
+  let uploadsHeld = false;
+  const pendingUploads = new Set();
   let listed = null;
   let listFailure = null;
   let listHeld = false;
@@ -132,18 +174,31 @@ export async function createActivityFixture({ chief = false } = {}) {
             response.on('close', () => pendingList.delete(response));
             return;
           }
+          if (path === '/api/v1/attachments' && request.method === 'POST') {
+            const name = new URL(request.url, 'http://fixture').searchParams.get('name');
+            let size = 0;
+            for await (const chunk of request) size += chunk.length;
+            const answerUpload = () => json(response, { id: `upload-${name}`, name, mediaType: request.headers['content-type'], size });
+            if (!uploadsHeld) return answerUpload();
+            pendingUploads.add(answerUpload);
+            response.on('close', () => pendingUploads.delete(answerUpload));
+            return;
+          }
           if (path === `/api/v1/threads/${threadId}/commands`) {
             reads.commands++;
             let body = '';
             for await (const chunk of request) body += chunk;
-            commands.push(JSON.parse(body));
+            const received = JSON.parse(body);
+            commands.push(received);
             assert.ok(commandSnapshot, 'A command response must be explicitly configured');
-            const next = commandSnapshot;
+            // A function builds the response from the command, as the server's includes the stored message.
+            const next = typeof commandSnapshot === 'function' ? commandSnapshot(received) : commandSnapshot;
             const status = commandStatus;
+            const error = commandError;
             commandSnapshot = null;
             const answerCommand = () => {
               if (response.destroyed) return;
-              if (status >= 400) return json(response, { error: 'The work could not be stopped. Refresh the page.' }, status);
+              if (status >= 400) return json(response, error ?? { error: 'The work could not be stopped. Refresh the page.' }, status);
               snapshot = next;
               json(response, snapshot);
             };
@@ -199,10 +254,18 @@ export async function createActivityFixture({ chief = false } = {}) {
         pendingList.delete(response);
       }
     },
-    command(next, { hold = false, status = 200 } = {}) {
+    /** `error` replaces the error body of a failed command, e.g. `{ error, stored: true }`. */
+    command(next, { hold = false, status = 200, error = null } = {}) {
       commandSnapshot = next;
       commandHeld = hold;
       commandStatus = status;
+      commandError = error;
+    },
+    holdUploads() { uploadsHeld = true; },
+    releaseUploads() {
+      uploadsHeld = false;
+      for (const answerUpload of pendingUploads) answerUpload();
+      pendingUploads.clear();
     },
     releaseCommands() {
       commandHeld = false;

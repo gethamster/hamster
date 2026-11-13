@@ -33,6 +33,8 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
+import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
+import { trackThreadRequest } from "./thread-requests.mjs";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -332,26 +334,45 @@ function WorkspaceApp() {
     catch(error){setNotice(userMessage(error));}
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
+  /** A read of a thread settles its sent messages whose copy it holds, before a merge may keep
+   * an older detail (see `observeThreadRead`). */
+  function settleSent(next:ThreadDetail){
+    for(const node of conversations)if(node.ownerId===next.id)observeThreadRead(next.id,node.id,conversationContent(node,next).messages,session.user.id);
+  }
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
-   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
+   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins.
+   * A thread that is not open takes it into its cached detail, which is what shows when it opens
+   * again: in the same step as a sent message's bubble may end, so no detail that can be shown
+   * lacks a copy the bubble stood for. */
   function applyThread(next:ThreadDetail,opening=false){
     threadActivity.observe(next);
+    const cached=detailCache.current.get(next.id);
+    if(cached)detailCache.current.set(next.id,newerThread(cached,next));
+    settleSent(next);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
   }
-  async function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+  /** The version a command on the thread expects: the newer of its list row and its open detail. */
+  function commandVersion(id:string){
     const listedThread=itemsRef.current.find(item=>item.id===id);
     const open=detailRef.current?.id===id?detailRef.current:undefined;
     const current=open&&listedThread?newerThread<{version:number}>(listedThread,open):open||listedThread;
+    return current?.version;
+  }
+  /** Applies a command's answer, issued just now; a refusal marks the activity read failed, and a 409 re-reads the thread. */
+  async function applied(id:string,sent:Promise<ThreadDetail>):Promise<ThreadDetail>{
     try{
-      const next:ThreadDetail=await apiCommand(id,current?.version,action,payload);
+      const next=await trackThreadRequest(id,sent);
       applyThread(next);return next;
     }catch(error){
       threadActivity.fail(id,error);
-      if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
+      if(error instanceof ApiError&&error.status===409)applyThread(await trackThreadRequest(id,request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`)));
       throw error;
     }
+  }
+  function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+    return applied(id,apiCommand(id,commandVersion(id),action,payload));
   }
   const listItems=conversationRows(conversations,items,session.user.id).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
@@ -521,9 +542,13 @@ function WorkspaceApp() {
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
-        {/* As on main, the open thread is read whether or not its row is in the loaded list. */}
+        {/* The open thread is read whether or not its row is in the loaded list. */}
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
-          onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
+          onRead={next => {
+            threadActivity.observe(next);
+            settleSent(next);
+            setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next);
+          }}
           onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
         />}
         {section === "Threads" && (creating || listed) && (
@@ -561,9 +586,17 @@ function WorkspaceApp() {
                   const discussion = next.discussions?.at(-1);
                   if (discussion) openThread(discussion.id);
                 }}
-                onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
+                onMessage={(text, files) => {
+                  const resource=conversationResource(conversation);
+                  const sent=sendThreadMessage(thread.id,conversation!.id,{text,files,resourceId:resource!==thread.id?resource:undefined,expectedVersion:commandVersion(thread.id)});
+                  return sent&&applied(thread.id,sent);
+                }}
+                onResend={() => {
+                  const sent=retryThreadMessage(thread.id,conversation!.id);
+                  return sent&&applied(thread.id,sent);
+                }}
                 onRetryMessage={async message => {
-                  try { applyThread(await resendCommand(thread.id,message)); }
+                  try { applyThread(await trackThreadRequest(thread.id,resendCommand(thread.id,message))); }
                   catch (error) { threadActivity.fail(thread.id,error); throw error; }
                 }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
